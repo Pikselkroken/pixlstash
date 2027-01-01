@@ -6,7 +6,7 @@ import json
 import os
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from PIL import Image
 from sqlmodel import Session, delete, select
@@ -15,6 +15,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_move import REASON_FOLDER, RETENTION_S, PictureMove
 from pixlstash.db_models.reference_folder import (
     ReferenceFolder,
     ReferenceFolderStatus,
@@ -69,6 +70,7 @@ from pixlstash.utils.media_files import (
     is_hidden_entry,
     is_supported_media_file,
     library_data_folders,
+    walk_storable,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -79,8 +81,11 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import path_is_within
-from pixlstash.utils.reference_folder_validator import folder_unreadable
+from pixlstash.utils.path_utils import open_resolved, path_is_within
+from pixlstash.utils.reference_folder_validator import (
+    folder_unreadable,
+    open_reference_picture,
+)
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -206,7 +211,9 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_scanned=None,
         on_root_skipped=None,
         revoke_removed=None,
+        open_picture=None,
         changed_paths: frozenset[str] = frozenset(),
+        path_mapper=None,
     ):
         super().__init__(
             task_type="ReferenceFolderScanTask",
@@ -240,11 +247,21 @@ class ReferenceFolderScanTask(BaseTask):
         # the Scrapheap (a share link does not follow a picture there) and when
         # a binned row gives its path up to a different file.
         self._revoke_removed = revoke_removed
+        # ``Vault.open_picture``, which refuses a reference folder's link into a
+        # protected folder, so it is not indexed. Without a vault, only this
+        # library's own folder and the system folders are protected.
+        self._open_picture = open_picture or (
+            lambda path: open_reference_picture(
+                path, [database.image_root], [resolved_path]
+            )
+        )
         # Files the watcher saw change since the folder's last scan; see
         # _rehash_changed_files(). Left holding only the files it could not
         # read: the finder keeps what a scan hands back for the folder's next
         # scan.
         self.changed_paths = changed_paths
+        # See MissingFilePurgeTask._repair_moved_pictures().
+        self._path_mapper = path_mapper
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -439,7 +456,7 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
-        for root, dirs, files in os.walk(resolved, topdown=True, onerror=_walk_error):
+        for root, dirs, files in walk_storable(resolved, onerror=_walk_error):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
             # which are nobody's pictures - a vault's own caches or something
@@ -932,10 +949,11 @@ class ReferenceFolderScanTask(BaseTask):
                 database=self._db, pictures=[]
             )._separate_our_own_moves(candidates)
             if repairs:
-                self._db.run_task(
+                repaired = self._db.run_task(
                     MissingFilePurgeTask._repair_moved_pictures,
                     repairs,
                     self._db.image_root,
+                    self._path_mapper,
                     priority=DBPriority.LOW,
                 )
                 # The file is at the repointed path, so it is that row's file
@@ -945,7 +963,7 @@ class ReferenceFolderScanTask(BaseTask):
                     "Reference folder %s: repointed %d picture(s) PixlStash "
                     "itself had moved rather than deleting them.",
                     self._folder_path,
-                    len(repairs),
+                    repaired,
                 )
             if deferred:
                 logger.info(
@@ -1012,7 +1030,12 @@ class ReferenceFolderScanTask(BaseTask):
                 if file_location_is_unreachable(on_disk, (resolved,), mounts):
                     unplugged += len(vanished)
                     continue
-                removals.extend((pic.id, pic.file_path) for pic, _ in vanished)
+                # A share that came back after the looks above has its files.
+                removals.extend(
+                    (pic.id, pic.file_path)
+                    for pic, on_disk in vanished
+                    if not os.path.lexists(on_disk)
+                )
             if unplugged:
                 logger.warning(
                     "Reference folder %s: %d vanished picture(s) became "
@@ -1942,17 +1965,29 @@ class ReferenceFolderScanTask(BaseTask):
             # compare against the table and insert, and the single writer is
             # the only place their check-then-insert cannot interleave. Whoever
             # got here first owns the row; the other's build is dropped.
+            paths = [p.file_path for p in pictures_batch]
             taken = set(
                 session.exec(
-                    select(Picture.file_path).where(
-                        Picture.file_path.in_([p.file_path for p in pictures_batch])
-                    )
+                    select(Picture.file_path).where(Picture.file_path.in_(paths))
                 ).all()
             )
+            # A route moves a folder's files before it repoints their rows, and
+            # moves them back if it fails, so a file at either end of an open
+            # move already has a row.
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=RETENTION_S)
+            for end in (PictureMove.old_path, PictureMove.new_path):
+                taken.update(
+                    session.exec(
+                        select(end)
+                        .where(end.in_(paths))
+                        .where(PictureMove.reason == REASON_FOLDER)
+                        .where(PictureMove.moved_at >= cutoff)
+                    ).all()
+                )
             if taken:
                 logger.info(
-                    "Reference folder %s: %d file(s) were indexed by another "
-                    "writer while this scan built them; keeping theirs.",
+                    "Reference folder %s: %d file(s) were indexed or are being "
+                    "moved by another writer; keeping its rows.",
                     self._folder_path,
                     len(taken),
                 )
@@ -1992,16 +2027,22 @@ class ReferenceFolderScanTask(BaseTask):
         Returns:
             An unsaved Picture instance ready for insertion.
         """
-        if VideoUtils.is_video_file(file_path):
-            created_at = VideoUtils.extract_created_at_from_file(
-                file_path
-            ) or datetime.fromtimestamp(os.path.getmtime(file_path), tz=timezone.utc)
+        if self._is_root:
+            source = open_resolved(file_path)
         else:
-            with open(file_path, "rb") as fh:
+            source = self._open_picture(file_path)
+        with source as fh:
+            if VideoUtils.is_video_file(file_path):
+                created_at = VideoUtils.extract_created_at_from_handle(
+                    fh, file_path
+                ) or datetime.fromtimestamp(
+                    os.fstat(fh.fileno()).st_mtime, tz=timezone.utc
+                )
+            else:
                 image_bytes = fh.read()
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=file_path
-            )
+                created_at = ImageUtils.extract_created_at_from_metadata(
+                    image_bytes, fallback_file_path=file_path
+                )
 
         width = height = None
         img_format = None

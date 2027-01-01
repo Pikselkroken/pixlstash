@@ -225,7 +225,11 @@ class DescriptionTask(BaseTask):
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
                 self._db.image_root, self._workflow.tagger_settings
             )
-            active_workflow = cpu_spillover_engine.description_workflow
+            # Built for this batch: the engine is shared, also with a batch of
+            # the library that was open before.
+            active_workflow = DescriptionWorkflow(
+                cpu_spillover_engine, self._db.image_root
+            )
         if self._engine_override is None:
             # The active captioner can change while the task waits.
             self.captioner = active_workflow.tagger_settings.get(
@@ -235,9 +239,9 @@ class DescriptionTask(BaseTask):
         descriptions_generated = []
         try:
             # The event is the task's own, not the workflow's: with CPU
-            # spillover the batch runs on a workflow object built fresh on
-            # access (InferenceEngine.description_workflow), so a cancel stored
-            # on the workflow would be set on something nobody is running.
+            # spillover the batch runs on a workflow object built fresh for the
+            # batch, so a cancel stored on the workflow would be set on
+            # something nobody is running.
             batch_results = active_workflow.generate_batch(
                 pictures,
                 engine_override=self._engine_override,

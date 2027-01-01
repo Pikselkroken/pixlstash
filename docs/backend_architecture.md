@@ -35,7 +35,7 @@
 22. [Tiered Duplicate Detection](#22-tiered-duplicate-detection)
 23. [Opt-in telemetry](#23-opt-in-telemetry-the-install-id-and-the-consent-flags)
 24. [Folder structure: read, commit, layout and moves](#24-folder-structure-read-commit-layout-and-moves) — incl. [24.1 The folder-structure read](#241-the-folder-structure-read), [24.2 The folder-structure commit](#242-the-folder-structure-commit), [24.3 The library layout](#243-the-library-layout), [24.4 The layout and the move engine](#244-the-layout-and-the-move-engine), [24.5 Reconciling moves made outside PixlStash](#245-reconciling-moves-made-outside-pixlstash)
-25. [Model Shelf](#25-model-shelf), incl. [25.1 The shelf's five verbs (shelf plan F3)](#251-the-shelfs-five-verbs-shelf-plan-f3), [25.2 The built-in model folder: declared, never scanned](#252-the-built-in-model-folder-declared-never-scanned), [25.3 The other two roots: InsightFace packs and the HuggingFace cache](#253-the-other-two-roots-insightface-packs-and-the-huggingface-cache), [25.4 What a cached model is FOR: the feature classifier and `model_capability`](#254-what-a-cached-model-is-for-the-feature-classifier-and-model_capability), [25.5 The managed model store (shelf plan B7)](#255-the-managed-model-store-shelf-plan-b7), [25.6 `Add file`: one loose model onto the shelf (shelf plan F6)](#256-add-file-one-loose-model-onto-the-shelf-shelf-plan-f6), [25.7 A trained model's previews: `<stem>_samples/`](#257-a-trained-models-previews-stem_samples), [25.8 `Delete`: models off the shelf and off the disk (#933)](#258-delete-models-off-the-shelf-and-off-the-disk-933), [25.9 `Keep one copy`: merging duplicate models (#1439)](#259-keep-one-copy-merging-duplicate-models-1439), [25.10 The Downloads folder and the default folder](#2510-the-downloads-folder-and-the-default-folder), [25.11 The kind a workflow loads a model as (#1962)](#2511-the-kind-a-workflow-loads-a-model-as-1962), [25.12 Downloading a model a workflow is missing](#2512-downloading-a-model-a-workflow-is-missing), [25.13 Folders scan themselves, and picking up a model before they do (#1985)](#2513-folders-scan-themselves-and-picking-up-a-model-before-they-do-1985), [25.14 Training runs: the record a trained model names](#2514-training-runs-the-record-a-trained-model-names), [25.15 The ai-toolkit install: find, check, and where runs land](#2515-the-ai-toolkit-install-find-check-and-where-runs-land), [25.16 Training recipes and the memory-profile resolver (#2116)](#2516-training-recipes-and-the-memory-profile-resolver-2116), [25.17 Sample prompts written from the dataset (#2117)](#2517-sample-prompts-written-from-the-dataset-2117), [25.18 Watching a run live (#2118)](#2518-watching-a-run-live-2118), [25.19 The Train dialog's preview: dataset checks and resolve (#2119)](#2519-the-train-dialogs-preview-dataset-checks-and-resolve-2119), [25.20 Checking memory and speed, and learning from runs (#2120)](#2520-checking-memory-and-speed-and-learning-from-runs-2120), [25.21 Recipe updates from pixlstash.dev (#2122)](#2521-recipe-updates-from-pixlstashdev-2122), [25.22 Dataset snapshots: what a LoRA was trained on (#2123)](#2522-dataset-snapshots-what-a-lora-was-trained-on-2123), [25.23 Browsing a model folder by directory (#2203)](#2523-browsing-a-model-folder-by-directory-2203), [25.24 Moving into a subfolder, and when a file is already there (#2204)](#2524-moving-into-a-subfolder-and-when-a-file-is-already-there-2204), [25.25 Where ComfyUI loads each kind from (#2205)](#2525-where-comfyui-loads-each-kind-from-2205), [25.26 Creating, renaming and moving a folder inside a model folder (#2206)](#2526-creating-renaming-and-moving-a-folder-inside-a-model-folder-2206), [25.27 Removing a folder inside a model folder (#2207)](#2527-removing-a-folder-inside-a-model-folder-2207), [25.28 Training set picker](#2528-training-set-picker), [25.29 Character sheets: drawing a training set](#2529-character-sheets-drawing-a-training-set), [25.30 Face clusters and the reference cluster](#2530-face-clusters-and-the-reference-cluster), [25.31 The prompt assist: curated prompt text per model family](#2531-the-prompt-assist-curated-prompt-text-per-model-family)
+25. [Model Shelf](#25-model-shelf), incl. [25.1 The shelf's five verbs (shelf plan F3)](#251-the-shelfs-five-verbs-shelf-plan-f3), [25.2 The built-in model folder: declared, never scanned](#252-the-built-in-model-folder-declared-never-scanned), [25.3 The other two roots: InsightFace packs and the HuggingFace cache](#253-the-other-two-roots-insightface-packs-and-the-huggingface-cache), [25.4 What a cached model is FOR: the feature classifier and `model_capability`](#254-what-a-cached-model-is-for-the-feature-classifier-and-model_capability), [25.5 The managed model store (shelf plan B7)](#255-the-managed-model-store-shelf-plan-b7), [25.6 `Add file`: one loose model onto the shelf (shelf plan F6)](#256-add-file-one-loose-model-onto-the-shelf-shelf-plan-f6), [25.7 A trained model's previews: `<stem>_samples/`](#257-a-trained-models-previews-stem_samples), [25.8 `Delete`: models off the shelf and off the disk (#933)](#258-delete-models-off-the-shelf-and-off-the-disk-933), [25.9 `Keep one copy`: merging duplicate models (#1439)](#259-keep-one-copy-merging-duplicate-models-1439), [25.10 The Downloads folder and the default folder](#2510-the-downloads-folder-and-the-default-folder), [25.11 The kind a workflow loads a model as (#1962)](#2511-the-kind-a-workflow-loads-a-model-as-1962), [25.12 Downloading a model a workflow is missing](#2512-downloading-a-model-a-workflow-is-missing), [25.13 Folders scan themselves, and picking up a model before they do (#1985)](#2513-folders-scan-themselves-and-picking-up-a-model-before-they-do-1985), [25.14 Training runs: the record a trained model names](#2514-training-runs-the-record-a-trained-model-names), [25.15 The ai-toolkit install: find, check, and where runs land](#2515-the-ai-toolkit-install-find-check-and-where-runs-land), [25.16 Training recipes and the memory-profile resolver (#2116)](#2516-training-recipes-and-the-memory-profile-resolver-2116), [25.17 Sample prompts written from the dataset (#2117)](#2517-sample-prompts-written-from-the-dataset-2117), [25.18 Watching a run live (#2118)](#2518-watching-a-run-live-2118), [25.19 The Train dialog's preview: dataset checks and resolve (#2119)](#2519-the-train-dialogs-preview-dataset-checks-and-resolve-2119), [25.20 Checking memory and speed, and learning from runs (#2120)](#2520-checking-memory-and-speed-and-learning-from-runs-2120), [25.21 Recipe updates from pixlstash.dev (#2122)](#2521-recipe-updates-from-pixlstashdev-2122), [25.22 Dataset snapshots: what a LoRA was trained on (#2123)](#2522-dataset-snapshots-what-a-lora-was-trained-on-2123), [25.23 Browsing a model folder by directory (#2203)](#2523-browsing-a-model-folder-by-directory-2203), [25.24 Moving into a subfolder, and when a file is already there (#2204)](#2524-moving-into-a-subfolder-and-when-a-file-is-already-there-2204), [25.25 Where ComfyUI loads each kind from (#2205)](#2525-where-comfyui-loads-each-kind-from-2205), [25.26 Creating, renaming and moving a folder inside a model folder (#2206)](#2526-creating-renaming-and-moving-a-folder-inside-a-model-folder-2206), [25.27 Removing a folder inside a model folder (#2207)](#2527-removing-a-folder-inside-a-model-folder-2207), [25.28 Training set picker](#2528-training-set-picker), [25.29 Character sheets: drawing a training set](#2529-character-sheets-drawing-a-training-set), [25.30 Face clusters and the reference cluster](#2530-face-clusters-and-the-reference-cluster), [25.31 The prompt assist: curated prompt text per model family](#2531-the-prompt-assist-curated-prompt-text-per-model-family), [25.32 Training computers: this one or a rented GPU on Vast.ai (#4581)](#2532-training-computers-this-one-or-a-rented-gpu-on-vastai-4581)
 26. [Prompt match](#26-prompt-match)
 27. [The Studio](#27-the-studio)
 
@@ -281,6 +281,8 @@ No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_f
 
 `utils/vram_utils.empty_cuda_cache()` is the shared cache-flush helper and deliberately asks `loaded_module("torch")` instead of importing: if torch was never imported, the process cannot hold CUDA allocations, so there is nothing to free and importing torch to learn that would cost seconds on every teardown.
 
+`utils/model_utils` sets `USE_HUB_KERNELS=NO` when it is imported, unless the owner set a value: from 5.25 on, `transformers` otherwise fetches compiled layers from the Hub each time a model loads on a graphics card, and a cached model then fails to load without a network.
+
 Code that wants an ML package only if something else already loaded it asks `utils/model_utils.loaded_module(name)`, not `sys.modules`: while another thread is still importing torch, its `sys.modules` entry is the half-built module, and `loaded_module` answers None for it.
 
 Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugins/joycaption.py`, `image_loading_dataset_prepper.py`) may still import ML at module scope; they are only ever reached through function-local imports. `image_loading_dataset_prepper.py` in particular *must* keep its module-scope `torch`, since it subclasses `torch.utils.data.Dataset`.
@@ -293,6 +295,33 @@ Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugin
 | Computer vision | **opencv-python** ≥ 5.1.0.95, the first release whose bundled FFmpeg has the fix for CVE-2026-8461 on every platform. macOS 14 has no wheel of it and keeps ≥ 4.13 (still without the fix) |
 | EXIF | **piexif** |
 | Video transcode, audio | **ffmpeg**, an external program found at run time (below); never a Python dependency |
+
+#### A CMYK picture is shown through its own colour profile
+
+A print or scan saved as CMYK carries an ICC profile, and a browser shows it
+through that profile. Pillow's `convert("RGB")` ignores the profile and gives
+neon colours. So every place PixlStash writes pixels a person sees, or colour
+data a person filters by, converts through
+`convert_for_display(img, mode, source=)` in
+`utils/image_processing/colour_profile.py`: a CMYK picture goes through its
+profile to sRGB (lcms, `ImageCms.profileToProfile`), 16-bit grey is scaled to 8
+bits (`eight_bit`), any other mode is a plain `convert`. The result never carries the CMYK profile, since a viewer would read
+the RGB numbers through it; it is untagged sRGB. A CMYK picture with no
+profile, or one lcms cannot read, gets the plain conversion, and an unreadable
+profile is logged with the file. The callers are the thumbnail
+(`render_thumbnail`), the loaders (`load_image_or_video`, and
+`load_image_or_video_bgr`, which reads a CMYK picture through Pillow because
+OpenCV has no colour management), the turned and watermarked renders and the
+PNG a TIFF is sent as (`derived_render`), the watermark itself, share copies
+and the export watermark sink (`share_copies._reencode`), the training-set PNG
+and the face crop in the export, the character face thumbnail, the set cover,
+the edit selection, an uploaded watermark, and the pictures sent to ComfyUI that
+PixlStash makes itself: the shrunk reference (`write_reference_picture`), the
+turned location (`turn_windows`), and the location and head pictures of a figure
+shoot (`shoot.frame_of`, `swap.head_picture`). Model inputs (taggers,
+embeddings, faces, anomaly and likeness scores) keep the plain conversion. Thumbnails and cached
+renders made before this keep their colours until they are made again; the
+character and set cover caches were bumped.
 
 #### ffmpeg runs as a separate program, never in-process
 
@@ -320,7 +349,19 @@ one. With none of them, copies report `unavailable` with a `detail` that says
 so, and the waveform still works: it encodes nothing. Audio is ffmpeg's native
 `aac`. Every input is opened behind `-protocol_whitelist file` and a
 `-format_whitelist` derived from `VIDEO_EXTENSIONS`, so a crafted file cannot
-make ffmpeg fetch a URL or follow a playlist to other files.
+make ffmpeg fetch a URL or follow a playlist to other files. OpenCV opens files
+through its own FFmpeg, so `video_utils` gives it a format list too
+(`_CAPTURE_FORMATS`, in `OPENCV_FFMPEG_CAPTURE_OPTIONS`, read by OpenCV at every
+open): video and picture formats only. The list holds for the whole process, a
+plugin's own `cv2.VideoCapture` included, and replaces a value the variable had
+before.
+
+A share link's visitor makes ffmpeg read a file that was opened and checked
+first, so `make_playable_copy` and `audio_peaks` take that handle and never open
+the path again. On Linux and macOS the handle is ffmpeg's standard input, read
+as `/dev/stdin`, where ffmpeg can seek. On Windows ffmpeg gets the final path
+of the open handle, and the handle stays open while ffmpeg runs: Windows then
+lets nobody rename or replace the file or a folder above it.
 
 An image plugin's video output loses no sound. `ImagePlugin.transform_video`
 writes the filtered frames with OpenCV, which writes no audio, then calls
@@ -463,7 +504,7 @@ Authorization is unchanged: the route is already declared `SCOPED_LIST` in `auth
 - **Generation data is stripped by default** by `utils/image_processing/generation_data.py`, which edits the container and never decodes the pixels: PNG chunks, JPEG segments and WebP chunks are kept from a **keep-list** (image data, colour profile, gamma/chromaticity, transparency, animation control), so a tool's own text block cannot slip through a drop-list. The EXIF orientation survives as a block holding nothing else, because PixlStash's in-place rotate *is* that tag (§21.5); camera, GPS and the A1111 `UserComment` go. JPEG, PNG and WebP only; anything else, and every video, is copied unchanged and reported `metadata: "unchanged"` (no container writer exists here for MP4/WebM).
 - **`keep_generation_data`** with no resize and no watermark copies byte for byte.
 - **`link_originals`** hard-links each original under its share name instead of writing anything (copy-as-files and drag-out, #2420: the originals, generation data and all, at any size). The links go in the library's own `.pixlstash-share/<batch>/` (`share_links_root(vault.image_root)`, swept like the staging root), because a link cannot cross drives and the library's drive is its originals'; then the staging root; and only an original on neither drive is copied, which is logged. The id list has no cap; the route reads it in `sql_chunking.chunked` slices.
-- **`max_long_edge` and `watermark`** re-encode (Pillow, `utils/watermark.py` as token links use it), turning the pixels upright first; a picture already within the cap with no watermark is not re-encoded. Animated images are copied rather than re-encoded frame by frame.
+- **`max_long_edge` and `watermark`** re-encode (Pillow, `utils/watermark.py` as token links use it), turning the pixels upright first; a picture already within the cap with no watermark is not re-encoded. A CMYK picture is re-encoded as sRGB through its own profile, and its CMYK profile is not copied onto the copy. Animated images are copied rather than re-encoded frame by frame.
 - **Names**, with `file_names: "made"` (what drag and copy ask for), are `PixlStash-<date>-<time>` from when the picture was made, local time, with `-2`, `-3` only where two share a second (`_made_name`; `_unique_export_stem(sep="-")`). Otherwise they are the original file name's stem (a picture PixlStash made has none, so it is named by when it was made, `PixlStash 2026-10-24 14.22.42`, local time; never the prompt) or, with `file_names: "pixlstash"`, the vault file's own, always with the copy's real extension, made safe and de-duplicated by the ZIP export's `safe_archive_stem` / `_unique_export_stem`.
 - **Lifetime**: `sweep_share_copies` removes batch folders (32-hex names only) older than 12 hours, at server start and before every batch. It keeps a batch some app saved a file in, at any age and logged once per start: `.pixlstash-batch.json` in each batch folder holds the size and time of every file put there, and a file that is new or differs (`_persons_file`) is somebody's. A hard link whose original still exists does not count, and a batch with no readable record is judged by file type. There is no timer, so an idle app keeps its last batch until the next share or restart.
 
@@ -564,7 +605,15 @@ List and import workflow files; read the workflow a picture carries. Running one
 
 **The owner can keep several ComfyUI connections** (`services/comfyui_connections.py`, #2167). `user.comfyui_connections` is a JSON list of `{id, name, url, status, gpu, vram_mb, nodes}`, and `user.comfyui_url` stays the address everything submits to: the current connection is the entry at that address, so every reader of `comfyui_url` (runs, templates, model availability, the link) follows a switch with no change of its own, and switching is a `comfyui_url` PATCH of `/users/me/config`. A NULL list reads as one entry (id `saved`, named "This PC" for loopback, else the host) for the saved address, which is the upgrade from a single `comfyui_url`: it holds for an identity copied from an older vault after the hub's migrations ran, which a seed written by a migration would miss, and nothing is rewritten until the list first changes or a probe notes its answer on it. Addresses match ignoring case and a trailing slash, since a `comfyui_url` PATCHed through the API is stored as typed. A `comfyui_url` PATCH keeps the list in step (`set_url`): an address already listed becomes current as it is; otherwise the current connection takes the new address (a name made from the old host follows it), or with none current it is added; clearing it removes the current connection and makes the first one left current, so the PATCH answers with that address; with no connection current, clearing just turns ComfyUI off. `read` keeps only entries with an `id` and a `url` and fills in the rest (a missing name, a field of the wrong type), so a hand-edited row cannot fail the response. `GET /comfyui/connections` lists them with `current`; `POST /comfyui/connections` adds an address, normalised as the probe does, without switching and without asking it anything. `POST /comfyui/probe` notes its answer (`status`, `gpu`, `vram_mb`, and `nodes` from `can_open_workflows`, the ComfyUI-PixlStash check it now makes once ComfyUI has answered) on a listed connection with the same address, writing only when it changed, which is the last status the Run on menu shows before its own probes answer and what Settings' Nodes column shows. All three are `OWNER_ONLY` and call `ensure_secure_when_required` first; the GET is on the READ-blocked GET belt, and since #2194 also carries each connection's own `link` (the `link_status` shape). `PATCH /comfyui/connections/{connection_id}` renames (`rename`) or moves (`set_address`, 409 when another connection has the address; a name made from the old host follows, and so does `comfyui_url` for the current row) and `DELETE` removes (`remove`, which hands over like clearing the address); both are `LOCAL_OWNER_ONLY` because they can revoke a link key, below. `POST /comfyui/pack/install` and `GET`/`POST /comfyui/node-packs/{pack_id}[/install]` take an optional `connection_id`, defaulting to the current connection.
 
-**Linking gives ComfyUI a key for its own nodes, for local owners only** (`services/comfyui_link_service.py`). The ComfyUI-PixlStash nodes read their PixlStash URL, token and certificate choice from ComfyUI's own persisted settings (`user/default/comfy.settings.json`, keys `PixlStash.*`), and ComfyUI's `POST /settings` merges into that file, so `POST /comfyui/link` needs nothing from the pack but its settings: it mints a `COMFYUI`-scope token labelled `ComfyUI (linked)`, writes it with the URL ComfyUI should call, then has ComfyUI call back through the pack's proxy (`GET /pixlstash/sort_mechanisms`, token in the header) to prove the link. Owner decisions: the token reaches only what the nodes call (the ComfyUI scope, #1811, §16.1 *Tokens*: no deletes, settings or tokens), said plainly in the UI; it covers the library open at link time until the owner sets it to cover every library (`set_token_libraries`, the *Use in every library* switch), and the owner's own session linking the same ComfyUI again keeps that (through `set_token_libraries`, so a token that links again, or a link to another address, gets a key for the open library only); a ComfyUI on this computer links over PixlStash's configured port, never the desktop window's loopback one while that port is served (the loopback port is the install's own, so another install or a test run on this computer moves ComfyUI off it), and over the loopback listener in plain HTTP only when it is not (remote access off, or no owner password) or when its HTTPS certificate cannot be read or does not name 127.0.0.1 (`_cert_for_loopback`); one on the local network (a private address, `is_local_ip`) only over the external listener **with HTTPS**, the pack verifying against PixlStash's own certificate (`PixlStash.CACertificate`, so the URL must be an address the certificate names); anything else is left to the person. The reply is four steps (`reach`, `nodes`, `link`, `check`) with a `reason` code where one needs the person, and no token is minted before the link step, nor kept when ComfyUI refuses the write, when the link cannot be recorded, or when the check fails (a failed check undoes the link like `DELETE /comfyui/link`, so the reply and `GET /comfyui/link` both say not linked). **The token only ever goes to a vetted local address** (`locate`): the URL must be scheme, host, port and path only (`normalize_comfyui_url` refuses a user part, backslash, query or fragment, where `urlsplit` and urllib3 disagree on the host); **every** address the host resolves to must be loopback or private, since the client tries each; and the requests that carry the token go to that vetted IP literal with redirects off, only a 200 counted and no environment proxy (`comfyui_service.NO_PROXY`, which names `all` as well as `http`/`https`, else `ALL_PROXY` still applies), so neither a second DNS answer, a 307 nor a proxy can steer it elsewhere. The probe and the `/internal/folder_paths` read (`comfyui_folder_paths`, shared by the model-folder and pack-install callers) are sent the same way, a 3xx being "not ComfyUI". Likewise ComfyUI's model folders are read only from a ComfyUI on this computer, and never a filesystem root or the home folder. **Each connection is linked with its own key and stays linked when the owner switches** (#2194): one key moving between ComfyUIs would leave the one switched away from without a working key. The live links are recorded in the server config under `comfyui_links`, `{connection_id: record}`, each by its token's `public_id` (row ids are reused), so `DELETE /comfyui/connections/{connection_id}/link` revokes exactly that connection's token, a relink revokes only the token that connection's own record names, and *Use in every library* carries over only from that record. `POST /comfyui/connections/{connection_id}/link` links any connection at its own address without making it current; `GET`/`POST`/`DELETE /comfyui/link` stay as wrappers acting on the current connection. Each key is named `ComfyUI (linked) · <host:port>` at link time, so the token list tells them apart; renaming a connection does not rename its key. **A key is never left without a connection**: `DELETE /comfyui/connections/{connection_id}` revokes the key first and fails (500, row kept) if that revoke fails, clearing ComfyUI's copy best effort since an offline machine cannot be written; moving a linked connection with the PATCH revokes its key first, since it is bound to the old address, and leaves it unlinked for the owner to link again; both revoke and change the list under one hold of `_LINK_LOCK` (`unlink(..., then=...)`), and a link re-reads its connection under the lock and stops (`connection_changed`) when it was removed or moved meanwhile; a link also stops (`already_linked`) when another linked connection pins to the same ComfyUI (say `localhost` and `127.0.0.1`), since ComfyUI holds one key; and the config PATCH answers 409 to a `comfyui_url` that clears or re-addresses a linked current connection (switching to another listed address passes). At start-up `adopt_single_record` moves the one `comfyui_link` record older builds kept onto the connection with its address, adding one for it when none matches, then deletes by `public_id` the key of any record whose connection id is no longer listed, unless the stored list cannot be read (`comfyui_connections.is_readable`), when it revokes nothing (no request exists then, so it deletes the row and ends what the key opened through `AuthService.end_tokens`); `narrow_recorded_key` and `reannounce` then run over every record. A relink of a connection revokes the token it replaces (if that revoke fails the link still stands: the failure is logged at ERROR with the old `public_id` and the `link` step's `detail` says the old key still works and where to delete it), and each desktop session tells every linked ComfyUI on this computer its URL once, on the first contact whatever the record says, retrying every 30 s until ComfyUI answers (`reannounce`, `reannounce_until_told`): another PixlStash on this computer linking the same ComfyUI leaves it calling that one's port, which no record here can see. **The token works only from ComfyUI's own address** (#1810). ComfyUI's `GET /settings` is unauthenticated, so the token is readable by anything that can open ComfyUI's page; what is limited is what it is worth elsewhere. It is minted with `UserToken.bound_address` set to the pending marker (`auth.TOKEN_BIND_PENDING`), and while pending it is good for exactly one request, `GET /api/v1/sort_mechanisms` (`auth.TOKEN_BIND_CHECK`, what the round-trip check makes through the pack), which binds it to the source address PixlStash sees (`real_client_ip`, so a trusted proxy is walked). The observed address rather than the pinned ComfyUI URL, so a multi-homed host is not guessed at. From then on `AuthService.source_refusal` refuses it from any other address on every path a bearer token authenticates by (a 403 from the middleware, a refused WebSocket handshake, no user from `_user_id_from_bearer`, a belt the middleware normally answers first), `/login` never exchanges a bound token for a cookie session, which would work from anywhere, and every credential-management method refuses it (`AuthService._refuse_bound_token`: `/users/me/token` create, list, update and delete, `/users/me/token/{token_id}/libraries`, the share listings `/users/me/shared-resource-ids` and `/users/me/shared-picture-ids/batch`, the bulk revoke `/users/me/tokens/by-resource`, and the password change `/users/me/auth`), so it cannot mint itself an unbound replacement or a password. Since #1811 it is not a full owner token even from ComfyUI's own address: its scope admits only the routes the nodes call (§16.1 *Tokens*), so those handler refusals are a second layer behind the scope. A copy read in the pending window buys a list of sort orders and binds the token to the wrong address, so ComfyUI's own check is refused and the link undone; a 200 from the check that left the token pending is treated as a failed check too. The link record keeps `bound_address`; the last address a bound token was refused from is held in memory (`AuthService.bound_token_refusals`) and `GET /comfyui/link` reports it as `refused_from`, so Settings' Check again can say the key is being used from elsewhere (ComfyUI's address changed, or someone else has it) and offer to link again. A link made before this has `bound_address` null and keeps working from anywhere until it is linked again. Anyone who can reach ComfyUI can still read the token from its settings and call the pack's proxy routes with it, which reach PixlStash from ComfyUI's address, so the link reply and record carry `exposure` (`"other_computer"` for a ComfyUI on the local network, `"listening"` for one on this computer started with a non-loopback `--listen`, read from `system_stats`' `argv` by `comfyui_listens_on_network`, else null) and the Link dialog and Settings warn about it with what to do. `POST` and `DELETE /comfyui/link` are `LOCAL_OWNER_ONLY` (§16.3): linking has this server push a token to whatever answers at the saved address on its own network, and saving that address is allowed remotely. `GET /comfyui/link` only reports, and stays `OWNER_ONLY`. `GET`/`POST`/`DELETE /comfyui/link` and `POST /comfyui/probe` call `ensure_secure_when_required` first, as the `/users/me/token` routes do, so a remote plain-HTTP request is refused before ComfyUI is asked anything; `POST /comfyui/pack/install` does not need it, being loopback-only at the gate.
+**Comfy Cloud is one more connection** (`services/comfy_cloud.py`): the entry whose address is `https://cloud.comfy.org/`. `POST /comfyui/connections/cloud` (`LOCAL_OWNER_ONLY`) checks an API key with Cloud, stores it, adds the entry and makes it current; posting again replaces the key. It is added no other way: `POST /comfyui/connections` and a `comfyui_url` PATCH to that address answer 400. It speaks another API, so `comfyui_service` asks `is_cloud(url)` at each of its calls and hands a Cloud address to this module, which answers in ComfyUI's own shapes. What follows a run (`_wait_for_comfyui_outputs`, the Studio's shoots) does not know the difference.
+
+Cloud loads none of the owner's files, and its `object_info` names only the models it ships. `fetch_object_info` therefore adds the account's own models (`comfy_cloud.own_models`) to the loaders of their folder, so every check that asks whether a model is there sees them. A LoRA on the shelf gets there with `POST /comfyui/connections/cloud/loras {sha256}` (`services/comfy_cloud_uploads.py`), only when the owner asks, with the upload button or by pressing Run, which sends what is missing, waits for it and then runs: Cloud names a signed storage address, the file is put there without the key, and Cloud takes it in. The file is looked for in every place the shelf records for it, whatever the last scan made of it, and a refusal names those places. No byte leaves until the open file has the shelf's digest; it is digested again as it goes, and one written to meanwhile is never completed. An upload belongs to the key it started with: replacing or deleting the key ends it. One thread per upload, followed in memory; `live_uploads()` is `uploads` on `GET /workers/progress`. The protocol is the one Comfy's own command-line tool uses (`POST /api/assets/uploads`, a `PUT`, `/complete`, then `GET /api/tasks/{id}`); it is not in Comfy's published API description. Only Cloud's Creator and Pro plans take the owner's own models: `comfy_cloud.own_models_allowed()` reads the plan from `GET /api/billing/status` (remembered five minutes per key), and on Free or Standard a pre-flight says `upload_refused` with `NO_OWN_MODELS` instead of `upload_sha256`, and an upload is refused before a byte is sent. A plan it cannot read never holds anything back; an upload Cloud refuses with `PRIVATE_MODELS_DISABLED` settles it as not allowed.
+
+- **A run.** A picture is uploaded as an asset, and its graph value becomes an asset reference when the graph is sent. A run is a job, polled every `POLL_S` seconds, with no socket. Files are listed only once the job has ended. Progress is the job's own fraction.
+- **The key** is one file, `comfy-cloud.key`, beside the hub and readable by this account only. It is outside the hub and every library, so no backup or library copy carries it. No route answers with it and no log line holds it. It goes only to Cloud's own origin, in a header, and redirects are never followed with it: a result comes from a signed address on a storage host, which is asked without the key. Removing the connection deletes the file first, and clearing `comfyui_url` while Cloud is current is a 409, because that would leave the key behind. Connect and remove each hold `comfy_cloud.changing` over key and row together, and start-up deletes a key no listed connection stands for (an older hub was restored, or an older build removed the row).
+- **What Cloud cannot do.** It has no PixlStash nodes, so savers and model loaders are swapped for stock ones, and a workflow with a Picture Loader or Adapter Loader node is refused as having missing nodes. It has only its own models and those the owner added there. It does not free memory on request (409), and does not improve prompts. It opens no link of ours, so *Open on Comfy Cloud* saves a copy among the account's own workflows (`POST …/cloud-copy`), opens that, and reads it back when the window is focused again (`workflow_cloud_copy`, below). Its templates are read without the key, less those marked for other distributions.
+
+**Linking gives ComfyUI a key for its own nodes, for local owners only** (`services/comfyui_link_service.py`). The ComfyUI-PixlStash nodes read their PixlStash URL, token and certificate choice from ComfyUI's own persisted settings (`user/default/comfy.settings.json`, keys `PixlStash.*`), and ComfyUI's `POST /settings` merges into that file, so `POST /comfyui/link` needs nothing from the pack but its settings: it mints a `COMFYUI`-scope token labelled `ComfyUI (linked)`, writes it with the URL ComfyUI should call, then has ComfyUI call back through the pack's proxy (`GET /pixlstash/sort_mechanisms`, token in the header) to prove the link. Owner decisions: the token reaches only what the nodes call (the ComfyUI scope, #1811, §16.1 *Tokens*: no deletes, settings or tokens), said plainly in the UI; it covers the library open at link time until the owner sets it to cover every library (`set_token_libraries`, the *Use in every library* switch), and the owner's own session linking the same ComfyUI again keeps that (through `set_token_libraries`, so a token that links again, or a link to another address, gets a key for the open library only); a ComfyUI on this computer links over PixlStash's configured port, never the desktop window's loopback one while that port is served (the loopback port is the install's own, so another install or a test run on this computer moves ComfyUI off it), and over the loopback listener in plain HTTP only when it is not (remote access off, no owner password, or another program on that port) or when its HTTPS certificate cannot be read or does not name 127.0.0.1 (`_cert_for_loopback`); one on the local network (a private address, `is_local_ip`) only over the external listener **with HTTPS**, the pack verifying against PixlStash's own certificate (`PixlStash.CACertificate`, so the URL must be an address the certificate names); anything else is left to the person. The reply is four steps (`reach`, `nodes`, `link`, `check`) with a `reason` code where one needs the person, and no token is minted before the link step, nor kept when ComfyUI refuses the write, when the link cannot be recorded, or when the check fails (a failed check undoes the link like `DELETE /comfyui/link`, so the reply and `GET /comfyui/link` both say not linked). **The token only ever goes to a vetted local address** (`locate`): the URL must be scheme, host, port and path only (`normalize_comfyui_url` refuses a user part, backslash, query or fragment, where `urlsplit` and urllib3 disagree on the host); **every** address the host resolves to must be loopback or private, since the client tries each; and the requests that carry the token go to that vetted IP literal with redirects off, only a 200 counted and no environment proxy (`comfyui_service.NO_PROXY`, which names `all` as well as `http`/`https`, else `ALL_PROXY` still applies), so neither a second DNS answer, a 307 nor a proxy can steer it elsewhere. The probe and the `/internal/folder_paths` read (`comfyui_folder_paths`, shared by the model-folder and pack-install callers) are sent the same way, a 3xx being "not ComfyUI". Likewise ComfyUI's model folders are read only from a ComfyUI on this computer, and never a filesystem root or the home folder. **Each connection is linked with its own key and stays linked when the owner switches** (#2194): one key moving between ComfyUIs would leave the one switched away from without a working key. The live links are recorded in the server config under `comfyui_links`, `{connection_id: record}`, each by its token's `public_id` (row ids are reused), so `DELETE /comfyui/connections/{connection_id}/link` revokes exactly that connection's token, a relink revokes only the token that connection's own record names, and *Use in every library* carries over only from that record. `POST /comfyui/connections/{connection_id}/link` links any connection at its own address without making it current; `GET`/`POST`/`DELETE /comfyui/link` stay as wrappers acting on the current connection. Each key is named `ComfyUI (linked) · <host:port>` at link time, so the token list tells them apart; renaming a connection does not rename its key. **A key is never left without a connection**: `DELETE /comfyui/connections/{connection_id}` revokes the key first and fails (500, row kept) if that revoke fails, clearing ComfyUI's copy best effort since an offline machine cannot be written; moving a linked connection with the PATCH revokes its key first, since it is bound to the old address, and leaves it unlinked for the owner to link again; both revoke and change the list under one hold of `_LINK_LOCK` (`unlink(..., then=...)`), and a link re-reads its connection under the lock and stops (`connection_changed`) when it was removed or moved meanwhile; a link also stops (`already_linked`) when another linked connection pins to the same ComfyUI (say `localhost` and `127.0.0.1`), since ComfyUI holds one key; and the config PATCH answers 409 to a `comfyui_url` that clears or re-addresses a linked current connection (switching to another listed address passes). At start-up `adopt_single_record` moves the one `comfyui_link` record older builds kept onto the connection with its address, adding one for it when none matches, then deletes by `public_id` the key of any record whose connection id is no longer listed, unless the stored list cannot be read (`comfyui_connections.is_readable`), when it revokes nothing (no request exists then, so it deletes the row and ends what the key opened through `AuthService.end_tokens`); `narrow_recorded_key` and `reannounce` then run over every record. A relink of a connection revokes the token it replaces (if that revoke fails the link still stands: the failure is logged at ERROR with the old `public_id` and the `link` step's `detail` says the old key still works and where to delete it), and each desktop session tells every linked ComfyUI on this computer its URL once, on the first contact whatever the record says, retrying every 30 s until ComfyUI answers (`reannounce`, `reannounce_until_told`): another PixlStash on this computer linking the same ComfyUI leaves it calling that one's port, which no record here can see. **The token works only from ComfyUI's own address** (#1810). ComfyUI's `GET /settings` is unauthenticated, so the token is readable by anything that can open ComfyUI's page; what is limited is what it is worth elsewhere. It is minted with `UserToken.bound_address` set to the pending marker (`auth.TOKEN_BIND_PENDING`), and while pending it is good for exactly one request, `GET /api/v1/sort_mechanisms` (`auth.TOKEN_BIND_CHECK`, what the round-trip check makes through the pack), which binds it to the source address PixlStash sees (`real_client_ip`, so a trusted proxy is walked). The observed address rather than the pinned ComfyUI URL, so a multi-homed host is not guessed at. From then on `AuthService.source_refusal` refuses it from any other address on every path a bearer token authenticates by (a 403 from the middleware, a refused WebSocket handshake, no user from `_user_id_from_bearer`, a belt the middleware normally answers first), `/login` never exchanges a bound token for a cookie session, which would work from anywhere, and every credential-management method refuses it (`AuthService._refuse_bound_token`: `/users/me/token` create, list, update and delete, `/users/me/token/{token_id}/libraries`, the share listings `/users/me/shared-resource-ids` and `/users/me/shared-picture-ids/batch`, the bulk revoke `/users/me/tokens/by-resource`, and the password change `/users/me/auth`), so it cannot mint itself an unbound replacement or a password. Since #1811 it is not a full owner token even from ComfyUI's own address: its scope admits only the routes the nodes call (§16.1 *Tokens*), so those handler refusals are a second layer behind the scope. A copy read in the pending window buys a list of sort orders and binds the token to the wrong address, so ComfyUI's own check is refused and the link undone; a 200 from the check that left the token pending is treated as a failed check too. The link record keeps `bound_address`; the last address a bound token was refused from is held in memory (`AuthService.bound_token_refusals`) and `GET /comfyui/link` reports it as `refused_from`, so Settings' Check again can say the key is being used from elsewhere (ComfyUI's address changed, or someone else has it) and offer to link again. A link made before this has `bound_address` null and keeps working from anywhere until it is linked again. Anyone who can reach ComfyUI can still read the token from its settings and call the pack's proxy routes with it, which reach PixlStash from ComfyUI's address, so the link reply and record carry `exposure` (`"other_computer"` for a ComfyUI on the local network, `"listening"` for one on this computer started with a non-loopback `--listen`, read from `system_stats`' `argv` by `comfyui_listens_on_network`, else null) and the Link dialog and Settings warn about it with what to do. `POST` and `DELETE /comfyui/link` are `LOCAL_OWNER_ONLY` (§16.3): linking has this server push a token to whatever answers at the saved address on its own network, and saving that address is allowed remotely. `GET /comfyui/link` only reports, and stays `OWNER_ONLY`. `GET`/`POST`/`DELETE /comfyui/link` and `POST /comfyui/probe` call `ensure_secure_when_required` first, as the `/users/me/token` routes do, so a remote plain-HTTP request is refused before ComfyUI is asked anything; `POST /comfyui/pack/install` does not need it, being loopback-only at the gate.
 
 **PixlStash ships the nodes and installs them** (`services/comfyui_pack_service.py`, `POST /comfyui/pack/install`, loopback only). The pinned submodule `integrations/ComfyUI-PixlStash` is the copy: a checkout reads it in place, and `setup.py`'s `build_py` stages it into the wheel as `pixlstash/data/comfyui-pack/` (the pack's tests and media left out). A shipping build sets `PIXLSTASH_REQUIRE_COMFYUI_PACK=1` (`scripts/build_desktop.sh`, the Electron, PyPI, Windows-installer and install-smoke workflows, which check the submodule out), so an empty submodule fails it. The Docker images copy the submodule to `/app/integrations/` for their editable install, and their build-time smoke step fails on an empty one (`bundled_pack()`; `.dockerignore` keeps out the pack's tests and media and any staged copy, and `docker-build.yml` / `docker-publish.yml` check it out). Any other build warns and goes on, and the install then reports the build has no nodes. Installing is a file copy into the `custom_nodes` folder ComfyUI reports (`/internal/folder_paths`, asked at the vetted address), for a ComfyUI on this computer only: the nodes need only `requests` and `Pillow`. An older copy under any name (`comfyui-pixlstash`, a zip's `-main`, or a folder whose `pyproject.toml` is the `pixlstash` package with its saver node) goes to the system trash only after the new copy is fully staged beside it (`.ComfyUI-PixlStash.installing`), so a failed copy leaves the old nodes in place; a failed move stops the install rather than deleting. An empty submodule falls back to an already staged copy only when building from an unpacked sdist (`PKG-INFO` at the root); in a checkout a staged copy is an earlier build's and is removed. Then ComfyUI-Manager is asked to restart ComfyUI (`comfyui_pack_service.restart_comfyui`: `POST /v2/manager/reboot` for Manager 4, `POST /manager/reboot` for Manager 3.40 and later, `GET /manager/reboot` for older ones), **but only when ComfyUI's own `GET /queue` shows nothing running or pending**, read right before the reboot; a busy queue, or one that cannot be read, leaves the restart to the person, so a running job is never killed (a prompt submitted in the instant between the read and the reboot is the remaining window). Without Manager, or when it is busy, the reply says `restart: manual`. The link reply's `can_install_pack` says whether to offer it.
 
@@ -572,7 +621,7 @@ List and import workflow files; read the workflow a picture carries. Running one
 
 **Workflows from the templates the owner's ComfyUI serves (#2000)** (`services/comfyui_templates.py`). `GET /comfyui/templates` reads the configured ComfyUI live: its own catalogue (`/templates/index.json`, by category) and the templates of its custom-node packs (`/api/workflow_templates`, `{pack folder: [name]}`). Neither is a documented API, so a file that is missing or shaped otherwise is logged and left out, never raised, and nothing filters by `minComfyUIVersion`: the install serves exactly what it opens. Each template's graph is read (eight at a time; a few hundred take well under a second on the same machine) for what it would download: every `properties.models` entry on a node at the top level or inside `definitions.subgraphs`, once per folder and folded name. A template whose name starts `api_`, or that `index.json` marks `openSource: false`, is `partner` (Comfy's paid API nodes) and its graph is not read; its `providers` are the names its `logos` carry. A pack's template says whether ComfyUI loaded any node from that pack (`pack_loaded`, from each node's `python_module` in the minute-old `object_info`). **With no ComfyUI answering, the copy PixlStash ships is listed instead** (`bundled_listing`, `Listing.bundled`): ComfyUI's own `index.json` verbatim (`data/workflow_templates_index.json`) and the graphs beside the shelf picker's list (`data/workflow_templates/`), all from the same `comfyui-workflow-templates-json` wheel ComfyUI installs them from and rebuilt by the daily `scripts/build_template_suggestions.py` PR, read by the same `_builtin_templates` and `template_files`. Only built-ins with a shipped graph are listed (those that download files); packs need the install. Thumbnails are not shipped (ComfyUI's media packages are hundreds of MB): a shipped template's picture is fetched from ComfyUI's template repository on GitHub (`BUNDLED_THUMBNAILS_URL`, `main`), through the system proxy rather than `NO_PROXY`. Every service function taking a `base_url` reads the shipped copy for `None`. The listing is kept per ComfyUI address for ten minutes (`refresh` re-reads), and `present` is matched per request by folded file name against the shelf's present copies (`present_file_names`), since templates carry no hashes. Each file is `downloadable` when `POST /model-downloads` knows where to fetch it from, present or not: PixlStash's own committed list first (`download_source`, whose links carry a digest the download is checked against), else the live template's own `url`, taken only when `trusted_live_link` holds (https on exactly `huggingface.co`, a `.safetensors` or `.gguf` file, never a pickle such as `.pth`) and fetched with no digest to check. The run pre-flight marks a missing model or left-out LoRA the same way (`_mark_live_downloads`, only while ComfyUI answers and never for a model named by digest); the POST can still refuse it (no download folder, already there or downloading). `GET /comfyui/templates/thumbnail` passes a template's picture through, with its type, only for a template the listing holds, so a name is never a path the caller made up; every request to ComfyUI goes without redirects or an environment proxy (`NO_PROXY`), is read as a stream and dropped past its cap (`MAX_GRAPH_BYTES`, `MAX_THUMBNAIL_BYTES`), and quotes each name ComfyUI listed as one path segment, so a pack folder spelled `../x` cannot reach another of ComfyUI's paths. `POST /comfyui/templates/add` reads each graph again and stores it through `store_manual_workflow` (origin `import`), named after the template. It is converted at once with a fresh `object_info` (`convert_ui_graph_to_api`); a ComfyUI that does not list its nodes (always so for the shipped list) stores each as a draft whose `problems` say why, which `converted_manual_document` converts the next time it is run or opened with ComfyUI answering. Where the conversion works the conversion is stored as the row's `api_document` and it is an ordinary imported workflow that runs; where it does not it is a **draft** (§13, Manual workflows). Either way the template's picture becomes the workflow's custom thumbnail, unpinned (`keep_template_thumbnail`, `workflow_thumbnail` in §13): one the icon store will not take (a GIF, past 2 MB) or ComfyUI does not serve is logged and the workflow is stored without one. All three are `OWNER_ONLY`; the two GETs are on the READ-blocked GET belt.
 
-**Detection, not placeholders, classifies a workflow.** `GET /comfyui/workflows` takes `valid` and `workflow_type` from `detect_workflow_io` (`services/workflow_io.py`): a save node makes a workflow valid (the output collection's own rule: an explicit `pixlstash_output_nodes` choice, else `SAVE_NODE_CLASSES`: `SaveImage`, the video savers in `VIDEO_SAVE_CLASSES`, and the ComfyUI-PixlStash saver), a picture input (a `*LoadImage*` class, case-insensitive, or a known loader such as `PixlStashPictureLoader`) makes it `i2i`. Each file is described once per `(path, mtime, size)`, so opening a menu does not re-reduce every graph.
+**Detection, not placeholders, classifies a workflow.** `GET /comfyui/workflows` takes `valid` and `workflow_type` from `detect_workflow_io` (`services/workflow_io.py`): a save node makes a workflow valid (the output collection's own rule: an explicit `pixlstash_output_nodes` choice, else `SAVE_NODE_CLASSES`: the picture savers in `PICTURE_SAVE_CLASSES` (`SaveImage` and `SaveImageAdvanced`), the video savers in `VIDEO_SAVE_CLASSES`, and the ComfyUI-PixlStash savers), a picture input (a `*LoadImage*` class, case-insensitive, or a known loader such as `PixlStashPictureLoader`) makes it `i2i`. Each file is described once per `(path, mtime, size)`, so opening a menu does not re-reduce every graph.
 
 **A workflow is stored as imported, and a run fills it without tokens** (#1303, `services/workflow_bindings.py`). `POST /comfyui/workflows/import` stores the JSON, UI or API format, as a new **manual workflow**: a hub `workflow_document` row (see *Manual workflows* below), never a file. Every import is a new workflow and a name is no key, so there is no `matched`, `overwrite` or `keep_both` any more, **but a copy of a workflow already stored is refused** (#2347): 409 with `detail` `{code: "workflow_exists", message, workflow_id, name, hidden}`, *hidden* as the grid reads it in the active library. The comparison is `workflow_bindings.runnable_identity`, the runnable graph and not the file: an API graph's `class_type` and `inputs` (its `_meta` titles ignored), an editor document's nodes, widget values, links, bypass modes and subgraph definitions with every known layout key dropped (positions, sizes, colours, titles, groups, the canvas, the S&R name and pack version), so a node moved in ComfyUI and exported again is still a copy while a changed prompt, model, seed or link is not. A key it does not know counts, so an unknown layout key stores a second copy, as before, rather than refusing a different workflow. It is matched (`workflow_card_reads.manual_workflow_running`, the oldest first) against each manual workflow's **saved head** and its stored API conversion: a workflow edited since no longer matches and the original imports again, changes waiting to be saved (`/changes`) are not an edit, and a hidden workflow still refuses. An automatic workflow is not compared: it is its pictures' grouping, each with its own prompt and seed, not one stored graph. Duplicate, clone, recipe and the other ways in still make copies on purpose; only the import route refuses. A document past `MAX_WORKFLOW_FILE_BYTES` is a 413. A document not shaped like either format is a 400 and is not stored: `check_comfy_workflow` (`utils/comfyui_utilities.py`), called first in `store_manual_workflow`, wants a non-empty `nodes` list whose every node has an `id` and a `type`, beside a `links` list (or, in a schema-version-1 file that dropped an empty one, `state` or `last_node_id`), or (bare or under `prompt`) at least one node and every non-`pixlstash_*` entry a node with a `class_type` and an `inputs` object. What a run fills comes from `run_targets`: a workflow's `pixlstash_bindings` when it has them, otherwise detection on an API-format graph (exactly one picture input; exactly one positive prompt's text, one link upstream when a primitive feeds it — two of either is ambiguous and fills nothing, so a fixed style prompt combined with the subject is never overwritten). An empty caption leaves the prompt as the workflow has it. `fill` writes each path once from every role bound to it, so a template holding both tokens gets both values. `missing_placeholders` keeps its name and now means *no target for that role*, so the ComfyUI menus still choose by what a run can accept. **Bindings exist only for files the old import dialog wrote.** Start-up (`Server.DEFAULT_MIGRATE_WORKFLOW_TOKENS`, off in the suite because the folder is machine-global) runs `migrate_workflow_folder` once per folder. **The `.placeholder-bindings-migrated` marker is taken exclusively before the pass**, creating the folder on a fresh install, so an as-is import made after that start is never given empty bindings and a second process starting at once leaves the files alone; a file that could not be read or written for a reason that may pass (locked, disk full) is named in the marker's `retry` list and only those are tried at the next start, while a file that is not valid JSON is logged and left. Temp files are `mkstemp` names, removed on failure. In the pass, a file with tokens gets each token's JSON path and node as a binding and a neutral value back (`example.png`, an empty prompt); a file with none gets `pixlstash_bindings: []`, because the dialog let a workflow take no picture or no caption and detection must not start filling those. Each rewritten file keeps its original beside it as `<name>.json.pre-bindings`, which is also the way back for an older build, whose run route needs the tokens. A token inside a longer string is bound with that string as its `template`, so a run still substitutes into it; the stored value loses the token, the binding is `recovered: false` and the list reports the workflow `flagged`. `_meta` is never read for tokens. Import runs `migrate_placeholders` too, so an old export is stored the way its siblings were and matches them. Detection is a known reach until #1305: a caption-only workflow with a fixed reference `LoadImage` imported as-is now fills that loader, where one the old dialog stored keeps its bindings and stays t2i.
 
@@ -626,7 +675,7 @@ List and import workflow files; read the workflow a picture carries. Running one
 
 **A graph that carries ComfyUI-PixlStash nodes is judged node by node (#1521).** Such a graph is a cycle — PixlStash runs ComfyUI, which calls back into PixlStash — and its ids are frozen: the loaders serialise a choice as `"<name> #<id>"`, so a replay re-applies whatever project, set, character or picture id was current when the file was written. Three ways that went wrong under the old blanket refusal: the ids can name a deleted project or one in a **different library** (which surfaced as a raw SQLite `FOREIGN KEY` failure from the saver's own import, *after* the images were imported); `PixlStashPictureLoader` sources its input by baked `picture_ids`, or **auto-selects by its own sort and filters when that field is empty**, so the output need not be of the chosen picture at all; and the saver imports the outputs itself, competing with the import PixlStash is already running. `pixlstash_node_refusals` (`services/comfyui_service.py`) answers per class, and its defaults refuse: the **project, set and character loaders** run when this library has the id they name **under the same name** (`library_ids_named` → `read_library_ids`; ids start at 1 in every library, so an id alone would run another library's "Portraits #3" against this one's project 3, and a rename refuses until the owner re-picks it; a choice wired from another node cannot be checked and is refused as `unreadable_id`); the **digest-addressed adapter, multi-adapter, VAE, CLIP, ControlNet and upscale model loaders** and the **searches and likeness gates** (they read the library through a loader's ids and write nothing) run everywhere; the **picture loader** runs where the run writes its ids itself — a card run feeds it the chosen picture's id (`Feed.by_id`, nothing uploaded, since the node fetches it) and writes the library's uuid beside it — or on ids that say they are this library's: its `library` widget names this library's uuid and every id is a kept picture (`own_picture_ids`, `_holds_own_pictures`; #1912). Ids that name no library or another one are never run, and one the run did not feed is refused (`unfed_picture_loaders`); the **checkpoint loader** names a per-hub shelf row id, so it runs from a stored workflow file (`from_file`) and wherever its `shelf` widget names this shelf's own id (`own_checkpoint_id`; `model_shelf_service.shelf_uuid`, one row in the hub's `shelf_identity`, made the first time it is read and served as `GET /checkpoints`' `shelf`). **Whose an id is is a widget beside the id**, written by the node's picker and by PixlStash wherever it writes the id, never the row's name: a widget holding `x.safetensors` reads as a second model to every walker that finds models by their extension, and an export blanks it with the id (`workflow_export._WHOSE_THE_ID_IS`), since in a file given away it names the owner's own PixlStash; the **savers** are swapped for the stock ones before the run (`swap_pixlstash_savers`: `PixlStashPictureSaver` for `SaveImage` on the same images and prefix, `PixlStashVideoSaver` for `SaveVideo` on the same video, format and prefix), so the run's own import is the only one and the project, set and character it would have assigned are not applied; a saver whose output another node reads is left alone and refused, since the stock saver has none. *Open in ComfyUI* makes the opposite swap on the graph it hands out (`swap_in_pack_nodes`, `GET …/graph?pixlstash_nodes=true`), so a graph saved back from ComfyUI holds the pack's savers and runs here all the same; it puts the picture loader and the checkpoint loader in too (the latter for a `UNETLoader` as well), each with whose its id is, so a picture queued there carries ids a run takes back, and a `ControlNetLoader` whose file the shelf holds a present copy of (`file_kind = 'controlnet'`) becomes `PixlStashControlNetLoader` on its digest, as a LoRA becomes the adapter loader, and an `UpscaleModelLoader` whose file is a shelf `upscaler` becomes `PixlStashUpscaleModelLoader` the same way; the VAE and CLIP loaders go in by digest too. A run makes that swap too, on a `CheckpointLoaderSimple`, `UNETLoader`, `ControlNetLoader`, `UpscaleModelLoader`, or VAE or text-encoder loader (`CLIPLoader`, `DualCLIPLoader`: by its model fields, `_digest_swap_kind`) whose file ComfyUI does not list (`_swap_in_shelf_loaders`, after the same-bytes rename): on the same terms, so a model the shelf holds is not reported missing, in the run pre-flight or the Workflow tab that reads it. A checkpoint, VAE or text encoder ComfyUI does not list, given as a model fix or picked at a loader address (Save, Save as new, the Run popup's model rows), is written into the graph where that swap would load it (`_loads_off_the_shelf`, the same rule `model-swap?replacing=` offers such a file by, marked `loader`: a checkpoint by shelf row, a VAE or text encoder by `plan_pixlstash_swap`), and left naming the original anywhere else. The ControlNet, upscale model, VAE and CLIP loaders fetch their file by digest, so unlike the checkpoint they need no ComfyUI on this computer. Where the checkpoint or diffusion-model swap is skipped only because the running pack's loader has no `shelf` widget (ComfyUI not restarted after the pack was updated; ComfyUI on this computer, the shelf holding the file), the pre-flight moves the file from `missing_models` to `pack_outdated` (`_shelf_checkpoints_an_old_pack_skips`, `with_pack_outdated`; #1923), since restarting ComfyUI (or updating a pack that is old on disk too) and not an install is the fix. **A pack class with no entry is refused** (`no_policy`), so a node added to the pack later waits for one. The run pre-flight reports `pixlstash_nodes` with `nodes: [{node_id, class_type, title, why, kind?, id?}]`; `GET .../recipe` ("Generate variants") judges the same way, with the picture loader and the checkpoint loader refused unless their ids say they are this library's and this shelf's (the unscoped owner only), and reports `available: false, reason: "pixlstash_nodes"` with the same `pixlstash_nodes` list, so the dialog can say so before the user commits and offer the workflow for pasting into ComfyUI instead. That route serves share links, so it looks library ids up **only for the unscoped owner**; a scoped reader gets every named id as `not_in_library`, and cannot learn which projects exist outside its scope. A pack class that is **missing** from ComfyUI, rather than refused, is reported with install help: `_inserted_loader` ends its refusal with `PIXLSTASH_PACK_INSTALL_HINT` (`services/comfyui_recipe_service.py`) when a LoRA needs `PixlStashAdapterLoader`, and the frontend's `missing_nodes` sentence (`utils/runReasons.js`) names `PixlStash*` classes as the pack's and says how to install it.
 
-**Graphs saved by the ComfyUI-PixlStash node pack (`PixlStashPictureSaver`) take the other import path** when one reaches ComfyUI unswapped (a run PixlStash starts swaps it for `SaveImage`, per the policy above). The node uploads to `POST /pictures/import` itself rather than writing a file for PixlStash to collect, so the collection pipeline has to invert for it, in three places that all key off `SAVE_NODE_CLASSES` / `PIXLSTASH_SAVER_CLASSES` in `services/comfyui_service.py`:
+**Graphs saved by the ComfyUI-PixlStash node pack (`PixlStashPictureSaver`) take the other import path** when one reaches ComfyUI unswapped (a run PixlStash starts swaps it for `SaveImage`, per the policy above). The node uploads to `POST /pictures/import` itself rather than writing a file for PixlStash to collect, so the collection pipeline has to invert for it, in three places that all key off `SAVE_NODE_CLASSES` (`services/comfyui_recipe_service.py`, the one list of savers) and `PIXLSTASH_SAVER_CLASSES` (`services/comfyui_service.py`):
 
 1. **It counts as a save node.** `preflight_prompt`'s `has_save_image` and `_extract_output_node_ids` both include it; without that, a replay rejected every workflow built on the pack with "produces nothing PixlStash can import".
 2. **Its history images are not imported.** The node reports `type: "temp"` previews of pictures it has *already* imported. Downloading them re-imports a duplicate, which dedupes to an empty `new_ids` and so silently loses the stack placement, the source lineage and the import event. `_extract_comfyui_output_images` skips any node carrying `picture_ids`; a sibling `SaveImage` in the same graph is still collected normally.
@@ -650,6 +699,7 @@ Stack placement for these graphs therefore does **not** come from `build_stack_f
 | ComfyUI stopped answering | `_fetch_comfyui_history` | `ComfyUI stopped answering before the run finished` (the exception's `detail`, never `502: ...`) | false |
 | A face of several failed (`RunRequest.faces`) | `_process_comfyui_outputs`, off `face_nodes` | `Face 2 of 3: <the node's failure>`, and that the faces done before it are kept as a new picture, whose id is in the outcome's `picture_ids`. An interrupted run keeps none | false |
 | Finished, nothing to import | `_process_comfyui_outputs` | what ComfyUI dropped at validation (`rejected`), else `ComfyUI finished without outputs.` | false |
+| Finished, and every file it saved is of a kind no library holds (not in `SUPPORTED_MEDIA_EXTS`: an EXR from `SaveImageAdvanced`) | `_process_comfyui_outputs`, before any download | `PixlStash cannot import .exr files. ...`, with where the files are. Beside a picture that was imported, the run completed and the same sentence is its `notice` | false |
 | Refused at validation (`POST /prompt` answers 400) | `_submit_comfyui_prompt`, before any prompt id exists | no event: the run route answers 502 with `format_prompt_rejection`'s sentence, or, when earlier runs of the batch were queued, `status: "partial"` with it in `error` | - |
 | The library was switched away before the outputs were imported | `_process_comfyui_outputs` | no event (the tabs are on another library): only the kept outcome, `The library changed before this run's outputs were imported` | false |
 
@@ -694,406 +744,420 @@ Public guest scoring and shared-link endpoints.
 > Auto-generated from `server.api.openapi()`. Regenerate with `python scripts/render_backend_architecture.py`.
 
 <!-- AUTOGEN:start name="routes" -->
-| Method | Path                                                                          | Tags            | Summary                                                       |
-| ------ | ----------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------- |
-| GET    | /api/v1/adapters                                                              | model_shelf     | List adapters on the shelf                                    |
-| GET    | /api/v1/adapters/{sha256}                                                     | model_shelf     | One adapter by hash                                           |
-| PUT    | /api/v1/adapters/{sha256}/attachments                                         | model_shelf     | Set which characters and sets use an adapter                  |
-| GET    | /api/v1/adapters/{sha256}/file                                                | model_shelf     | Download one adapter's bytes                                  |
-| POST   | /api/v1/character-sheets/prompt                                               | characters      | Build a character sheet prompt                                |
-| GET    | /api/v1/characters                                                            | characters      | List characters                                               |
-| POST   | /api/v1/characters                                                            | characters      | Create character                                              |
-| POST   | /api/v1/characters/likeness-search                                            | characters      | Search characters by face likeness                            |
-| POST   | /api/v1/characters/membership                                                 | characters      | Batch character membership lookup                             |
-| POST   | /api/v1/characters/{character_id}/faces                                       | characters      | Assign faces to character                                     |
-| DELETE | /api/v1/characters/{character_id}/faces                                       | characters      | Unassign faces from character                                 |
-| POST   | /api/v1/characters/{character_id}/sheets/rank                                 | characters      | Rank drawn character sheets                                   |
-| POST   | /api/v1/characters/{character_id}/sheets/use                                  | characters      | Use character sheets                                          |
-| GET    | /api/v1/characters/{character_id}/skin-detail                                 | characters      | A person's skin-detail layers and sets                        |
-| POST   | /api/v1/characters/{character_id}/skin-detail/layers                          | characters      | Make a layer                                                  |
-| PATCH  | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Change a layer                                                |
-| DELETE | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Delete a layer                                                |
-| POST   | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy          | characters      | Copy a layer                                                  |
-| POST   | /api/v1/characters/{character_id}/skin-detail/sets                            | characters      | Make a set                                                    |
-| PATCH  | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Change a set                                                  |
-| DELETE | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Delete a set                                                  |
-| PATCH  | /api/v1/characters/{id}                                                       | characters      | Update character                                              |
-| DELETE | /api/v1/characters/{id}                                                       | characters      | Delete character                                              |
-| GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                           |
-| GET    | /api/v1/characters/{id}/faces                                                 | characters      | List character faces                                          |
-| PUT    | /api/v1/characters/{id}/reference-cluster                                     | characters      | Set a person's reference cluster                              |
-| GET    | /api/v1/characters/{id}/reference_pictures                                    | characters      | List reference pictures                                       |
-| GET    | /api/v1/characters/{id}/summary                                               | characters      | Get character category summary                                |
-| GET    | /api/v1/characters/{id}/{field}                                               | characters      | Get character field                                           |
-| GET    | /api/v1/check-session                                                         | auth            | Check Session                                                 |
-| GET    | /api/v1/checkpoints                                                           | model_shelf     | List checkpoints on the shelf                                 |
-| POST   | /api/v1/dedup/auto-stack                                                      | dedup           | Bulk auto-stack the exact tier                                |
-| POST   | /api/v1/dedup/counts                                                          | dedup           | Live duplicate counts, global and scoped                      |
-| GET    | /api/v1/dedup/groups                                                          | dedup           | One page of the duplicate queue                               |
-| GET    | /api/v1/dedup/mixed-stacks                                                    | dedup           | Live stacks whose members do not all match                    |
-| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Keep a mixed stack as it is                                   |
-| DELETE | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Undo a Keep                                                   |
-| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/split                                   | dedup           | Split the marked member(s) off a mixed stack                  |
-| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/unstack                                 | dedup           | Dissolve a mixed stack                                        |
-| GET    | /api/v1/dedup/policy                                                          | dedup           | Duplicate detection tier defaults                             |
-| POST   | /api/v1/dedup/scan                                                            | dedup           | Queue a duplicate scan                                        |
-| GET    | /api/v1/dedup/stacks/{stack_id}/members                                       | dedup           | One page of an existing stack's members                       |
-| POST   | /api/v1/dedup/sweep/dry-run                                                   | dedup           | Plan a vault-wide near-duplicate sweep                        |
-| GET    | /api/v1/dedup/sweep/policy                                                    | dedup           | Near-duplicate sweep policy defaults                          |
-| POST   | /api/v1/dedup/verdicts/batch                                                  | dedup           | Apply one atomic multi-group duplicate gesture                |
-| POST   | /api/v1/dedup/verdicts/keep-separate                                          | dedup           | Record that a group is not duplicates                         |
-| POST   | /api/v1/dedup/verdicts/reopen                                                 | dedup           | Return a decided group to the queue                           |
-| POST   | /api/v1/dedup/verdicts/stack                                                  | dedup           | Stack a duplicate group                                       |
-| GET    | /api/v1/face-clusters                                                         | characters      | Group a person's faces by identity                            |
-| GET    | /api/v1/favourites                                                            | favourites      | The owner's favourites                                        |
-| PUT    | /api/v1/favourites                                                            | favourites      | Mark or unmark favourites                                     |
-| GET    | /api/v1/insights                                                              | insights        | Findings about the library, read-only                         |
-| POST   | /api/v1/item-sheets/prompt/embellish                                          | workflows       | Rewrite a prompt richer with a workflow's own LLM             |
-| POST   | /api/v1/item-sheets/prompt/embellish/{ask_id}/stop                            | workflows       | Stop a prompt rewrite                                         |
-| POST   | /api/v1/item-sheets/rank                                                      | characters      | Rank drawn outfit, location or prop sheets                    |
-| POST   | /api/v1/item-sheets/shots                                                     | characters      | Take a location's new views out of its shots video            |
-| POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                             |
-| POST   | /api/v1/item-sheets/shots/prompt                                              | characters      | Write a location's shots prompt                               |
-| POST   | /api/v1/item-sheets/shots/things                                              | characters      | The things in a location's picture, for its new views         |
-| POST   | /api/v1/item-sheets/turns                                                     | characters      | Turn a location's picture left or right, for Qwen-Image 2.1   |
-| POST   | /api/v1/item-sheets/use                                                       | characters      | Use outfit, location or prop sheets                           |
-| GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                     |
-| POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                 |
-| POST   | /api/v1/libraries/active                                                      | libraries       | Switch the active library                                     |
-| POST   | /api/v1/libraries/active/downgrade                                            | libraries       | Downgrade the open library to 2.0.4                           |
-| GET    | /api/v1/libraries/inspect                                                     | libraries       | Ask what a folder is                                          |
-| PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                              |
-| DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                          |
-| POST   | /api/v1/libraries/{library_uuid}/discard                                      | libraries       | Give a folder back: undo a first import                       |
-| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the playable video copies                               |
-| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete every playable video copy                              |
-| GET    | /api/v1/login                                                                 | auth            | Check Registration                                            |
-| POST   | /api/v1/login                                                                 | auth            | Login                                                         |
-| POST   | /api/v1/logout                                                                | auth            | Logout                                                        |
-| POST   | /api/v1/model-downloads                                                       | model_shelf     | Download a missing model onto the shelf                       |
-| POST   | /api/v1/model-downloads/{download_id}/cancel                                  | model_shelf     | Cancel a model download                                       |
-| POST   | /api/v1/model-files                                                           | model_shelf     | Add one model file to the shelf                               |
-| POST   | /api/v1/model-files/delete                                                    | model_shelf     | Delete models from disk                                       |
-| POST   | /api/v1/model-files/delete/undo                                               | model_shelf     | Undo a delete that went to the trash                          |
-| POST   | /api/v1/model-files/merge                                                     | model_shelf     | Keep one copy of a model and remove the rest                  |
-| GET    | /api/v1/model-folders                                                         | model_shelf     | List registered model folders                                 |
-| POST   | /api/v1/model-folders                                                         | model_shelf     | Register a model folder                                       |
-| GET    | /api/v1/model-folders/comfyui-reads                                           | model_shelf     | Where ComfyUI loads each kind of model from                   |
-| GET    | /api/v1/model-folders/devices                                                 | model_shelf     | Capacity of the drives the model folders sit on               |
-| POST   | /api/v1/model-folders/pick-up                                                 | model_shelf     | Find and register model files that landed after the last scan |
-| PATCH  | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Update a registered model folder                              |
-| DELETE | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Forget a registered model folder                              |
-| GET    | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | List one directory level of a model folder                    |
-| POST   | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | Create a directory inside a model folder                      |
-| POST   | /api/v1/model-folders/{folder_id}/dirs/move                                   | model_shelf     | Move or rename a directory inside a model folder              |
-| POST   | /api/v1/model-folders/{folder_id}/dirs/remove                                 | model_shelf     | Remove a directory inside a model folder                      |
-| POST   | /api/v1/model-folders/{folder_id}/open                                        | model_shelf     | Open a model folder in the file manager                       |
-| POST   | /api/v1/model-folders/{folder_id}/relocate                                    | model_shelf     | Move a folder PixlStash owns to another location              |
-| POST   | /api/v1/model-folders/{folder_id}/rename                                      | model_shelf     | Rename a registered model folder on disk                      |
-| GET    | /api/v1/model-folders/{folder_id}/runs                                        | model_shelf     | List the training runs in an ai-toolkit output folder         |
-| DELETE | /api/v1/model-folders/{folder_id}/runs/{run_name}                             | model_shelf     | Move a training run to the trash                              |
-| GET    | /api/v1/model-folders/{folder_id}/runs/{run_name}/samples/{filename}          | model_shelf     | One preview (image or clip) from a training run               |
-| GET    | /api/v1/model-icons/{sha256}                                                  | model_shelf     | Serve one stored icon                                         |
-| POST   | /api/v1/model-imports                                                         | model_shelf     | Import a training run onto the shelf                          |
-| GET    | /api/v1/model-moves                                                           | model_shelf     | How the current or last model move is going                   |
-| POST   | /api/v1/model-moves                                                           | model_shelf     | Move model files into another registered folder               |
-| DELETE | /api/v1/model-moves                                                           | model_shelf     | Cancel the running model move                                 |
-| POST   | /api/v1/model-stacks                                                          | model_shelf     | Collapse models into one stack                                |
-| GET    | /api/v1/model-stacks/proposals                                                | model_shelf     | Groups of loose adapters that look like one subject           |
-| DELETE | /api/v1/model-stacks/{stack_id}                                               | model_shelf     | Break a stack apart                                           |
-| PATCH  | /api/v1/model-stacks/{stack_id}/cover                                         | model_shelf     | Choose which member covers a stack                            |
-| DELETE | /api/v1/model-stacks/{stack_id}/members/{model_id}                            | model_shelf     | Take one model out of a stack                                 |
-| PATCH  | /api/v1/models                                                                | model_shelf     | Correct what the shelf records about one or more models       |
-| POST   | /api/v1/models/base-model-lookup                                              | model_shelf     | Fill empty base models from Civitai, by file hash             |
-| GET    | /api/v1/models/base-models                                                    | model_shelf     | Completion targets for the base-model field                   |
-| POST   | /api/v1/models/companions                                                     | model_shelf     | What deleting models would leave behind                       |
-| POST   | /api/v1/models/forget                                                         | model_shelf     | Forget models whose files are gone                            |
-| PUT    | /api/v1/models/hidden                                                         | model_shelf     | Hide or show models in this library                           |
-| POST   | /api/v1/models/icons/clear                                                    | model_shelf     | Clear the icon on one or more models                          |
-| GET    | /api/v1/models/workflow-sets                                                  | model_shelf     | Which models have actually run together                       |
-| POST   | /api/v1/models/workflow-sets                                                  | model_shelf     | Make a workflow set by hand                                   |
-| PUT    | /api/v1/models/workflow-sets/hidden                                           | model_shelf     | Hide or show workflow sets in this library                    |
-| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Record the owner's verdict on a workflow set                  |
-| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Clear the owner's verdict on a workflow set                   |
-| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Record whether a member is a problem in a workflow set        |
-| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Clear whether a member is a problem in a workflow set         |
-| PATCH  | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Rename a workflow set                                         |
-| DELETE | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Delete a workflow set                                         |
-| PUT    | /api/v1/models/workflow-sets/{set_id}/declines                                | model_shelf     | Set the models removed from a workflow set                    |
-| POST   | /api/v1/models/workflow-sets/{set_id}/members                                 | model_shelf     | Add models to a workflow set                                  |
-| POST   | /api/v1/models/workflow-sets/{set_id}/members/remove                          | model_shelf     | Take models out of a workflow set                             |
-| POST   | /api/v1/models/workflow-sets/{set_id}/merge                                   | model_shelf     | Merge workflow sets on the same checkpoint                    |
-| PUT    | /api/v1/models/workflow-sets/{set_id}/seen                                    | model_shelf     | Mark models as seen in a workflow set                         |
-| GET    | /api/v1/models/workflow-templates                                             | model_shelf     | ComfyUI's workflow templates against the shelf                |
-| POST   | /api/v1/models/{model_id}/icon                                                | model_shelf     | Set a model's icon                                            |
-| POST   | /api/v1/models/{model_id}/open-location                                       | model_shelf     | Open a model's folder in the host file manager                |
-| GET    | /api/v1/models/{model_id}/samples                                             | model_shelf     | The training previews stored beside one imported checkpoint   |
-| GET    | /api/v1/models/{model_id}/samples/{filename}                                  | model_shelf     | One training preview stored beside an imported checkpoint     |
-| POST   | /api/v1/moves/apply                                                           | moves           | Apply the given pending moves                                 |
-| POST   | /api/v1/moves/dismiss                                                         | moves           | Drop the given pending moves without changing anything        |
-| GET    | /api/v1/moves/pending                                                         | moves           | Moves made outside PixlStash, awaiting reconciliation         |
-| GET    | /api/v1/operations                                                            | operations      | List recorded operations (newest first)                       |
-| POST   | /api/v1/operations/batches/{batch_id}/undo                                    | operations      | Undo one whole bulk action by its batch id                    |
-| POST   | /api/v1/operations/redo                                                       | operations      | Re-apply the most recently undone operation                   |
-| POST   | /api/v1/operations/undo                                                       | operations      | Undo the newest reversible operation                          |
-| GET    | /api/v1/operations/undo-state                                                 | operations      | What undo and redo would do next                              |
-| GET    | /api/v1/operations/{operation_id}                                             | operations      | Get one operation including its before/after state            |
-| GET    | /api/v1/operations/{operation_id}/pictures                                    | operations      | Count and preview the pictures one undo step touched          |
-| POST   | /api/v1/operations/{operation_id}/undo                                        | operations      | Undo one specific operation (and its batch)                   |
-| GET    | /api/v1/picture_sets                                                          | picture_sets    | List picture sets                                             |
-| POST   | /api/v1/picture_sets                                                          | picture_sets    | Create picture set                                            |
-| GET    | /api/v1/picture_sets/locked-members                                           | picture_sets    | List locked sets and their frozen pictures                    |
-| POST   | /api/v1/picture_sets/membership                                               | picture_sets    | Batch set membership lookup                                   |
-| GET    | /api/v1/picture_sets/{id}                                                     | picture_sets    | Get picture set                                               |
-| PATCH  | /api/v1/picture_sets/{id}                                                     | picture_sets    | Update picture set                                            |
-| DELETE | /api/v1/picture_sets/{id}                                                     | picture_sets    | Delete picture set                                            |
-| GET    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | List picture set members                                      |
-| POST   | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk add pictures to set                                      |
-| PUT    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk replace picture set members                              |
-| POST   | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Add picture to set                                            |
-| DELETE | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Remove picture from set                                       |
-| GET    | /api/v1/picture_sets/{id}/thumbnail                                           | picture_sets    | Get picture set thumbnail                                     |
-| DELETE | /api/v1/pictures                                                              | pictures        | Bulk move pictures to scrapheap                               |
-| GET    | /api/v1/pictures                                                              | pictures        | List pictures                                                 |
-| POST   | /api/v1/pictures/apply-scores                                                 | pictures        | Batch apply manual scores                                     |
-| POST   | /api/v1/pictures/character_likeness/batch                                     | pictures        | Batch picture character likeness                              |
-| GET    | /api/v1/pictures/count                                                        | pictures        | Total picture count for a listing filter                      |
-| POST   | /api/v1/pictures/detect                                                       | pictures        | Detect objects in pictures                                    |
-| GET    | /api/v1/pictures/export                                                       | pictures        | Start picture export job                                      |
-| POST   | /api/v1/pictures/export                                                       | pictures        | Start picture export job for a selection                      |
-| POST   | /api/v1/pictures/export/cancel/{task_id}                                      | pictures        | Cancel export job                                             |
-| GET    | /api/v1/pictures/export/download/{task_id}                                    | pictures        | Download completed export                                     |
-| POST   | /api/v1/pictures/export/folder                                                | pictures        | Start picture export-to-folder job                            |
-| POST   | /api/v1/pictures/export/folder/selection                                      | pictures        | Start picture export-to-folder job for a selection            |
-| GET    | /api/v1/pictures/export/status                                                | pictures        | Get export job status                                         |
-| POST   | /api/v1/pictures/face-search                                                  | pictures        | Search by face likeness                                       |
-| POST   | /api/v1/pictures/favourite                                                    | pictures        | Mark or unmark favourite pictures                             |
-| POST   | /api/v1/pictures/import                                                       | pictures        | Import media files                                            |
-| POST   | /api/v1/pictures/import/staging                                               | pictures        | Open an async import staging session                          |
-| DELETE | /api/v1/pictures/import/staging/{staging_id}                                  | pictures        | Cancel a staging session                                      |
-| POST   | /api/v1/pictures/import/staging/{staging_id}/commit                           | pictures        | Hand off a staging session to the background import           |
-| POST   | /api/v1/pictures/import/staging/{staging_id}/files                            | pictures        | Stream files into a staging session                           |
-| GET    | /api/v1/pictures/import/staging/{staging_id}/status                           | pictures        | Get async import staging status                               |
-| GET    | /api/v1/pictures/import/status                                                | pictures        | Get import job status                                         |
-| POST   | /api/v1/pictures/impossible-tags/clear                                        | tags            | Bulk-clear impossible tags                                    |
-| POST   | /api/v1/pictures/impossible-tags/restore                                      | tags            | Undo a bulk impossible-tags clear                             |
-| POST   | /api/v1/pictures/layout/move-to-match                                         | pictures        | Move pictures to where the layout would put them              |
-| POST   | /api/v1/pictures/likeness-search                                              | pictures        | Search by image likeness                                      |
-| POST   | /api/v1/pictures/move-to-library                                              | pictures        | Move pictures to another library                              |
-| PATCH  | /api/v1/pictures/project                                                      | pictures        | Set project for pictures                                      |
-| POST   | /api/v1/pictures/rotate                                                       | pictures        | Rotate pictures in place                                      |
-| POST   | /api/v1/pictures/score_character_likeness                                     | pictures        | Score uploaded images by character likeness                   |
-| DELETE | /api/v1/pictures/scrapheap                                                    | pictures        | Permanently delete scrapheap pictures                         |
-| POST   | /api/v1/pictures/scrapheap/delete-preview                                     | pictures        | Preview a scrapheap delete-forever                            |
-| POST   | /api/v1/pictures/scrapheap/restore                                            | pictures        | Restore deleted pictures                                      |
-| GET    | /api/v1/pictures/search                                                       | pictures        | Search pictures by text                                       |
-| POST   | /api/v1/pictures/share-copies                                                 | pictures        | Make share-ready copies of pictures                           |
-| GET    | /api/v1/pictures/storyboards/{id}.webp                                        | pictures        | Get a video's storyboard                                      |
-| GET    | /api/v1/pictures/stream                                                       | pictures        | Stream pictures in batches                                    |
-| POST   | /api/v1/pictures/tags/bulk_add                                                | tags            | Add a tag to many pictures                                    |
-| POST   | /api/v1/pictures/tags/bulk_fetch                                              | tags            | Fetch tags for multiple pictures                              |
-| POST   | /api/v1/pictures/tags/bulk_remove                                             | tags            | Remove a tag from many pictures                               |
-| POST   | /api/v1/pictures/tags/summary                                                 | tags            | Count tags over many pictures                                 |
-| POST   | /api/v1/pictures/thumbnails                                                   | pictures        | Get batch thumbnail metadata                                  |
-| GET    | /api/v1/pictures/thumbnails/{id}.webp                                         | pictures        | Get picture thumbnail image                                   |
-| POST   | /api/v1/pictures/video-copies/{id}                                            | pictures        | Make a playable copy of a video                               |
-| GET    | /api/v1/pictures/video-copies/{id}.mp4                                        | pictures        | Get the playable copy of a video                              |
-| GET    | /api/v1/pictures/video-copies/{id}/status                                     | pictures        | Get the playable copy status of a video                       |
-| GET    | /api/v1/pictures/waveforms/{id}.json                                          | pictures        | Get a video's audio waveform                                  |
-| PATCH  | /api/v1/pictures/{id}                                                         | pictures        | Patch picture fields                                          |
-| DELETE | /api/v1/pictures/{id}                                                         | pictures        | Move picture to scrapheap                                     |
-| GET    | /api/v1/pictures/{id}.{ext}                                                   | pictures        | Get original picture file                                     |
-| GET    | /api/v1/pictures/{id}/anomaly_region                                          | pictures        | Locate an anomaly region                                      |
-| GET    | /api/v1/pictures/{id}/detections                                              | pictures        | Get picture detections                                        |
-| GET    | /api/v1/pictures/{id}/faces                                                   | pictures        | List picture faces                                            |
-| POST   | /api/v1/pictures/{id}/faces/detail-boxes                                      | pictures        | Face boxes to redraw                                          |
-| GET    | /api/v1/pictures/{id}/layout                                                  | pictures        | Where this picture is, and where the layout would put it      |
-| POST   | /api/v1/pictures/{id}/mask                                                    | pictures        | Render a selection's mask                                     |
-| GET    | /api/v1/pictures/{id}/metadata                                                | pictures        | Get picture metadata                                          |
-| POST   | /api/v1/pictures/{id}/tags                                                    | tags            | Add tag to picture                                            |
-| GET    | /api/v1/pictures/{id}/tags                                                    | tags            | List picture tags                                             |
-| DELETE | /api/v1/pictures/{id}/tags                                                    | tags            | Clear all tags on picture                                     |
-| POST   | /api/v1/pictures/{id}/tags/remove_all                                         | tags            | Remove tag everywhere on picture                              |
-| DELETE | /api/v1/pictures/{id}/tags/{tag_id}                                           | tags            | Remove picture tag                                            |
-| GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                            |
-| POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
-| POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
-| GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                 |
-| GET    | /api/v1/pictures/{picture_id}/skin-detail/paint                               | characters      | The body freckles on a picture, per person                    |
-| PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                    |
-| DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                  |
-| POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
-| GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original           |
-| GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
-| GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
-| POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
-| POST   | /api/v1/projects/membership                                                   | projects        | Batch project membership lookup                               |
-| GET    | /api/v1/projects/{id_or_name}                                                 | projects        | Get a project by ID or name                                   |
-| GET    | /api/v1/projects/{id_or_name}/picture_sets                                    | projects        | List picture sets for a project                               |
-| PUT    | /api/v1/projects/{project_id}                                                 | projects        | Update a project                                              |
-| DELETE | /api/v1/projects/{project_id}                                                 | projects        | Delete a project                                              |
-| GET    | /api/v1/projects/{project_id}/attachments                                     | projects        | List attachments for a project                                |
-| POST   | /api/v1/projects/{project_id}/attachments                                     | projects        | Upload an attachment to a project                             |
-| POST   | /api/v1/projects/{project_id}/attachments/url                                 | projects        | Add a URL bookmark to a project                               |
-| GET    | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Download a project attachment                                 |
-| DELETE | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Delete a project attachment                                   |
-| GET    | /api/v1/projects/{project_id}/export                                          | projects        | Export project as ZIP                                         |
-| GET    | /api/v1/projects/{project_id}/summary                                         | projects        | Get project picture count                                     |
-| GET    | /api/v1/projects/{project_name}/characters/{character_name}                   | characters      | Get character by project name and character name              |
-| GET    | /api/v1/projects/{project_name}/picture_sets/{picture_set_name}               | picture_sets    | Get picture set by project name and set name                  |
-| GET    | /api/v1/recipes                                                               | recipes         | List saved recipes                                            |
-| POST   | /api/v1/recipes                                                               | recipes         | Save a recipe                                                 |
-| PUT    | /api/v1/recipes/order                                                         | recipes         | Reorder saved recipes                                         |
-| GET    | /api/v1/recipes/used                                                          | recipes         | Looks this workflow's pictures were made with                 |
-| PATCH  | /api/v1/recipes/{recipe_id}                                                   | recipes         | Edit a saved recipe                                           |
-| DELETE | /api/v1/recipes/{recipe_id}                                                   | recipes         | Delete a saved recipe                                         |
-| GET    | /api/v1/recipes/{recipe_id}/export                                            | recipes         | Export a saved recipe                                         |
-| POST   | /api/v1/recipes/{recipe_id}/extract-workflow                                  | workflows       | Make a saved recipe a manual workflow of its own              |
-| POST   | /api/v1/reviews                                                               | reviews         | Create a review session for one tag                           |
-| GET    | /api/v1/reviews                                                               | reviews         | List review sessions                                          |
-| DELETE | /api/v1/reviews                                                               | reviews         | Bulk-delete review sessions by status (clear all archived)    |
-| GET    | /api/v1/reviews/preview                                                       | reviews         | Preview a review's coverage before creating it                |
-| GET    | /api/v1/reviews/{review_id}                                                   | reviews         | Get one review's detail                                       |
-| DELETE | /api/v1/reviews/{review_id}                                                   | reviews         | Delete one review session                                     |
-| POST   | /api/v1/reviews/{review_id}/abort                                             | reviews         | Abort a review (discard the session)                          |
-| POST   | /api/v1/reviews/{review_id}/archive                                           | reviews         | Archive a review (completed)                                  |
-| POST   | /api/v1/reviews/{review_id}/refresh                                           | reviews         | Re-scan a review append-only                                  |
-| GET    | /api/v1/reviews/{review_id}/suggestions                                       | reviews         | List a review's ranked queue                                  |
-| GET    | /api/v1/snapshots                                                             | snapshots       | List Snapshots                                                |
-| POST   | /api/v1/snapshots                                                             | snapshots       | Create Snapshot                                               |
-| GET    | /api/v1/snapshots/status                                                      | snapshots       | Snapshots Status                                              |
-| PATCH  | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Rename Snapshot                                               |
-| DELETE | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Delete Snapshot                                               |
-| POST   | /api/v1/snapshots/{snapshot_id}/hash-compare                                  | snapshots       | Hash Compare                                                  |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore                                       | snapshots       | Restore Snapshot                                              |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore/batch                                 | snapshots       | Restore Batch                                                 |
-| GET    | /api/v1/snapshots/{snapshot_id}/restore/preview                               | snapshots       | Preview Full Restore                                          |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore/preview/batch                         | snapshots       | Preview Batch Restore                                         |
-| POST   | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}         | snapshots       | Restore Resource                                              |
-| GET    | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}/preview | snapshots       | Preview Resource Restore                                      |
-| GET    | /api/v1/sort_mechanisms                                                       | pictures        | List picture sort mechanisms                                  |
-| POST   | /api/v1/stacks                                                                | stacks          | Create stack                                                  |
-| POST   | /api/v1/stacks/keep-cover-only                                                | stacks          | Collapse stacks to their covers                               |
-| POST   | /api/v1/stacks/keep-cover-only/preview                                        | stacks          | Preview collapsing stacks to their covers                     |
-| GET    | /api/v1/stacks/{stack_id}                                                     | stacks          | Get stack details                                             |
-| POST   | /api/v1/stacks/{stack_id}/members                                             | stacks          | Add stack members                                             |
-| DELETE | /api/v1/stacks/{stack_id}/members                                             | stacks          | Remove stack members                                          |
-| PATCH  | /api/v1/stacks/{stack_id}/members/{picture_id}                                | stacks          | Set member position                                           |
-| PATCH  | /api/v1/stacks/{stack_id}/order                                               | stacks          | Reorder stack                                                 |
-| GET    | /api/v1/stacks/{stack_id}/pictures                                            | stacks          | List pictures in stack                                        |
-| PUT    | /api/v1/studio/favourites                                                     | studio          | Star or unstar a Studio item                                  |
-| GET    | /api/v1/studio/figure-shoots/{job_id}                                         | workflows       | How a 3D-figure shoot is going                                |
-| GET    | /api/v1/studio/figures                                                        | workflows       | Whether the Studio's 3D-figure route can shoot                |
-| POST   | /api/v1/studio/figures/install                                                | workflows       | Install the Studio's 3D-figure packages                       |
-| PUT    | /api/v1/studio/items/{set_id}                                                 | studio          | Use a picture set in the Studio                               |
-| DELETE | /api/v1/studio/items/{set_id}                                                 | studio          | Stop using a picture set in the Studio                        |
-| GET    | /api/v1/studio/overview                                                       | studio          | Everything the Studio lists                                   |
-| POST   | /api/v1/studio/scenes                                                         | studio          | Make a scene                                                  |
-| GET    | /api/v1/studio/scenes/{scene_id}                                              | studio          | One scene and its takes                                       |
-| PATCH  | /api/v1/studio/scenes/{scene_id}                                              | studio          | Change a scene                                                |
-| DELETE | /api/v1/studio/scenes/{scene_id}                                              | studio          | Delete a scene                                                |
-| POST   | /api/v1/studio/scenes/{scene_id}/figure-shoot                                 | workflows       | Shoot a scene with the 3D-figure route                        |
-| POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
-| POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
-| POST   | /api/v1/studio/scenes/{scene_id}/takes                                        | studio          | File finished pictures as a scene's takes                     |
-| DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                         |
-| GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                             |
-| POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                         |
-| POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)              |
-| POST   | /api/v1/tag_groups/import                                                     | tag_groups      | Import a Danbooru tag file (.xlsx or .csv) as tag groups      |
-| PUT    | /api/v1/tag_groups/order                                                      | tag_groups      | Reorder the tag groups                                        |
-| GET    | /api/v1/tag_groups/tags                                                       | tag_groups      | Page through tags by group, with library picture counts       |
-| GET    | /api/v1/tag_health                                                            | tag_health      | Tag health board rows                                         |
-| POST   | /api/v1/tag_health/rebuild                                                    | tag_health      | Rebuild the tag health cache                                  |
-| GET    | /api/v1/tag_suggestions                                                       | tag_suggestions | List ranked tag-fix suggestions                               |
-| POST   | /api/v1/tag_suggestions/bulk-accept                                           | tag_suggestions | Resolve all confident suggestions for a tag                   |
-| POST   | /api/v1/tag_suggestions/bulk-reopen                                           | tag_suggestions | Batch-undo a bulk accept                                      |
-| POST   | /api/v1/tag_suggestions/scan                                                  | tag_suggestions | Scan a tag for near-neighbour label disagreements             |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/accept                                | tag_suggestions | Accept a tag-fix suggestion                                   |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/dismiss                               | tag_suggestions | Dismiss a tag-fix suggestion                                  |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/fix-twin                              | tag_suggestions | Resolve a suggestion in the twin's favour                     |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/reopen                                | tag_suggestions | Reopen (undo) a reviewed suggestion                           |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/skip                                  | tag_suggestions | Skip a tag-fix suggestion (no decision)                       |
-| POST   | /api/v1/tag_suggestions/{suggestion_id}/swap                                  | tag_suggestions | Swap a pair's labels (both were wrong, opposite ways)         |
-| POST   | /api/v1/tagger-runs                                                           | tagger_runs     | Ingest a tagger evaluation run from PixlTagger                |
-| GET    | /api/v1/tagger-runs                                                           | tagger_runs     | List ingested tagger runs (newest first)                      |
-| GET    | /api/v1/tags                                                                  | tags            | List all tags                                                 |
-| GET    | /api/v1/telemetry/install-id                                                  | telemetry       | Get the anonymous install ID                                  |
-| POST   | /api/v1/telemetry/install-id/recreate                                         | telemetry       | Recreate the anonymous install ID                             |
-| POST   | /api/v1/training/ai-toolkit/check                                             |                 | Check that an ai-toolkit install can train                    |
-| PUT    | /api/v1/training/ai-toolkit/config                                            |                 | Save or disconnect the ai-toolkit install                     |
-| GET    | /api/v1/training/ai-toolkit/discover                                          |                 | Find an ai-toolkit checkout on this computer                  |
-| GET    | /api/v1/training/ai-toolkit/status                                            |                 | The configured ai-toolkit install and its folders             |
-| GET    | /api/v1/training/character_set_suggestion                                     |                 | Suggest a training set for a character LoRA                   |
-| GET    | /api/v1/training/dataset                                                      |                 | What a training run of a set or character would hold          |
-| POST   | /api/v1/training/jobs                                                         |                 | Enqueue a training job                                        |
-| GET    | /api/v1/training/jobs                                                         |                 | List training jobs                                            |
-| GET    | /api/v1/training/jobs/{job_id}                                                |                 | Get training job detail                                       |
-| DELETE | /api/v1/training/jobs/{job_id}                                                |                 | Delete a training job, its work directory and its dataset     |
-| POST   | /api/v1/training/jobs/{job_id}/cancel                                         |                 | Cancel a training job                                         |
-| PUT    | /api/v1/training/jobs/{job_id}/cover                                          |                 | Choose the step that covers a training job                    |
-| GET    | /api/v1/training/jobs/{job_id}/live                                           |                 | Watch a training job                                          |
-| POST   | /api/v1/training/jobs/{job_id}/quit-comfyui                                   |                 | Let PixlStash quit ComfyUI for a queued run                   |
-| GET    | /api/v1/training/jobs/{job_id}/snapshot                                       |                 | What a training job trained on                                |
-| GET    | /api/v1/training/jobs/{job_id}/snapshot/export                                |                 | Download what a training job trained on, as a zip             |
-| GET    | /api/v1/training/jobs/{job_id}/status                                         |                 | Poll training job status                                      |
-| GET    | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | What a training job can be trained on from                    |
-| POST   | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | Train a training job longer                                   |
-| GET    | /api/v1/training/presets                                                      |                 | List training recipes                                         |
-| POST   | /api/v1/training/presets/check                                                |                 | Check pixlstash.dev for newer training recipes                |
-| POST   | /api/v1/training/resolve                                                      |                 | Preview what a training run would use                         |
-| GET    | /api/v1/training/sample-prompts                                               |                 | Default sample prompts for a training run                     |
-| GET    | /api/v1/workflow-operations                                                   | workflows       | Which workflows each operation lists                          |
-| PUT    | /api/v1/workflow-operations/{operation}                                       | workflows       | Choose which workflows an operation lists                     |
-| POST   | /api/v1/workflow-operations/{operation}/steps                                 | workflows       | What a graph still lacks for an operation                     |
-| GET    | /api/v1/workflows                                                             | workflows       | The Workflows grid                                            |
-| POST   | /api/v1/workflows/run                                                         | workflows       | Run a workflow                                                |
-| POST   | /api/v1/workflows/run/opening                                                 | workflows       | Hold a run for ComfyUI to open                                |
-| POST   | /api/v1/workflows/run/preflight                                               | workflows       | Check what a run would do                                     |
-| DELETE | /api/v1/workflows/runs                                                        | workflows       | Clear the finished runs                                       |
-| GET    | /api/v1/workflows/runs/{prompt_id}                                            | workflows       | How a run ended                                               |
-| DELETE | /api/v1/workflows/runs/{run_id}                                               | workflows       | Dismiss a finished run                                        |
-| POST   | /api/v1/workflows/runs/{run_id}/stop                                          | workflows       | Stop one run                                                  |
-| POST   | /api/v1/workflows/upscale                                                     | workflows       | Upscale pictures                                              |
-| POST   | /api/v1/workflows/upscale/preflight                                           | workflows       | What an upscale of pictures would start from                  |
-| GET    | /api/v1/workflows/{workflow_id}                                               | workflows       | One workflow                                                  |
-| PATCH  | /api/v1/workflows/{workflow_id}                                               | workflows       | Edit a workflow                                               |
-| DELETE | /api/v1/workflows/{workflow_id}                                               | workflows       | Delete a manual workflow                                      |
-| GET    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | A workflow's unsaved changes                                  |
-| PUT    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Replace a workflow's unsaved changes                          |
-| DELETE | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Discard a workflow's unsaved changes                          |
-| POST   | /api/v1/workflows/{workflow_id}/clone-with-models                             | workflows       | Clone a workflow onto other models                            |
-| PUT    | /api/v1/workflows/{workflow_id}/default-lora                                  | workflows       | Put one LoRA in or out of a workflow's default recipe         |
-| PUT    | /api/v1/workflows/{workflow_id}/defaults                                      | workflows       | Set a workflow's parameter defaults                           |
-| POST   | /api/v1/workflows/{workflow_id}/duplicate                                     | workflows       | Duplicate a workflow                                          |
-| GET    | /api/v1/workflows/{workflow_id}/export                                        | workflows       | Export a workflow                                             |
-| POST   | /api/v1/workflows/{workflow_id}/face-detailer-copy                            | workflows       | Convert a workflow to a face detailer                         |
-| POST   | /api/v1/workflows/{workflow_id}/fixed-copy                                    | workflows       | Save a workflow with this ComfyUI's repairs applied           |
-| GET    | /api/v1/workflows/{workflow_id}/form-inputs                                   | workflows       | The inputs of a workflow a parameter can be made of           |
-| GET    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | A workflow's runnable graph                                   |
-| PUT    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | Save a whole graph over a workflow                            |
-| POST   | /api/v1/workflows/{workflow_id}/inpaint-copy                                  | workflows       | Convert a workflow to inpainting                              |
-| PUT    | /api/v1/workflows/{workflow_id}/inputs                                        | workflows       | Set a workflow's picture inputs                               |
-| GET    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | A workflow's LoRA chain                                       |
-| PUT    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | Edit a workflow's LoRA chain                                  |
-| GET    | /api/v1/workflows/{workflow_id}/lora-summary                                  | workflows       | The LoRAs of a workflow                                       |
-| PUT    | /api/v1/workflows/{workflow_id}/model-fix                                     | workflows       | Replace a missing model in a workflow                         |
-| GET    | /api/v1/workflows/{workflow_id}/model-swap                                    | workflows       | What a workflow could be cloned onto                          |
-| POST   | /api/v1/workflows/{workflow_id}/outpaint-copy                                 | workflows       | Convert a workflow to outpainting                             |
-| GET    | /api/v1/workflows/{workflow_id}/people                                        | workflows       | The people a workflow can make pictures of                    |
-| GET    | /api/v1/workflows/{workflow_id}/pictures                                      | workflows       | Pictures made with a workflow                                 |
-| PUT    | /api/v1/workflows/{workflow_id}/pins                                          | workflows       | Set a workflow's pinned parameters                            |
-| POST   | /api/v1/workflows/{workflow_id}/restore                                       | workflows       | Undo deleting a manual workflow                               |
-| POST   | /api/v1/workflows/{workflow_id}/save                                          | workflows       | Save a workflow's changes over it                             |
-| POST   | /api/v1/workflows/{workflow_id}/save-as-new                                   | workflows       | Save a workflow's changes as a new workflow                   |
-| POST   | /api/v1/workflows/{workflow_id}/set-clone-plans                               | workflows       | What cloning a workflow onto each workflow set would write    |
-| POST   | /api/v1/workflows/{workflow_id}/sheet-copy                                    | workflows       | Convert a workflow to draw character sheets                   |
-| POST   | /api/v1/workflows/{workflow_id}/thumbnail                                     | workflows       | Give a workflow a custom thumbnail                            |
-| GET    | /api/v1/workflows/{workflow_id}/versions                                      | workflows       | A workflow's versions                                         |
-| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/opening                    | workflows       | Hold an earlier version of a workflow for ComfyUI to open     |
-| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/restore                    | workflows       | Go back to an earlier version of a workflow                   |
-| GET    | /version                                                                      | server          | Read Version                                                  |
-| WS     | /api/v1/ws/updates                                                            | config          | Real-time event stream                                        |
+| Method | Path                                                                          | Tags            | Summary                                                               |
+| ------ | ----------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------- |
+| GET    | /api/v1/adapters                                                              | model_shelf     | List adapters on the shelf                                            |
+| GET    | /api/v1/adapters/{sha256}                                                     | model_shelf     | One adapter by hash                                                   |
+| PUT    | /api/v1/adapters/{sha256}/attachments                                         | model_shelf     | Set which characters and sets use an adapter                          |
+| GET    | /api/v1/adapters/{sha256}/file                                                | model_shelf     | Download one adapter's bytes                                          |
+| POST   | /api/v1/character-sheets/prompt                                               | characters      | Build a character sheet prompt                                        |
+| GET    | /api/v1/characters                                                            | characters      | List characters                                                       |
+| POST   | /api/v1/characters                                                            | characters      | Create character                                                      |
+| POST   | /api/v1/characters/likeness-search                                            | characters      | Search characters by face likeness                                    |
+| POST   | /api/v1/characters/membership                                                 | characters      | Batch character membership lookup                                     |
+| POST   | /api/v1/characters/{character_id}/faces                                       | characters      | Assign faces to character                                             |
+| DELETE | /api/v1/characters/{character_id}/faces                                       | characters      | Unassign faces from character                                         |
+| POST   | /api/v1/characters/{character_id}/sheets/rank                                 | characters      | Rank drawn character sheets                                           |
+| POST   | /api/v1/characters/{character_id}/sheets/use                                  | characters      | Use character sheets                                                  |
+| GET    | /api/v1/characters/{character_id}/skin-detail                                 | characters      | A person's skin-detail layers and sets                                |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers                          | characters      | Make a layer                                                          |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Change a layer                                                        |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Delete a layer                                                        |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy          | characters      | Copy a layer                                                          |
+| POST   | /api/v1/characters/{character_id}/skin-detail/sets                            | characters      | Make a set                                                            |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Change a set                                                          |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Delete a set                                                          |
+| PATCH  | /api/v1/characters/{id}                                                       | characters      | Update character                                                      |
+| DELETE | /api/v1/characters/{id}                                                       | characters      | Delete character                                                      |
+| GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                                   |
+| GET    | /api/v1/characters/{id}/faces                                                 | characters      | List character faces                                                  |
+| PUT    | /api/v1/characters/{id}/reference-cluster                                     | characters      | Set a person's reference cluster                                      |
+| PUT    | /api/v1/characters/{id}/reference-set                                         | characters      | Set a person's reference set                                          |
+| GET    | /api/v1/characters/{id}/reference_pictures                                    | characters      | List reference pictures                                               |
+| GET    | /api/v1/characters/{id}/summary                                               | characters      | Get character category summary                                        |
+| GET    | /api/v1/characters/{id}/{field}                                               | characters      | Get character field                                                   |
+| GET    | /api/v1/check-session                                                         | auth            | Check Session                                                         |
+| GET    | /api/v1/checkpoints                                                           | model_shelf     | List checkpoints on the shelf                                         |
+| POST   | /api/v1/dedup/auto-stack                                                      | dedup           | Bulk auto-stack the exact tier                                        |
+| POST   | /api/v1/dedup/counts                                                          | dedup           | Live duplicate counts, global and scoped                              |
+| GET    | /api/v1/dedup/groups                                                          | dedup           | One page of the duplicate queue                                       |
+| GET    | /api/v1/dedup/mixed-stacks                                                    | dedup           | Live stacks whose members do not all match                            |
+| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Keep a mixed stack as it is                                           |
+| DELETE | /api/v1/dedup/mixed-stacks/{stack_id}/keep                                    | dedup           | Undo a Keep                                                           |
+| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/split                                   | dedup           | Split the marked member(s) off a mixed stack                          |
+| POST   | /api/v1/dedup/mixed-stacks/{stack_id}/unstack                                 | dedup           | Dissolve a mixed stack                                                |
+| GET    | /api/v1/dedup/policy                                                          | dedup           | Duplicate detection tier defaults                                     |
+| POST   | /api/v1/dedup/scan                                                            | dedup           | Queue a duplicate scan                                                |
+| GET    | /api/v1/dedup/stacks/{stack_id}/members                                       | dedup           | One page of an existing stack's members                               |
+| POST   | /api/v1/dedup/sweep/dry-run                                                   | dedup           | Plan a vault-wide near-duplicate sweep                                |
+| GET    | /api/v1/dedup/sweep/policy                                                    | dedup           | Near-duplicate sweep policy defaults                                  |
+| POST   | /api/v1/dedup/verdicts/batch                                                  | dedup           | Apply one atomic multi-group duplicate gesture                        |
+| POST   | /api/v1/dedup/verdicts/keep-separate                                          | dedup           | Record that a group is not duplicates                                 |
+| POST   | /api/v1/dedup/verdicts/reopen                                                 | dedup           | Return a decided group to the queue                                   |
+| POST   | /api/v1/dedup/verdicts/stack                                                  | dedup           | Stack a duplicate group                                               |
+| GET    | /api/v1/face-clusters                                                         | characters      | Group a person's faces by identity                                    |
+| GET    | /api/v1/favourites                                                            | favourites      | The owner's favourites                                                |
+| PUT    | /api/v1/favourites                                                            | favourites      | Mark or unmark favourites                                             |
+| GET    | /api/v1/insights                                                              | insights        | Findings about the library, read-only                                 |
+| POST   | /api/v1/item-sheets/prompt/embellish                                          | workflows       | Rewrite a prompt richer with a workflow's own LLM                     |
+| POST   | /api/v1/item-sheets/prompt/embellish/{ask_id}/stop                            | workflows       | Stop a prompt rewrite                                                 |
+| POST   | /api/v1/item-sheets/rank                                                      | characters      | Rank drawn outfit, location or prop sheets                            |
+| POST   | /api/v1/item-sheets/shots                                                     | characters      | Take a location's new views out of its shots video                    |
+| POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                                     |
+| POST   | /api/v1/item-sheets/shots/prompt                                              | characters      | Write a location's shots prompt                                       |
+| POST   | /api/v1/item-sheets/shots/things                                              | characters      | The things in a location's picture, for its new views                 |
+| POST   | /api/v1/item-sheets/turns                                                     | characters      | Turn a location's picture left or right, for Qwen-Image 2.1           |
+| POST   | /api/v1/item-sheets/use                                                       | characters      | Use outfit, location or prop sheets                                   |
+| GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                             |
+| POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                         |
+| POST   | /api/v1/libraries/active                                                      | libraries       | Switch the active library                                             |
+| POST   | /api/v1/libraries/active/downgrade                                            | libraries       | Downgrade the open library to 2.0.4                                   |
+| GET    | /api/v1/libraries/inspect                                                     | libraries       | Ask what a folder is                                                  |
+| PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                                      |
+| DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                                  |
+| POST   | /api/v1/libraries/{library_uuid}/discard                                      | libraries       | Give a folder back: undo a first import                               |
+| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the playable video copies                                       |
+| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete every playable video copy                                      |
+| GET    | /api/v1/login                                                                 | auth            | Check Registration                                                    |
+| POST   | /api/v1/login                                                                 | auth            | Login                                                                 |
+| POST   | /api/v1/logout                                                                | auth            | Logout                                                                |
+| POST   | /api/v1/model-downloads                                                       | model_shelf     | Download a missing model onto the shelf                               |
+| POST   | /api/v1/model-downloads/{download_id}/cancel                                  | model_shelf     | Cancel a model download                                               |
+| POST   | /api/v1/model-files                                                           | model_shelf     | Add one model file to the shelf                                       |
+| POST   | /api/v1/model-files/delete                                                    | model_shelf     | Delete models from disk                                               |
+| POST   | /api/v1/model-files/delete/undo                                               | model_shelf     | Undo a delete that went to the trash                                  |
+| POST   | /api/v1/model-files/merge                                                     | model_shelf     | Keep one copy of a model and remove the rest                          |
+| GET    | /api/v1/model-folders                                                         | model_shelf     | List registered model folders                                         |
+| POST   | /api/v1/model-folders                                                         | model_shelf     | Register a model folder                                               |
+| GET    | /api/v1/model-folders/comfyui-reads                                           | model_shelf     | Where ComfyUI loads each kind of model from                           |
+| GET    | /api/v1/model-folders/devices                                                 | model_shelf     | Capacity of the drives the model folders sit on                       |
+| POST   | /api/v1/model-folders/pick-up                                                 | model_shelf     | Find and register model files that landed after the last scan         |
+| PATCH  | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Update a registered model folder                                      |
+| DELETE | /api/v1/model-folders/{folder_id}                                             | model_shelf     | Forget a registered model folder                                      |
+| GET    | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | List one directory level of a model folder                            |
+| POST   | /api/v1/model-folders/{folder_id}/dirs                                        | model_shelf     | Create a directory inside a model folder                              |
+| POST   | /api/v1/model-folders/{folder_id}/dirs/move                                   | model_shelf     | Move or rename a directory inside a model folder                      |
+| POST   | /api/v1/model-folders/{folder_id}/dirs/remove                                 | model_shelf     | Remove a directory inside a model folder                              |
+| POST   | /api/v1/model-folders/{folder_id}/open                                        | model_shelf     | Open a model folder in the file manager                               |
+| POST   | /api/v1/model-folders/{folder_id}/relocate                                    | model_shelf     | Move a folder PixlStash owns to another location                      |
+| POST   | /api/v1/model-folders/{folder_id}/rename                                      | model_shelf     | Rename a registered model folder on disk                              |
+| GET    | /api/v1/model-folders/{folder_id}/runs                                        | model_shelf     | List the training runs in an ai-toolkit output folder                 |
+| DELETE | /api/v1/model-folders/{folder_id}/runs/{run_name}                             | model_shelf     | Move a training run to the trash                                      |
+| GET    | /api/v1/model-folders/{folder_id}/runs/{run_name}/samples/{filename}          | model_shelf     | One preview (image or clip) from a training run                       |
+| GET    | /api/v1/model-icons/{sha256}                                                  | model_shelf     | Serve one stored icon                                                 |
+| POST   | /api/v1/model-imports                                                         | model_shelf     | Import a training run onto the shelf                                  |
+| GET    | /api/v1/model-moves                                                           | model_shelf     | How the current or last model move is going                           |
+| POST   | /api/v1/model-moves                                                           | model_shelf     | Move model files into another registered folder                       |
+| DELETE | /api/v1/model-moves                                                           | model_shelf     | Cancel the running model move                                         |
+| POST   | /api/v1/model-stacks                                                          | model_shelf     | Collapse models into one stack                                        |
+| GET    | /api/v1/model-stacks/proposals                                                | model_shelf     | Groups of loose adapters that look like one subject                   |
+| DELETE | /api/v1/model-stacks/{stack_id}                                               | model_shelf     | Break a stack apart                                                   |
+| PATCH  | /api/v1/model-stacks/{stack_id}/cover                                         | model_shelf     | Choose which member covers a stack                                    |
+| DELETE | /api/v1/model-stacks/{stack_id}/members/{model_id}                            | model_shelf     | Take one model out of a stack                                         |
+| PATCH  | /api/v1/models                                                                | model_shelf     | Correct what the shelf records about one or more models               |
+| POST   | /api/v1/models/base-model-lookup                                              | model_shelf     | Fill empty base models from Civitai, by file hash                     |
+| GET    | /api/v1/models/base-models                                                    | model_shelf     | Completion targets for the base-model field                           |
+| POST   | /api/v1/models/companions                                                     | model_shelf     | What deleting models would leave behind                               |
+| POST   | /api/v1/models/forget                                                         | model_shelf     | Forget models whose files are gone                                    |
+| PUT    | /api/v1/models/hidden                                                         | model_shelf     | Hide or show models in this library                                   |
+| POST   | /api/v1/models/icons/clear                                                    | model_shelf     | Clear the icon on one or more models                                  |
+| GET    | /api/v1/models/workflow-sets                                                  | model_shelf     | Which models have actually run together                               |
+| POST   | /api/v1/models/workflow-sets                                                  | model_shelf     | Make a workflow set by hand                                           |
+| PUT    | /api/v1/models/workflow-sets/hidden                                           | model_shelf     | Hide or show workflow sets in this library                            |
+| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Record the owner's verdict on a workflow set                          |
+| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}                             | model_shelf     | Clear the owner's verdict on a workflow set                           |
+| PUT    | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Record whether a member is a problem in a workflow set                |
+| DELETE | /api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}          | model_shelf     | Clear whether a member is a problem in a workflow set                 |
+| PATCH  | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Rename a workflow set                                                 |
+| DELETE | /api/v1/models/workflow-sets/{set_id}                                         | model_shelf     | Delete a workflow set                                                 |
+| PUT    | /api/v1/models/workflow-sets/{set_id}/declines                                | model_shelf     | Set the models removed from a workflow set                            |
+| POST   | /api/v1/models/workflow-sets/{set_id}/members                                 | model_shelf     | Add models to a workflow set                                          |
+| POST   | /api/v1/models/workflow-sets/{set_id}/members/remove                          | model_shelf     | Take models out of a workflow set                                     |
+| POST   | /api/v1/models/workflow-sets/{set_id}/merge                                   | model_shelf     | Merge workflow sets on the same checkpoint                            |
+| PUT    | /api/v1/models/workflow-sets/{set_id}/seen                                    | model_shelf     | Mark models as seen in a workflow set                                 |
+| GET    | /api/v1/models/workflow-templates                                             | model_shelf     | ComfyUI's workflow templates against the shelf                        |
+| POST   | /api/v1/models/{model_id}/icon                                                | model_shelf     | Set a model's icon                                                    |
+| POST   | /api/v1/models/{model_id}/open-location                                       | model_shelf     | Open a model's folder in the host file manager                        |
+| GET    | /api/v1/models/{model_id}/samples                                             | model_shelf     | The training previews stored beside one imported checkpoint           |
+| GET    | /api/v1/models/{model_id}/samples/{filename}                                  | model_shelf     | One training preview stored beside an imported checkpoint             |
+| POST   | /api/v1/moves/apply                                                           | moves           | Apply the given pending moves                                         |
+| POST   | /api/v1/moves/dismiss                                                         | moves           | Drop the given pending moves without changing anything                |
+| GET    | /api/v1/moves/pending                                                         | moves           | Moves made outside PixlStash, awaiting reconciliation                 |
+| GET    | /api/v1/operations                                                            | operations      | List recorded operations (newest first)                               |
+| POST   | /api/v1/operations/batches/{batch_id}/undo                                    | operations      | Undo one whole bulk action by its batch id                            |
+| POST   | /api/v1/operations/redo                                                       | operations      | Re-apply the most recently undone operation                           |
+| POST   | /api/v1/operations/undo                                                       | operations      | Undo the newest reversible operation                                  |
+| GET    | /api/v1/operations/undo-state                                                 | operations      | What undo and redo would do next                                      |
+| GET    | /api/v1/operations/{operation_id}                                             | operations      | Get one operation including its before/after state                    |
+| GET    | /api/v1/operations/{operation_id}/pictures                                    | operations      | Count and preview the pictures one undo step touched                  |
+| POST   | /api/v1/operations/{operation_id}/undo                                        | operations      | Undo one specific operation (and its batch)                           |
+| GET    | /api/v1/picture_sets                                                          | picture_sets    | List picture sets                                                     |
+| POST   | /api/v1/picture_sets                                                          | picture_sets    | Create picture set                                                    |
+| GET    | /api/v1/picture_sets/locked-members                                           | picture_sets    | List locked sets and their frozen pictures                            |
+| POST   | /api/v1/picture_sets/membership                                               | picture_sets    | Batch set membership lookup                                           |
+| GET    | /api/v1/picture_sets/{id}                                                     | picture_sets    | Get picture set                                                       |
+| PATCH  | /api/v1/picture_sets/{id}                                                     | picture_sets    | Update picture set                                                    |
+| DELETE | /api/v1/picture_sets/{id}                                                     | picture_sets    | Delete picture set                                                    |
+| GET    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | List picture set members                                              |
+| POST   | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk add pictures to set                                              |
+| PUT    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk replace picture set members                                      |
+| POST   | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Add picture to set                                                    |
+| DELETE | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Remove picture from set                                               |
+| GET    | /api/v1/picture_sets/{id}/thumbnail                                           | picture_sets    | Get picture set thumbnail                                             |
+| DELETE | /api/v1/pictures                                                              | pictures        | Bulk move pictures to scrapheap                                       |
+| GET    | /api/v1/pictures                                                              | pictures        | List pictures                                                         |
+| POST   | /api/v1/pictures/apply-scores                                                 | pictures        | Batch apply manual scores                                             |
+| POST   | /api/v1/pictures/character_likeness/batch                                     | pictures        | Batch picture character likeness                                      |
+| GET    | /api/v1/pictures/count                                                        | pictures        | Total picture count for a listing filter                              |
+| POST   | /api/v1/pictures/detect                                                       | pictures        | Detect objects in pictures                                            |
+| GET    | /api/v1/pictures/export                                                       | pictures        | Start picture export job                                              |
+| POST   | /api/v1/pictures/export                                                       | pictures        | Start picture export job for a selection                              |
+| POST   | /api/v1/pictures/export/cancel/{task_id}                                      | pictures        | Cancel export job                                                     |
+| GET    | /api/v1/pictures/export/download/{task_id}                                    | pictures        | Download completed export                                             |
+| POST   | /api/v1/pictures/export/folder                                                | pictures        | Start picture export-to-folder job                                    |
+| POST   | /api/v1/pictures/export/folder/selection                                      | pictures        | Start picture export-to-folder job for a selection                    |
+| GET    | /api/v1/pictures/export/status                                                | pictures        | Get export job status                                                 |
+| POST   | /api/v1/pictures/face-search                                                  | pictures        | Search by face likeness                                               |
+| POST   | /api/v1/pictures/favourite                                                    | pictures        | Mark or unmark favourite pictures                                     |
+| POST   | /api/v1/pictures/import                                                       | pictures        | Import media files                                                    |
+| POST   | /api/v1/pictures/import/staging                                               | pictures        | Open an async import staging session                                  |
+| DELETE | /api/v1/pictures/import/staging/{staging_id}                                  | pictures        | Cancel a staging session                                              |
+| POST   | /api/v1/pictures/import/staging/{staging_id}/commit                           | pictures        | Hand off a staging session to the background import                   |
+| POST   | /api/v1/pictures/import/staging/{staging_id}/files                            | pictures        | Stream files into a staging session                                   |
+| GET    | /api/v1/pictures/import/staging/{staging_id}/status                           | pictures        | Get async import staging status                                       |
+| GET    | /api/v1/pictures/import/status                                                | pictures        | Get import job status                                                 |
+| POST   | /api/v1/pictures/impossible-tags/clear                                        | tags            | Bulk-clear impossible tags                                            |
+| POST   | /api/v1/pictures/impossible-tags/restore                                      | tags            | Undo a bulk impossible-tags clear                                     |
+| POST   | /api/v1/pictures/layout/move-to-match                                         | pictures        | Move pictures to where the layout would put them                      |
+| POST   | /api/v1/pictures/likeness-search                                              | pictures        | Search by image likeness                                              |
+| POST   | /api/v1/pictures/move-to-library                                              | pictures        | Move pictures to another library                                      |
+| PATCH  | /api/v1/pictures/project                                                      | pictures        | Set project for pictures                                              |
+| POST   | /api/v1/pictures/rotate                                                       | pictures        | Rotate pictures in place                                              |
+| POST   | /api/v1/pictures/score_character_likeness                                     | pictures        | Score uploaded images by character likeness                           |
+| DELETE | /api/v1/pictures/scrapheap                                                    | pictures        | Permanently delete scrapheap pictures                                 |
+| POST   | /api/v1/pictures/scrapheap/delete-preview                                     | pictures        | Preview a scrapheap delete-forever                                    |
+| POST   | /api/v1/pictures/scrapheap/restore                                            | pictures        | Restore deleted pictures                                              |
+| GET    | /api/v1/pictures/search                                                       | pictures        | Search pictures by text                                               |
+| POST   | /api/v1/pictures/share-copies                                                 | pictures        | Make share-ready copies of pictures                                   |
+| GET    | /api/v1/pictures/storyboards/{id}.webp                                        | pictures        | Get a video's storyboard                                              |
+| GET    | /api/v1/pictures/stream                                                       | pictures        | Stream pictures in batches                                            |
+| POST   | /api/v1/pictures/tags/bulk_add                                                | tags            | Add a tag to many pictures                                            |
+| POST   | /api/v1/pictures/tags/bulk_fetch                                              | tags            | Fetch tags for multiple pictures                                      |
+| POST   | /api/v1/pictures/tags/bulk_remove                                             | tags            | Remove a tag from many pictures                                       |
+| POST   | /api/v1/pictures/tags/summary                                                 | tags            | Count tags over many pictures                                         |
+| POST   | /api/v1/pictures/thumbnails                                                   | pictures        | Get batch thumbnail metadata                                          |
+| GET    | /api/v1/pictures/thumbnails/{id}.webp                                         | pictures        | Get picture thumbnail image                                           |
+| POST   | /api/v1/pictures/video-copies/{id}                                            | pictures        | Make a playable copy of a video                                       |
+| GET    | /api/v1/pictures/video-copies/{id}.mp4                                        | pictures        | Get the playable copy of a video                                      |
+| GET    | /api/v1/pictures/video-copies/{id}/status                                     | pictures        | Get the playable copy status of a video                               |
+| GET    | /api/v1/pictures/waveforms/{id}.json                                          | pictures        | Get a video's audio waveform                                          |
+| PATCH  | /api/v1/pictures/{id}                                                         | pictures        | Patch picture fields                                                  |
+| DELETE | /api/v1/pictures/{id}                                                         | pictures        | Move picture to scrapheap                                             |
+| GET    | /api/v1/pictures/{id}.{ext}                                                   | pictures        | Get original picture file                                             |
+| GET    | /api/v1/pictures/{id}/anomaly_region                                          | pictures        | Locate an anomaly region                                              |
+| GET    | /api/v1/pictures/{id}/detections                                              | pictures        | Get picture detections                                                |
+| GET    | /api/v1/pictures/{id}/faces                                                   | pictures        | List picture faces                                                    |
+| POST   | /api/v1/pictures/{id}/faces/detail-boxes                                      | pictures        | Face boxes to redraw                                                  |
+| GET    | /api/v1/pictures/{id}/layout                                                  | pictures        | Where this picture is, and where the layout would put it              |
+| POST   | /api/v1/pictures/{id}/mask                                                    | pictures        | Render a selection's mask                                             |
+| GET    | /api/v1/pictures/{id}/metadata                                                | pictures        | Get picture metadata                                                  |
+| POST   | /api/v1/pictures/{id}/tags                                                    | tags            | Add tag to picture                                                    |
+| GET    | /api/v1/pictures/{id}/tags                                                    | tags            | List picture tags                                                     |
+| DELETE | /api/v1/pictures/{id}/tags                                                    | tags            | Clear all tags on picture                                             |
+| POST   | /api/v1/pictures/{id}/tags/remove_all                                         | tags            | Remove tag everywhere on picture                                      |
+| DELETE | /api/v1/pictures/{id}/tags/{tag_id}                                           | tags            | Remove picture tag                                                    |
+| GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                                    |
+| POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                                      |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map                  |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                         |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/paint                               | characters      | The body freckles on a picture, per person                            |
+| PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                            |
+| DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                          |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it                   |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original                   |
+| GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                                   |
+| GET    | /api/v1/projects                                                              | projects        | List all projects                                                     |
+| POST   | /api/v1/projects                                                              | projects        | Create a project                                                      |
+| POST   | /api/v1/projects/membership                                                   | projects        | Batch project membership lookup                                       |
+| GET    | /api/v1/projects/{id_or_name}                                                 | projects        | Get a project by ID or name                                           |
+| GET    | /api/v1/projects/{id_or_name}/picture_sets                                    | projects        | List picture sets for a project                                       |
+| PUT    | /api/v1/projects/{project_id}                                                 | projects        | Update a project                                                      |
+| DELETE | /api/v1/projects/{project_id}                                                 | projects        | Delete a project                                                      |
+| GET    | /api/v1/projects/{project_id}/attachments                                     | projects        | List attachments for a project                                        |
+| POST   | /api/v1/projects/{project_id}/attachments                                     | projects        | Upload an attachment to a project                                     |
+| POST   | /api/v1/projects/{project_id}/attachments/url                                 | projects        | Add a URL bookmark to a project                                       |
+| GET    | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Download a project attachment                                         |
+| DELETE | /api/v1/projects/{project_id}/attachments/{attachment_id}                     | projects        | Delete a project attachment                                           |
+| GET    | /api/v1/projects/{project_id}/export                                          | projects        | Export project as ZIP                                                 |
+| GET    | /api/v1/projects/{project_id}/summary                                         | projects        | Get project picture count                                             |
+| GET    | /api/v1/projects/{project_name}/characters/{character_name}                   | characters      | Get character by project name and character name                      |
+| GET    | /api/v1/projects/{project_name}/picture_sets/{picture_set_name}               | picture_sets    | Get picture set by project name and set name                          |
+| GET    | /api/v1/recipes                                                               | recipes         | List saved recipes                                                    |
+| POST   | /api/v1/recipes                                                               | recipes         | Save a recipe                                                         |
+| PUT    | /api/v1/recipes/order                                                         | recipes         | Reorder saved recipes                                                 |
+| GET    | /api/v1/recipes/used                                                          | recipes         | Looks this workflow's pictures were made with                         |
+| PATCH  | /api/v1/recipes/{recipe_id}                                                   | recipes         | Edit a saved recipe                                                   |
+| DELETE | /api/v1/recipes/{recipe_id}                                                   | recipes         | Delete a saved recipe                                                 |
+| GET    | /api/v1/recipes/{recipe_id}/export                                            | recipes         | Export a saved recipe                                                 |
+| POST   | /api/v1/recipes/{recipe_id}/extract-workflow                                  | workflows       | Make a saved recipe a manual workflow of its own                      |
+| POST   | /api/v1/reviews                                                               | reviews         | Create a review session for one tag                                   |
+| GET    | /api/v1/reviews                                                               | reviews         | List review sessions                                                  |
+| DELETE | /api/v1/reviews                                                               | reviews         | Bulk-delete review sessions by status (clear all archived)            |
+| GET    | /api/v1/reviews/preview                                                       | reviews         | Preview a review's coverage before creating it                        |
+| GET    | /api/v1/reviews/{review_id}                                                   | reviews         | Get one review's detail                                               |
+| DELETE | /api/v1/reviews/{review_id}                                                   | reviews         | Delete one review session                                             |
+| POST   | /api/v1/reviews/{review_id}/abort                                             | reviews         | Abort a review (discard the session)                                  |
+| POST   | /api/v1/reviews/{review_id}/archive                                           | reviews         | Archive a review (completed)                                          |
+| POST   | /api/v1/reviews/{review_id}/refresh                                           | reviews         | Re-scan a review append-only                                          |
+| GET    | /api/v1/reviews/{review_id}/suggestions                                       | reviews         | List a review's ranked queue                                          |
+| GET    | /api/v1/snapshots                                                             | snapshots       | List Snapshots                                                        |
+| POST   | /api/v1/snapshots                                                             | snapshots       | Create Snapshot                                                       |
+| GET    | /api/v1/snapshots/status                                                      | snapshots       | Snapshots Status                                                      |
+| PATCH  | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Rename Snapshot                                                       |
+| DELETE | /api/v1/snapshots/{snapshot_id}                                               | snapshots       | Delete Snapshot                                                       |
+| POST   | /api/v1/snapshots/{snapshot_id}/hash-compare                                  | snapshots       | Hash Compare                                                          |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore                                       | snapshots       | Restore Snapshot                                                      |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore/batch                                 | snapshots       | Restore Batch                                                         |
+| GET    | /api/v1/snapshots/{snapshot_id}/restore/preview                               | snapshots       | Preview Full Restore                                                  |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore/preview/batch                         | snapshots       | Preview Batch Restore                                                 |
+| POST   | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}         | snapshots       | Restore Resource                                                      |
+| GET    | /api/v1/snapshots/{snapshot_id}/restore/{resource_type}/{resource_id}/preview | snapshots       | Preview Resource Restore                                              |
+| GET    | /api/v1/sort_mechanisms                                                       | pictures        | List picture sort mechanisms                                          |
+| POST   | /api/v1/stacks                                                                | stacks          | Create stack                                                          |
+| POST   | /api/v1/stacks/keep-cover-only                                                | stacks          | Collapse stacks to their covers                                       |
+| POST   | /api/v1/stacks/keep-cover-only/preview                                        | stacks          | Preview collapsing stacks to their covers                             |
+| GET    | /api/v1/stacks/{stack_id}                                                     | stacks          | Get stack details                                                     |
+| POST   | /api/v1/stacks/{stack_id}/members                                             | stacks          | Add stack members                                                     |
+| DELETE | /api/v1/stacks/{stack_id}/members                                             | stacks          | Remove stack members                                                  |
+| PATCH  | /api/v1/stacks/{stack_id}/members/{picture_id}                                | stacks          | Set member position                                                   |
+| PATCH  | /api/v1/stacks/{stack_id}/order                                               | stacks          | Reorder stack                                                         |
+| GET    | /api/v1/stacks/{stack_id}/pictures                                            | stacks          | List pictures in stack                                                |
+| PUT    | /api/v1/studio/favourites                                                     | studio          | Star or unstar a Studio item                                          |
+| GET    | /api/v1/studio/figure-shoots/{job_id}                                         | workflows       | How a 3D-figure shoot is going                                        |
+| GET    | /api/v1/studio/figures                                                        | workflows       | Whether the Studio's 3D-figure route can shoot                        |
+| POST   | /api/v1/studio/figures/install                                                | workflows       | Install the Studio's 3D-figure packages                               |
+| PUT    | /api/v1/studio/items/{set_id}                                                 | studio          | Use a picture set in the Studio                                       |
+| DELETE | /api/v1/studio/items/{set_id}                                                 | studio          | Stop using a picture set in the Studio                                |
+| GET    | /api/v1/studio/overview                                                       | studio          | Everything the Studio lists                                           |
+| POST   | /api/v1/studio/scenes                                                         | studio          | Make a scene                                                          |
+| GET    | /api/v1/studio/scenes/{scene_id}                                              | studio          | One scene and its takes                                               |
+| PATCH  | /api/v1/studio/scenes/{scene_id}                                              | studio          | Change a scene                                                        |
+| DELETE | /api/v1/studio/scenes/{scene_id}                                              | studio          | Delete a scene                                                        |
+| POST   | /api/v1/studio/scenes/{scene_id}/figure-shoot                                 | workflows       | Shoot a scene with the 3D-figure route                                |
+| POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                               |
+| POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                             |
+| POST   | /api/v1/studio/scenes/{scene_id}/takes                                        | studio          | File finished pictures as a scene's takes                             |
+| DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                                 |
+| GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                                     |
+| POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                                 |
+| POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)                      |
+| POST   | /api/v1/tag_groups/import                                                     | tag_groups      | Import a Danbooru tag file (.xlsx or .csv) as tag groups              |
+| PUT    | /api/v1/tag_groups/order                                                      | tag_groups      | Reorder the tag groups                                                |
+| GET    | /api/v1/tag_groups/tags                                                       | tag_groups      | Page through tags by group, with library picture counts               |
+| GET    | /api/v1/tag_health                                                            | tag_health      | Tag health board rows                                                 |
+| POST   | /api/v1/tag_health/rebuild                                                    | tag_health      | Rebuild the tag health cache                                          |
+| GET    | /api/v1/tag_suggestions                                                       | tag_suggestions | List ranked tag-fix suggestions                                       |
+| POST   | /api/v1/tag_suggestions/bulk-accept                                           | tag_suggestions | Resolve all confident suggestions for a tag                           |
+| POST   | /api/v1/tag_suggestions/bulk-reopen                                           | tag_suggestions | Batch-undo a bulk accept                                              |
+| POST   | /api/v1/tag_suggestions/scan                                                  | tag_suggestions | Scan a tag for near-neighbour label disagreements                     |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/accept                                | tag_suggestions | Accept a tag-fix suggestion                                           |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/dismiss                               | tag_suggestions | Dismiss a tag-fix suggestion                                          |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/fix-twin                              | tag_suggestions | Resolve a suggestion in the twin's favour                             |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/reopen                                | tag_suggestions | Reopen (undo) a reviewed suggestion                                   |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/skip                                  | tag_suggestions | Skip a tag-fix suggestion (no decision)                               |
+| POST   | /api/v1/tag_suggestions/{suggestion_id}/swap                                  | tag_suggestions | Swap a pair's labels (both were wrong, opposite ways)                 |
+| POST   | /api/v1/tagger-runs                                                           | tagger_runs     | Ingest a tagger evaluation run from PixlTagger                        |
+| GET    | /api/v1/tagger-runs                                                           | tagger_runs     | List ingested tagger runs (newest first)                              |
+| GET    | /api/v1/tags                                                                  | tags            | List all tags                                                         |
+| GET    | /api/v1/telemetry/install-id                                                  | telemetry       | Get the anonymous install ID                                          |
+| POST   | /api/v1/telemetry/install-id/recreate                                         | telemetry       | Recreate the anonymous install ID                                     |
+| POST   | /api/v1/training/ai-toolkit/check                                             |                 | Check that an ai-toolkit install can train                            |
+| PUT    | /api/v1/training/ai-toolkit/config                                            |                 | Save or disconnect the ai-toolkit install                             |
+| GET    | /api/v1/training/ai-toolkit/discover                                          |                 | Find an ai-toolkit checkout on this computer                          |
+| GET    | /api/v1/training/ai-toolkit/status                                            |                 | The configured ai-toolkit install and its folders                     |
+| GET    | /api/v1/training/character_set_suggestion                                     |                 | Suggest a training set for a character LoRA                           |
+| GET    | /api/v1/training/computers                                                    |                 | Where training runs, and Vast.ai's connection                         |
+| PUT    | /api/v1/training/computers/default                                            |                 | Choose the computer training runs on                                  |
+| POST   | /api/v1/training/computers/vastai/key                                         |                 | Connect Vast.ai with an API key                                       |
+| DELETE | /api/v1/training/computers/vastai/key                                         |                 | Disconnect Vast.ai and delete its key                                 |
+| POST   | /api/v1/training/computers/vastai/quote                                       |                 | The machine PixlStash would rent for a run, and its cost              |
+| PATCH  | /api/v1/training/computers/vastai/settings                                    |                 | Change where and how PixlStash rents on Vast.ai                       |
+| GET    | /api/v1/training/dataset                                                      |                 | What a training run of a set or character would hold                  |
+| POST   | /api/v1/training/huggingface/licences                                         |                 | Which of a recipe's models need a licence, and whether it is accepted |
+| POST   | /api/v1/training/huggingface/token                                            |                 | Store the owner's HuggingFace token                                   |
+| DELETE | /api/v1/training/huggingface/token                                            |                 | Delete the owner's HuggingFace token                                  |
+| POST   | /api/v1/training/jobs                                                         |                 | Enqueue a training job                                                |
+| GET    | /api/v1/training/jobs                                                         |                 | List training jobs                                                    |
+| GET    | /api/v1/training/jobs/{job_id}                                                |                 | Get training job detail                                               |
+| DELETE | /api/v1/training/jobs/{job_id}                                                |                 | Delete a training job, its work directory and its dataset             |
+| POST   | /api/v1/training/jobs/{job_id}/cancel                                         |                 | Cancel a training job                                                 |
+| PUT    | /api/v1/training/jobs/{job_id}/cover                                          |                 | Choose the step that covers a training job                            |
+| GET    | /api/v1/training/jobs/{job_id}/live                                           |                 | Watch a training job                                                  |
+| POST   | /api/v1/training/jobs/{job_id}/quit-comfyui                                   |                 | Let PixlStash quit ComfyUI for a queued run                           |
+| GET    | /api/v1/training/jobs/{job_id}/snapshot                                       |                 | What a training job trained on                                        |
+| GET    | /api/v1/training/jobs/{job_id}/snapshot/export                                |                 | Download what a training job trained on, as a zip                     |
+| GET    | /api/v1/training/jobs/{job_id}/status                                         |                 | Poll training job status                                              |
+| GET    | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | What a training job can be trained on from                            |
+| POST   | /api/v1/training/jobs/{job_id}/train-longer                                   |                 | Train a training job longer                                           |
+| GET    | /api/v1/training/output-folder                                                |                 | Where trained LoRAs go                                                |
+| PUT    | /api/v1/training/output-folder                                                |                 | Choose where trained LoRAs go                                         |
+| GET    | /api/v1/training/presets                                                      |                 | List training recipes                                                 |
+| POST   | /api/v1/training/presets/check                                                |                 | Check pixlstash.dev for newer training recipes                        |
+| POST   | /api/v1/training/resolve                                                      |                 | Preview what a training run would use                                 |
+| GET    | /api/v1/training/sample-prompts                                               |                 | Default sample prompts for a training run                             |
+| GET    | /api/v1/workflow-operations                                                   | workflows       | Which workflows each operation lists                                  |
+| PUT    | /api/v1/workflow-operations/{operation}                                       | workflows       | Choose which workflows an operation lists                             |
+| POST   | /api/v1/workflow-operations/{operation}/steps                                 | workflows       | What a graph still lacks for an operation                             |
+| GET    | /api/v1/workflows                                                             | workflows       | The Workflows grid                                                    |
+| POST   | /api/v1/workflows/run                                                         | workflows       | Run a workflow                                                        |
+| POST   | /api/v1/workflows/run/opening                                                 | workflows       | Hold a run for ComfyUI to open                                        |
+| POST   | /api/v1/workflows/run/preflight                                               | workflows       | Check what a run would do                                             |
+| DELETE | /api/v1/workflows/runs                                                        | workflows       | Clear the finished runs                                               |
+| GET    | /api/v1/workflows/runs/{prompt_id}                                            | workflows       | How a run ended                                                       |
+| DELETE | /api/v1/workflows/runs/{run_id}                                               | workflows       | Dismiss a finished run                                                |
+| POST   | /api/v1/workflows/runs/{run_id}/stop                                          | workflows       | Stop one run                                                          |
+| POST   | /api/v1/workflows/upscale                                                     | workflows       | Upscale pictures                                                      |
+| POST   | /api/v1/workflows/upscale/preflight                                           | workflows       | What an upscale of pictures would start from                          |
+| GET    | /api/v1/workflows/{workflow_id}                                               | workflows       | One workflow                                                          |
+| PATCH  | /api/v1/workflows/{workflow_id}                                               | workflows       | Edit a workflow                                                       |
+| DELETE | /api/v1/workflows/{workflow_id}                                               | workflows       | Delete a manual workflow                                              |
+| GET    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | A workflow's unsaved changes                                          |
+| PUT    | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Replace a workflow's unsaved changes                                  |
+| DELETE | /api/v1/workflows/{workflow_id}/changes                                       | workflows       | Discard a workflow's unsaved changes                                  |
+| POST   | /api/v1/workflows/{workflow_id}/clone-with-models                             | workflows       | Clone a workflow onto other models                                    |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy                                    | workflows       | Save a copy of a workflow on Comfy Cloud, to open there               |
+| POST   | /api/v1/workflows/{workflow_id}/cloud-copy/bring-back                         | workflows       | Store what was saved in a workflow's copy on Comfy Cloud              |
+| PUT    | /api/v1/workflows/{workflow_id}/default-lora                                  | workflows       | Put one LoRA in or out of a workflow's default recipe                 |
+| PUT    | /api/v1/workflows/{workflow_id}/defaults                                      | workflows       | Set a workflow's parameter defaults                                   |
+| POST   | /api/v1/workflows/{workflow_id}/duplicate                                     | workflows       | Duplicate a workflow                                                  |
+| GET    | /api/v1/workflows/{workflow_id}/export                                        | workflows       | Export a workflow                                                     |
+| POST   | /api/v1/workflows/{workflow_id}/face-detailer-copy                            | workflows       | Convert a workflow to a face detailer                                 |
+| POST   | /api/v1/workflows/{workflow_id}/fixed-copy                                    | workflows       | Save a workflow with this ComfyUI's repairs applied                   |
+| GET    | /api/v1/workflows/{workflow_id}/form-inputs                                   | workflows       | The inputs of a workflow a parameter can be made of                   |
+| GET    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | A workflow's runnable graph                                           |
+| PUT    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | Save a whole graph over a workflow                                    |
+| POST   | /api/v1/workflows/{workflow_id}/inpaint-copy                                  | workflows       | Convert a workflow to inpainting                                      |
+| PUT    | /api/v1/workflows/{workflow_id}/inputs                                        | workflows       | Set a workflow's picture inputs                                       |
+| GET    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | A workflow's LoRA chain                                               |
+| PUT    | /api/v1/workflows/{workflow_id}/lora-chain                                    | workflows       | Edit a workflow's LoRA chain                                          |
+| GET    | /api/v1/workflows/{workflow_id}/lora-summary                                  | workflows       | The LoRAs of a workflow                                               |
+| PUT    | /api/v1/workflows/{workflow_id}/model-fix                                     | workflows       | Replace a missing model in a workflow                                 |
+| GET    | /api/v1/workflows/{workflow_id}/model-swap                                    | workflows       | What a workflow could be cloned onto                                  |
+| POST   | /api/v1/workflows/{workflow_id}/outpaint-copy                                 | workflows       | Convert a workflow to outpainting                                     |
+| GET    | /api/v1/workflows/{workflow_id}/people                                        | workflows       | The people a workflow can make pictures of                            |
+| GET    | /api/v1/workflows/{workflow_id}/pictures                                      | workflows       | Pictures made with a workflow                                         |
+| PUT    | /api/v1/workflows/{workflow_id}/pins                                          | workflows       | Set a workflow's pinned parameters                                    |
+| POST   | /api/v1/workflows/{workflow_id}/restore                                       | workflows       | Undo deleting a manual workflow                                       |
+| POST   | /api/v1/workflows/{workflow_id}/save                                          | workflows       | Save a workflow's changes over it                                     |
+| POST   | /api/v1/workflows/{workflow_id}/save-as-new                                   | workflows       | Save a workflow's changes as a new workflow                           |
+| POST   | /api/v1/workflows/{workflow_id}/set-clone-plans                               | workflows       | What cloning a workflow onto each workflow set would write            |
+| POST   | /api/v1/workflows/{workflow_id}/sheet-copy                                    | workflows       | Convert a workflow to draw character sheets                           |
+| POST   | /api/v1/workflows/{workflow_id}/thumbnail                                     | workflows       | Give a workflow a custom thumbnail                                    |
+| GET    | /api/v1/workflows/{workflow_id}/versions                                      | workflows       | A workflow's versions                                                 |
+| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/opening                    | workflows       | Hold an earlier version of a workflow for ComfyUI to open             |
+| POST   | /api/v1/workflows/{workflow_id}/versions/{version}/restore                    | workflows       | Go back to an earlier version of a workflow                           |
+| GET    | /version                                                                      | server          | Read Version                                                          |
+| WS     | /api/v1/ws/updates                                                            | config          | Real-time event stream                                                |
 <!-- AUTOGEN:end name="routes" -->
 
 ---
@@ -1472,6 +1536,8 @@ VideoCopy (video_copy): picture_id (PK, FK picture ON DELETE CASCADE), bytes,
 
 **Release is unconditional.** A task's claimed picture ids and its in-flight slot are given back only by the `TaskRunner` completion callbacks, so *every* path that ends a task fires them, not just the worker's `finally`: `TaskRunner._cancel_queued_task` is the single cancel path (used by `cancel_pending_tasks()`, `stop()`'s drain and the worker's post-stop dequeue) and passes a `TaskCancelledError`, and `WorkPlanner._release_unsubmitted` hands back a task the planner found but decided not to submit. Anything that skips this wedges the finder at max in-flight for the life of the process and makes the claimed pictures permanently un-selectable — `start()` does not heal it.
 
+**Stopping and restarting the planner.** `WorkPlanner.stop(timeout_s)` ends the cycle before the next `find_task()` and returns whether the thread has ended. `False` means the thread is still inside a finder or a `submit()`, so a task it is handing over can still reach the runner: a caller about to replace data must check it. `start()` never waits and never runs two loops. When the old thread is still busy, the new one waits for it before its first cycle. It logs a warning when that takes longer than `RESTART_WARN_S`, and goes on waiting.
+
 **The worker loop survives a task it cannot handle.** Each `TaskRunner` worker thread (the CPU pool and the single GPU worker share `_run`) handles one dequeued task in `_handle`. Anything that raises there outside the task's own `run()` - admission, the run bookkeeping - is logged at error with its traceback, the task is failed (not requeued, since a runner fault would recur on every pass), its completion callbacks fire, and the thread takes the next task. `BaseTask.run()`, `_handle` and `_run` catch `SystemExit` alongside `Exception`, as the tagger plugin loader does: a plugin that calls `sys.exit()` while it tags or estimates its VRAM fails that task, rather than ending the worker thread with no log line (the thread excepthook ignores `SystemExit`) and stranding every task queued behind it. `KeyboardInterrupt` still propagates. A GPU requeue backoff is capped at `VRAM_REQUEUE_MAX_S`, with its exponent bounded so a long wait cannot overflow.
 
 **A GPU out-of-memory failure is retried, not lost.** VRAM pressure is almost always another process (a ComfyUI run, a second model) that gives the card back shortly, so `BaseTask.run()` gives a task `VRAM_OOM_ATTEMPTS` (3) attempts. Two guards keep that narrow, because re-running `_run_task()` from the top is only safe for an inference pass that failed before it wrote anything:
@@ -1522,8 +1588,8 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `TEXT_SCORE` | CPU | `MissingTextScoreFinder` | How likely a picture is a page of text (`Quality._calculate_text_score`): the geometric mean of background uniformity and the count of letter-sized blobs after Otsu binarisation. A blob counts as a letter by the larger side of its box, at least 4 px and 0.3 % of the short side, not by its ink, so thin sharp letters on a large page or screenshot count. `OCR` reads what scores above `OCR_MIN_TEXT_SCORE`. The rule before #3919 gave such a page exactly 0, so migration 0173 cleared every score of exactly 0 once and this finder scores them again; a picture with no text scores 0 again. Most pictures hold no text, so that is one more score for nearly the whole library (about 0.02 s for a 1-megapixel file, 0.3 to 0.4 s for 12 megapixels). `OCR` waits until no picture is left to score, so a new page is read only after that. |
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
 | `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a picture on an unplugged drive is held instead (`hold_if_unreachable`), and the finder and the progress count leave it out until the drive is back; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
-| `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
-| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. A file whose content cannot be imported (not a picture, past the pixel limit, or a video with no readable frame: a `ValueError` from `create_picture_from_bytes`) is logged and likewise not offered again until its stat signature changes or the server restarts; other import errors, such as a file locked for a moment, are offered again on a later pass. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own `(st_dev, st_ino)` must match the opened file's, so a file put in its place since, or a link, is left and logged. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
+| `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). The thumbnail takes a CMYK picture through its embedded colour profile (`convert_for_display`, see "A CMYK picture is shown through its own colour profile"), so its shares follow the colours the lightbox shows; a CMYK picture without a profile keeps Pillow's plain ink inversion. Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
+| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. A file whose content cannot be imported (not a picture, past the pixel limit, or a video with no readable frame: a `ValueError` from `create_picture_from_bytes`) is logged and likewise not offered again until its stat signature changes or the server restarts; other import errors, such as a file locked for a moment, are offered again on a later pass. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own device, inode, size and modification time must match what the opened file had before the read, so a file put in its place or changed since (a copy that paused and went on), or a link, is left and logged, and a changed one is offered again. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
 | `COMFYUI_EXTRACTION` | CPU | `MissingComfyUIExtractionFinder` | Parse ComfyUI metadata, and file the picture's workflow in the hub (see *The workflow scan rides the ComfyUI extraction* below) |
 | `SOURCE_FACE_LIKENESS` | GPU | `MissingSourceFaceLikenessCharacterFinder` | Face↔reference similarity |
 | `MISSING_FILE_PURGE` | CPU | `MissingFilePurgeFinder` | Move pictures whose files vanished to the Scrapheap |
@@ -1625,7 +1691,13 @@ The device calls made outside a lease are counted in flight with `cuda_checkpoin
 
 ### Multi-frame sampling: videos and animated GIFs
 
-A video is sampled across frames at every per-picture stage: `IMAGE_EMBEDDING` averages the CLIP embedding and aesthetic score over 3 evenly spaced frames (`VideoUtils.extract_representative_video_frames`) and keeps frame 0's dHash; `FACE_EXTRACTION` and `FACE_MODEL_REFRESH` detect on frame 0 plus every `frame_count // 3`-th frame; the Florence-2 captioner (`DescriptionWorkflow` and the plugin) tries up to 3 frames for a non-empty caption; the taggers read frame 0 through the cv2 sampler. A clip whose container reports no frame count (a WebM or MKV that a browser's recorder saved without its duration) is sampled at frame 0 alone at each of these stages. **An animated GIF takes the same path** (#1487), through `VideoUtils.is_animated_gif` (a `.gif` whose Pillow `is_animated` is true) or `is_multiframe_file` (video or animated GIF), and cv2 reads and seeks a GIF like a clip. It is consulted **only at those sampling sites**: `.gif` stays in `SUPPORTED_IMAGE_EXTS`, not `VIDEO_EXTENSIONS`, so thumbnails, export, `picture.is_video` and the player still treat it as a picture, and a one-frame GIF is a still everywhere. Export at a reduced size and the image plugins re-encode an animated GIF, WebP or PNG frame by frame through `utils/image_processing/animation.py` (§8). `.gif` is an image extension, so in the face tasks the multi-frame test has to run before the image-extension branch. The perceptual hash stays frame 0's, as a video's does, so tier-2 near-duplicates still compare first frames; the averaged embedding is what changes likeness. Faces found on a later frame have boxes measured on that frame, so every site that crops a face from the decoded first frame (face export, the tagger's quality crop, the character thumbnail) takes `frame_index == 0` faces only. **The lightbox storyboard** (#2147) is the one sampling site that refuses a partial result: `VideoUtils.extract_storyboard_frames` reads `STORYBOARD_FRAMES` (11) frames, and returns `[]` (logged, naming the moment) if any one of them cannot be read, the clip reports one frame or none, or it reports no frame rate, because a strip with a tile missing would put every later tile at the wrong time. **Tiles are placed by time, not frame number.** With `L` the clip's length (`total / fps`, what `ImageUtils.video_duration` reports and the picture detail's `duration_seconds` carries), tile `i` is the frame on screen at `first + i * L / 10`, where `first` is the first frame's own timestamp: the last frame whose time is at or before that moment, the one a paused browser shows. OpenCV's `CAP_PROP_POS_MSEC` and `CAP_PROP_POS_FRAMES` seeks both turn into a frame number at the average rate, so on a variable frame rate they land seconds off, and near the end they report success while the next read fails. The time `CAP_PROP_POS_MSEC` reads back after a `grab()` is exact, though, so `VideoUtils.frame_at` seeks to a point before the target, checks where it landed, doubles the margin and seeks again if it landed late or nowhere, then reads forward. A clip of up to `STORYBOARD_READ_THROUGH_MAX_FRAMES` (600) frames is read straight through instead, noting every frame's time (`storyboard_frame_indices`); times that repeat or go back are put in order and those within 1 ms of an earlier one dropped, as a browser does, and fewer than two distinct times refuse the strip with a warning rather than guess a spacing. The cached sprite is `{stem}_storyboard-v2.webp`; the name from before tiles were placed by time is in `RETIRED_DERIVED_MEDIA`, which `carry_derived_media` and `remove_thumbnail` delete, so an old strip is never served and is rebuilt on next view. The frame count and rate are read once per file and mtime (`_frame_info_cached`). Migration `0123` NULLs `image_embedding`, `perceptual_hash`, `aesthetic_score` and `size_bin_index` on every `.gif`, so existing GIFs re-embed and their likeness pairs are rebuilt; their `Face` rows are kept, because deleting them would drop character assignments, so an existing GIF gains later-frame faces only on a manual re-scan or a face-model-pack refresh.
+A video is sampled across frames at every per-picture stage: `IMAGE_EMBEDDING` averages the CLIP embedding and aesthetic score over 3 evenly spaced frames (`VideoUtils.extract_representative_video_frames`) and keeps frame 0's dHash; `FACE_EXTRACTION` and `FACE_MODEL_REFRESH` detect on frame 0 plus every `frame_count // 3`-th frame, both through `FaceExtractionTask._sampled_video_frames`; the Florence-2 captioner (`DescriptionWorkflow` and the plugin) tries up to 3 frames for a non-empty caption; the taggers read frame 0 through the cv2 sampler. A clip whose container reports no frame count (a WebM or MKV that a browser's recorder saved without its duration) is sampled at frame 0 alone at each of these stages. **An animated GIF takes the same path** (#1487), through `VideoUtils.is_animated_gif` (a `.gif` whose Pillow `is_animated` is true) or `is_multiframe_file` (video or animated GIF), and cv2 reads and seeks a GIF like a clip. It is consulted **only at those sampling sites**: `.gif` stays in `SUPPORTED_IMAGE_EXTS`, not `VIDEO_EXTENSIONS`, so thumbnails, export, `picture.is_video` and the player still treat it as a picture, and a one-frame GIF is a still everywhere. Export at a reduced size and the image plugins re-encode an animated GIF, WebP or PNG frame by frame through `utils/image_processing/animation.py` (§8). `.gif` is an image extension, so in the face tasks the multi-frame test has to run before the image-extension branch. The perceptual hash stays frame 0's, as a video's does, so tier-2 near-duplicates still compare first frames; the averaged embedding is what changes likeness. Faces found on a later frame have boxes measured on that frame, so every site that crops a face from the decoded first frame (face export, the tagger's quality crop, the character thumbnail) takes `frame_index == 0` faces only. **The lightbox storyboard** (#2147) is the one sampling site that refuses a partial result: `VideoUtils.extract_storyboard_frames` reads `STORYBOARD_FRAMES` (11) frames, and returns `[]` (logged, naming the moment) if any one of them cannot be read, the clip reports one frame or none, or it reports no frame rate, because a strip with a tile missing would put every later tile at the wrong time. **Tiles are placed by time, not frame number.** With `L` the clip's length (`total / fps`, what `ImageUtils.video_duration` reports and the picture detail's `duration_seconds` carries), tile `i` is the frame on screen at `first + i * L / 10`, where `first` is the first frame's own timestamp: the last frame whose time is at or before that moment, the one a paused browser shows. OpenCV's `CAP_PROP_POS_MSEC` and `CAP_PROP_POS_FRAMES` seeks both turn into a frame number at the average rate, so on a variable frame rate they land seconds off, and near the end they report success while the next read fails. The time `CAP_PROP_POS_MSEC` reads back after a `grab()` is exact, though, so `VideoUtils.frame_at` seeks to a point before the target, checks where it landed, and then reads forward. It reaches the clip's start by opening the file again, not by a seek: on a WebM or MKV written without an index or a duration, as a browser records one, OpenCV reports every seek done but does not move, or stops decoding, once frames have been read. A seek there that fails or lands past its target backs off until it reaches the start, so the frame is still found by reading forward. A seek lands late in a slow stretch: OpenCV counts frames from the keyframe at the average rate, so each second of seek there moves the landing by the average rate times the stretch's frame interval. So the next seek moves back by how late it landed plus the margin, divided by that ratio, which the frame after the landing measures (at least 1). Up to 3 such steps are taken (`_FRAME_AT_LATE_CORRECTIONS`). After that, and after a seek that lands nowhere, past the end, the margin doubles. On a clip with 60 fps and 5 fps stretches and a keyframe every 250 frames, finding 17 frames across the clip took 3.3 s instead of 6.8 s, and the slowest frame took 0.5 s instead of 1.5 s. A step of the full lateness, not divided, overshoots back into the fast stretch and was slower than doubling. A clip of up to `STORYBOARD_READ_THROUGH_MAX_FRAMES` (600) frames is read straight through instead, noting every frame's time (`storyboard_frame_indices`); times that repeat or go back are put in order and those within 1 ms of an earlier one dropped, as a browser does, and fewer than two distinct times refuse the strip with a warning rather than guess a spacing. The cached sprite is `{stem}_storyboard-v2.webp`; the name from before tiles were placed by time is in `RETIRED_DERIVED_MEDIA`, which `carry_derived_media` and `remove_thumbnail` delete, so an old strip is never served and is rebuilt on next view. The frame count and rate are read once per file and mtime (`_frame_info_cached`). Migration `0123` NULLs `image_embedding`, `perceptual_hash`, `aesthetic_score` and `size_bin_index` on every `.gif`, so existing GIFs re-embed and their likeness pairs are rebuilt; their `Face` rows are kept, because deleting them would drop character assignments, so an existing GIF gains later-frame faces only on a manual re-scan or a face-model-pack refresh.
+
+**The other sites take frames by time too.** `extract_frame` and `extract_representative_video_frames` go through `VideoUtils.frame_at`, never an OpenCV frame-number or time seek of their own; the face sampler, described below, picks its frames by time too but reads them by number. To go back to the start of a clip, `frame_at` opens the file again through `VideoUtils.reopen_capture`, which makes the same checks as `open_capture`. A seek the decoder refuses (`cap.set` returns false) leaves the capture where it was, so `frame_at` then gives nothing, with a warning naming the clip, the time and the property, rather than the frame the capture happens to be on; `extract_video_frames` leaves such a frame out. `VideoUtils.frames_by_number` takes frame `n` of an `N`-frame clip as the frame on screen `n / (N - 1)` of the way from the first frame's time to the last frame's, so a constant-rate clip gets its `n`-th frame and a variable-rate one (a phone clip, or a GIF whose frames last different times) the frame a player shows there, with frame `N - 1` the last frame. It does not use `n / fps`: a GIF whose frames last 100, 1000 and 100 ms reports 2.5 fps, so `2 / fps` is 800 ms while its last frame starts at 1100 ms. The last frame is the one on screen at the reported length (frame count over rate); a number past the end gives it, and one that lands on a frame already read is dropped. `VideoUtils.first_frame_and_time` reads the first frame and the time `frame_at` counts from; when the second frame is not later than the first (a stream without timestamps reads every frame as 0 ms) nothing but frame 0 can be placed, so the samplers keep frame 0 alone and `extract_frame` refuses, both with a warning. `extract_video_frames` still seeks by frame number; its one caller, `location_angles`, reads a clip PixlStash has just generated at a constant rate.
+
+**A face's `frame_index` is a frame number an OpenCV seek reads.** Releases up to 2.1.1 sample a clip by `CAP_PROP_POS_FRAMES` and pair faces by `frame_index`, and they open the same library, so the number keeps that meaning on every row. OpenCV turns a number into a time at the average rate. On a constant-rate clip number `n` is the `n`-th frame. On a variable-rate clip it is another one, and some frames have no number at all. The face sampler (`VideoUtils.frames_near_numbers`) therefore takes, for each moment `frames_by_number` would read, the frame nearest to it that a number reaches, and stores that number as `frame_index` and the frame's time as `Face.frame_ms`, in ms from the first frame (migration `0179_add_face_frame_ms`, nullable, NULL on stills and on rows made before it). It tries number `n` first and keeps it when the frame there is within one average interval of the moment, so a clip with an even rate gets the numbers releases up to 2.1.1 sample. `frame_ms` is a time and not a by-time index because `frame_at` seeks by time, while an index would only mean something next to the frame count and the sampler's step.
+
+The refresh matches a face only on its own frame. It reads what extraction samples and also every other later frame the picture has a detected face on (`FaceModelRefreshTask._later_face_frames`, `_read_face_frames`): at `frame_ms` when the row has it, otherwise by seeking to `frame_index`. So a face stored before the column is found again where it is, keeps its person, and gets its `frame_ms` then. Nothing else seeks by either column; the other readers only compare `frame_index` with 0, group by it or copy it.
 
 ---
 
@@ -1637,9 +1709,9 @@ Located in [pixlstash/image_plugins/](../pixlstash/image_plugins/).
 - **`registry.PluginRegistry`** — discovers plugins (built-in + user-supplied), exposes lookup by name. **It probes `plugin_schema()` once at load**, so a plugin that raises there — or declares a `models` header that is not a list of dicts — is rejected with a recorded reason instead of taking `GET /pictures/plugins` down for every plugin at request time. `TaggerPluginManager._register_user_plugin` does the same.
 - **`service.apply_plugin_to_pictures`** — batch entry point invoked by `POST /pictures/plugins/{name}`; emits `PLUGIN_PROGRESS` events. Its import half is `service.import_derived_outputs` (the output written beside a reference-folder original, sets and projects copied, `source_picture_id` set, the top of the source's stack), shared with the Open-with edit copies (§5). Its answer carries `errors` (a failed output) and `notices` (a run that worked but left something out, from a plugin with `reports_notices = True` calling `report_notice`; each sentence once per run, its `index` the picture's place in the request). The grid and the Studio finish dialog show a notice as information, and the output still counts as done.
 
-Built-in plugins: `brightness_contrast`, `blur_sharpen`, `colour_filter`, `crop`, `extract_frame`, `pixelate`, `rotate`, `scaling`, plus `plugin_template.py` as a starter for custom plugins. `crop` takes its box as fractions of each picture (`left`, `top`, `width`, `height`) and is what the lightbox Edit tab's crop tool runs, so a crop lands in the original's stack like any plugin output. `extract_frame` (videos only) takes `time` in seconds and returns that frame of the original as a still; the lightbox's "Extract frame to picture" runs it at the video's current time. **A still from a video source is saved as a JPEG (quality 95) dated like the video**: `service._video_still_jpeg` stamps the source's `created_at` as EXIF `DateTimeOriginal` with offset `+00:00`, which import reads back as the new picture's `created_at`.
+Built-in plugins: `brightness_contrast`, `blur_sharpen`, `colour_filter`, `crop`, `extract_frame`, `pixelate`, `rotate`, `scaling`, plus `plugin_template.py` as a starter for custom plugins. `crop` takes its box as fractions of each picture (`left`, `top`, `width`, `height`) and is what the lightbox Edit tab's crop tool runs, so a crop lands in the original's stack like any plugin output. `extract_frame` (videos only) takes `time` in seconds and returns that frame of the original as a still; the lightbox's "Extract frame to picture" runs it at the video's current time less the first shown frame's time (`videoOrigin`), since the plugin counts from the first frame, and refuses with a notice while that time is not known (before the first frame shows, or for the rest of a load whose video was sought before then). In a browser without `requestVideoFrameCallback`, which never reports that time, it counts from 0 and logs a warning. **A still from a video source is saved as a JPEG (quality 95) dated like the video**: `service._video_still_jpeg` stamps the source's `created_at` as EXIF `DateTimeOriginal` with offset `+00:00`, which import reads back as the new picture's `created_at`.
 
-**`ImagePlugin.transparency` says what happens to a picture's alpha.** The default `""` hands `run()` RGB, so the output is opaque. `"restore"` also hands it RGB, and `service._restore_alpha` puts the source's alpha back on each output of the input's size: for a filter that changes colours and moves no pixel. `"rgba"` hands it RGBA when the picture has a pixel that is not fully opaque, for a plugin that moves pixels (`crop`, `rotate`, `scaling`) and so must move the alpha too. Every built-in that takes pictures sets one of the two. `plugin_schema()` raises on any other value, so the plugin is refused at load. §8.2 says how a transparent still is stored. An animation keeps its own format.
+**`ImagePlugin.transparency` says what happens to a picture's alpha.** The default `""` hands `run()` RGB, laid over white where the picture is transparent (`opaque_rgb`, §8.2), so the output is opaque. `"restore"` hands it RGB with the colours the file stores, and `service._restore_alpha` puts the source's alpha back on each output of the input's size: for a filter that changes colours and moves no pixel. `"rgba"` hands it RGBA when the picture has a pixel that is not fully opaque, for a plugin that moves pixels (`crop`, `rotate`, `scaling`) and so must move the alpha too. Every built-in that takes pictures sets one of the two. `plugin_schema()` raises on any other value, so the plugin is refused at load. §8.2 says how a transparent still is stored. An animation keeps its own format.
 
 **An animated GIF, WebP or PNG is run frame by frame**: `_read_animation` reads every frame upright with its duration, the loop count and an APNG's poster flag, `run()` gets the frames as one batch, and `animation.save_animation` writes them back in the source's format. `animation_frames` refuses an animation whose frames together hold more than `VideoUtils.frame_pixel_limit()` pixels, from the file's frame count and size before it decodes any, then again as it reads them; the reduced-size export shares it and puts the original file in the zip. An animated picture that cannot be kept whole (that limit, a plugin without `supports_animation`, frames that cannot be read, an error on a frame, outputs of different sizes) is its own output, is listed in the answer's `skipped`, and leaves the rest of the selection to run; the run fails only when every picture was skipped. The `index` of an entry in `errors` is the picture's place in the selection.
 
@@ -1948,9 +2020,31 @@ An image with alpha (`Image.has_transparency_data`: `RGBA`, `LA`, `P` with a
 other output goes through, and a JPEG source would then give a JPEG. This is
 what lets a background-removal plugin (#2150) return a cut-out. It carries the
 source's PNG text chunks as any PNG output does. A JPEG or WebP source's EXIF
-is not written into it. Thumbnails flatten the alpha (`render_thumbnail`
-converts to RGB), so the grid shows whatever RGB the plugin left under the
-transparent pixels. The lightbox shows the PNG itself.
+is not written into it. Thumbnails flatten the alpha onto white
+(`opaque_rgb`, below), so the grid shows the cut-out on white, never the RGB
+the plugin left under the transparent pixels. The lightbox shows the PNG
+itself.
+
+**A library picture is flattened to RGB through `opaque_rgb`**
+(`utils/image_processing/transparency.py`). A fully transparent pixel still
+stores a colour, often black or the removed background, and a plain
+`convert("RGB")` shows it. `opaque_rgb` lays the picture over white
+(`ALPHA_BACKGROUND`) first. Its callers are the thumbnail (and so the colour
+shares taken from it), the `ImageUtils` loaders behind quality, plugins and
+faces, the tagger, caption and embedding inputs, search and likeness uploads,
+the dhash, the Edit tab selection, set covers, the anomaly overlay, the
+watermarked render and three pictures made for ComfyUI: a turned location view
+and the location and head pictures of a figure shoot. The thumbnail flattens
+after the resize, which premultiplies, so no hidden colour bleeds into an edge.
+White matches the colour shares' paper and the vLLM and kornia defaults. The
+trainer export keeps its own grey on purpose (`TRAINER_ALPHA_BACKGROUND`), and
+a reference picture sent to ComfyUI keeps its alpha, because that is its mask.
+Not covered: video and animated-GIF frames, which come from cv2/ffmpeg, and the
+Studio's other reads (the pose and colours measured for a 3D figure, the
+character sheet, the check of a restored location view), which still use the
+plain conversion. A picture already processed keeps its old thumbnail, colours
+and tags until it is processed again. The watermarked render, the character
+thumbnail and the set cover take a new cache name or version instead.
 
 **Dropped on purpose**, because a plugin may legitimately change geometry
 (`scaling` upscales, `rotate` swaps the axes) and a carried-over measurement
@@ -2756,6 +2850,7 @@ Modules in [pixlstash/services/](../pixlstash/services/) contain business logic 
 | [services/tag_suggestion_service.py](../pixlstash/services/tag_suggestion_service.py) | Human half of the tag-suggestion review queue: list ranked suspects and apply (write through to `Tag`) or dismiss them |
 | [services/tag_scan_service.py](../pixlstash/services/tag_scan_service.py) | On-demand near-neighbour tag scan — finds one tag's suspects and appends them; reuses the shared `knn_disagreement_with_neighbors` kernel so CLI and UI can't drift. `scan_boundary` is the second candidate source (`source="model"`): the unreviewed pictures (`label_state` UNKNOWN) whose confidence is closest to the tag's effective threshold, nearest first, capped; both sources write through `_write_suspects`. A review scan tops its page up to `REVIEW_PAGE_SIZE` from the vote's uncut ranking (`_fill_review_page`), below every shipped card |
 | [services/review_service.py](../pixlstash/services/review_service.py) | Service layer for review sessions (one tag + a frozen scope + one scan's results): create, scan-once, append-only refresh, archive/abort, and per-item decisions. `Review.source` and `candidate_limit` freeze which candidate source fills the queue, so a refresh asks the same way |
+| [services/picture_changes_service.py](../pixlstash/services/picture_changes_service.py) | When each picture, person, set and Folders-tree folder last changed, derived on request from the operation log, the human label ledger and import times (§24.4) |
 | [services/operation_log_service.py](../pixlstash/services/operation_log_service.py) | The operation log (§21): snapshots the reversible metadata facets of the affected pictures before and after a mutation, records the diff as one append-only `Operation` row (with a batch id when it is part of a bulk action), and applies a recorded state back for undo/redo. `run_recorded_metadata_task` is the wrapper mutation sites call instead of `vault.db.run_task`, so capture, mutation and recording share one queued task |
 | [services/impossible_tag_clear_service.py](../pixlstash/services/impossible_tag_clear_service.py) | Bulk-clear the filter-implied wrong tags for the human-reviewed "Impossible tags" grid selection (recording a human NEG per removed tag), plus the symmetric undo; used by the impossible-tags routes |
 
@@ -2790,7 +2885,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | [utils/request_origin.py](../pixlstash/utils/request_origin.py) | `OriginClientMiddleware` — captures the per-tab `X-Client-Id` for the real-time event envelope (see §15) |
 | [utils/comfyui_utilities.py](../pixlstash/utils/comfyui_utilities.py) | ComfyUI workflow parsing |
 | [utils/insightface_batched.py](../pixlstash/utils/insightface_batched.py) | Batched InsightFace wrapper |
-| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3) |
+| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `pixel_depth` (`eight_bit`: every Pillow read of a picture that reduces it to 8 bits calls it first, or `convert_for_display`, which does, because Pillow's `convert` clips 16-bit grey, `I;16`, to white; it scales by 1/256 as cv2 does; migration 0177 cleared, once, the thumbnail, colour summary, embedding, scores, read text and quality metrics of each PNG and TIFF whose file header says 16-bit grey, so the finders read them again, leaving tags, descriptions and faces), `transparency` (`opaque_rgb`: a picture as RGB, laid over white where it is transparent, 16-bit grey scaled and CMYK taken through its profile) |
 | utils/likeness/ | `likeness_utils`, `likeness_parameter_utils` |
 | utils/quality/ | `quality_utils`, `smart_score_utils` |
 | utils/stack/ | `stack_utils` |
@@ -2897,6 +2992,8 @@ alembic upgrade head
 Replaying `0086_add_operation_log` through `0090` is safe because all of them are guarded (they inspect existing tables / columns / indexes before creating anything, and 0090's backfill is `WHERE public_id IS NULL`), so the second pass is a no-op. `tests/test_migrations.py::test_a_pre_splice_dev_database_is_recovered_by_stamping_back_to_0085` is the check on that claim, `::test_0090_replay_does_not_reissue_existing_public_ids` is the check for 0090 specifically, and `::test_the_migration_chain_has_exactly_one_head` pins the splice itself.
 
 **Two revisions numbered 0173, resolved the same way.** `0173_add_undesired_tags` now follows `0173_rescore_text_where_it_scored_zero`. Both keep their ids, because a build refuses a library stamped with an id it does not know. The rescore comes first because it only asks for a recompute: a development library that already took `0173_add_undesired_tags` misses that recompute, while the other order would leave a library without a column the code reads.
+
+**Two revisions numbered 0177, joined by a merge revision.** The reference-set revisions (`0177_add_character_reference_set_link`, `0178_add_character_reference_cluster_set`) ship on the 2.1 line from `main`, so neither their ids nor their parent can move. `0177_rebuild_16_bit_grey_picture_data` came to develop on the same parent, followed by `0178_rescan_a1111_pictures_for_their_models` and `0179_add_face_frame_ms`. A splice would leave a development library that already ran those without the reference columns, so `0180_merge_reference_sets_and_face_frame_time` joins the two heads instead, as `0162_merge_user_preferences` did. A library stamped on either side upgrades through what it missed.
 
 ### 12.2 `usertoken.public_id` — why the token table was *not* rebuilt (0090, #666)
 
@@ -3028,7 +3125,7 @@ and on the reads named in the list below:
   path lies inside, or holds, one of `Vault.own_folders()` (every library's
   folder, the per-user config and data folders, the desktop app's folder; not
   the folder of a custom `--server-config`, which is often the parent of the
-  owner's photos) via `own_folder_refusal` (#4495),
+  owner's photos) via `OwnFolders.refusal` (#4495),
   checked in both the stored and the path-mapped form: a reference folder swapped for a link into the
   hub or config folder after it was added is then no root to serve, share or
   delete from, and the reference scan marks it `mount_error` rather than
@@ -3045,30 +3142,91 @@ and on the reads named in the list below:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **For the owner, containment judges the stored path, not where a link
-  points; for a share link's recipient, it judges where the links lead.** The
+- **For the owner, containment judges the stored path, and a reference
+  picture's link also by where it leads; for a share link's recipient, it
+  always judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served to the owner through the link.
+  made, inside or outside the library, is served to the owner through the link, with
+  one exception. A reference picture (a stored path outside `image_root`) whose
+  link leads into a protected folder is refused with the same 404
+  (`Vault.picture_link_refusal`, through
+  `reference_folder_validator.reference_link_refusal`). Anyone who can write to
+  a reference folder could otherwise expose such a file. Protected are the
+  folders PixlStash keeps its own files in (`Vault.data_folders`: every
+  registered library, the folder of `server-config.json` and `hub.db`, and
+  the per-user configuration and data folders) and the reference-folder
+  blocklist (`validate_reference_folder_path`). The folder nearest to the file
+  decides, so a reference folder inside the folder of a custom
+  `--server-config` stays readable. One that overlaps any other of PixlStash's
+  folders is no reference root at all (`OwnFolders`, above). Every read of a
+  reference picture asks this of every reference folder, and every thumbnail
+  is such a read, so the lookups are kept between reads. `Vault._own_folder_checks`
+  keeps `OwnFolders` and the data folders' `folder_keys` while the list of
+  folders is the same: the hub's library list is read on every call, and a
+  changed list is looked up anew. They are also looked up again every
+  `OWN_FOLDER_RECHECK_S` (300 s), so a library moved away and replaced by a
+  link is seen without a restart. A match with one of these kept keys is
+  believed only after that folder is looked up again and found unchanged
+  (`Vault._own_folder_is_current`, `Vault._own_folders_changed`): a deleted
+  folder's file number is often given to the next folder made, and a new
+  reference folder was refused as a deleted library's. On a change the folders
+  are looked up again and the check runs once more. Matches are rare, so this
+  costs nothing on the usual read. A library switch opens a new `Vault`, with
+  nothing kept. `reference_folder_roots` (`Vault._reference_root_check`) looks
+  up each reference folder once per call (one `realpath`, one `stat`) and keeps
+  its verdict while it leads to the same folder, so a folder swapped for a link
+  is judged again at the next read, and a refusal or a missing folder is logged
+  once rather than on every read. A folder is missing when that lookup fails,
+  not when its filesystem has no file numbers.
+  One caller skips that lookup: serving a bitmap already built from a picture
+  (thumbnail, storyboard, waveform, video copy), through
+  `Vault.cached_bitmap_source` and `reference_folder_roots(trust_missing_folders=True)`.
+  There a folder that was missing at a look less than
+  `MISSING_REFERENCE_FOLDER_RECHECK_S` (5 s) ago (an unplugged drive, a path of
+  another computer, which on a Mac goes through the automounter) is not looked
+  up again, and the links of its pictures are not walked
+  (`Vault.in_missing_reference_folder`). Those routes only compare times with
+  that path; they read the original through `open_picture_for`, which looks
+  everything up. Every other caller looks each folder up: `library_picture_path`
+  always walks the links, because many readers open its path directly (the
+  exports, a library move, the image plugins, the mask and face routes), and a
+  delete such as the scrapheap purge reads the roots afresh, so a link put in a
+  missing folder's place is never deleted through. A picture under
+  `image_root` asks none of this: `library_picture_path` answers it before the
+  reference folders are read. `lexically_within` tries every root's spelling
+  before it resolves any. The thumbnail, storyboard, waveform and video-copy
+  routes check a picture once per request (`picture_file_path` answers the
+  path) and compare the cached bitmap's age with that path.
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
   in it resolved, the path must lie inside one of those roots (a reference
   picture inside a reference folder that does not hold `image_root`), each
-  resolved too, and
-  `path_utils.open_within` opens it, so a link swapped in after the
-  check fails the open. The bytes sent come from that handle: on
+  resolved too, and `path_utils.open_checked` opens it: a link swapped in after
+  the check fails the open, also one that leads deeper into the same folder.
+  The bytes sent come from that handle: on
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
   in the zip export and the project export, which copy each picture from it into
   a private folder and leave out one it refuses. A link that stays inside those
-  roots is served to the recipient as its target. The serve
+  roots is served to the recipient as its target.
+  One helper answers all of these, `reference_folder_validator.folder_holding`.
+  It compares each folder above the resolved file by device and file number as
+  well as by spelling, because `realpath` keeps the letter case it was given and
+  a Mac's drive ignores case. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
-  and root scans index such links as they did before this change. What keeps the
+  scan opens each new file through `Vault.open_picture`, which refuses the
+  same links and reads the target it checked, so such a link is never indexed.
+  The thumbnail task opens its pictures the same way. The owner's original is
+  checked by name before it is opened. The root scan indexes links as they are,
+  but it opens each file through `path_utils.open_resolved`, as the hash
+  (`ImageUtils.calculate_hash_from_file_path`) does: the type is checked on the
+  open handle, so a named pipe is skipped and never holds the scan. What keeps the
   link trustworthy is that restore creates regular files only: it refuses every
   other archive member (`_safe_member_target`), except a hard link between two
   library files, which it copies (see "A backup stores every file in full"
@@ -3085,12 +3243,17 @@ and on the reads named in the list below:
   reach that build something from the file (thumbnail, storyboard, waveform,
   video copy, set card, character face crop, anomaly crop, picture metadata,
   ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
-  take the path from `routes/_helpers.picture_path_for`. For the recipient it
-  answers `Vault.contained_picture_path`, which is also `None` when a link in
-  the path leads outside every resolved root (for a reference picture, every
-  reference folder that does not hold `image_root`). Those routes then read the file
-  by path, so the check and the read are two steps; what they send is built
-  from the file, never the file itself.
+  open it once with `routes/_helpers.open_picture_for`, which for the recipient
+  is `Vault.open_contained_picture` and for the owner `Vault.open_picture`.
+  Everything after that reads from the open handle: Pillow, OpenCV
+  (`VideoUtils.capture_source`), ffmpeg and the metadata readers all take a
+  `handle`. So the file that was checked is the file that is read, and a link or
+  a named pipe put in its place gives a refusal. **A reader that is given a
+  handle never opens the path**, which is only a name and a cache key to it. The
+  cached metadata readers are keyed by the handle's own size, times and file
+  number. `routes/_helpers.picture_path_for` still answers a path
+  (`Vault.contained_picture_path` for the recipient), only to decide whether
+  something already built from the picture may be sent.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
@@ -3117,6 +3280,8 @@ and on the reads named in the list below:
   now as unreachable. The purge, the start-up cleanup, delete-forever and the
   restores (and their preview) pass it; the scan itself skips such a mount
   point as an unscanned subtree. A folder not yet scanned is judged as before.
+  Whoever found no file looks for it again once its location answered: a share
+  can come back between the two, and the picture would count as deleted.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is
@@ -3146,8 +3311,9 @@ and on the reads named in the list below:
   `\\?\C:` as another drive than `C:`. So a watch folder typed as
   `\\?\C:\<library folder>` was "not within" the library, and the #1223
   guard let it through with delete-after-import. `path_is_within`, the hub's
-  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`)
-  and `bootstrap._folders_overlap` now compare `path_utils.plain_path` of both
+  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`),
+  `bootstrap._folders_overlap`, `reference_folder_validator.canonical_path` and
+  the handle checks in `open_within` now compare `path_utils.plain_path` of both
   sides, which strips the prefix before a drive or a UNC share and keeps a
   volume GUID or device path, which has no plain spelling. A no-op off Windows.
   The reference folder validator uses the same helper: its system-folder
@@ -3160,9 +3326,9 @@ and on the reads named in the list below:
   redirect a write.
 
 **The remaining reads are not contained.** `resolve_picture_path` does not
-police where a picture lives. The background tasks, the import's duplicate
-check, the seed a kept workflow ghost copies, the caption workflow and a
-picture's LoRA list still read through it, as do the uses of a stored path that
+police where a picture lives. The background tasks except the thumbnail task,
+the import's duplicate check, the seed a kept workflow ghost copies and the
+caption workflow still read through it, as do the uses of a stored path that
 read no bytes (existence checks, keys, paths shown to the owner). A false
 refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
 leaves a picture without its tags or scores. A new read of an original uses
@@ -3331,6 +3497,12 @@ a path. The restored names are separate files. `_library_files` leaves out
 `.pixlstash-share/`, the hard links made for a drag or a copy: they are the
 originals again, and a later share removes them.
 
+**Restore reads a member name by the rules of the system it runs on.**
+`_safe_member_target` asks `os.sep` and `os.path`. On Windows a backslash
+separates folders and a drive prefix is refused. On Linux and macOS both are
+ordinary characters, so a folder called `9:16` comes back under its own name.
+`_contained` then checks the finished path on every platform.
+
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch
 database after schema upgrade, so an old or externally supplied archive cannot
@@ -3392,8 +3564,9 @@ screen (`electron/src/backend/LibraryRecovery.ts`). The ways out:
   which first run never had to check on an empty hub. Every refusal, and a
   folder whose own `vault.db` will not open, comes back as
   `LibraryUnavailableError` with the reason, so the screen returns rather than
-  the app ending. A uuid rather than `1`, so a value left in a shell cannot act
-  on a library it was not meant for.
+  the app ending. A new library that registers and then fails to open is taken
+  back too (`roll_back_registration`, below). A uuid rather than `1`, so a value
+  left in a shell cannot act on a library it was not meant for.
 - **Try again**, for a drive that was only disconnected.
 
 None of them deletes a file, and none creates a vault where the missing
@@ -3426,6 +3599,21 @@ read is not a vault that holds nothing, and somebody who is shown a traceback
 instead of an offer deletes the file by hand to get the app started. A
 *fingerprint conflict* is not this case — that vault loads fine, and the answer
 is to put the right one back.
+
+*A no has to work as well.* Registration comes before the open, and an active
+row wins over `image_root`, so a first library that registered and then failed
+to migrate was opened again by every later start, whichever folder was chosen
+instead. When `Server._open_registered_vault` raises for a library that **this**
+start registered (`HubBootstrap.registered_now`), `roll_back_registration`
+detaches the row and puts back the library that was active before, if there was
+one. A row from an earlier start is kept, and so is one whose vault opened
+before a later step failed. Trying the same folder again revives the row, with
+its uuid and its tokens. That holds after `finalize_library_connection` stamped
+the vault and failed before the hub recorded the stamp: `_fingerprints_match`
+accepts a vault that carries the row's own uuid. An unfinished first import is
+left for `_sweep_unfinished_imports`. A process killed between the two steps cannot take
+anything back: starting over in that folder, or `libraries create` and
+`libraries activate`, is the way out then.
 
 **A failure about the machine is never turned into that offer**
 (release-review item 27). `_ENVIRONMENTAL_SQLITE_FAILURES` — `database is
@@ -4014,7 +4202,7 @@ and a picture's own workflow (`_picture_workflow`) read the same way.
 Deleting a manual workflow therefore needs no vault write: its pictures fall
 back to the automatic workflow their variant is in. An output the watch
 folder imports before the poller sees it is filed by its name: `_submit_every`
-tags each file saver's `filename_prefix` (`FILE_SAVE_NODE_CLASSES`: `SaveImage` and the video savers) of a manual run with
+tags each file saver's `filename_prefix` (`FILE_SAVE_NODE_CLASSES`: the picture and the video savers) of a manual run with
 `__wf_<id hex>` (`stacking.build_workflow_filename_prefix`, beside the stack
 tag), and `WatchFolderImportTask` reads it back
 (`parse_workflow_tag_from_filename`). Not `extra_pnginfo`: a prompt carrying
@@ -4263,6 +4451,7 @@ the saved graph.
 |---|---|
 | `workflow_change` | Per `(workflow_id, kind)`, one `WorkflowChanges` document: `waiting` is what the Workflow tab holds unsaved, `run` is what the last run of the workflow changed. The `run` document also holds `waited` (`workflow_group_writes.WAITED`): the waiting set as it was when that run was made, or null; a key of the same row, so it lives exactly as long as the run's set and needed no migration. So does `run_id` (`workflow_group_writes.RAN_BY`, #2050): the batch of runs the set was made with, which is the Finished row that offers it (`services/run_log.py`). `base_version` is the workflow's version the set was made against (NULL for an automatic workflow never saved over); a `waiting` set that is replaced keeps it, so editing a stale set does not make it current. Deleted with a manual workflow. Hub rows, so the changes survive a restart |
 | `workflow_layout` | `workflow_id` PK, `document`, `structure`, `saved_at`: the editor document a workflow was last saved from ComfyUI with (#1852), scrubbed of people's picks and of the graph's credentials, and the wiring of the graph it arrived with. One row per workflow of either kind, replaced by the next save from ComfyUI, deleted with the workflow and with a retired `auto:` id. Never a version. `structure` reads a node *Open in ComfyUI* may swap as the stock one (`SWAPPED_CLASSES`). `GET …/graph` hands it out only while what opens is still wired as `structure` says, and the node uses it only when it converts to that graph ("Saving over a workflow", below). |
+| `workflow_cloud_copy` | `workflow_id` PK, `folder`, `name`, `seen`, `version`, `waiting`, `graph`, `removed`, `opening`: the copy the owner last opened on Comfy Cloud. A copy is never written over: it is opened again while `graph` is the hash of what the workflow opens as, and any other gets a new folder. `waiting` is the hash of the waiting changes in it, and only those are cleared by bringing it back. `seen` is the hash of the document as PixlStash last wrote or read it; any other is a change saved there, and is stored through `PUT …/graph`'s code. An API graph is laid out as an editor document by `services/comfyui_editor_graph.py`, which converts it back and refuses one that differs. A kept layout is sent with the graph's values in it and only the values something vouches for: those the graph holds, or that a node Comfy Cloud knows names as no credential. A node upstream of a credential's input vouches for nothing. Everything else, unknown keys included, stays here in `removed` and goes back into the copy when it returns. A text goes back only into the very field it came from: by the name its class gives the field, or for a class nothing describes, while nothing that decides where a value goes has changed in the whole document (`_skeleton`). Where one has no such field any more, what came back is stored as a workflow of its own and this one keeps everything. A document laid out anew holds less than the kept layout, so it never replaces that layout |
 | `workflow_thumbnail` | `workflow_id` PK, `icon_sha256`, `pinned`: the card's custom thumbnail, an image in the hub's content-addressed icon store (`services/model_icons.py`, the one model icons use), so it survives a library switch. Written by `POST /workflows/{id}/thumbnail` (pinned) and by adding a ComfyUI template (unpinned); `PATCH /workflows/{id}` `thumbnail_pinned` flips it. Unpinned, the card shows it only while the workflow has no pictures; pinned, in place of its cover strip (`WorkflowCard.thumbnail`, `hub/workflow_thumbnails.py`). Deleted with a manual workflow, carried to the heir of a retired `auto:` id (the heir's own wins). The image file is left in the store, which is shared. |
 | `workflow_group_default` rows `stage:<name>` | `on` or `off`: the owner's own answer to "does this workflow run its upscale", over the vote of its pictures. Not a parameter (`is_parameter_address`), so `PUT …/defaults` never clears one |
 
@@ -5284,6 +5473,28 @@ A1111's 8-digit hash from 2022 is not a sha256 prefix and is dropped. Migration
 `0119` hands back every PNG, JPEG and WebP stamped scanned with no keys, so
 existing A1111 pictures are read once.
 
+**An A1111 picture's columns are filled from the same reduction.** Both writers
+of `comfyui_positive_prompt`, `comfyui_models` and `comfyui_loras` (the import
+path and `ComfyUIExtractionTask`) call `comfyui_utilities.extract_generation_columns`:
+a ComfyUI graph answers first, as before, and with none the A1111 reduction gives
+every checkpoint the run loaded (the base, the refiner and the hires one, each
+once, as a ComfyUI graph lists each loader's), the LoRA names and the prompt
+with its `<lora:…>` tags taken out (`a1111_recipe.readable_prompt`). Before
+this, both read ComfyUI only, so an A1111 picture had no Model row in Info, was
+in no model or LoRA filter, and its prompt never reached the text embedding
+search reads. Migration `0178` hands back the pictures with all three columns
+empty that are filed on a recipe or were never scanned
+(`workflow_hash_version IS NULL`: checked once with no hub, and the scan with a
+hub fills only NULL columns, so it kept the empty values), clearing
+`workflow_hash_version` and `comfyui_models` as `0129` and `0130` did, so the
+finder re-reads them with or without a hub. With a hub every A1111 picture is
+filed (`0119` handed back the ones scanned before the reduction, and a reduction
+is well formed by construction, so the hash layer does not refuse one), so a
+scanned photo, which carries no keys, is left alone. The
+condition also takes a ComfyUI picture whose graph has no prompt, model or LoRA;
+its re-read writes the same empty values, keeps its workflow keys and leaves the
+text embedding alone, so it costs one file read.
+
 **The rule the marker turns on: a property of the picture marks it scanned, a
 failure of our own machinery does not.** No graph, an unreadable file, a video
 and a graph the hash layer *refuses* are all facts about the picture that a
@@ -6065,7 +6276,7 @@ this record and needs its own independent adversarial sign-off.
 | Character-likeness rankings | In-memory per vault (`scoring/likeness_ranking_cache.py`), 8-entry LRU, 60 s TTL | The whole ordered `(picture_id, likeness)` list for one sort, so the count and every stream page of a grid load slice one ranking (#2870). Keyed by every request input; invalidated by any vault event outside a deny-list of events that cannot reorder it, and cleared explicitly where faces or stacks change without an event (face extraction and its deferred writes, the stack routes, reference-folder removal, held ComfyUI outputs, workflow stack creation, the face-touching background tasks) |
 | Models | `~/.cache/huggingface/` + VRAM | Lazy load, idle unload |
 
-**Files derived from a picture follow its thumbnail.** Each kind in `DERIVED_MEDIA_KINDS` is named like the thumbnail, from the picture's STORED path, so `ImageUtils.remove_thumbnail` deletes every kind and `ImageUtils.carry_thumbnail` (which calls `carry_derived_media` first) renames every kind when a picture moves. Every move routes through `carry_thumbnail`: the layout engine and the reference-folder scan (their `_carry_thumbnail` delegate to it), and, after their rows commit, the reference-folder relocate, move-pictures and repoint (PATCH) routes, which until #2147 carried nothing and stranded thumbnails. A repoint whose new path holds a different file, none, or one the row has no hash to check against, removes the old cached files instead of carrying them. The renders the picture route caches beside a library picture (`{stem}_watermarked-v3{ext}`, `{stem}_oriented-v2{ext}`) are deleted at the old path, not carried: a render is valid by mtime alone, so a different, older file later given the old name would be served it. A file at a render's name can be a picture renamed there, so `carry_thumbnail` deletes only when its caller passes `is_picture` and keeps every name that answers true. The root scan, `record_moves` and `restore_location` answer through `layout_move_service.pictures_at_renders`: a name is a picture when this pass lands a file there (the scan adds the new files it will import), when a row names it, or when the file holds an indexed picture's bytes (sampled `pixel_sha` plus size), which is an owner's rename no scan has followed yet. The route re-encodes what it caches, so a render never matches a picture's bytes, and a file that cannot be read is kept. It looks up a whole batch of moves at once, a few hundred renders per query, since `lower(file_path)` reads the whole table. The directory rename (`_repoint_under`), the rollback and the reference-folder routes pass nothing: the renders moved with the directory, the rolled-back path was never committed, and a reference folder has no renders. Nothing sweeps `.pixlstash-thumbnails` except by a row's current path, so a move that skips the carry strands the files for good.
+**Files derived from a picture follow its thumbnail.** Each kind in `DERIVED_MEDIA_KINDS` is named like the thumbnail, from the picture's STORED path, so `ImageUtils.remove_thumbnail` deletes every kind and `ImageUtils.carry_thumbnail` (which calls `carry_derived_media` first) renames every kind when a picture moves. Every move routes through `carry_thumbnail`: the layout engine and the reference-folder scan (their `_carry_thumbnail` delegate to it), and, after their rows commit, the reference-folder relocate, move-pictures and repoint (PATCH) routes, which until #2147 carried nothing and stranded thumbnails. A repoint whose new path holds a different file, none, or one the row has no hash to check against, removes the old cached files instead of carrying them. The renders the picture route caches beside a library picture (`{stem}_watermarked-v6{ext}`, `{stem}_oriented-v2{ext}`) are deleted at the old path, not carried: a render is valid by mtime alone, so a different, older file later given the old name would be served it. A file at a render's name can be a picture renamed there, so `carry_thumbnail` deletes only when its caller passes `is_picture` and keeps every name that answers true. The root scan, `record_moves` and `restore_location` answer through `layout_move_service.pictures_at_renders`: a name is a picture when this pass lands a file there (the scan adds the new files it will import), when a row names it, or when the file holds an indexed picture's bytes (sampled `pixel_sha` plus size), which is an owner's rename no scan has followed yet. The route re-encodes what it caches, so a render never matches a picture's bytes, and a file that cannot be read is kept. It looks up a whole batch of moves at once, a few hundred renders per query, since `lower(file_path)` reads the whole table. The directory rename (`_repoint_under`), the rollback and the reference-folder routes pass nothing: the renders moved with the directory, the rolled-back path was never committed, and a reference folder has no renders. Nothing sweeps `.pixlstash-thumbnails` except by a row's current path, so a move that skips the carry strands the files for good.
 
 **Playable video copies are keyed by picture id, not path** (#2807). A video
 the browser refuses gets an H.264/AAC MP4 made by ffmpeg
@@ -6436,7 +6647,7 @@ copy there keeps its own, and the feature's own Undo makes that reachable (move,
 undo, retag, move again). Choosing between two sets of labels is the owner's
 call, so the picture stays and the notice says why.
 
-**What travels:** the file, its tags, score, description and `created_at`.
+**What travels:** the file, its tags, score, heart, description and `created_at`.
 A picture with no tags gets the pending-tag sentinel every import writes.
 **What does not:** people, sets, projects and stacks, whose ids name different
 things in the other library; reviews, guest scores and `run_workflow_id` /
@@ -6553,7 +6764,9 @@ The HTTP auth middleware runs only for the `http` ASGI scope, so the WebSocket r
 - **JWT** carried as `Authorization: Bearer <token>`.
 - **First-owner claiming** (setting the empty owner account's initial username/password) happens by exactly one of two paths, both fail-closed:
   1. **Loopback-only interactive claim** — the first `/login` (or first `change_password` on a passwordless account) is gated by `_require_loopback_for_registration`, which pins the claim to loopback (not `is_local_ip` — the whole LAN must not be able to race for the account). The IP guard is deliberately never relaxed: under Docker's userland proxy every client appears as the bridge-gateway IP, so IP carries no operator-vs-attacker signal there. When rejected with `PIXLSTASH_IN_DOCKER=1` the 403 detail points the operator at path 2.
-  2. **Env-provisioned claim at startup** — `AuthService.claim_owner_from_env()`, called once from `Server.__init__` (the single startup chokepoint for every launch mode), claims a still-unclaimed account from `PIXLSTASH_INITIAL_USERNAME`/`PIXLSTASH_INITIAL_PASSWORD` before the server accepts requests. It **never modifies an already-claimed account** (stale env vars on restart are ignored with a log), requires both vars, and applies the same bcrypt 72-byte cap plus the login endpoint's 8-char floor. This is the supported Docker first-run path.
+  2. **Env-provisioned claim at startup** — `AuthService.claim_owner_from_env()`, called once from `Server.__init__` (the single startup chokepoint for every launch mode), claims an account that is not fully claimed from `PIXLSTASH_INITIAL_USERNAME`/`PIXLSTASH_INITIAL_PASSWORD` before the server accepts requests. It **never modifies an already-claimed account** (stale env vars on restart are ignored with a log), requires both vars, and applies the same bcrypt 72-byte cap plus the login endpoint's 8-char floor. This is the supported Docker first-run path.
+
+  An account is claimed when it has a username **and** a password hash. It can hold only one of them: `change_password` on the desktop sets a password with no username, and a `--bootstrap` run stopped between its two writes leaves a username with no password. Both paths finish such an account through `AuthService._claim_owner`, which asks for proof of the half that is set (the password must verify, or the username must match), never replaces it, and writes only if the row is still the one it checked. The hub has no writer queue, so that compare and the write run under `BEGIN IMMEDIATE`: of two claims at once exactly one wins, and the other is refused. A refused claim is a 401 on `/login`, counted like any failed login, and a warning at startup.
 
 Public paths (no auth) — defined as `AUTH_EXCLUDED_PATHS` / `AUTH_EXCLUDED_PREFIXES` in [auth.py](../pixlstash/auth.py) and matched both with and without the `/api/v1` prefix:
 
@@ -6569,7 +6782,7 @@ In addition, every scoped token (any token for which `request.state.token_scope`
 **Sessions and the credentials that may create one.** `active_session_ids` maps a `session_id` cookie to a user id. Password and desktop sessions carry no library pin and follow a switch. A token-derived session additionally records the minting token's `library_uuid` in `_library_uuid_by_session` (nothing, for a token set to cover every library, so its session follows a switch as the token does); the central gate enforces it on every library-bound request, so exchanging a token for a cookie cannot launder away its pin. Four other rules govern sessions, all enforced in `auth.py`:
 
 1. **Only an owner credential can be exchanged for a session.** `POST /login` with a `token` issues a cookie only for an *unexpired* `ALL`-scope token with **no** `resource_type`. A `READ` token, a resource-restricted token, and an expired token are each refused. The rule has one spelling, the module-level `is_unscoped_owner_token` / `is_token_expired` predicates, shared with the WebSocket handshake (`authenticate_websocket`) and matching what `require_unscoped_owner` derives from `request.state`. A refused exchange returns the same `401 {"detail": "Invalid token"}` as an unrecognised token, so the response does not distinguish the two cases; the reason is logged server-side.
-2. **Removing a token ends the sessions it created.** This is the enforced rule, and it is narrower than "a session never outlives its token": see the gaps below. `_register_session` records the minting token id in `_sessions_by_token_id` / `_token_id_by_session` (both directions, so lookup and cleanup are O(1)), and every path that removes a token calls `_drop_sessions_for_tokens` with the removed ids before flushing the token cache. That covers `delete_token` and `revoke_resource_tokens` (which `revoke_tokens_for_resource` and every object delete go through). Sessions from a password login and the seeded desktop session carry no token id and are deliberately untouched by token removal; the credential-changing paths (`change_password`, `remove_password_hash`) call `_clear_all_sessions`, which ends everything. `update_token` only toggles `watermark` and does not withdraw access, so it flushes the token cache but keeps sessions. `_session_lock` and `_token_cache_lock` are always taken separately, never nested.
+2. **Removing a token ends the sessions it created.** This is the enforced rule, and it is narrower than "a session never outlives its token": see the gaps below. `_register_session` records the minting token's `public_id` in `_sessions_by_token_public_id` / `_token_public_id_by_session` (both directions, so lookup and cleanup are O(1)), and every path that removes a token calls `_drop_sessions_for_tokens` with the removed ids before flushing the token cache. That covers `delete_token` and `revoke_resource_tokens` (which `revoke_tokens_for_resource` and every object delete go through). Sessions from a password login and the seeded desktop session carry no token id and are deliberately untouched by token removal; the credential-changing paths (`change_password`, `remove_password_hash`) call `_clear_all_sessions`, which ends everything. A password sign-in gets a session only if the hash it was checked against is still the stored one after the session is registered (`_confirm_session_password_still_current`, in the same order as the token re-check below). `update_token` only toggles `watermark` and does not withdraw access, so it flushes the token cache but keeps sessions. `_session_lock` and `_token_cache_lock` are always taken separately, never nested.
 
    Live-update sockets follow the same ends. `authenticate_websocket` records the socket's `session_id`, or its token's `public_id` and `expires_at`, and each session end (`_forget_session`, `_drop_sessions_for_tokens`, `_clear_all_sessions`) and token removal (after `_flush_token_cache`) runs `_close_websockets_of_ended_credentials`. Every path that removes a token or changes its reach without a request to act through goes through `AuthService.end_tokens(public_ids)`, which ends the tokens' sessions, flushes the cache and closes their sockets in that order: `revoke_resource_tokens` (stop sharing, every object delete, the open-time sweeps) and the ComfyUI link key's start-up delete and narrowing (`comfyui_link_service._delete_key`, `_narrow`). That closes with 1008 every socket whose session is no longer in `active_session_ids` or whose token was removed, and increments the admission generation (§18.5.1) so a handshake whose credential check ran across the change is refused and retries. A socket opened with an expiring token is closed with 1008 when it expires, and so is a socket opened by a session that token signed in (below). The loop's clock that times the close stops while the machine sleeps, so the timer wakes at least once a minute to compare `expires_at` with the wall clock. `_broadcast_ws_event` also compares each socket's `expires_at` with the wall clock and closes one past it (`check_websocket_expiry`) instead of sending to it.
 
@@ -7062,9 +7275,19 @@ A snapshot is a full copy of the live SQLite database taken via `VACUUM INTO`, t
 
 Before compression, the **live pipeline-state tables** (`picturelikeness` / `picturelikenessqueue` / `picturelikenessfrontier`) are emptied and the portable-identity tables (`user`, `usertoken`, `guest_session`, `guest_score`) are securely scrubbed. The restore path reconstructs pipeline state, while identity always remains hub-only. The expensive GPU-regenerated blobs (CLIP image/text embeddings, InsightFace face features) and derived scores are **kept**, so a restore comes back fully populated without a re-embedding pass. zstd gives roughly a 3× reduction on embedding-heavy snapshots, which is what makes keeping the blobs affordable. SQLite cannot query a compressed file in place, so a snapshot is treated as an archive: it is decompressed to a private scratch `.sqlite` only when actually read (restore / preview), via `materialize_snapshot()`, then scrubbed again after schema upgrade before any restore consumer opens it.
 
-The manifest JSON contains: `picture_count`, `picture_ids`, `picture_set_count`, `project_count`, `character_count`, `schema_version`. A complete `{picture_id: metadata_hash}` map is written to a **separate** `<uuid>.hashes.json` sidecar (not the manifest, so the snapshot-list endpoint — which parses every manifest for its small counts — never reads the multi-MB hash blob). The hash sidecar lets the interactive restore preview / hash-compare read per-picture hashes from an uncompressed file, so it never has to decompress the archive.
+The manifest JSON contains: `library_uuid`, `picture_count`, `picture_ids`, `picture_set_count`, `project_count`, `character_count`, `schema_version`. A complete `{picture_id: metadata_hash}` map is written to a **separate** `<uuid>.hashes.json` sidecar (not the manifest, so the snapshot-list endpoint — which parses every manifest for its small counts — never reads the multi-MB hash blob). The hash sidecar lets the interactive restore preview / hash-compare read per-picture hashes from an uncompressed file, so it never has to decompress the archive.
 
-Delete and GFS prune find a snapshot's files through its row, so a file with no row is never removed. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
+Delete and GFS prune find a snapshot's files through its row, so neither ever removes a file with no row. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
+
+An app that is killed runs no clean-up, so `Vault.__init__` calls `SnapshotService.settle_unlisted_files` once, before a snapshot can start. It looks only at names `create_snapshot` gives, in the date folders, and never at a uuid a row names. If the rows cannot be read it does nothing. Two processes can open one library, so this pass and `create_snapshot` both look for a second row of the same archive inside their own write: one archive has one row.
+
+| Files with no row | What happens |
+|---|---|
+| Archive or readable manifest missing (stopped while it was made or deleted) | Removed once untouched for `SNAPSHOT_SCRATCH_MAX_AGE_SECONDS` |
+| Whole, and the manifest names this library | Listed again, without its label. A full restore that stops after the database swap leaves the newer snapshots and its own safety snapshot like this |
+| Whole, but from another library or from a version that did not write `library_uuid` | Left alone and logged, because restoring another library's snapshot would replace this one |
+
+"Whole" relies on the archive and the manifest being flushed to disk before the row is saved, and on delete removing the map copy last.
 
 **Retention policy:**
 
@@ -7084,9 +7307,10 @@ else `DAILY` if today has no automatic snapshot at all. Because a higher tier
 fills the lower slots (a monthly counts as this week's weekly and today's
 daily), an aligned boundary day yields a single monthly rather than three
 near-identical snapshots. `_apply_gfs_retention` then prunes each tier to its
-keep count independently. The safety snapshot of a full restore passes the
-snapshot being restored as `keep_snapshot_id`, so its own pruning cannot remove
-it. The whole schedule is gated by the
+keep count independently. A snapshot that is being restored in full stays until
+the restore has ended (`_snapshot_id_being_restored`), because the restore takes
+its skin-detail maps after the swap: pruning passes over it, and
+`delete_snapshot` refuses it with 409. The whole schedule is gated by the
 `daily_snapshots` server-config switch (`Vault.daily_snapshots_enabled`).
 
 ### 18.3 `metadata_hash`
@@ -7114,9 +7338,11 @@ Whether such a legacy file needs upgrading is decided by **schema currency, not 
 | `compare_hashes(snapshot_id, picture_ids)` | Returns per-picture hash equality so the UI can show which pictures changed. |
 | `preview_full(snapshot_id)` | Dry-run diff. Classifies every picture across the whole vault via `metadata_hash` (revert / recreate / delete / missing-file / unchanged) and lists **only the changed** resources (capped at 200), so the preview spends its budget on what actually changes rather than the first 200 rows. Scans only id/path/hash columns — the retained embeddings are never loaded for the full set; a live picture with no stored hash is loaded whole, in chunks, to compute one, as snapshot capture does. |
 
-Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. `RESTORE_STARTED` goes out only after the safety snapshot, the schema upgrade and the missing-file check (`_restore_full_checks`), so a restore those refuse, or a dry run, tells no other tab. Until then other tabs stay live: an edit made in one after the safety snapshot is in neither that snapshot nor the restored database. The server stops admitting requests only at the swap. The swap can still refuse after `RESTORE_STARTED` when another handle holds the database open (see below), and that emits `RESTORE_FAILED`. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
+Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner` (and refuses when its thread has not ended after `_RUNNING_TASKS_STOP_S`, since the task it is handing over would run on the restored library), **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. `RESTORE_STARTED` goes out only after the safety snapshot, the schema upgrade and the missing-file check (`_restore_full_checks`), so a restore those refuse, or a dry run, tells no other tab. Until then other tabs stay live: an edit made in one after the safety snapshot is in neither that snapshot nor the restored database. The server stops admitting requests only at the swap. The swap can still refuse after `RESTORE_STARTED` when another handle holds the database open (see below), and that emits `RESTORE_FAILED`. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
 
-**A restore follows files that were moved since the snapshot.** The snapshot holds the old path, which would read as a deleted file. So every restore, preview and batch check first writes the live place (`file_path`, reference folder, caption file names) into its upgraded scratch copy (`_follow_live_files`), before anything else reads it. A row is followed only when it is known to be the same picture: `imported_at` decides, then `pixel_sha`, never the id alone. A live place that cannot be looked at now (an unplugged drive) gives way to the snapshot's when the file there has the content the live row recorded: it was moved back by hand. That needs a folder row that still names the old directory. If the folder stays on the drive, because another of its pictures is followed or because the restore writes into the live library, the picture keeps its live place too: one row names one directory. The hash backfill, which writes the copy back over an old snapshot, does not follow. A picture moved into a reference folder brings that folder's live row along. For a full restore, which installs the copy's folder rows, and for its preview (`installs_folders=True`), `_merge_readded_folders` then leaves one row where such a live row and a row of the snapshot name the same directory, or one inside the other: a scan knows only the pictures of its own row and would import the rest again. The outer row keeps the pictures of both; for the same directory that is the snapshot's row. Each row left also gets every mount point at or below it that a row of either library recorded (`mount_points`), so the next scan still knows which drives may be away. **A full restore does not make a protected original deletable.** `allow_delete_file` is asked only of the folder row a picture is filed under, so a row left in the copy is set to protected when a row of either library protects its directory, or one inside or around it, and when a picture filed under it is in a protected folder today. The folder a file lies in decides: a picture the owner moved from a protected folder into a deletable one stays deletable. A followed row whose digest changed has no stored hash, and the full preview computes it from the copy instead of using the snapshot's hash file.
+**What the swap would roll back is read in the swap's own job.** The `Snapshot` rows and `deleted_file_log` live in the database the swap replaces, so the cleanup writes the live ones back. `_do_swap` reads both directly before it swaps. A full restore first waits up to 60 s for running tasks, and one of them can purge the Scrapheap or finish the daily snapshot meanwhile. Read any earlier, such a deletion would be lost with its picture back in the library without a file, and such a snapshot would be missing from the list. The cleanup matches the restored pictures against that same ledger; the match before the swap serves only the report and the missing-file check.
+
+**A restore follows files that were moved since the snapshot.** The snapshot holds the old path, which would read as a deleted file. So every restore, preview and batch check first writes the live place (`file_path`, reference folder, caption file names) into its upgraded scratch copy (`_follow_live_files`), before anything else reads it. A row is followed only when it is known to be the same picture: `imported_at` decides, then `pixel_sha`, never the id alone. A live place that cannot be looked at now (an unplugged drive) gives way to the snapshot's when the file there has the content the live row recorded: it was moved back by hand. That needs a folder row that still names the old directory. If the folder stays on the drive, because another of its pictures is followed or because the restore writes into the live library, the picture keeps its live place too: one row names one directory. One file belongs to one picture: a row left at a path that is a followed picture's file now counts as missing. So does a row at the path of a live picture with other content, which may have come after the snapshot. The same content there is the old file, imported again. The hash backfill, which writes the copy back over an old snapshot, does not follow. A picture moved into a reference folder brings that folder's live row along. For a full restore, which installs the copy's folder rows, and for its preview (`installs_folders=True`), `_merge_readded_folders` then leaves one row where such a live row and a row of the snapshot name the same directory, or one inside the other: a scan knows only the pictures of its own row and would import the rest again. The outer row keeps the pictures of both; for the same directory that is the snapshot's row. Each row left also gets every mount point at or below it that a row of either library recorded (`mount_points`), so the next scan still knows which drives may be away. **A full restore does not make a protected original deletable.** `allow_delete_file` is asked only of the folder row a picture is filed under, so a row left in the copy is set to protected when a row of either library protects its directory, or one inside or around it, and when a picture filed under it is in a protected folder today. The folder a file lies in decides: a picture the owner moved from a protected folder into a deletable one stays deletable. A followed row whose digest changed has no stored hash, and the full preview computes it from the copy instead of using the snapshot's hash file.
 
 **A locked set's picture keeps its row though its file is missing.** A locked set's membership cannot change, so `_post_restore_cleanup` leaves out of that drop every picture `locked_picture_ids` reports, read in the restored database. A picture the permanent-deletion ledger drops is still dropped.
 
@@ -7206,7 +7432,7 @@ Clearing `usertoken` in the swapped-in database is only half of it. `AuthService
 | `GET` | `/api/v1/snapshots/status` | Active restore job status. |
 | `POST` | `/api/v1/snapshots` | Create a MANUAL snapshot. |
 | `PATCH` | `/api/v1/snapshots/{id}` | Update a snapshot's label. |
-| `DELETE` | `/api/v1/snapshots/{id}` | Delete a snapshot and its files. |
+| `DELETE` | `/api/v1/snapshots/{id}` | Delete a snapshot and its files. 409 while a full restore of it runs. |
 | `GET` | `/api/v1/snapshots/{id}/restore/preview` | Dry-run preview for full restore. |
 | `POST` | `/api/v1/snapshots/{id}/restore` | Full restore (body: `dry_run`). |
 | `POST` | `/api/v1/snapshots/{id}/restore/batch` | Batch per-resource restore. |
@@ -7322,7 +7548,10 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  (`suffixes_collide`). An edit writes no caption file while the picture's own
+  file is not there: an absent drive leaves its empty folder behind, and a file
+  written into it would make the older one on the drive read as an edit.
+  **A kind that is off is not read on import either.**
   Every path that brings pictures into the library asks
   `library_settings_service.caption_read_plan`: upload and zip import (one-shot
   and staged), watch folders, the local import when the commit carries no
@@ -7381,14 +7610,26 @@ and updates `file_path` on the existing row instead.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
-  rows beneath any of them are kept. A pass that finds no files at all while rows
+  rows beneath any of them are kept. The walk is `media_files.walk_storable`: an
+  entry whose name is not UTF-8 cannot be stored, so it is left out and logged,
+  and one such name never stops the scan. A picture renamed to such a name reads
+  as gone and goes to the Scrapheap like any other (§18.7); it comes back when
+  its file is at its path again. Only the steps that delete a row for good, the
+  start-up cleanup and the full restore with its preview, hold back while the
+  library folder holds such a name, a part that cannot be listed, or a recorded
+  mount point that is away (`scrapheap_service.unstorable_rename_check`; the
+  folders a file system or a NAS keeps for itself, `is_in_system_folder`, do not
+  count). The scan and `MissingFilePurgeTask` do not ask it. Scrapheap retention
+  does not either: the picture sat in the Scrapheap for the window the owner
+  chose. A pass that finds no files at all while rows
   exist deletes nothing — an unmounted drive is an empty directory, and
   `Vault.__init__` will have recreated the mount point. `scrapheap_removed` then
   consults the `PictureMove` journal through
   `MissingFilePurgeTask._separate_our_own_moves` before it deletes anything, so a
   scan overlapping the move engine's rename-then-repoint window repoints the row
-  instead of binning it. A row it does bin goes to the Scrapheap, not away
-  (§18.7).
+  instead of binning it. The reference-folder relocate and move-pictures
+  routes journal their moves too, see §24.4. A row it does bin goes to the
+  Scrapheap, not away (§18.7).
   Both sweeps decide from rows read before their write is queued, so each
   checks a row again before binning it. Just before the write is queued, on
   the task's own thread, each keeps a row whose file is back at the path that
@@ -7718,7 +7959,7 @@ Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(v
 
 **A batch takes new rows only while it is the newest undoable unit.** Undo takes a batch only when it is whole at the top of the applied history (`_enforce_latest_undo_unit`), and a gesture sent as several requests shares one id, so another change recorded between two of them would leave neither the batch nor that change undoable. The recorder therefore refuses an undoable row whose batch already has applied rows below a newer change, with a **409** before anything is written (`enforce_batch_is_latest`); the earlier requests stay one undo step. Undo pressed while a gesture is still sending reverts the rows recorded so far; the batch then has no applied rows, so the rest is accepted as a new undo step under the same id and nothing is lost. Callers that would otherwise catch that refusal and carry on, or would have changed files by then, check up front: the bulk auto-stack before its first group (a dry run is not checked), the move to another library before it copies anything, and a layout migration pass and `move_to_match` before they rename a file.
 
-**Undo is last-in-first-out, and its refusal says how to get back.** A named undo (`POST /operations/{id}/undo`, `POST /operations/undo` with a body, or the batch route) of a step that is not the newest is refused by `_enforce_latest_undo_unit`, because writing an older `before` over a newer change would leave that change reading `applied` while its effect is gone. The refusal is a **409** whose `detail` is an object, built by `_not_latest_error` (`UndoNotLatestError.detail`): `code: "undo_not_latest"`, a readable `message`, `operation_ids` (the step's applied rows), `batch_id`, `later_change_count` (later steps counted as History shows them, a batch as one), `blocking_operation` (the newest later step outside the batch), and `scrapheap_picture_ids` (pictures the step moved to the Scrapheap that are still there). A bare "stale" read as "the data is gone" to someone who deleted by mistake and kept working, when the pictures were sitting in the Scrapheap. So the message names both ways back: undo to the step from History (which takes the later steps too), or restore from the Scrapheap without undoing anything. It never mentions the Scrapheap for pictures restored or permanently purged since. The builder selects columns only, so a refusal hydrates no history rows beyond the ones it already held (`test_stale_batch_check_builds_only_the_newest_blocking_operation`). Every other `OperationLogError` keeps a plain string `detail`.
+**Undo is last-in-first-out, and its refusal says how to get back.** A named undo (`POST /operations/{id}/undo`, `POST /operations/undo` with a body, or the batch route) of a step that is not the newest is refused by `_enforce_latest_undo_unit`, because writing an older `before` over a newer change would leave that change reading `applied` while its effect is gone. The refusal is a **409** whose `detail` is an object, built by `_not_latest_error` (`UndoNotLatestError.detail`): `code: "undo_not_latest"`, a readable `message`, `operation_ids` (the step's applied rows), `batch_id`, `later_change_count` (later steps counted as History shows them, a batch as one), `blocking_operation` (the newest later step outside the batch), and `scrapheap_picture_ids` (pictures the step moved to the Scrapheap that are still there). A bare "stale" read as "the data is gone" to someone who deleted by mistake and kept working, when the pictures were sitting in the Scrapheap. So the message names both ways back: undo to the step from History (which takes the later steps too), or restore from the Scrapheap without undoing anything. It never mentions the Scrapheap for pictures restored or permanently purged since. The builder selects columns only, so a refusal hydrates no history rows beyond the ones it already held (`test_stale_batch_check_builds_only_the_newest_blocking_operation`). Every other `OperationLogError` keeps a plain string `detail`. Redo takes the same care: `POST /operations/redo` accepts an optional `operation_id`, and refuses with a **409** when that id is not part of the next step to redo.
 
 **The background layout move counts as another change.** `LayoutMoveTask` records an undoable row with no batch (`source="system"`). Under a project, set or person layout, a membership change stamps its pictures, and once `CHECK_DEBOUNCE_S` (5 s) has passed with no further change to them the task may move them. A long batched action (a tag fan-out, Auto-stack, a move to another library) started within about 5 s of such a change can have that move recorded between two of its requests, so its next request is refused with the same 409 although the person made no other change. System rows are not left out of the check, because the batch would then be split around the move's row and Undo would refuse both.
 
@@ -7874,8 +8115,8 @@ whole restore and the operation stays `applied`.
 - **A non-picture operation is not fed to the picture applier.** `_restore` skips
   any operation whose `target_type` is not `TARGET_PICTURE`: its payload is not a
   `{picture_id: facets}` map, and reading its keys as picture ids would corrupt the
-  restore. Such an operation is restored entirely by its hook (the tag-group move, §6.1
-  is the first). It is recorded with `record_payload_operation_in_session`, which
+  restore. Such an operation is restored entirely by its hook (the tag-group move, §6.1,
+  and a person's reference pick, §25.30). It is recorded with `record_payload_operation_in_session`, which
   shares the redo-stack supersession with the picture recorder.
 
 Pinned by `tests/test_operation_log.py::test_a_post_restore_hook_runs_once_per_restore_with_its_whole_batch`
@@ -7950,7 +8191,8 @@ worth knowing:
   encoded again as a TIFF (`DOWNLOAD_KEEPS_FORMAT`; the strip does not apply to
   TIFF). Pillow cannot strip a HEIC, so a turned, watermarked or stripped HEIC
   download is the JPEG render, as it was before. PNG keeps a TIFF's alpha and 16-bit grey; a
-  mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. These renders
+  mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA, a CMYK one
+  through its own colour profile (`convert_for_display`). These renders
   are not disk-cached, because a cache hit takes its media type from the
   stored file's extension.
 
@@ -10194,8 +10436,7 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   one.
 - **The residue no ordering removes** is a power loss between the last rename
   and the commit: the file is at the new path and the row still names the old
-  one. It is the same residue `POST /reference-folders/{id}/move-pictures` has
-  always carried. In a reference folder the scan repairs it by `pixel_sha` every
+  one. In a reference folder the scan repairs it by `pixel_sha` every
   300 s, well inside the purge sweep's hour; in the library's own root there is
   no scan, which is why the batch is 200 files rather than the whole library.
 - **A symlinked source is refused.** `os.link` follows the link, so moving one
@@ -10318,6 +10559,28 @@ picture id in hand until after it has decided the pairing. A claimed row is
 marked consumed and rows are pruned after `RETENTION_S`: a pair is not unique
 over time, and a row kept for ever would let a genuine owner move between the
 same two folders next month be dismissed as ours.
+
+The reference-folder relocate and move-pictures routes also move files first and
+repoint the rows after, so they journal each file before it moves
+(`open_folder_moves`, reason `folder`). While such a row is open, a scan or a
+purge sweep does not read the vanished file as deleted, and a scan does not
+import a file at either end as new. The row ends with the move: `close_folder_moves`
+drops it in the write that repoints the pictures, or after the files were put
+back. It first takes back a repoint a scan made meanwhile, with the name and the
+cached files that went along. Only the roll-back itself says that a file is back:
+a file at the old path can be another one that took the name. A picture whose file
+could not be put back is pointed at the file where it is, and a file that cannot
+be seen keeps its row for the next scan. A scan's repair checks again in its own
+write that the move is still open, and does not touch the disk there.
+`repoint_moved_pictures` changes a picture's path and its reference folder
+together, since removing a folder deletes the pictures that name it. A path in no
+reference folder leaves the picture in its old folder, so
+`DELETE /reference-folders/{folder_id}` looks at where each file is, by the
+picture's path or its open move. A file in another reference folder keeps its
+picture, which is filed there. A file in none refuses the removal with 409, until
+its place is a reference folder. In Docker only an open move counts: a folder
+whose mount is gone is known by its host path, while its pictures have container
+paths.
 
 `ReferenceFolderScanTask`'s result carries `external_moved_picture_ids` — the
 moves it attributes to the owner — which is exactly Phase 5's input.
@@ -10491,6 +10754,16 @@ left out.
 `GET /library/folders/pictures?path=` (owner only, #3831) answers the ids of
 the pictures one folder's count counts (`library_folder_picture_ids`, the same
 stored-path read), for the Folders row menu's Create set and Create person.
+`GET /library/folders?changed=true` adds `changed_at`, and `GET /library/changes`
+(owner only) gives the same time per person and set, for the sidebar's Recently
+changed order. `picture_changes_service` derives both on request, with nothing
+stored or cached: a picture's last change is the newest of its import, its
+operation-log rows (or their undo) and its human label-ledger rows, which tag
+reviews write without an operation. Background tagging and captioning write
+neither, so they do not count, and layout moves are left out. A person or set is
+dated by the pictures it holds now, so taking one out does not date it. For
+100k pictures and a million edits it takes about 1 s for people and sets and 2 s
+for folders, so it is only read while that order is selected.
 
 ### 24.5 Reconciling moves made outside PixlStash
 
@@ -10643,8 +10916,8 @@ chose.
 - **Tag is not reconciled.** The default layout never places by tag and Phase
   4c (custom layouts) has not shipped, so a tag-typed layout segment is
   unreachable through the product today; `reconcile_move` still classifies a
-  hypothetical one correctly, the applier skips it, logs it and reports it
-  as the move's reason in `skipped_moves`.
+  hypothetical one correctly, the applier skips the whole move, logs it and
+  reports the tag as the move's reason in `skipped_moves`.
   `ponytail:` marked in the service module for when 4c ships a layout builder
   that can select `Facet.TAG`.
 
@@ -10661,13 +10934,13 @@ already have been picked upstream. `read_named_components` closes that:
 building its key→name map, two different names landing on the same key mark
 that key **unreadable** rather than keeping whichever the vocabulary query
 happened to return last — the same safe direction as an unparseable
-component, not a coin flip between two real entities. A name refused at
-either layer is logged and the one change it belonged to is skipped; the rest
-of the review's changes (and every other review in the batch) still apply.
+component, not a coin flip between two real entities. An unreadable key
+reads as a folder the layout does not know, so it forms no change of its own.
 A review that changes a locked set is skipped whole (`_apply_one`, logged): a
 locked set's membership cannot change, and applying only the other half of a
 move from one set's folder to another's would leave the picture in both sets
-or in neither.
+or in neither. A name `_resolve_entity_id` refuses skips the whole review for
+the same reason. Every other review in the batch still applies.
 **Every review sent is cleared from the queue** (it was explicitly acted on
 by id), and each change it could not make is reported back with a reason.
 `_apply_one` returns whether the picture changed and one sentence per refused
@@ -13460,6 +13733,13 @@ the ComfyUI folder it belongs in. `POST /model-downloads {file}` fetches it;
 **the request names a file, never a URL**, so no client can point the server at
 an address of its choosing.
 
+On Comfy Cloud nothing is marked `downloadable` and no running download is
+waited for (`judge` and `bypass_missing_loras` with `downloads_help=False`):
+the file would land on the owner's computer, where Cloud cannot load it. Each
+missing model carries `on_cloud: false` instead, and a LoRA the shelf has one
+file of carries `upload_sha256`. One being uploaded is waited for as a download
+is: `models_downloading`, with `uploading: true`.
+
 - **A model named by digest alone.** ComfyUI-PixlStash's VAE, CLIP, adapter,
   ControlNet and upscale loaders hold a SHA-256 and no file name, so the
   pre-flight's name check never sees them. `judge` is handed the shelf's
@@ -14271,7 +14551,9 @@ reads that change nothing:
 
 **A character's reference set.** `set_id` and `character_id` together are
 accepted only when the set is that character's reference set, and a reference
-set given alone is resolved to its character (`_scope`). The run is then filed
+set given alone is resolved to its character (`_scope`): the person it sits
+under, else the one person whose reference is linked to it (none when two
+share it, and none for a deleted set). The run is then filed
 under the character (`training_run.character_id`) while the builder reads the
 set's pictures (`_gather_export_pictures` takes the set first), and its subject
 defaults to a person. `TrainingService.enqueue` needs at least one of the two.
@@ -15190,7 +15472,7 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
     `EmptySD3LatentImage`; a sampler fed by a switch between the picture's
     latent and an empty one (Qwen-Image 2.1's template) is wired to the empty
     one; either way `denoise` becomes 1.0, and a `SaveImageAdvanced` becomes a
-    `SaveImage`, the saver PixlStash collects from. Anything else is a 422 with the
+    `SaveImage`, so the sheet is a PNG. Anything else is a 422 with the
     reason (no reference read, more than one pass, or a start it
     has no canvas class for). One already sized is copied onto the sheet's
     canvas, not refused.
@@ -15307,7 +15589,50 @@ translates.
   rows of the pictures it removes, as it clears a pinned thumbnail, so a
   reused picture id never joins. `reference_cluster_ids` drops an
   id whose picture is deleted or no longer carries the person's face; none left
-  means no reference cluster.
+  means no reference cluster. `is_centre` marks the face it was picked round
+  (at most one, and only while the set still holds it; `reference_centre_id`), so the view ranks it against that face.
+- **The person's reference is one thing.** It is automatic (the star rules
+  below) until the owner picks one, and then it is a picture set linked by
+  `Character.reference_set_link_id` (a plain id, like `thumbnail_picture_id`;
+  a deleted set reads as no link, `linked_reference_set_id`). `PUT
+  /characters/{id}/reference-set {set_id}` links any set, clears the
+  reference cluster, and `null` makes it automatic; the reference then
+  follows the set as it changes (its first `MAX_LINKED_REFERENCES`, 5000,
+  pictures with the person's face: every reader puts them in one `IN`). A person's own hidden set
+  is refused (422). A cluster pick is a set too: `PUT
+  /characters/{id}/reference-cluster` keeps the rows above (for the centre),
+  makes the set under the person named `<name> reference` at the first pick
+  and found by `Character.reference_cluster_set_id` after, so a rename makes
+  no second one, hold exactly those pictures (`replace_members` from
+  `services/picture_set_members.py`, recorded and undoable like the set
+  screen's replace) and links it; `[]` unlinks. The pick, the set and the
+  link are one transaction (`pick_cluster_in_session` in one recorded task):
+  a pick refused for a face (422), a locked set (423) or any other failure
+  keeps none of it, so a first pick that fails makes no set. The link and the
+  rows are no picture facet, so the pick records them as a second operation,
+  `characters.reference` (`services/reference_pick.py`), in the same batch; its
+  post-restore hook (§21.3) writes them back, unless the person's reference
+  changed since. The set keeps
+  stacks whole like any set, so the reply names the reference as it stands:
+  the picked pictures and any stack sibling with the person's face.
+  A cluster picked before picks were kept as sets (rows, no link), or whose
+  set was deleted (a link to no set), gets its set once, when the library
+  opens (`link_picked_clusters` in `Vault.start()`, logged, also without
+  background workers), so it is the reference without a new pick.
+  Training only reads the link (`reference_set_for_training`): no read of
+  the reference waits on the writer.
+  `reference_cluster_ids` reads the link first, the person's live faces on the
+  set's pictures, else the rows, so every reader below agrees: likeness and
+  face assignment, Edit person (`GET /characters/{id}/reference_pictures`
+  answers all of a picked reference, 10 automatic ones), sheets, Studio, the
+  cluster view (`reference_set_id` beside `reference_cluster`) and training,
+  whose Train dialog's "Reference set" is the linked set (`GET
+  /training/dataset`; `_scope` accepts it with the person's id though it may
+  sit anywhere). Automatic references are no set, so that option waits for a
+  pick. The hidden `reference_picture_set` is not the reference: it holds the
+  person's own pictures (generated in their view, copied from a source).
+  The link is a cross-object field (`CHARACTER_CROSS_OBJECT_FIELDS`), withheld
+  from a token that cannot see the set.
 - **Steering.** `select_reference_faces_for_character` returns the person's
   faces on the reference cluster, most central first, capped at `max_refs`,
   before its star rules; so sheet ranking, the Sheets step's reference strip,
@@ -15324,8 +15649,11 @@ translates.
   reference), `similarity_to_reference` (centroid to the reference cluster's
   centroid, or the largest cluster's before one is picked) and `from_sheets`
   (most members share a source picture with three others: cut from a sheet);
-  the reference cluster first, then largest first. `PUT
-  /characters/{id}/reference-cluster` stores `picture_ids`, 422 naming any id
+  largest first, never reordered by the reference. `reference` is the saved
+  cluster on its own (`reference_cluster`, pure): its faces ranked against
+  `reference_centre`'s face, else their centroid. `PUT
+  /characters/{id}/reference-cluster` stores `picture_ids` and an optional
+  `centre` (one of them, else 422), 422 naming any id
   without the person's face, `[]` clears. Both are `OWNER_ONLY`; the GET is
   untemplated so it can also sit on `READ_BLOCKED_GET_PATHS`. The route only
   translates: `read_person` and `save_reference_cluster` are thin vault
@@ -15356,8 +15684,8 @@ translates.
   `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats` take
   `face_cluster=N` (+ `face_cluster_threshold`, default `SAME_PERSON`) beside
   one `character_id`: only that person's "Cluster N" as the view numbers it
-  (`person_cluster_ids`, which shares `reference_first` with the route, so the
-  two cannot order differently). One helper resolves it for all six
+  (`person_cluster_ids`; both keep `cluster_faces`' order, so the two cannot
+  order differently). One helper resolves it for all six
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
   `query_params["id"]` like a scope; search and the likeness groups intersect
   their candidate sets; the stats narrow their picture subquery
@@ -15368,7 +15696,7 @@ translates.
   pictures in its scope. The routes' gate policies are unchanged; this is a
   parameter the gate cannot express. Each read re-reads the faces; the
   clustering itself is cached for the last four keys of (person, threshold,
-  reference, a digest of every face's picture id and embedding), because the
+  a digest of every face's picture id and embedding), because the
   grid asks once per stream batch and the linkage is about 3 s at 5k faces.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.
@@ -15444,6 +15772,169 @@ prompt box, and keeps the two apart in the picture.
 - **Choices live in the client** (browser storage) for now; the run carries
   them, never a reference to stored state. Contract: integration §2.
 
+### 25.32 Training computers: this one or a rented GPU on Vast.ai (#4581)
+
+The Models sidebar's top slot picks where training runs: **this computer** or
+**Vast.ai**. Vast.ai is one choice, never a marketplace. PixlStash searches its
+offers on the owner's terms and quotes one machine.
+
+**Files.**
+
+- `services/training_computers.py`: `training-computers.json` beside the hub
+  (`update()` reads, changes and writes it under one lock),
+  `{default, vast: {countries, preference, limit_usd, idle_timeout_minutes}}`.
+  The machine's choice,
+  not a library's. `countries` null is "anywhere", chosen on purpose; `[]` is
+  the starting state and refuses a quote until the owner picks.
+- `services/vast_ai.py`: the key in `vast-ai.key` beside the hub, created by
+  `create_private_file(strict=True)` and moved over the old one. No route reads
+  it back; the listing says only `connected`. It goes to
+  `https://console.vast.ai` in a `Bearer` header and nowhere else. Also the
+  offer search (`POST /api/v0/bundles/`), the credit (`GET
+  /api/v0/users/current`: `credit`, else `balance`; an answer or a refusal is
+  kept a minute, so the sidebar never waits on a Vast.ai that is down) and
+  `choose`.
+- `training/rented_quote.py`: the whole-run estimate for one offer.
+- `routes/training_computers.py`: the routes (integration §2).
+
+**The trust terms** (`vast_ai.offer_query`): verified, a datacenter host, one
+on-demand GPU (no `bid` offer), reliability at least 0.99, CUDA 13 (Ostris's
+image needs driver 580), at
+least 100 Mbit/s down, a direct port, the disk the run needs, the owner's
+countries, and a host rentable for the retrieval window. `clean_offer` and
+`search_offers` check again only what an offer carries reliably: not
+interruptible, one GPU, a price, the reliability floor and the country. The
+estimate drops a host whose remaining rental time would not cover the run and
+a day to collect it. The rest is Vast's filter alone.
+
+**Speeds** are read as Mbit/s, though Vast's API page says MB/s: the console
+shows Mbps, and the smaller unit can only make a transfer estimate longer.
+
+**The estimate.** A rented card has no measurement here. `reference` takes the
+newest `training_profile_measurement` row for the same recipe and profile on a
+card in `RELATIVE_SPEED` and scales it to an RTX 3090; with none the time per
+update is guessed from the profile's memory and the quote says `basis:
+rough`. The route resolves the recipe once per offered card size with `fit:
+auto` (the quality the owner chose stays fixed) and drops sizes no profile
+fits. The total is the GPU hours for worker start, model download, training
+and previews, and collecting results, plus Vast's per-GB bandwidth. Storage
+while results wait on a stopped machine is quoted apart, per day.
+
+**Choosing** (`vast_ai.choose`), within the per-run limit only (the limit
+covers the run's GPU time and bandwidth; storage while results wait is quoted
+apart): Cheapest is the
+lowest total; Fastest the shortest time; Balanced the fastest within 10% of the
+cheapest total if it saves at least 15% of its time, else the cheapest. Totals
+equal to the cent and times equal to the minute are a tie the more reliable
+machine wins. Nothing over the limit is ever picked, and the search is never
+widened: the answer is `recommendation: null` with a `reason`.
+
+**A rented run.** With Vast.ai the default, `POST /training/jobs` skips this
+computer's checkout and GPU and runs the quote (`rented_quote.quote_run`, the
+quote route's own code). It is refused (409, the quote's reason) unless a
+machine fits within the limit. The run is enqueued with the pick as
+`rented` and the trainer `ai-toolkit-vastai`
+(`training_plugins/vast_ai`). That plugin is the ai-toolkit plugin with no
+recipes of its own, and what it launches is `runner.py`, not `run.py`, with
+the same argv, process group and pid tracking. The service's `_run_rented`
+builds the dataset and runs the usual prepare, submit, poll, early-save drop
+and import with `_RentedLease`, which holds no card here. No memory probe, no
+measurement and no deferred preview pass is made: none would be of this
+machine.
+
+The runner (`training_plugins/vast_ai/runner.py`):
+
+1. Rents the offer with Ostris's `ostris/aitoolkit` image at a pinned tag
+   (`vast_ai.IMAGE`), in SSH mode. Its `onstart` exports a fresh secret as
+   `AI_TOOLKIT_AUTH` (the UI's password; unset, the UI admits anyone), starts
+   `/start.sh`, and starts the watchdog, which never touches a machine that
+   is training (`pgrep run.py`), so a run goes on with this computer asleep.
+   It STOPS the machine (disk and results kept) with Vast's per-instance
+   `CONTAINER_API_KEY` when the run's limit is up since the machine started,
+   training or not, or when nothing trains and `/root/.pixlstash-alive` is
+   older than the owner's timeout (never with no timeout).
+2. Attaches a key pair made for the run to this instance only, and opens
+   `ssh -L` to the UI's port 8675, which is never opened to the internet.
+   The ssh ignores the owner's `~/.ssh/config` (`-F none`, no agent or X
+   forwarding, no shared connection). The tunnel's remote command touches the
+   heartbeat file for each line a thread writes every 30 s, and ends when the
+   runner does. Vast publishes no host keys,
+   so the first one is kept for the run (`accept-new`).
+3. Uploads the dataset, posts the rendered config with the machine's paths
+   (it refuses a config that still names a folder here), starts the job and
+   the queue, and mirrors the job row, `log.txt`, `loss_log.db` and samples
+   into the run's files. Checkpoints come back only at the end, with the
+   config: each is hundreds of MB, and fetched mid-run they held the step
+   count and the previews still. So a rented run's board offers "Use this
+   step" only for the last column until it ends. At the end each file is
+   fetched on its own, and the pass is made up to `COLLECT_TRIES` times while
+   the final LoRA is missing, so one file not downloadable yet loses nothing;
+   a finished run whose LoRA never came is an error. A connection dropped
+   during the upload is reconnected and the upload made again. Between downloads the
+   runner reads the job row and log again, so the step count moves through a
+   catch-up; a pass of more than `QUIET_FETCHES` samples and checkpoints (the
+   loss log is not counted, so one round of four previews stays quiet; after
+   this computer slept, or at the end) writes `FETCH_INFO`, "Bringing back
+   files from the rented machine: k of n", which the plugin's `fetching` hook
+   turns into the live payload's `fetching` `{done, total}` and the run page
+   into a toast, pushed again only when the count moves.
+4. Destroys the machine once it has collected, with the key it was rented
+   with (one removed or replaced since does not keep it alive): done,
+   failed, Stop, a signal, or the run's limit. A create whose answer is lost
+   is followed by destroying any machine labelled with the run's id. A
+   machine that cannot be destroyed fails the run with where to destroy it
+   by hand.
+
+**PixlStash away.** A lost connection (a laptop asleep) is not a failed run:
+`Link.reconnect` waits for the network and Vast for up to 7 days, starts a
+machine its watchdog stopped (`state.restarted`), and reopens the tunnel. A
+restarted machine has finished training, so the runner collects and the run
+is completed if its final LoRA came back. A runner that died (a reboot) is
+replaced at the next start: `reconcile_on_startup` asks the plugin to
+`resume` a run whose job is on a live machine, then watches it as a live
+run. One that died before its job was made has its machine destroyed.
+
+**The limit** is by cost or by time (`limit_kind`). By cost, the quote picks
+within `limit_usd`; by time, an estimate within `max_run_hours`. Either is
+also the machine's firm stop (`rented_quote.hard_stop_seconds`): the hours,
+or the GPU time the dollars buy at the machine's price an hour.
+
+Stop only raises the job's stop flag; the runner stops the remote job,
+collects what it saved and destroys the machine.
+
+The secret, the private key and the instance id are in `vast-state.json` and
+`vast-ssh-key` in the run's work dir, made for this account only.
+
+**Gated models.** A recipe whose model HuggingFace gates
+(`rented_quote.gated_models`, asked of `/api/models/{repo}`; unknown counts as
+gated) trains once the owner has accepted its licence on HuggingFace with
+their own account: no API accepts it for them. `huggingface.access` asks with
+the stored token for one of the model's guarded files (`HEAD
+/{repo}/resolve/main/<file>`: 401/403 is not accepted), and `POST
+/training/huggingface/licences` answers it per model with the page to accept
+it on. A rented machine gets the token only when the owner allows it
+(`vast.send_hf_token`), exported as `HF_TOKEN` in its start-up script, which
+the runner builds from the token file and never logs. Without that, or with a
+licence not accepted, the quote answers a reason and nothing is rented.
+
+**Where trained LoRAs go** (`services/training_output.py`,
+`GET`/`PUT /training/output-folder`, both local-owner): one shelf `source`
+folder takes every run, local or rented, the oldest such row being the one
+used. It no longer comes from an ai-toolkit checkout: linking one registers
+nothing, and with no folder chosen the first run registers PixlStash's own,
+`trained-loras` beside the hub (`TrainingService.default_output_folder`, set
+by the server). Choosing a folder makes it the `source` row and every other
+`source` row an ordinary `user` folder, scanned at once, so their LoRAs stay
+on the shelf; nothing is moved or deleted. A folder the path rules refuse on
+this computer (one from another machine's library) is answered with a
+`problem`, and a run that meets it fails pointing at Settings › Training.
+
+**The HuggingFace token** (`services/huggingface.py`): the owner's own read
+token in `huggingface.token` beside the hub, like the Vast.ai key, checked
+with `/api/whoami-v2` when stored. Local runs get it as `HF_TOKEN`, ahead of
+the server's own `HF_TOKEN` variable, which still works for a server set up
+that way.
+
 ## 26. Prompt match
 
 `picture.prompt_match` answers one question: does this picture look like what
@@ -15467,8 +15958,8 @@ verdict, `looks_like_prompt`, is `prompt_match >= PROMPT_MATCH_THRESHOLD`
 migration that NULLs the column.
 
 - **Prompt source**: `picture.comfyui_positive_prompt`, the executed graph's
-  positive prompt. The negative prompt is never used. A1111 pictures carry no
-  stored prompt today, so they stay NULL.
+  positive prompt, or for an A1111 picture its infotext prompt without the
+  `<lora:…>` tags. The negative prompt is never used.
 - **Cleaning** (`clean_prompt`): `<lora:…>`-style tags, `embedding:x`
   references, attention weights and their brackets and `BREAK` / `AND` are
   dropped; every word stays, LoRA trigger words included. A prompt that cleans
@@ -15692,7 +16183,9 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   notebook's ideas 117 to 282). `POST /studio/scenes/{id}/figure-shoot`
   plans the scene in the request (`shoot.plan_scene`: the location's view
   picture, each cast member's box, reference pictures, outfit text and what
-  they are doing; 422 names what is missing), swaps the shelf loaders into the
+  they are doing, the outfit's and each prop's picture at the camera's angle
+  as the Studio's own shots pick it, and who holds each prop or its box;
+  422 names what is missing), swaps the shelf loaders into the
   two built-in workflows (*Qwen-Image 2.1 3D Figures Scene* and *Face Edit*,
   so the routes live in `routes/workflows.py` for that helper), and starts
   one background job (`shoot.start`, one at a time, kept in memory). The job:
@@ -15718,8 +16211,11 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   figure kept in front where Depth Pro and the floor line can be trusted,
   unless it would hide the figure; the light sentence from the photo
   (`light`); the words by fixed code (`prompt`); the render
-  (`graphs.render_graph`: a head picture and a region per person for the
-  first 15 of 25 steps); Qwen-Image 2.1's face edit per person, no LoRA, the
+  (`graphs.render_graph`: a head picture per person, then the outfit and
+  prop pictures up to 10 pictures with the canvas, props dropped first and a
+  dropped one named in words only; for the first 15 of 25 steps a region per
+  person with their head, outfit and the props they hold, and one per prop
+  placed in a box); Qwen-Image 2.1's face edit per person, no LoRA, the
   face found by InsightFace in the top of the person's figure box rather than
   the research's YOLO box, pasted through a soft oval that stops at the brows
   when the outfit names headwear (`swap`); the location's own fine-texture

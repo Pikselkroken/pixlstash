@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Picture
 from pixlstash.db_models.picture_move import RETENTION_S, PictureMove
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.layout_move_service import repoint_moved_pictures
 from pixlstash.services.move_reconciliation_service import (
     record_pending_reviews_in_laid_out_roots,
 )
@@ -42,6 +43,7 @@ class MissingFilePurgeTask(BaseTask):
         revoke_removed=None,
         reference_folder_roots=None,
         reference_folder_mount_points=None,
+        path_mapper=None,
     ):
         """Initialise the task.
 
@@ -60,6 +62,9 @@ class MissingFilePurgeTask(BaseTask):
                 read with the roots, so a drive mounted below a reference
                 folder and unplugged keeps its pictures. Without it no mount
                 point is known.
+            path_mapper: The ``PathMapper`` from the reference folders' stored
+                paths to those of their pictures; see
+                :meth:`_repair_moved_pictures`.
         """
         picture_ids = [p.id for p in (pictures or []) if getattr(p, "id", None)]
         super().__init__(
@@ -71,6 +76,7 @@ class MissingFilePurgeTask(BaseTask):
         self._revoke_removed = revoke_removed
         self._reference_folder_roots = reference_folder_roots
         self._reference_folder_mount_points = reference_folder_mount_points
+        self._path_mapper = path_mapper
 
     @property
     def priority(self) -> TaskPriority:
@@ -152,7 +158,7 @@ class MissingFilePurgeTask(BaseTask):
         repaired = 0
         if repairs:
             repaired = self._db.run_task(
-                self._repair_moved_pictures, repairs, image_root
+                self._repair_moved_pictures, repairs, image_root, self._path_mapper
             )
             logger.info(
                 "MissingFilePurgeTask: repaired %s picture(s) the layout engine "
@@ -181,7 +187,9 @@ class MissingFilePurgeTask(BaseTask):
             if file_location_is_unreachable(resolved, roots, mounts):
                 unplugged += 1
                 continue
-            still_missing.append(pic)
+            # A share that came back between the two looks has the file.
+            if not os.path.isfile(resolved):
+                still_missing.append(pic)
         missing = still_missing
         if unplugged:
             logger.warning(
@@ -350,8 +358,16 @@ class MissingFilePurgeTask(BaseTask):
         return rows
 
     @staticmethod
-    def _repair_moved_pictures(session: Session, repairs: list, image_root=None) -> int:
+    def _repair_moved_pictures(
+        session: Session, repairs: list, image_root, path_mapper
+    ) -> int:
         """Repoint each row at the path its file actually reached.
+
+        The journal and the disk were read before this write was queued, and
+        the move may have been undone since. So a row is repointed only while
+        its move is still recorded. The disk is not read again here, where a
+        hung share would hold up every write: whoever puts a file back ends
+        its move, and that takes back a repoint written in between.
 
         **Repointing is only half of what the discovery is worth**, and which
         half depends on the direction. A file found at the journal row's
@@ -374,12 +390,28 @@ class MissingFilePurgeTask(BaseTask):
         for the owner, never an applied change, and finishing the undo is what
         it would have asked anyway.
         """
-        repaired = 0
+        recorded = {
+            (row.picture_id, frozenset((row.old_path, row.new_path)))
+            for row in MissingFilePurgeTask._load_move_journal(
+                session, [picture_id for picture_id, _, _ in repairs]
+            )
+        }
+        landed: list = []
         came_back: list = []
         for picture_id, new_path, came_back_to_our_source in repairs:
             with session.no_autoflush:
                 picture = session.get(Picture, picture_id)
             if picture is None:
+                continue
+            move = (picture_id, frozenset((picture.file_path, new_path)))
+            if move not in recorded:
+                logger.info(
+                    "MissingFilePurgeTask: leaving picture %s at %s - its move "
+                    "to %s ended or was undone in the meantime.",
+                    picture_id,
+                    picture.file_path,
+                    new_path,
+                )
                 continue
             logger.info(
                 "MissingFilePurgeTask: repointing picture %s from %s to %s - "
@@ -390,9 +422,8 @@ class MissingFilePurgeTask(BaseTask):
             )
             if came_back_to_our_source and picture.file_path:
                 came_back.append((picture_id, picture.file_path, new_path))
-            picture.file_path = new_path
-            session.add(picture)
-            repaired += 1
+            landed.append((picture, new_path))
+        repoint_moved_pictures(session, landed, path_mapper)
         if came_back:
             queued = record_pending_reviews_in_laid_out_roots(
                 session, came_back, image_root
@@ -405,7 +436,7 @@ class MissingFilePurgeTask(BaseTask):
                     len(queued),
                 )
         session.commit()
-        return repaired
+        return len(landed)
 
     @staticmethod
     def _purge_pictures(session: Session, pictures: list) -> list[int]:

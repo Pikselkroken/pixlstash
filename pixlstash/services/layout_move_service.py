@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
 from sqlalchemy import and_, func, or_
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import (
     Character,
@@ -50,6 +50,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture_move import (
+    REASON_FOLDER,
     REASON_LAYOUT,
     REASON_RENAME,
     RETENTION_S,
@@ -59,6 +60,7 @@ from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import (
     may_be_file,
     path_is_within,
@@ -661,6 +663,91 @@ def journal_moves(
         )
 
 
+def open_folder_moves(
+    session: Session, moves: list[tuple[int, str, str]]
+) -> dict[int, tuple[str, str]]:
+    """Journal the moves a route is about to make, and commit.
+
+    Takes ``(picture_id, old_path, new_path)`` for each file. Returns the paths
+    by journal row id, for :func:`close_folder_moves`.
+    """
+    rows = [
+        PictureMove(
+            picture_id=picture_id,
+            old_path=old_path,
+            new_path=new_path,
+            reason=REASON_FOLDER,
+        )
+        for picture_id, old_path, new_path in moves
+    ]
+    session.add_all(rows)
+    session.flush()
+    opened = {row.id: (row.old_path, row.new_path) for row in rows}
+    session.commit()
+    return opened
+
+
+def repoint_moved_pictures(
+    session: Session,
+    landed: list[tuple[Picture, str]],
+    path_mapper: Optional[PathMapper],
+) -> None:
+    """Point each picture at the path its file has now. The caller commits.
+
+    A reference folder's picture changes its folder with its path: removing the
+    folder it left would otherwise delete it. A path in no reference folder,
+    where a relocation stopped half way, leaves the folder as it is.
+    """
+    path_mapper = path_mapper or PathMapper()
+    # By spelling alone: this runs on the writer, and a look at a path on a
+    # hung share would hold up every other write.
+    folders = [
+        (folder.id, os.path.join(path_mapper.resolve(folder.folder), ""))
+        for folder in session.exec(select(ReferenceFolder)).all()
+    ]
+    for picture, path in landed:
+        picture.file_path = path
+        if picture.reference_folder_id is not None:
+            picture.original_file_name = os.path.basename(path)
+            for folder_id, root in folders:
+                if os.path.normcase(path).startswith(os.path.normcase(root)):
+                    picture.reference_folder_id = folder_id
+                    break
+        session.add(picture)
+
+
+def close_folder_moves(
+    session: Session,
+    journal_ids: list[int],
+    path_mapper: PathMapper,
+    *,
+    stayed: bool = False,
+) -> list[tuple[str, str]]:
+    """End the moves :func:`open_folder_moves` journalled. The caller commits.
+
+    A scan that ran meanwhile may have pointed a picture at its new path. That
+    is taken back, so the caller finds every picture as it was before the move.
+    With *stayed* the files are at their new paths for good, and the pictures
+    still at the old ones are pointed there instead. Returns ``(from, to)`` for
+    each picture changed: the scan carried their thumbnails along.
+    """
+    here, there = PictureMove.new_path, PictureMove.old_path
+    if stayed:
+        here, there = there, here
+    changed = []
+    for chunk in chunked(journal_ids):
+        repointed = session.exec(
+            select(Picture, there)
+            .join(PictureMove, PictureMove.picture_id == Picture.id)
+            .where(PictureMove.id.in_(chunk))
+            .where(Picture.file_path == here)
+        ).all()
+        changed.extend((picture.file_path, path) for picture, path in repointed)
+        repoint_moved_pictures(session, repointed, path_mapper)
+        session.exec(delete(PictureMove).where(PictureMove.id.in_(chunk)))
+    return changed
+
+
 def drop_unlanded_journal(session: Session, plan: list, landed: list) -> int:
     """Delete the intent rows for planned moves that never reached the disk.
 
@@ -1190,19 +1277,20 @@ def picture_exists(vault, picture_id: int) -> bool:
     )
 
 
-def _filed_folders(session: Session, root_path: str):
+def filed_folders(session: Session, root_path: str, *, with_deleted: bool = False):
     """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
 
     ``parts`` are the folder's names from the root down. Read from the stored
-    paths, never the disk. Deleted and reference-folder pictures are left out,
-    and so is a picture at the root itself or one that reaches the root only
-    through a symlink.
+    paths, never the disk. Reference-folder pictures are left out, deleted ones
+    too unless *with_deleted*, and so is a picture at the root itself or one
+    that reaches the root only through a symlink.
     """
-    for picture_id, stored in session.exec(
-        select(Picture.id, Picture.file_path).where(
-            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
-        )
-    ).all():
+    query = select(Picture.id, Picture.file_path).where(
+        Picture.reference_folder_id.is_(None)
+    )
+    if not with_deleted:
+        query = query.where(Picture.deleted.is_(False))
+    for picture_id, stored in session.exec(query).all():
         if not stored:
             continue
         absolute = os.path.abspath(
@@ -1251,7 +1339,7 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     vocabulary = library_vocabulary(session, [layout])
 
     counts: dict = {}
-    for _, parts in _filed_folders(session, root_path):
+    for _, parts in filed_folders(session, root_path):
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             counts[path] = counts.get(path, 0) + 1
@@ -1329,7 +1417,7 @@ def library_folder_picture_ids(
     wanted = path.split("/")
     return sorted(
         picture_id
-        for picture_id, parts in _filed_folders(session, os.path.abspath(image_root))
+        for picture_id, parts in filed_folders(session, os.path.abspath(image_root))
         if parts[: len(wanted)] == wanted
     )
 

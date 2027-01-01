@@ -1,13 +1,14 @@
 """Video frame extraction and metadata utilities."""
 
 import bisect
+import ctypes
 import cv2
 import json
 import os
 import struct
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import BinaryIO, Callable, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -37,9 +38,19 @@ VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
 # through costs well under a second at this length; longer clips seek.
 STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
 
-# How far before its target ``VideoUtils.frame_at`` first seeks, in ms. It
-# doubles each time a seek lands past the target or past the end.
+# How far before its target ``VideoUtils.frame_at`` first seeks, in ms. A seek
+# that lands past the target is moved back by a step measured from where it
+# landed, up to ``_FRAME_AT_LATE_CORRECTIONS`` times. Past those, and after a
+# seek past the end, the margin doubles each time, which ends at the start.
 _FRAME_AT_MARGIN_MS = 1000.0
+# One measured step usually lands before the target. The other two cover a
+# landing in a stretch at another rate, where the measured rate is wrong.
+_FRAME_AT_LATE_CORRECTIONS = 3
+# How many frame numbers ``VideoUtils._seek_near`` tries for one moment. Each is
+# a seek and up to a keyframe interval of decoding. Clips whose rate changes up
+# to eightfold took at most six; the rest is for one that ends before its
+# header says it does.
+_SEEK_NEAR_TRIES = 10
 # Frame times are float ms; a frame this close to a moment counts as at it.
 _FRAME_TIME_EPSILON_MS = 0.5
 # Frames closer in time than this are one moment, as a browser treats them.
@@ -63,6 +74,28 @@ _CODEC_NAMES = {
     "mjpg": "Motion JPEG",
 }
 _CONTAINER_NAMES = {".mov": "MOV", ".mkv": "MKV", ".avi": "AVI"}
+
+# The formats OpenCV's FFmpeg may read: the accepted videos, what else a file
+# with such a name may hold, and the stills it is tried on when Pillow gives up,
+# such as a cut-off JPEG. FFmpeg goes by what a file holds, and OpenCV sets no
+# limit on a file it is handed open. A playlist or a stream description there
+# would make it open other files, or wait on the network. None of these does.
+_CAPTURE_FORMATS = (
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,"
+    "asf,flv,mpeg,mpegts,ogg,"
+    "apng,gif,image2,bmp_pipe,dds_pipe,exr_pipe,gif_pipe,hdr_pipe,j2k_pipe,"
+    "jpeg_pipe,jpegls_pipe,jpegxl_anim,jpegxl_pipe,png_pipe,psd_pipe,tiff_pipe,"
+    "webp_pipe"
+)
+# OpenCV takes FFmpeg's options from here, at each open. With no pattern type a
+# picture named "shot%02d.png" is that file, not shot00.png and on.
+_CAPTURE_OPTIONS_ENV = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
+_CAPTURE_OPTIONS = f"format_whitelist;{_CAPTURE_FORMATS}|pattern_type;none"
+os.environ[_CAPTURE_OPTIONS_ENV] = _CAPTURE_OPTIONS
+if os.name == "nt":
+    # OpenCV's FFmpeg library is built on the older C runtime, which keeps an
+    # environment of its own.
+    ctypes.cdll.msvcrt._putenv(f"{_CAPTURE_OPTIONS_ENV}={_CAPTURE_OPTIONS}".encode())
 
 _EBML_MAGIC = b"\x1a\x45\xdf\xa3"
 # Matroska element ids, as written (the length marker is part of an id).
@@ -280,6 +313,31 @@ def _matroska_tags(handle, file_size: int) -> dict:
     return tags
 
 
+def _seek_ratio(cap: cv2.VideoCapture, landed_ms: float) -> float:
+    """How far a landing moves per ms of seek, just after *landed_ms*.
+
+    The average rate times the frame interval there, read by grabbing the
+    next frame. At least 1: where frames come faster than average the
+    landing moves less than the seek, and a full step back is still the
+    safe one. That is also the answer when there is no next frame, or no
+    reported rate.
+    """
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if fps <= 0 or not cap.grab():
+        return 1.0
+    interval = cap.get(cv2.CAP_PROP_POS_MSEC) - landed_ms
+    return max(1.0, fps * interval / 1000.0)
+
+
+def _container_tags(handle: BinaryIO) -> dict:
+    """The text tags of an opened MP4/MOV or WebM/Matroska file."""
+    file_size = os.fstat(handle.fileno()).st_size
+    handle.seek(0)
+    if handle.read(4) == _EBML_MAGIC:
+        return _matroska_tags(handle, file_size)
+    return _mp4_tags(handle, file_size)
+
+
 class VideoUtils:
     """Utility methods for video file handling."""
 
@@ -320,7 +378,9 @@ class VideoUtils:
         )
 
     @staticmethod
-    def extract_embedded_metadata(file_path: str) -> dict:
+    def extract_embedded_metadata(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> dict:
         """The text tags a video's container carries, keyed by lower-cased name.
 
         This is where ComfyUI's video savers write the graph they ran, as its
@@ -329,15 +389,17 @@ class VideoUtils:
         (VideoHelperSuite), which is unpacked into its keys so every writer
         reads the same. MP4/MOV and WebM/Matroska are read; any other
         container, and a file that cannot be parsed, answers ``{}``.
+
+        With *handle*, the file the caller opened is read, and *file_path*
+        only names it in the log.
         """
         try:
-            require_regular_file(file_path)
-            with open(file_path, "rb") as handle:
-                file_size = os.fstat(handle.fileno()).st_size
-                if handle.read(4) == _EBML_MAGIC:
-                    tags = _matroska_tags(handle, file_size)
-                else:
-                    tags = _mp4_tags(handle, file_size)
+            if handle is None:
+                require_regular_file(file_path)
+                with open(file_path, "rb") as opened:
+                    tags = _container_tags(opened)
+            else:
+                tags = _container_tags(handle)
         except (OSError, struct.error, ValueError) as exc:
             logger.warning(
                 "Could not read the container tags of %s, so it is read as "
@@ -394,34 +456,73 @@ class VideoUtils:
         parsed. A file that cannot be read raises ``OSError``: it cannot be
         imported either, so it is not given its modified time as a date.
         """
+        with open(file_path, "rb") as handle:
+            return VideoUtils.extract_created_at_from_handle(handle, file_path)
+
+    @staticmethod
+    def extract_created_at_from_handle(
+        handle: BinaryIO, file_path: str
+    ) -> Optional[datetime]:
+        """``extract_created_at_from_file`` for a file the caller opened;
+        *file_path* only names it in the log.
+        """
         try:
-            with open(file_path, "rb") as handle:
-                file_size = os.fstat(handle.fileno()).st_size
-                moov = _find_box(handle, 0, file_size, b"moov")
-                if moov is None:
-                    return None
-                offset, size = moov
-                header = _find_box(handle, offset, offset + size, b"mvhd")
-                if header is None:
-                    return None
-                handle.seek(header[0])
-                # Version, flags and the creation time are the first 12 bytes.
-                return _movie_created_at(handle.read(min(header[1], 12)))
+            file_size = os.fstat(handle.fileno()).st_size
+            moov = _find_box(handle, 0, file_size, b"moov")
+            if moov is None:
+                return None
+            offset, size = moov
+            header = _find_box(handle, offset, offset + size, b"mvhd")
+            if header is None:
+                return None
+            handle.seek(header[0])
+            # Version, flags and the creation time are the first 12 bytes.
+            return _movie_created_at(handle.read(min(header[1], 12)))
         # A 64-bit box size can be an offset no seek takes (ValueError).
         except (struct.error, ValueError) as exc:
             logger.debug("Could not read the movie header of %s: %s", file_path, exc)
             return None
 
     @staticmethod
-    def describe(file_path: str) -> Optional[dict]:
+    def capture_source(
+        file_path: str, handle: Optional[BinaryIO] = None, params=()
+    ) -> tuple:
+        """What to give ``cv2.VideoCapture`` to read a video: the source, the
+        backend and *params*, which OpenCV requires beside a handle.
+
+        With *handle*, a file the caller opened, OpenCV reads that one from its
+        start and never the path, which only names it in the log. The caller
+        keeps the handle open while the capture is read, and closes it.
+
+        Raises:
+            OSError: The path is not a regular file: opening a named pipe waits
+                for a writer.
+        """
+        if handle is None:
+            require_regular_file(file_path)
+            # OpenCV's own picture reader, its last try, takes a "%" as the
+            # number of a series and would read another file.
+            backend = cv2.CAP_FFMPEG if "%" in file_path else cv2.CAP_ANY
+            return file_path, backend, params
+        handle.seek(0)
+        return handle, cv2.CAP_FFMPEG, params
+
+    @staticmethod
+    def describe(file_path: str, handle: Optional[BinaryIO] = None) -> Optional[dict]:
         """What OpenCV says about a video, or ``None`` if it cannot open it.
 
         ``pixel_frames`` (frames x width x height, the size of a transcode),
         ``frame_pixels`` (width x height of one frame),
         ``duration`` in seconds (``None`` when the frame count or rate is not
-        reported) and ``format``, a human name or ``None``.
+        reported) and ``format``, a human name or ``None``. *handle* as for
+        ``capture_source``.
         """
-        cap = cv2.VideoCapture(file_path)
+        try:
+            source = VideoUtils.capture_source(file_path, handle)
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return None
+        cap = cv2.VideoCapture(*source)
         try:
             if not cap.isOpened():
                 return None
@@ -450,57 +551,93 @@ class VideoUtils:
         return 2 * Image.MAX_IMAGE_PIXELS
 
     @staticmethod
-    def open_capture(file_path: str, *args) -> cv2.VideoCapture:
-        """``cv2.VideoCapture(file_path, *args)``, released unread when its
-        frames are larger than Pillow decodes a still (twice
+    def open_capture(
+        file_path: str, handle: Optional[BinaryIO] = None, params=()
+    ) -> cv2.VideoCapture:
+        """A ``cv2.VideoCapture`` opened with *params*, released unread when
+        its frames are larger than Pillow decodes a still (twice
         ``Image.MAX_IMAGE_PIXELS``).
 
         A released capture reads as one that did not open, which callers
         already handle. Opening decodes one frame to probe the stream; the
         check spares every read after it.
 
-        Anything but a regular file, such as a named pipe, is not opened at
-        all: opening a pipe waits for a writer.
+        ``capture_source`` says what is read, with *handle* or without, and
+        what is not opened at all.
         """
+        source = VideoUtils._readable_source(file_path, handle, params)
+        if source is None:
+            return cv2.VideoCapture()
+        cap = cv2.VideoCapture(*source)
+        VideoUtils._release_if_oversized(cap, file_path)
+        return cap
+
+    @staticmethod
+    def reopen_capture(
+        cap: cv2.VideoCapture, file_path: str, handle: Optional[BinaryIO] = None
+    ) -> bool:
+        """Open *file_path* again in *cap*, to read it from its start, with
+        the checks ``open_capture`` makes: the file may have been replaced
+        since. ``False`` when it does not open or is refused. *handle* as for
+        ``capture_source``."""
+        source = VideoUtils._readable_source(file_path, handle)
+        return (
+            source is not None
+            and cap.open(*source)
+            and not VideoUtils._release_if_oversized(cap, file_path)
+        )
+
+    @staticmethod
+    def _readable_source(
+        file_path: str, handle: Optional[BinaryIO] = None, params=()
+    ) -> Optional[tuple]:
+        """``capture_source``, or ``None``, logged, when there is no regular
+        file to read."""
         try:
-            require_regular_file(file_path)
+            return VideoUtils.capture_source(file_path, handle, params)
         except FileNotFoundError as exc:
             # A file gone since it was listed is routine; callers already
             # handle the capture that did not open.
             logger.debug("Not reading %s: %s", file_path, exc)
-            return cv2.VideoCapture()
+            return None
         except OSError as exc:
             logger.warning("Not reading %s: %s", file_path, exc)
-            return cv2.VideoCapture()
-        cap = cv2.VideoCapture(file_path, *args)
+            return None
+
+    @staticmethod
+    def _release_if_oversized(cap: cv2.VideoCapture, file_path: str) -> bool:
+        """Release *cap* and return ``True`` when its frames are over the
+        pixel limit."""
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         limit = VideoUtils.frame_pixel_limit()
-        if width * height > limit:
-            logger.warning(
-                "Not reading %s: its %dx%d frames are over the %d-pixel limit "
-                "for a picture",
-                file_path,
-                width,
-                height,
-                limit,
-            )
-            cap.release()
-        return cap
+        if width * height <= limit:
+            return False
+        logger.warning(
+            "Not reading %s: its %dx%d frames are over the %d-pixel limit "
+            "for a picture",
+            file_path,
+            width,
+            height,
+            limit,
+        )
+        cap.release()
+        return True
 
     @staticmethod
-    def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
+    def read_first_video_frame_bgr(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> Optional[np.ndarray]:
         """Read the first frame of a video file and return it as a BGR numpy array.
 
         Decodes on one thread. FFmpeg's default frame threading starts a
         decoder per core and fills the whole pipeline before it hands back the
         first frame, then joins the pool on ``release()``; for one frame on a
         busy machine that made the read several times slower than a single
-        thread, for the same pixels (#2844).
+        thread, for the same pixels (#2844). *handle* as for
+        ``capture_source``.
         """
-        cap = VideoUtils.open_capture(
-            file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1]
-        )
+        cap = VideoUtils.open_capture(file_path, handle, [cv2.CAP_PROP_N_THREADS, 1])
         ret, frame = cap.read()
         cap.release()
         if ret and frame is not None:
@@ -528,7 +665,14 @@ class VideoUtils:
             sorted_indices = sorted(list(set(frame_indices)))
             for idx in sorted_indices:
                 if 0 <= idx < frame_count:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                    if not cap.set(cv2.CAP_PROP_POS_FRAMES, idx):
+                        logger.warning(
+                            "%s: the decoder refused a seek to frame %d "
+                            "(CAP_PROP_POS_FRAMES); that frame is left out",
+                            file_path,
+                            idx,
+                        )
+                        continue
                     ret, frame = cap.read()
                     if ret and frame is not None:
                         frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -585,15 +729,26 @@ class VideoUtils:
         )
 
     @staticmethod
-    def frame_at(cap: cv2.VideoCapture, target_ms: float) -> Optional[tuple]:
+    def frame_at(
+        cap: cv2.VideoCapture,
+        file_path: str,
+        target_ms: float,
+        *,
+        to_the_end: bool = False,
+        handle: Optional[BinaryIO] = None,
+    ) -> Optional[tuple]:
         """The frame on screen at *target_ms* into the clip, and its own time.
 
         That is the last frame whose timestamp is at or before the target,
         the one a paused player shows: a browser's ``<video>`` and mpv both
         pick it. ``(BGR array, time in ms)``, or ``None`` when that frame, or
-        one decoded on the way to it, cannot be read. A target past the last
-        frame gives the last frame, and one before the first gives the first,
-        as a player clamps a seek to the clip.
+        one decoded on the way to it, cannot be read, or when the decoder
+        refuses a seek (logged with *file_path*): the capture then stays where
+        it was, and the frame there is not the one asked for. A target past
+        the last frame gives the last frame, and one before the first gives
+        the first, as a player clamps a seek to the clip. With *to_the_end*
+        the frames after the target are read too, and the last one is given.
+        *handle* is the file *cap* reads, as for ``capture_source``.
 
         OpenCV's own seeks do not land there on a variable frame rate.
         ``CAP_PROP_POS_MSEC`` and ``CAP_PROP_POS_FRAMES`` both become a frame
@@ -603,29 +758,63 @@ class VideoUtils:
         while the next read fails. The time ``CAP_PROP_POS_MSEC`` reads back
         after a ``grab()`` is exact, though: it is the decoded frame's own
         timestamp. So this seeks to a point before the target, checks where
-        it landed, seeks further back if it landed late or nowhere, and then
-        reads forward to the target. That costs about one keyframe interval
-        of decoding per call, whatever the clip's length.
+        it landed, and then reads forward to the target. A seek lands late
+        in a slow stretch: OpenCV counts frames from the keyframe at the
+        average rate, so each second of seek there moves the landing by the
+        average rate times the stretch's frame interval. The next seek is
+        moved back by how late it landed, plus the margin, divided by that
+        ratio, measured from the frame after the landing. Doubling the margin
+        instead took up to ten seeks, each decoding from a keyframe. A seek
+        that lands nowhere, past the end, is moved back by a doubling margin.
+        That costs about one keyframe interval of decoding per call, whatever
+        the clip's length.
         """
         margin = _FRAME_AT_MARGIN_MS
+        corrections = 0
+        start = max(0.0, target_ms - margin)
         while True:
-            start = max(0.0, target_ms - margin)
-            cap.set(cv2.CAP_PROP_POS_MSEC, start)
+            # The start is reached by opening the file again, not by a seek.
+            # On a WebM or MKV without an index, as a browser records one,
+            # OpenCV reports every seek done but does not move, or stops
+            # decoding, once frames have been read. A seek that fails or
+            # lands past its target backs off to here and reads forward.
+            if start == 0.0:
+                moved = VideoUtils.reopen_capture(cap, file_path, handle)
+                how = "reopening the file"
+            else:
+                moved, how = cap.set(cv2.CAP_PROP_POS_MSEC, start), "CAP_PROP_POS_MSEC"
+            if not moved:
+                logger.warning(
+                    "%s: the decoder refused a seek to %.0f ms (%s), so the "
+                    "frame at %.0f ms is not read",
+                    file_path,
+                    start,
+                    how,
+                    target_ms,
+                )
+                return None
             if cap.grab():
                 landed = cap.get(cv2.CAP_PROP_POS_MSEC)
                 # From the very start, the first frame is the earliest there
                 # is, even when its own time is after the target.
                 if landed <= target_ms + _FRAME_TIME_EPSILON_MS or start == 0.0:
                     break
+                if corrections < _FRAME_AT_LATE_CORRECTIONS:
+                    corrections += 1
+                    late_by = landed - target_ms + _FRAME_AT_MARGIN_MS
+                    ratio = _seek_ratio(cap, landed)
+                    start = max(0.0, start - late_by / ratio)
+                    continue
             elif start == 0.0:
                 return None
+            start = max(0.0, start - margin)
             margin *= 2
         ok, frame = cap.retrieve()
         if not ok or frame is None:
             return None
         while cap.grab():
             moment = VideoUtils._next_frame_time(cap, landed)
-            if moment > target_ms + _FRAME_TIME_EPSILON_MS:
+            if not to_the_end and moment > target_ms + _FRAME_TIME_EPSILON_MS:
                 break
             ok, later = cap.retrieve()
             if not ok or later is None:
@@ -637,6 +826,287 @@ class VideoUtils:
             if VideoUtils._read_stopped_early(cap, landed, target_ms):
                 return None
         return frame, landed
+
+    @staticmethod
+    def first_frame_and_time(cap: cv2.VideoCapture, file_path: str) -> Optional[tuple]:
+        """The clip's first frame and the time ``frame_at`` counts from.
+
+        ``(BGR array, time in ms)``, or ``None`` when no frame can be read.
+        The time is ``None`` when the frames carry no usable times: the
+        second frame is not later than the first, as on a stream with no
+        timestamps, where every frame reads back as 0 ms. ``frame_at`` cannot
+        place a moment on such a clip, so only its first frame is known; a
+        warning says so. Reads up to two frames, so the next read is not the
+        clip's start.
+        """
+        if not cap.grab():
+            return None
+        first = cap.get(cv2.CAP_PROP_POS_MSEC)
+        ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            return None
+        if cap.grab():
+            second = VideoUtils._next_frame_time(cap, first)
+            if second <= first + _FRAME_TIME_EPSILON_MS:
+                logger.warning(
+                    "%s: its frames carry no usable times (the first at %.3f ms, "
+                    "the second at %.3f ms); only its first frame can be placed",
+                    file_path,
+                    first,
+                    second,
+                )
+                return frame, None
+        return frame, first
+
+    @staticmethod
+    def _last_frame(
+        cap: cv2.VideoCapture, file_path: str, first_ms: float
+    ) -> Optional[tuple]:
+        """The clip's last frame and its time, as ``frame_at`` gives them.
+
+        It is the last frame read from the clip's reported length on, its
+        frame count over its frame rate. The last frame can start later than
+        that: a GIF whose frames declare no time shows each for 100 ms, but
+        reports three of them as 180 ms. ``None``, with a warning, when the
+        clip reports no length or that frame cannot be read.
+        """
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if total <= 1 or not fps > 0:
+            logger.warning(
+                "%s reports %d frame(s) at %s fps; only its first frame can be placed",
+                file_path,
+                total,
+                fps,
+            )
+            return None
+        end = VideoUtils.frame_at(
+            cap, file_path, first_ms + total * 1000.0 / fps, to_the_end=True
+        )
+        if end is None:
+            logger.warning(
+                "Could not read the last frame of %s (near %.0f ms); only its "
+                "first frame can be placed",
+                file_path,
+                total * 1000.0 / fps,
+            )
+        return end
+
+    @staticmethod
+    def frames_by_number(
+        cap: cv2.VideoCapture,
+        file_path: str,
+        frame_numbers,
+        transform: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    ) -> List[tuple]:
+        """Frame ``n`` of the clip for each of *frame_numbers*, as
+        ``(n, BGR array)`` in the order given, or ``[]`` when not even the
+        first frame can be read.
+
+        Frame ``n`` of a clip of ``N`` frames is the frame on screen
+        ``n / (N - 1)`` of the way from the first frame's time to the last
+        frame's (``frame_at``). On a clip with a fixed frame rate that is the
+        ``n``-th frame. On a phone clip whose rate varies it is the frame a
+        player shows at that point, rather than the one OpenCV's frame-number
+        seek lands on, and frame ``N - 1`` is still the last frame. The
+        timeline is the clip's own, not ``n / fps``: a GIF whose frames last
+        100, 1000 and 100 ms reports 2.5 fps, so ``2 / fps`` is 800 ms, but
+        its last frame starts at 1100 ms. A number past the end gives the
+        last frame. A number that gives the same frame as an earlier one is
+        left out, so no frame is read twice.
+
+        Frame 0 is the first frame. Without usable frame times
+        (``first_frame_and_time``) or a last frame (``_last_frame``), no
+        other frame can be placed, so only frame 0 is given, with a warning.
+        A frame that cannot be read is left out with a warning.
+
+        *transform*, when given, is applied to each frame as soon as it is
+        read, before the next one is, and its result is the frame given. A
+        caller that shrinks the frames so keeps none at full size while the
+        next is read.
+        """
+
+        def transformed(found: Optional[tuple]) -> Optional[tuple]:
+            if found is None or transform is None:
+                return found
+            return transform(found[0]), found[1]
+
+        start = transformed(VideoUtils.first_frame_and_time(cap, file_path))
+        if start is None:
+            return []
+        first_frame, first_ms = start
+        frames = [(0, first_frame)] if 0 in frame_numbers else []
+        later = [n for n in frame_numbers if n > 0]
+        if not later or first_ms is None:
+            return frames
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        end = transformed(VideoUtils._last_frame(cap, file_path, first_ms))
+        if end is None:
+            return frames
+        span = end[1] - first_ms
+        seen = [first_ms] if frames else []
+        for n in later:
+            offset = span * min(n, total - 1) / (total - 1)
+            found = (
+                end
+                if n >= total - 1
+                else transformed(VideoUtils.frame_at(cap, file_path, first_ms + offset))
+            )
+            if found is None:
+                logger.warning(
+                    "Could not read frame %d (%.0f ms) of %s", n, offset, file_path
+                )
+                continue
+            frame, landed = found
+            if any(abs(landed - t) < _FRAME_TIME_DEDUP_MS for t in seen):
+                logger.debug(
+                    "Frame %d of %s is the frame at %.0f ms, already read",
+                    n,
+                    file_path,
+                    landed - first_ms,
+                )
+                continue
+            seen.append(landed)
+            frames.append((n, frame))
+        return frames
+
+    @staticmethod
+    def seek_to_frame(
+        cap: cv2.VideoCapture, file_path: str, number: int, first_ms: float
+    ) -> Optional[float]:
+        """Go to the frame OpenCV's seek to frame *number* (above 0) lands on.
+
+        That is what ``Face.frame_index`` counts by. On a variable frame rate
+        it is not the ``number``-th frame, but it is always the same one.
+        Returns the frame's time in ms after the first frame's, *first_ms*,
+        and leaves the capture on it, so ``cap.retrieve()`` gives its
+        picture. ``None`` when the decoder refuses the seek, as the capture
+        has not moved then, or when there is no frame there.
+        """
+        if not cap.set(cv2.CAP_PROP_POS_FRAMES, number):
+            logger.debug(
+                "%s: the decoder refused a seek to frame %d", file_path, number
+            )
+            return None
+        if not cap.grab():
+            return None
+        moment = cap.get(cv2.CAP_PROP_POS_MSEC)
+        if moment == 0.0:
+            # A last frame without a time (``_next_frame_time``). Such a file
+            # has one rate, and this seek does not reach the first frame.
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            return number * 1000.0 / fps if fps > 0 else 0.0
+        return moment - first_ms
+
+    @staticmethod
+    def _seek_near(
+        cap: cv2.VideoCapture,
+        file_path: str,
+        number: int,
+        first_ms: float,
+        offset_ms: float,
+    ) -> Optional[tuple]:
+        """Go to the frame nearest *offset_ms* after the first frame that a
+        frame-number seek reaches, trying *number* first.
+
+        ``(frame number, ms after the first frame)`` with the capture on that
+        frame, or ``None`` when no number tried gives a frame. *number* itself
+        is the answer when it lands within one average frame interval, as it
+        does on any clip with an even rate. Otherwise the search goes on
+        between the numbers known to be too early and too late: it moves by
+        the number of frames to the moment, at the interval between the two
+        frames there, or to the middle when that leaves the range.
+        """
+        average = 1000.0 / cap.get(cv2.CAP_PROP_FPS)
+        low, high = 0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        nearest = None
+        for _ in range(_SEEK_NEAR_TRIES):
+            landed = VideoUtils.seek_to_frame(cap, file_path, number, first_ms)
+            if landed is None:
+                high = number  # Past the last frame a seek reaches.
+            else:
+                off = offset_ms - landed
+                if abs(off) <= average:
+                    return number, landed
+                if nearest is None or abs(off) < abs(offset_ms - nearest[1]):
+                    nearest = number, landed
+                low, high = (number, high) if off > 0 else (low, number)
+                here = first_ms + landed
+                interval = (
+                    VideoUtils._next_frame_time(cap, here) - here if cap.grab() else 0.0
+                )
+                number += round(off / (interval if interval > 0 else average))
+            if high - low <= 1:
+                break
+            if not low < number < high:
+                number = (low + high) // 2
+        if nearest is None:
+            return None
+        landed = VideoUtils.seek_to_frame(cap, file_path, nearest[0], first_ms)
+        return None if landed is None else (nearest[0], landed)
+
+    @staticmethod
+    def frames_near_numbers(
+        cap: cv2.VideoCapture,
+        file_path: str,
+        frame_numbers,
+        transform: Callable[[np.ndarray], np.ndarray],
+    ) -> List[tuple]:
+        """The first frame, then for each of *frame_numbers* (above 0) the
+        frame ``frames_by_number`` would give or the nearest one to it that a
+        frame-number seek reaches: ``(number, ms after the first frame,
+        transform(BGR array))``.
+
+        *number* is the one that reaches the frame (``seek_to_frame``), so a
+        reader that knows nothing but the number reads the same picture. It
+        is the number asked for unless the clip's frame rate varies. On such
+        a clip some frames have no number: OpenCV turns one into a time at
+        the average rate, and no such time falls on them.
+
+        The first frame is the only one when no other can be placed. A frame
+        that cannot be read is left out with a warning, and one given already
+        is left out. As in ``frames_by_number``, *transform* is applied to a
+        frame before the next one is read.
+        """
+
+        def transformed(found: Optional[tuple]) -> Optional[tuple]:
+            return found and (transform(found[0]), found[1])
+
+        def picture():
+            ok, frame = cap.retrieve()
+            return transform(frame) if ok and frame is not None else None
+
+        start = transformed(VideoUtils.first_frame_and_time(cap, file_path))
+        if start is None:
+            return []
+        first_frame, first_ms = start
+        frames = [(0, 0.0, first_frame)]
+        if not frame_numbers or first_ms is None:
+            return frames
+        end = transformed(VideoUtils._last_frame(cap, file_path, first_ms))
+        if end is None:
+            return frames
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        for n in frame_numbers:
+            offset = (end[1] - first_ms) * min(n, total - 1) / (total - 1)
+            found = VideoUtils._seek_near(cap, file_path, n, first_ms, offset)
+            frame = picture() if found else None
+            if frame is None:
+                logger.warning(
+                    "Could not read frame %d (%.0f ms) of %s", n, offset, file_path
+                )
+                continue
+            number, moment = found
+            if any(abs(moment - ms) < _FRAME_TIME_DEDUP_MS for _, ms, _ in frames):
+                logger.debug(
+                    "Frame %d of %s is the frame at %.0f ms, already read",
+                    n,
+                    file_path,
+                    moment,
+                )
+                continue
+            frames.append((number, moment, frame))
+        return frames
 
     @staticmethod
     def storyboard_moments(length_ms: float, count: int) -> List[float]:
@@ -708,7 +1178,9 @@ class VideoUtils:
         ]
 
     @staticmethod
-    def extract_storyboard_frames(file_path: str, count: int) -> List[Image.Image]:
+    def extract_storyboard_frames(
+        file_path: str, count: int, handle: Optional[BinaryIO] = None
+    ) -> List[Image.Image]:
         """*count* evenly spaced frames of a video, as RGB images, or ``[]``.
 
         Tile ``i`` is the frame on screen ``i / (count - 1)`` of the clip's
@@ -718,9 +1190,11 @@ class VideoUtils:
         tile at the wrong time, so if any tile cannot be read the whole strip
         is refused, with a warning naming the file and the moment.
         A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
-        through (see there); a longer one is sought tile by tile.
+        through (see there); a longer one is sought tile by tile. Either way a
+        clip whose frames carry no usable times gets no strip, since no tile
+        could be placed on its timeline. *handle* as for ``capture_source``.
         """
-        cap = VideoUtils.open_capture(file_path)
+        cap = VideoUtils.open_capture(file_path, handle)
         try:
             if not cap.isOpened():
                 logger.warning("Storyboard: could not open video %s", file_path)
@@ -739,19 +1213,30 @@ class VideoUtils:
                 return []
             moments = VideoUtils.storyboard_moments(total * 1000.0 / fps, count)
             if total <= STORYBOARD_READ_THROUGH_MAX_FRAMES:
-                return VideoUtils._read_through_storyboard_frames(file_path, moments)
-            if not cap.grab():
+                return VideoUtils._read_through_storyboard_frames(
+                    file_path, moments, handle
+                )
+            start = VideoUtils.first_frame_and_time(cap, file_path)
+            if start is None:
                 logger.warning(
                     "Storyboard: could not read the first frame of %s; no "
                     "storyboard is made",
                     file_path,
                 )
                 return []
-            first = cap.get(cv2.CAP_PROP_POS_MSEC)
+            first = start[1]
+            if first is None:
+                logger.warning(
+                    "Storyboard: %s has no usable frame times; no storyboard is made",
+                    file_path,
+                )
+                return []
             by_time = {}
             tiles = []
             for moment in moments:
-                found = VideoUtils.frame_at(cap, first + moment)
+                found = VideoUtils.frame_at(
+                    cap, file_path, first + moment, handle=handle
+                )
                 if found is None:
                     logger.warning(
                         "Storyboard: could not read the frame at %.0f ms of %s; "
@@ -772,7 +1257,7 @@ class VideoUtils:
 
     @staticmethod
     def _read_through_storyboard_frames(
-        file_path: str, moments: List[float]
+        file_path: str, moments: List[float], handle: Optional[BinaryIO]
     ) -> List[Image.Image]:
         """The storyboard frames of a short clip, read in order, or ``[]``.
 
@@ -780,7 +1265,7 @@ class VideoUtils:
         every tile is the frame at its moment and the last tile the clip's
         true final frame; a second keeps the tiles' frames.
         """
-        cap = VideoUtils.open_capture(file_path)
+        cap = VideoUtils.open_capture(file_path, handle)
         try:
             times = []
             while cap.grab():
@@ -804,7 +1289,7 @@ class VideoUtils:
             return []
         wanted = set(tile_indices)
         frames = {}
-        cap = VideoUtils.open_capture(file_path)
+        cap = VideoUtils.open_capture(file_path, handle)
         try:
             for idx in range(max(wanted) + 1):
                 ret = cap.grab()
@@ -836,6 +1321,11 @@ class VideoUtils:
         """
         Extract ``count`` evenly spaced frames from a video (e.g. start, middle, end).
 
+        The frames are spaced along the clip's own timeline, by
+        ``frames_by_number``, so on a clip whose frame rate varies, a GIF
+        whose frames last different times included, the middle frame is the
+        one shown halfway through and the last is the final frame.
+
         Args:
             file_path: Path to video file.
             count: Number of frames to extract (evenly spaced).
@@ -848,9 +1338,8 @@ class VideoUtils:
             return []
 
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        cap.release()
-
         if total_frames <= 0:
+            cap.release()
             # A WebM or MKV written without a duration, as a browser's
             # recorder writes one, reports no frame count or a negative one.
             # There is nothing to space frames over, so the first is read.
@@ -865,4 +1354,11 @@ class VideoUtils:
             step = (total_frames - 1) / (count - 1)
             indices = sorted(list(set([int(i * step) for i in range(count)])))
 
-        return VideoUtils.extract_video_frames(file_path, frame_indices=indices)
+        try:
+            frames = VideoUtils.frames_by_number(cap, file_path, indices)
+        finally:
+            cap.release()
+        return [
+            Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            for _, frame in frames
+        ]

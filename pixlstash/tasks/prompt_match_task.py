@@ -90,11 +90,12 @@ class PromptMatchTask(BaseTask):
                 score = prompt_match_score(image, text_embedding, bank)
             if score == PROMPT_MATCH_FAILED:
                 logger.warning(
-                    "prompt_match: cannot score picture %s (cleaned prompt %r from "
-                    "%r, text embedding %s, image embedding %d dims); storing %s",
+                    "prompt_match: cannot score picture %s (%d of %d prompt "
+                    "characters left after cleaning, text embedding %s, image "
+                    "embedding %d dims); storing %s",
                     pid,
-                    text,
-                    prompt[:120],
+                    len(text),
+                    len(prompt),
                     "none" if text_embedding is None else text_embedding.shape,
                     image.shape[0],
                     PROMPT_MATCH_FAILED,

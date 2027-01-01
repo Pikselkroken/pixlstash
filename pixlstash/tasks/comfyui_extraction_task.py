@@ -20,7 +20,7 @@ from pixlstash.services.workflow_hash import HASH_VERSION, WorkflowGraphError
 from pixlstash.services.workflow_inbox import content_hash as document_content_hash
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.comfyui_utilities import (
-    extract_comfy_workflow_info,
+    extract_generation_columns,
     extract_generation_info,
     find_comfy_api_prompt,
     find_comfy_workflow,
@@ -184,7 +184,7 @@ class ComfyUIExtractionTask(BaseTask):
                 # Skipped on a revisit: the answer is already in the row, and
                 # this is the expensive half of the parse.
                 workflow_info = (
-                    extract_comfy_workflow_info(embedded_metadata)
+                    extract_generation_columns(embedded_metadata)
                     if write_comfyui
                     else None
                 )
