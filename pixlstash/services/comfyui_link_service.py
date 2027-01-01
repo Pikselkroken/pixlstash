@@ -867,7 +867,10 @@ def _retire_other_computers(server) -> None:
     next start tries again, and one failure does not stop the others.
     """
     for connection_id, record in list(_records(server).items()):
-        if not on_another_computer(record.get("comfyui_url")):
+        # An older build's own word counts too, whatever the address reads as.
+        if record.get("where") != "local_network" and not on_another_computer(
+            record.get("comfyui_url")
+        ):
             continue
         public_id = record.get("token_public_id")
         logger.warning(

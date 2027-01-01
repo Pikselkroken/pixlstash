@@ -3203,11 +3203,22 @@ def create_router(server) -> APIRouter:
     ):
         server.auth.ensure_secure_when_required(request)
         try:
-            answer = probe_comfyui(require_this_computer(payload.url))
+            url = require_this_computer(payload.url)
+            # Asked at the address `locate` vetted, so a second lookup cannot
+            # send the probe to another computer; Comfy Cloud is its own.
+            where, pinned = (
+                ("cloud", url)
+                if comfy_cloud.is_cloud(url)
+                else comfyui_link_service.locate(url)
+            )
+            if where is None:
+                raise ValueError(OTHER_COMPUTER_DETAIL)
+            answer = probe_comfyui(pinned)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        answer["url"] = url
         answer["can_open_workflows"] = (
-            comfyui_can_open_workflows(answer["url"].rstrip("/"))
+            comfyui_can_open_workflows(pinned.rstrip("/"))
             if answer["reachable"]
             else None
         )

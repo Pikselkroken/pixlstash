@@ -1694,10 +1694,9 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
         # It answered, so the nodes were asked for, and are not there.
         "can_open_workflows": False,
     }
-    assert asked == [
-        "https://localhost:8188/system_stats",
-        "https://localhost:8188/extensions",
-    ]
+    # Asked at the address the name was vetted to, not by the name again.
+    pinned = comfyui_link_service.locate("https://localhost:8188/")[1]
+    assert asked == [f"{pinned}system_stats", f"{pinned}extensions"]
 
 
 @pytest.mark.parametrize(
@@ -3680,6 +3679,32 @@ def test_a_key_that_could_not_be_revoked_is_tried_again_at_the_next_start(
     assert comfyui_link_service.link_record(server, connection_id) == {}
     assert older.get(f"{API}/pictures").status_code == 401
     workflow_env.owner.delete(f"{API}/comfyui/connections/{connection_id}")
+
+
+def test_a_record_an_older_build_placed_on_the_network_is_revoked(
+    workflow_env, comfy_at
+):
+    """The older build's own ``local_network`` counts, whatever the address
+    reads as under today's rules (#5396)."""
+    server = workflow_env.server
+    comfy_at("http://127.0.0.1:18188/")
+    connection_id = comfyui_connections.current_id(server.auth.get_user())
+    minted = workflow_env.owner.post(
+        f"{API}/users/me/token", json={"description": "older link", "scope": "ALL"}
+    ).json()
+    comfyui_link_service._save_record(
+        server,
+        connection_id,
+        {
+            "token_public_id": _public_id(server, minted["token_id"]),
+            "comfyui_url": "http://127.0.0.1:18188/",
+            "where": "local_network",
+        },
+    )
+    comfyui_link_service.retire_other_computers(server)
+    assert comfyui_link_service.link_record(server, connection_id) == {}
+    older = bearer_client(server, minted["token"])
+    assert older.get(f"{API}/pictures").status_code == 401
 
 
 def test_a_comfyui_on_the_docker_host_is_linked_through_loopback(
