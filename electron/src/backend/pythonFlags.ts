@@ -1,5 +1,5 @@
 /**
- * Interpreter flag that goes before `-m` or `-c` in every Python run the shell
+ * Interpreter flags that go before `-m` or `-c` in every Python run the shell
  * starts.
  *
  * Without it Python puts the current folder first on `sys.path`. A `pixlstash`
@@ -9,5 +9,10 @@
  * drops that entry for this one process. Unlike `PYTHONSAFEPATH` it is not
  * passed on to the processes the backend starts itself. A dev run still imports
  * its checkout, which it puts on `PYTHONPATH` explicitly (see `devPythonPath`).
+ *
+ * `-s` leaves out the user's own package folder while Python starts. Its `.pth`
+ * files would otherwise run first, and an old package one of them imports would
+ * replace the bundled one. The runtime's `sitecustomize` then adds the folder
+ * last (see `SITECUSTOMIZE` in `scripts/build_desktop_runtime.py`).
  */
-export const SAFE_PATH = '-P';
+export const SAFE_PATH = '-Ps';

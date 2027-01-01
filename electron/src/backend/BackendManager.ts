@@ -785,11 +785,12 @@ export class BackendManager {
    * map the post-install prune compares against. One capture serves both, so the
    * pins and the prune can never disagree about what the bundle holds.
    *
-   * `-s` leaves out the packages in the user's own folder: they are not bundled,
-   * and pinning them could make the GPU packages impossible to install.
+   * `-I` leaves out the packages in the user's own folder: they are not bundled,
+   * and pinning them could make the GPU packages impossible to install. With
+   * `SAFE_PATH` the runtime would add that folder again.
    */
   private async bundledFreeze(): Promise<{ constraints: string; versions: Map<string, string> }> {
-    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-s', '-m', 'pip', 'freeze']);
+    const frozen = await this.capture(bundledInterpreter(), ['-I', '-m', 'pip', 'freeze']);
     const versions = parseFreezeVersions(frozen);
     if (versions.size === 0) {
       // Every bundled env has dependencies; an empty freeze means we did not read

@@ -28,7 +28,7 @@ describe('prepareLegacyIdentity', () => {
     assert.deepEqual(call, {
       file: '/app/python/bin/python3',
       args: [
-        '-P',
+        '-Ps',
         '-m',
         'pixlstash.cli',
         '--hub',
