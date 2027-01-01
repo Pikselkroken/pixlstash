@@ -1006,6 +1006,7 @@ def purge_rows_in_session(
             select(DeletedFileLog)
             .where(DeletedFileLog.path_sha == path_sha)
             .order_by(DeletedFileLog.id.desc())
+            .limit(1)
         ).first()
         new_file_removed = (
             record.get("file_removed", True) and path_sha not in kept_path_shas
@@ -1029,8 +1030,12 @@ def purge_rows_in_session(
             # to True so the ledger stays truthful rather than leaving a False
             # row that only restore's missing-file net would catch. Only ever
             # raise False -> True; never downgrade a genuine permanent deletion
-            # back to "kept".
+            # back to "kept". The picture may have been edited since the file
+            # was kept, so the row takes the content and the time of this
+            # deletion.
             newest.file_removed = True
+            newest.pixel_sha = record.get("pixel_sha")
+            newest.deleted_at = now
             session.add(newest)
             owned_path_shas.add(path_sha)
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
@@ -2239,6 +2244,7 @@ def mark_files_kept_in_session(
             select(DeletedFileLog)
             .where(DeletedFileLog.path_sha == path_sha)
             .order_by(DeletedFileLog.id.desc())
+            .limit(1)
         ).first()
         if row is None or not row.file_removed:
             continue

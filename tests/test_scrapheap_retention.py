@@ -2279,6 +2279,102 @@ def test_failed_removal_never_downgrades_another_purges_ledger_row(
     )
 
 
+def _ledger_rows_for(server, abs_file_path):
+    """``(content hash, file_removed)`` of every row of a path, oldest first."""
+    path_sha = DeletedFileLog.hash_path(abs_file_path)
+    return server.vault.db.run_task(
+        lambda s: [
+            tuple(row)
+            for row in s.exec(
+                select(DeletedFileLog.pixel_sha, DeletedFileLog.file_removed)
+                .where(DeletedFileLog.path_sha == path_sha)
+                .order_by(DeletedFileLog.id)
+            )
+        ]
+    )
+
+
+def _store_content_hash(server, pic_id, path):
+    """Give a picture the content hash of its file, as an import does."""
+    sha = ImageUtils.calculate_hash_from_file_path(path)
+
+    def _store(session: Session):
+        session.get(Picture, pic_id).pixel_sha = sha
+        session.commit()
+
+    server.vault.db.run_task(_store)
+    return sha
+
+
+def test_each_deletion_at_one_path_is_recorded(server, tmp_path):
+    """A name is used again once its picture is gone. Restore and the folder scan
+    tell the deletions at it apart by content, so each keeps its own hash. Wrong
+    if the second deletion is not recorded, or takes the place of the first."""
+    client = _client(server)
+    folder = str(tmp_path / "used_again")
+    hashes = []
+    for color in ((10, 20, 30), (200, 20, 30)):
+        pic_id, path = _make_reference_picture(
+            server, folder, "00001.png", allow_delete=True
+        )
+        Image.new("RGB", (8, 8), color=color).save(path, format="PNG")
+        hashes.append(_store_content_hash(server, pic_id, path))
+        assert client.delete(f"/pictures/{pic_id}").status_code == 200
+        assert _delete_forever(client, False)["deleted_count"] == 1
+        assert not os.path.isfile(path)
+
+    assert hashes[0] != hashes[1], "premise: two different files"
+    assert _ledger_rows_for(server, path) == [(sha, True) for sha in hashes]
+
+
+def test_two_pictures_of_one_file_are_one_deletion(server, tmp_path):
+    """Two rows can name one file. Deleting both removes it once, so the path
+    gets one record. Wrong if the second row adds another."""
+    client = _client(server)
+    first_id, path = _make_reference_picture(
+        server, str(tmp_path / "one_file"), "one.png", allow_delete=True
+    )
+    # An empty folder reads as an unplugged drive, so something else stays in it.
+    (tmp_path / "one_file" / "notes.txt").write_text("stays")
+    for pic_id in (first_id, _add_second_row_for_the_same_file(server, first_id)):
+        assert client.delete(f"/pictures/{pic_id}").status_code == 200
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert not os.path.isfile(path)
+    assert _ledger_flags_for(server, path) == [True]
+
+
+def test_a_kept_file_deleted_for_good_is_recorded_with_its_last_content(
+    server, tmp_path
+):
+    """The picture of a kept file can be restored, edited and deleted again. The
+    folder scan compares content, so the record must name the content that was
+    deleted. Wrong if it still has the hash from when the file was kept."""
+    client = _client(server)
+    pic_id, path = _make_reference_picture(
+        server, str(tmp_path / "kept_then_edited"), "edited.png", allow_delete=True
+    )
+    sha = _store_content_hash(server, pic_id, path)
+
+    def _seed(session: Session):
+        session.add(
+            DeletedFileLog(
+                path_sha=DeletedFileLog.hash_path(path),
+                pixel_sha="before-the-edit",
+                deleted_at=datetime.now(timezone.utc),
+                file_removed=False,
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+    assert client.delete(f"/pictures/{pic_id}").status_code == 200
+    assert _delete_forever(client, False)["deleted_count"] == 1
+
+    assert not os.path.isfile(path)
+    assert _ledger_rows_for(server, path) == [(sha, True)]
+
+
 def test_failed_removal_still_downgrades_the_row_this_purge_wrote(
     server, tmp_path, monkeypatch
 ):
@@ -2360,65 +2456,6 @@ def test_failed_removal_downgrades_a_row_this_purge_raised_from_false(
         "this purge raised the row to True, so it owns the claim and must "
         "retract it when the removal fails"
     )
-
-
-def _ledger_rows_for(server, abs_file_path):
-    """``(content hash, file_removed)`` of every row of a path, oldest first."""
-    path_sha = DeletedFileLog.hash_path(abs_file_path)
-    return server.vault.db.run_task(
-        lambda s: [
-            tuple(row)
-            for row in s.exec(
-                select(DeletedFileLog.pixel_sha, DeletedFileLog.file_removed)
-                .where(DeletedFileLog.path_sha == path_sha)
-                .order_by(DeletedFileLog.id)
-            )
-        ]
-    )
-
-
-def test_each_deletion_at_one_path_is_recorded(server, tmp_path):
-    """A name is used again once its picture is gone. Restore and the folder scan
-    tell the deletions at it apart by content, so each keeps its own hash. Wrong
-    if the second deletion is not recorded, or takes the place of the first."""
-    client = _client(server)
-    folder = str(tmp_path / "used_again")
-    hashes = []
-    for color in ((10, 20, 30), (200, 20, 30)):
-        pic_id, path = _make_reference_picture(
-            server, folder, "00001.png", allow_delete=True
-        )
-        Image.new("RGB", (8, 8), color=color).save(path, format="PNG")
-        hashes.append(ImageUtils.calculate_hash_from_file_path(path))
-
-        def _store_hash(session: Session, picture_id=pic_id, sha=hashes[-1]):
-            session.get(Picture, picture_id).pixel_sha = sha
-            session.commit()
-
-        server.vault.db.run_task(_store_hash)
-        assert client.delete(f"/pictures/{pic_id}").status_code == 200
-        assert _delete_forever(client, False)["deleted_count"] == 1
-        assert not os.path.isfile(path)
-
-    assert hashes[0] != hashes[1], "premise: two different files"
-    assert _ledger_rows_for(server, path) == [(sha, True) for sha in hashes]
-
-
-def test_two_pictures_of_one_file_are_one_deletion(server, tmp_path):
-    """Two rows can name one file. Deleting both removes it once, so the path
-    gets one record. Wrong if the second row adds another."""
-    client = _client(server)
-    first_id, path = _make_reference_picture(
-        server, str(tmp_path / "one_file"), "one.png", allow_delete=True
-    )
-    # An empty folder reads as an unplugged drive, so something else stays in it.
-    (tmp_path / "one_file" / "notes.txt").write_text("stays")
-    for pic_id in (first_id, _add_second_row_for_the_same_file(server, first_id)):
-        assert client.delete(f"/pictures/{pic_id}").status_code == 200
-
-    assert _delete_forever(client, False)["deleted_count"] == 2
-    assert not os.path.isfile(path)
-    assert _ledger_flags_for(server, path) == [True]
 
 
 def test_unreachable_location_corrects_the_ledger_to_file_kept(server, tmp_path):
