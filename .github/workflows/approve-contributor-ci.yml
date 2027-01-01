@@ -2,13 +2,18 @@ name: Approve contributor CI
 
 # Every hour, picks up to two pull requests at random whose CI waits for a
 # maintainer's "Approve and run", and approves it. At 00:00 UTC it picks up to
-# fifty, to clear the day's backlog. Only pushes by a login in the
+# fifty, to clear the day's backlog. Only logins in the
 # APPROVED_CI_CONTRIBUTORS repository variable (space or comma separated)
 # qualify. Two per hour keeps the runner minutes a full CI run costs in check.
 #
-# The check is on the triggering actor, the account that pushed the commit the
-# run would test, not the PR author: a maintainer edit or a co-author's push
-# is judged on who made it. Nothing here checks out or runs PR code.
+# A run qualifies only when the PR author AND the account that pushed the
+# commit (the run's triggering actor) are both on the list. Trust is in the
+# pusher, not the code: whatever an approved contributor pushes, CI runs.
+# Nothing here checks out or runs PR code.
+#
+# It starts from open PRs, not from the list of waiting runs: that list stops
+# at 1,000 results and holds runs for commits a later push has replaced. Only
+# a PR's current head commit is approved.
 
 permissions: {}
 
@@ -27,9 +32,10 @@ concurrency:
 jobs:
   approve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       actions: write
+      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -45,23 +51,34 @@ jobs:
             exit 0
           fi
 
-          # run id <TAB> pusher <TAB> PR key (head repo:branch)
-          gh api --paginate \
-            "repos/$REPO/actions/runs?status=action_required&event=pull_request&per_page=100" \
-            --jq '.workflow_runs[] | [.id, (.triggering_actor.login | ascii_downcase), "\(.head_repository.full_name):\(.head_branch)"] | @tsv' \
+          # PR number <TAB> author <TAB> head sha, approved authors only, shuffled.
+          gh pr list --repo "$REPO" --state open --limit 5000 \
+            --json number,author,headRefOid \
+            --jq '.[] | [.number, (.author.login | ascii_downcase), .headRefOid] | @tsv' \
             | awk -F'\t' 'NR==FNR { ok[$1]=1; next } ok[$2]' <(echo "$allowed") - \
-            > runs.tsv
+            | shuf > prs.tsv
 
-          picked=$(cut -f3 runs.tsv | sort -u | shuf -n "$COUNT")
-          if [ -z "$picked" ]; then
-            echo "No waiting runs from approved contributors."
-            exit 0
+          approved=0
+          failed=0
+          while [ "$approved" -lt "$COUNT" ] && IFS=$'\t' read -r -u 3 pr _author sha; do
+            # A PR can wait on several workflows; approve every one pushed by an approved login.
+            runs=$(gh api "repos/$REPO/actions/runs?head_sha=$sha&status=action_required&event=pull_request&per_page=100" \
+              --jq '.workflow_runs[] | [.id, (.triggering_actor.login // "" | ascii_downcase)] | @tsv' \
+              | awk -F'\t' 'NR==FNR { ok[$1]=1; next } ok[$2] { print $1 }' <(echo "$allowed") -)
+            [ -n "$runs" ] || continue
+            approved=$((approved + 1))
+            for run_id in $runs; do
+              echo "Approving run $run_id for PR #$pr"
+              if ! gh api --silent -X POST "repos/$REPO/actions/runs/$run_id/approve"; then
+                echo "::warning::Could not approve run $run_id for PR #$pr"
+                failed=$((failed + 1))
+              fi
+            done
+          done 3< prs.tsv
+
+          echo "Approved CI for $approved PR(s)."
+          # Fail loudly, so a token that may not approve does not look green.
+          if [ "$failed" -gt 0 ]; then
+            echo "::error::$failed approval(s) failed."
+            exit 1
           fi
-
-          # A PR can wait on several workflows; approve all of them.
-          awk -F'\t' 'NR==FNR { want[$1]=1; next } want[$3] { print $1 "\t" $3 }' <(echo "$picked") runs.tsv \
-            | while IFS=$'\t' read -r run_id pr; do
-                echo "Approving run $run_id for $pr"
-                gh api -X POST "repos/$REPO/actions/runs/$run_id/approve" \
-                  || echo "::warning::Could not approve run $run_id for $pr"
-              done
