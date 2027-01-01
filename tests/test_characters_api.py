@@ -569,94 +569,6 @@ def test_the_automatic_thumbnail_is_cut_from_the_best_picture():
         gc.collect()
 
 
-@pytest.mark.parametrize(
-    ("leaves", "seen_before"),
-    [("deleted", False), ("deleted", True), ("unassigned", True)],
-)
-def test_the_thumbnail_leaves_out_a_reference_picture_that_is_gone(leaves, seen_before):
-    """The reference set decides the face, but not with a deleted picture, also
-    when the crop was cached before. Nor with a face that is no longer theirs."""
-    temp_dir, client, server = _setup(workers=False)
-    try:
-        character = client.post("/characters", json={"name": "Referenced"}).json()[
-            "character"
-        ]
-        char_id = character["id"]
-
-        def _add(session):
-            ids = {}
-            for name, colour, score in (
-                ("reference.png", (255, 0, 0), 1),
-                ("other.png", (0, 255, 0), 5),
-            ):
-                Image.new("RGB", (80, 80), colour).save(
-                    os.path.join(server.vault.image_root, name)
-                )
-                picture = Picture(
-                    file_path=name, format="png", width=80, height=80, score=score
-                )
-                session.add(picture)
-                session.flush()
-                session.add(
-                    Face(
-                        picture_id=picture.id,
-                        frame_index=0,
-                        face_index=0,
-                        character_id=char_id,
-                        bbox=[0, 0, 32, 32],
-                    )
-                )
-                ids[name] = picture.id
-            session.add(
-                PictureSetMember(
-                    set_id=character["reference_picture_set_id"],
-                    picture_id=ids["reference.png"],
-                )
-            )
-            session.commit()
-            return ids
-
-        ids = server.vault.db.run_task(_add)
-
-        def _shown():
-            resp = client.get(f"/characters/{char_id}/thumbnail")
-            if resp.status_code == 404:
-                return None
-            assert resp.status_code == 200, resp.text
-            image = Image.open(io.BytesIO(resp.content)).convert("RGB")
-            r, g, _b = image.getpixel((128, 128))
-            return "reference" if r > g else "other"
-
-        if seen_before:
-            assert _shown() == "reference"
-        if leaves == "unassigned":
-            resp = client.request(
-                "DELETE",
-                f"/api/v1/characters/{char_id}/faces",
-                json={"picture_ids": [ids["reference.png"]]},
-            )
-            assert resp.status_code == 200, resp.text
-            assert _shown() == "other"
-            return
-        assert client.delete(f"/pictures/{ids['reference.png']}").status_code == 200
-        assert _shown() == "other"
-        # With both deleted there is no face left to show.
-        assert client.delete(f"/pictures/{ids['other.png']}").status_code == 200
-        assert _shown() is None
-        assert (
-            client.post(
-                "/pictures/scrapheap/restore",
-                json={"picture_ids": [ids["reference.png"]]},
-            ).status_code
-            == 200
-        )
-        assert _shown() == "reference"
-    finally:
-        server.close()
-        temp_dir.cleanup()
-        gc.collect()
-
-
 def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
     """Face boxes are on the picture as shown, so a photo stored on its side
     (EXIF 6) is turned upright before its face is cut out."""
@@ -785,6 +697,94 @@ def test_the_thumbnail_of_a_cmyk_photo_shows_the_colours_its_profile_gives():
         got = np.asarray(thumb.convert("RGB"))[96:160, 96:160].reshape(-1, 3)
         cyan, _magenta = left_and_right(through_profile(data, profile))
         assert np.abs(got.mean(axis=0) - cyan).max() < TOLERANCE, (got.mean(0), cyan)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+@pytest.mark.parametrize(
+    ("leaves", "seen_before"),
+    [("deleted", False), ("deleted", True), ("unassigned", True)],
+)
+def test_the_thumbnail_leaves_out_a_reference_picture_that_is_gone(leaves, seen_before):
+    """The reference set decides the face, but not with a deleted picture, also
+    when the crop was cached before. Nor with a face that is no longer theirs."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        character = client.post("/characters", json={"name": "Referenced"}).json()[
+            "character"
+        ]
+        char_id = character["id"]
+
+        def _add(session):
+            ids = {}
+            for name, colour, score in (
+                ("reference.png", (255, 0, 0), 1),
+                ("other.png", (0, 255, 0), 5),
+            ):
+                Image.new("RGB", (80, 80), colour).save(
+                    os.path.join(server.vault.image_root, name)
+                )
+                picture = Picture(
+                    file_path=name, format="png", width=80, height=80, score=score
+                )
+                session.add(picture)
+                session.flush()
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        frame_index=0,
+                        face_index=0,
+                        character_id=char_id,
+                        bbox=[0, 0, 32, 32],
+                    )
+                )
+                ids[name] = picture.id
+            session.add(
+                PictureSetMember(
+                    set_id=character["reference_picture_set_id"],
+                    picture_id=ids["reference.png"],
+                )
+            )
+            session.commit()
+            return ids
+
+        ids = server.vault.db.run_task(_add)
+
+        def _shown():
+            resp = client.get(f"/characters/{char_id}/thumbnail")
+            if resp.status_code == 404:
+                return None
+            assert resp.status_code == 200, resp.text
+            image = Image.open(io.BytesIO(resp.content)).convert("RGB")
+            r, g, _b = image.getpixel((128, 128))
+            return "reference" if r > g else "other"
+
+        if seen_before:
+            assert _shown() == "reference"
+        if leaves == "unassigned":
+            resp = client.request(
+                "DELETE",
+                f"/api/v1/characters/{char_id}/faces",
+                json={"picture_ids": [ids["reference.png"]]},
+            )
+            assert resp.status_code == 200, resp.text
+            assert _shown() == "other"
+            return
+        assert client.delete(f"/pictures/{ids['reference.png']}").status_code == 200
+        assert _shown() == "other"
+        # With both deleted there is no face left to show.
+        assert client.delete(f"/pictures/{ids['other.png']}").status_code == 200
+        assert _shown() is None
+        assert (
+            client.post(
+                "/pictures/scrapheap/restore",
+                json={"picture_ids": [ids["reference.png"]]},
+            ).status_code
+            == 200
+        )
+        assert _shown() == "reference"
     finally:
         server.close()
         temp_dir.cleanup()
