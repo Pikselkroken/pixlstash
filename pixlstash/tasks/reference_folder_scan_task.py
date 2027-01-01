@@ -1993,23 +1993,16 @@ class ReferenceFolderScanTask(BaseTask):
                 if not pictures_batch:
                     return []
             session.add_all(pictures_batch)
-            session.commit()
+            # Flush, not commit: the picture rows and their tag rows land in
+            # one transaction, since the next scan finds the caption file
+            # already recorded on the row and would never read its tags again.
+            session.flush()
+            imported_ids = [int(pic.id) for pic in pictures_batch]
             for pic in pictures_batch:
-                session.refresh(pic)
-
-            imported_ids: list[int] = []
-            tags_to_add: list[Tag] = []
-            for pic in pictures_batch:
-                if pic.id is None:
-                    continue
-                imported_ids.append(int(pic.id))
-                tags_to_add += self._plan().tag_rows(
-                    pic.id, getattr(pic, "_sidecar_tags", None)
+                session.add_all(
+                    self._plan().tag_rows(pic.id, getattr(pic, "_sidecar_tags", None))
                 )
-
-            if tags_to_add:
-                session.add_all(tags_to_add)
-                session.commit()
+            session.commit()
             return imported_ids
 
         return self._db.run_task(insert_pictures, pictures, priority=DBPriority.MEDIUM)
