@@ -50,11 +50,11 @@ class ColourSharesTask(BaseTask):
 
     def _run_task(self):
         start = time.time()
-        updates: list[tuple[int, str]] = []
+        updates: list[tuple[int, int | None, str]] = []
         for pic in self._pictures:
             summary = self._summary_of(pic)
             if summary is not None:
-                updates.append((int(pic.id), summary))
+                updates.append((int(pic.id), pic.decode_version, summary))
 
         if not updates:
             return {"changed_count": 0}
@@ -113,13 +113,23 @@ class ColourSharesTask(BaseTask):
         )
 
     @staticmethod
-    def _persist_summaries(session: Session, updates: list[tuple[int, str]]) -> int:
-        """Write each summary where the column is still NULL, in one transaction."""
+    def _persist_summaries(
+        session: Session, updates: list[tuple[int, int | None, str]]
+    ) -> int:
+        """Write each summary where the column is still NULL, in one transaction.
+
+        A picture that ``DecodeCheckTask`` looked at meanwhile is left out: its
+        thumbnail may be drawn again, and the finder offers it again.
+        """
         written = 0
-        for picture_id, value in updates:
+        for picture_id, decode_version, value in updates:
             result = session.exec(
                 update(Picture)
-                .where(Picture.id == picture_id, Picture.colour_shares.is_(None))
+                .where(
+                    Picture.id == picture_id,
+                    Picture.colour_shares.is_(None),
+                    Picture.decode_version.is_not_distinct_from(decode_version),
+                )
                 .values(colour_shares=value)
             )
             written += result.rowcount or 0

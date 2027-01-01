@@ -138,9 +138,14 @@ class DecodeCheckTask(BaseTask):
             with self._open_picture(path) as source:
                 answer = was_read_wrong(source)
         except Exception as exc:
-            # Pillow raises many types on a damaged file.
-            if registry.retry_after_read_error(pic.id, path, exc):
+            if isinstance(exc, MemoryError) or getattr(exc, "errno", None) is not None:
+                # The machine failed, which says nothing about the picture. The
+                # registry decides when it is read again.
+                registry.mark_unprocessable(
+                    pic.id, path, reason="unreadable for its colour check", error=exc
+                )
                 return None
+            # Pillow raises many types on a damaged file.
             logger.warning(
                 "Picture %s (%s) could not be read to check its colours, so its "
                 "thumbnail stays as it is: %s",

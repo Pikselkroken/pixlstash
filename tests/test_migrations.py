@@ -3910,6 +3910,10 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
         assert rows == [(0, None), (10, None), (20, None)]
 
 
+_COLUMNS_ADDED_AFTER_0156 |= {("picture", "decode_version")}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_decode_unchecked"}
+
+
 def test_0181_leaves_every_picture_of_a_populated_vault_to_be_checked():
     """An existing picture arrives as not checked with its data kept, the
     downgrade drops the column and its index, and a re-run is a no-op."""

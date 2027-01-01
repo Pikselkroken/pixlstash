@@ -736,12 +736,15 @@ def test_a_picture_added_now_is_not_checked(old_vault):
     assert _decode_check_finder(old_vault).find_task() is None
 
 
-def test_an_old_picture_that_cannot_be_read_for_now_is_checked_later(old_vault):
+@pytest.mark.parametrize(
+    "error", [OSError(errno.EIO, "the drive does not answer"), MemoryError()]
+)
+def test_an_old_picture_that_cannot_be_read_for_now_is_checked_later(old_vault, error):
     _save(old_vault, "old/busy.png", _hidden_red("RGBA"))
     picture_id = _add_measured(old_vault, "old/busy.png")
 
     def busy(path):
-        raise OSError(errno.EIO, "the drive does not answer", path)
+        raise error
 
     finder = MissingDecodeCheckFinder(
         old_vault.db, old_vault.library_picture_path, open_picture=busy
@@ -751,3 +754,66 @@ def test_an_old_picture_that_cannot_be_read_for_now_is_checked_later(old_vault):
 
     _check_old_pictures(old_vault)
     assert _measured(old_vault, picture_id) == (1, "kept", {True})
+
+
+def test_an_old_picture_the_disk_refuses_waits_for_a_restart(old_vault):
+    _save(old_vault, "old/refused.png", _hidden_red("RGBA"))
+    picture_id = _add_measured(old_vault, "old/refused.png")
+    registry = old_vault.db.unprocessable_images
+
+    def refused(path):
+        raise OSError(errno.EIO, "the drive does not answer", path)
+
+    def find_task():
+        return MissingDecodeCheckFinder(
+            old_vault.db, old_vault.library_picture_path, open_picture=refused
+        ).find_task()
+
+    try:
+        for _ in range(registry.TRANSIENT_MISS_LIMIT):
+            find_task()._run_task()
+        assert _measured(old_vault, picture_id) == (None, "kept", {False})
+        assert find_task() is None
+    finally:
+        registry.discard(picture_id)
+
+    _check_old_pictures(old_vault)
+    assert _measured(old_vault, picture_id) == (1, "kept", {True})
+
+
+def test_colours_of_a_thumbnail_thrown_away_meanwhile_are_not_kept(
+    old_vault, monkeypatch
+):
+    def forget_other_pictures(session: Session) -> None:
+        session.exec(delete(Picture))
+        session.commit()
+
+    old_vault.db.run_task(forget_other_pictures)
+    name = "old/meanwhile.png"
+    _save(old_vault, name, _hidden_red("RGBA"))
+    thumb = ImageUtils.get_thumbnail_path(old_vault.image_root, name)
+    os.makedirs(os.path.dirname(thumb), exist_ok=True)
+    _RED.save(thumb, format="WEBP")
+    picture_id = _add_measured(old_vault, name, colour_shares=None)
+    colours = MissingColourSharesFinder(old_vault.db).find_task()
+
+    def read_while_checked(data):
+        _check_old_pictures(old_vault)
+        MissingThumbnailFinder(
+            old_vault.db, old_vault.library_picture_path
+        ).find_task()._run_task()
+        return shares_from_bytes(data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "pixlstash.tasks.colour_shares_task.shares_from_bytes", read_while_checked
+        )
+        colours._run_task()
+    MissingColourSharesFinder(old_vault.db).find_task()._run_task()
+
+    stored = old_vault.db.run_immediate_read_task(
+        lambda session: session.get(Picture, picture_id).colour_shares
+    )
+    shares = dict(zip(SWATCH_NAMES, shares_from_column(stored)))
+    assert shares["red"] == 0
+    assert shares["white"] == pytest.approx(50, abs=5)
