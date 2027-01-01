@@ -38,6 +38,7 @@ from pixlstash.services.set_lock_service import (
     locked_picture_ids,
     locked_sets_for_pictures,
 )
+from pixlstash.stacking import get_or_create_stack_for_picture
 from pixlstash.utils.near_neighbor import EMBEDDING_DIM
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
@@ -1512,6 +1513,58 @@ def test_image_plugin_output_propagation_skips_locked_set():
         gc.collect()
 
 
+def test_result_of_a_locked_picture_stays_out_of_its_stack():
+    """In the stack the lock would freeze the result too, and the set's page
+    would show it in place of the original. Both importers of an edit's result
+    follow the rule, and a picture no locked set holds still gets its new cover.
+    """
+    from pixlstash.image_plugins.service import _assign_outputs_to_stack_top
+    from pixlstash.services.comfyui_service import _assign_outputs_to_stack_front
+
+    def shown(set_id):
+        resp = client.get(f"{_API}/picture_sets/{set_id}")
+        assert resp.status_code == 200, resp.text
+        return {picture["id"] for picture in resp.json()["pictures"]}
+
+    temp_dir, client, server = _setup()
+    try:
+        first, filtered, second, generated, loose = _first_n_pictures(server, 5)
+        set_id = _create_set(client, "FrozenOriginals")
+        _add_member(client, set_id, first)
+        _add_member(client, set_id, second)
+        _set_locked(client, set_id, True)
+        runs = [
+            (first, filtered, _assign_outputs_to_stack_top),
+            (second, generated, _assign_outputs_to_stack_front),
+        ]
+        stacks = {
+            source: server.vault.db.run_task(get_or_create_stack_for_picture, source)
+            for source in (first, second, loose)
+        }
+
+        for source, result, assign in runs:
+            assign(server, stacks[source], [result])
+            assert _stack_of(server, result) is None, assign.__name__
+            # Not frozen: it can be rated, which a stack sibling could not.
+            resp = client.patch(f"{_API}/pictures/{result}", json={"score": 4})
+            assert resp.status_code == 200, resp.text
+        assert shown(set_id) == {first, second}
+        assert _set_member_ids(server, set_id) == {first, second}
+
+        # Nothing locked holds this one, so its result leads the stack.
+        _assign_outputs_to_stack_top(server, stacks[loose], [filtered])
+        assert _stack_order(server, stacks[loose]) == [filtered, loose]
+
+        # Unlocked again, the set no longer holds a new result back.
+        _set_locked(client, set_id, False)
+        _assign_outputs_to_stack_front(server, stacks[second], [generated])
+        assert _stack_order(server, stacks[second]) == [generated, second]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # Detaching a stack member: one contract, three routes
 #
@@ -1530,6 +1583,18 @@ _API = "/api/v1"
 def _stack_of(server, picture_id):
     return server.vault.db.run_immediate_read_task(
         lambda s: s.get(Picture, picture_id).stack_id
+    )
+
+
+def _stack_order(server, stack_id):
+    return server.vault.db.run_immediate_read_task(
+        lambda s: list(
+            s.exec(
+                select(Picture.id)
+                .where(Picture.stack_id == stack_id)
+                .order_by(Picture.stack_position)
+            )
+        )
     )
 
 

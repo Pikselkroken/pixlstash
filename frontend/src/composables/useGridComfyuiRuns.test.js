@@ -210,8 +210,11 @@ describe("the lightbox's progress", () => {
 });
 
 describe("the step to the new picture", () => {
-  const finishRunOn = async (runs, pictureId) => {
-    getRunOutcome.mockResolvedValue({ status: "completed" });
+  const finishRunOn = async (runs, pictureId, madeIds = [31]) => {
+    getRunOutcome.mockResolvedValue({
+      status: "completed",
+      picture_ids: madeIds,
+    });
     runs.follow({ prompts: [{ prompt_id: "p-1" }], pictureId });
     await listed();
     await flushPromises();
@@ -257,6 +260,28 @@ describe("the step to the new picture", () => {
     const unstacked = mountRuns({ lightboxOpen: ref(true) });
     await finishRunOn(unstacked, 7);
     expect(unstacked.grid.showRunResult).not.toHaveBeenCalled();
+  });
+
+  it("does not pass an older edit off as the result of a run left unstacked", async () => {
+    // 31 is an edit made earlier; this run made 40, which is in no stack.
+    listStackPictures.mockResolvedValue([{ id: 7 }, { id: 31 }]);
+    const runs = mountRuns({
+      lightboxOpen: ref(true),
+      lastFetchedGridImages: ref([{ id: 7, stack_id: 5 }]),
+    });
+    await finishRunOn(runs, 7, [40]);
+    expect(runs.grid.showRunResult).not.toHaveBeenCalled();
+  });
+
+  it("goes by the stack when a watch folder imported the run's file first", async () => {
+    // The run then has nothing of its own to name.
+    listStackPictures.mockResolvedValue([{ id: 7 }, { id: 31 }]);
+    const runs = mountRuns({
+      lightboxOpen: ref(true),
+      lastFetchedGridImages: ref([{ id: 7, stack_id: 5 }]),
+    });
+    await finishRunOn(runs, 7, []);
+    expect(runs.grid.showRunResult.mock.calls).toEqual([[31, 7, "5"]]);
   });
 
   it("stays put for a run with no source picture, and for one that failed", async () => {
