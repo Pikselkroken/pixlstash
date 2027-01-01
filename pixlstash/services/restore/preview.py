@@ -32,7 +32,10 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    picture_file_is_gone,
+    unstorable_rename_check,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -95,10 +98,12 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
-                self._follow_live_files(upgraded_snapshot, installs_folders=True)
+                taken_ids = self._follow_live_files(
+                    upgraded_snapshot, installs_folders=True
+                )
                 with Session(snap_engine) as snap_session:
                     self._compute_full_preview(
-                        snap_session, preview, vault_root, snapshot_id
+                        snap_session, preview, vault_root, snapshot_id, taken_ids
                     )
             except Exception as exc:
                 logger.error(
@@ -172,7 +177,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
-                self._follow_live_files(upgraded_snapshot)
+                taken_ids = self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     self._compute_resource_preview(
                         snap_session,
@@ -180,6 +185,7 @@ class PreviewMixin:
                         resource_type,
                         resource_id,
                         vault_root,
+                        taken_ids,
                     )
             except Exception as exc:
                 logger.error(
@@ -245,7 +251,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
-                self._follow_live_files(upgraded_snapshot)
+                taken_ids = self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     for item in resources:
                         self._compute_resource_preview(
@@ -254,6 +260,7 @@ class PreviewMixin:
                             item.get("type", ""),
                             int(item.get("id", 0)),
                             vault_root,
+                            taken_ids,
                         )
             except Exception as exc:
                 logger.error(
@@ -623,6 +630,7 @@ class PreviewMixin:
         preview: RestorePreview,
         vault_root: str,
         snapshot_id: int,
+        taken_ids: set[int],
     ) -> None:
         """Populate *preview* with only the resources that actually change.
 
@@ -641,6 +649,8 @@ class PreviewMixin:
             preview: Preview object to mutate.
             vault_root: Vault root for file-existence checks.
             snapshot_id: Snapshot being previewed (for the hash sidecar).
+            taken_ids: Pictures whose file is another's now
+                (:meth:`_follow_live_files`); they count as missing.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -687,6 +697,7 @@ class PreviewMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         missing_ids: list[int] = []
         pictures_to_revert = 0
         pictures_unchanged = 0
@@ -702,7 +713,10 @@ class PreviewMixin:
             if file_path:
                 try:
                     resolved = ImageUtils.resolve_picture_path(vault_root, file_path)
-                    file_ok = not picture_file_is_gone(resolved, roots, mounts)
+                    file_ok = pid not in taken_ids and (
+                        not picture_file_is_gone(resolved, roots, mounts)
+                        or may_be_renamed(resolved)
+                    )
                 except Exception:
                     file_ok = False
             if not file_ok:
@@ -879,6 +893,7 @@ class PreviewMixin:
         resource_type: str,
         resource_id: int,
         vault_root: str,
+        taken_ids: set[int],
     ) -> None:
         """Populate *preview* for a single resource.
 
@@ -894,6 +909,7 @@ class PreviewMixin:
             resource_type: Resource type string.
             resource_id: Primary key of the resource.
             vault_root: Vault root for file-existence checks.
+            taken_ids: Pictures whose file is another's now.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -913,7 +929,10 @@ class PreviewMixin:
                         resolved = ImageUtils.resolve_picture_path(
                             vault_root, snap_pic.file_path
                         )
-                        file_ok = not picture_file_is_gone(resolved, roots, mounts)
+                        file_ok = (
+                            resource_id not in taken_ids
+                            and not picture_file_is_gone(resolved, roots, mounts)
+                        )
                     except Exception:
                         file_ok = False
                 if not file_ok:

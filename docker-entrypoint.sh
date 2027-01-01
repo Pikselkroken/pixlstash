@@ -30,7 +30,8 @@ chmod 700 "$CONFIG_DIR" || echo "warning: could not chmod 700 $CONFIG_DIR - Pixl
 # Write a default config on first run with Docker-appropriate settings
 # (host 0.0.0.0 so the server is reachable from outside the container).
 # If the config already exists it is left untouched so user edits survive restarts.
-if [ ! -f "$CONFIG_PATH" ]; then
+# An empty one holds no edits: it is what a first run on a full disk leaves behind.
+if [ ! -s "$CONFIG_PATH" ]; then
     echo "Creating default server config at $CONFIG_PATH"
     # Before the config exists, or the anonymous install ID is classed as an
     # upgrade rather than a new install. Never fatal: telemetry is optional.

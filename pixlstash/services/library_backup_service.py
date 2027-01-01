@@ -618,6 +618,14 @@ def create_backup(
                         orphan_count,
                     )
 
+        # Listed before the manifest is written, so the manifest can record how
+        # many files the archive holds.
+        manifest_copy = os.path.join(scratch, "manifest.json")
+        payload = [(manifest_copy, "manifest.json"), (vault_copy, VAULT_FILENAME)]
+        payload.append((hub_copy, "hub.db"))
+        payload.extend(library_payload)
+        file_count = len(payload)
+
         manifest = {
             "library_uuid": library.uuid,
             "library_name": library.name,
@@ -631,16 +639,11 @@ def create_backup(
             "contains_hub": True,
             "orphan_count": orphan_count,
             "orphans_included": orphans_included,
+            "file_count": file_count,
         }
 
-        manifest_copy = os.path.join(scratch, "manifest.json")
         with open(manifest_copy, "w", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
-
-        payload = [(manifest_copy, "manifest.json"), (vault_copy, VAULT_FILENAME)]
-        payload.append((hub_copy, "hub.db"))
-        payload.extend(library_payload)
-        file_count = len(payload)
 
         payload_bytes = _payload_bytes(payload)
         _confirm_free_space(destination, payload_bytes, confirm)

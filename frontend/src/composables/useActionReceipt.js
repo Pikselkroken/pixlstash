@@ -259,8 +259,10 @@ export function useActionReceipt({ announce = true } = {}) {
     if (store.busy) return;
     const hadFocus = event?.currentTarget === document.activeElement;
     if (receipt.value?.local) await store.takeLocalReceiptAction();
-    else if (undone.value) await store.redo();
-    else await store.undo({ operationId: receipt.value?.operationId ?? null });
+    else {
+      const step = { operationId: receipt.value?.operationId ?? null };
+      await (undone.value ? store.redo(step) : store.undo(step));
+    }
     if (!hadFocus) return;
     await nextTick();
     refocus?.();

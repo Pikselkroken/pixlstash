@@ -902,7 +902,7 @@
           @click="openGroup = openGroup === 'move' ? null : 'move'"
         >
           <Tooltip
-            text="Copies the selection into another library and moves it to this library's Scrapheap. Tags, score and description go with it; people, sets, projects and stacks do not."
+            text="Copies the selection into another library and moves it to this library's Scrapheap. Tags, score, heart and description go with it; people, sets, projects and stacks do not."
             activator="parent"
           />
           <v-icon class="ctx-icon">mdi-folder-move-outline</v-icon>
@@ -924,15 +924,17 @@
       </div>
       <div v-if="showShareOrMoveGroup" class="ctx-sep" />
 
-      <!-- ── Remove / Delete ───────────────────────────────────────────
-           The trailing danger group. Keep cover only lives under Edit stack ▸,
-           next to the other actions on a stack. -->
+      <!-- ── Restore / Delete ──────────────────────────────────────────
+           The trailing group. Keep cover only lives under Edit stack ▸, next
+           to the other actions on a stack. Restore undoes a delete, so it is
+           not drawn as one (as in the lightbox's Scrapheap menu above). -->
       <button
         v-if="showRemoveButton"
-        class="ctx-item ctx-item--danger"
+        class="ctx-item"
         :disabled="!selectedImageIds.length || isReadOnly"
         @click="onAction('remove-from-group')"
       >
+        <v-icon class="ctx-icon">mdi-backup-restore</v-icon>
         {{ removeButtonLabel }}
       </button>
       <button
