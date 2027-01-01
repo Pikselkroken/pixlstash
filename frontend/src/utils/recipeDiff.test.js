@@ -76,6 +76,48 @@ describe("recipeDiff", () => {
     expect(texts(diff)).toEqual(["+ detail_tweaker 0.3"]);
   });
 
+  describe("a default LoRA whose loaders run at different strengths", () => {
+    const sha = "b".repeat(64);
+    const twoPasses = { ...DEFAULT, loras: [{ filename: "speed.safetensors", sha256: sha, strength: null }] };
+    const load = (strength) => ({ filename: "speed.safetensors", sha256: sha, strength });
+
+    it("prints the recipe's own strengths, quietly, and no change", () => {
+      const diff = recipeDiff({ loras: [load(1.5), load(0.5)] }, twoPasses);
+      expect(diff.segments).toEqual([
+        {
+          kind: "lora-strength",
+          parts: [{ text: "speed 1.5 / 0.5", quiet: true }],
+          text: "speed 1.5 / 0.5",
+        },
+      ]);
+    });
+
+    it("leaves a copy of its file under another name its own load", () => {
+      const copy = { ...load(1), filename: "speed_copy.safetensors" };
+      const loras = [...twoPasses.loras, copy];
+      const diff = recipeDiff({ loras: [load(0.9), load(0.5), copy] }, { ...DEFAULT, loras });
+      expect(texts(diff)).toEqual(["speed 0.9 / 0.5"]);
+      const turnedDown = recipeDiff(
+        { loras: [load(0.9), load(0.5), { ...copy, strength: 0.8 }] },
+        { ...DEFAULT, loras },
+      );
+      expect(texts(turnedDown).sort()).toEqual(["speed 0.9 / 0.5", "speed_copy 1 → 0.8"]);
+    });
+
+    it("keeps two such copies of one file apart by their names", () => {
+      const copy = (strength) => ({ ...load(strength), filename: "speed_copy.safetensors" });
+      const loras = [...twoPasses.loras, copy(null)];
+      const recipe = { loras: [load(0.9), copy(0.8), load(0.5), copy(0.4)] };
+      const diff = recipeDiff(recipe, { ...DEFAULT, loras });
+      expect(texts(diff)).toEqual(["speed 0.9 / 0.5", "speed_copy 0.8 / 0.4"]);
+    });
+
+    it("is still missed by a recipe without it", () => {
+      const grain = { ...load(0.5), filename: "grain.safetensors", sha256: "a".repeat(64) };
+      expect(texts(recipeDiff({ loras: [grain] }, twoPasses))).toEqual(["+ grain 0.5", "without speed"]);
+    });
+  });
+
   it("compares a parameter by the input it fills, not its slot spelling", () => {
     const diff = recipeDiff(
       { overrides: { "KSampler/steps": 30, "KSampler/denoise": 0.5 } },

@@ -1499,6 +1499,7 @@ import {
   formatStrength,
   loraBase,
   loraStem,
+  sameLoraName,
 } from "../../utils/loraChain";
 import { editModels } from "../../api/modelShelf";
 import { pictureThumbnailUrl, streamPictures } from "../../api/pictures";
@@ -3061,8 +3062,20 @@ const defaultAssets = computed(
 );
 
 /**
+ * The chain's loaders of one default LoRA: every loader of its file, one for
+ * each pass say. Where the graph loads copies of that file under other names
+ * too, each copy is a default of its own and keeps to its name's loaders.
+ */
+function loadersOfDefault(digest, filename) {
+  if (!digest) return [];
+  const loaders = chainLoaders.value.filter((loader) => loader.sha256 === digest);
+  const named = loaders.filter((loader) => sameLoraName(loader.filename, filename));
+  return named.length ? named : loaders;
+}
+
+/**
  * The default recipe's LoRAs as rows, in the chain's order where the chain
- * names them.
+ * names them: a row per loader, and one for a LoRA the chain has none for.
  *
  * Joined to the summary by the `asset:` reference both name a LoRA by (the
  * shelf digest is NOT that: it hashes the file's content, the reference its
@@ -3072,19 +3085,14 @@ const defaultAssets = computed(
  */
 const defaultLoras = computed(() => {
   const loras = defaultRecipe.value?.loras ?? [];
-  const byDigest = new Map(
-    chainLoaders.value
-      .filter((loader) => loader.sha256)
-      .map((loader) => [loader.sha256, loader]),
-  );
   const total = Number(summary.value?.pictures) || 0;
-  const rows = loras.map((lora, index) => {
+  const rows = loras.flatMap((lora, index) => {
     const digest = digestOf(lora.sha256);
     const asset = digestOf(lora.asset);
     const found =
       (asset ? summaryUses.value.get(asset) : null) ??
       (digest ? summaryByDigest.value.get(digest) : null);
-    const loader = digest ? byDigest.get(digest) : null;
+    const loaders = loadersOfDefault(digest, lora.filename);
     const edited = lora.provenance === "edited";
     let coverage = "";
     if (total && found && !found.everywhere && found.use.pictures) {
@@ -3093,8 +3101,10 @@ const defaultLoras = computed(() => {
       // In the default by the owner's edit alone.
       coverage = "not in any picture yet";
     }
-    return {
-      id: asset || digest || lora.filename || `lora-${index}`,
+    const id = asset || digest || lora.filename || `lora-${index}`;
+    // A row per loader: a file loaded twice has a strength at each.
+    return (loaders.length ? loaders : [null]).map((loader, nth) => ({
+      id: nth ? `${id}:${loader.slot.node_id}:${loader.slot.field}` : id,
       file: lora.filename || "",
       label:
         found?.use.name ||
@@ -3102,11 +3112,14 @@ const defaultLoras = computed(() => {
         (lora.filename ? loraStem(lora.filename) : "") ||
         "A LoRA whose name was forgotten",
       on_shelf: found ? Boolean(found.use.on_shelf) : (loader?.on_shelf ?? true),
-      strengthText: formatStrength(lora.strength),
+      // The default's, or the loader's own where the default holds none.
+      strengthText: formatStrength(lora.strength ?? loader?.savedStrength),
       // Only a default the graph has a loader for can be changed: a change
-      // names a loader, and this one's strength is the default's.
+      // names a loader.
       slot: loader?.slot ?? null,
-      savedStrength: Number.isFinite(lora.strength) ? lora.strength : null,
+      savedStrength: Number.isFinite(lora.strength)
+        ? lora.strength
+        : (loader?.savedStrength ?? null),
       savedClip: loader?.savedClip ?? null,
       edited,
       coverage,
@@ -3115,7 +3128,7 @@ const defaultLoras = computed(() => {
           ? null
           : showable(valueFor(recipeValues.value?.loras, lora.filename)),
       order: loader ? chainLoaders.value.indexOf(loader) : Infinity,
-    };
+    }));
   });
   return rows.sort((a, b) => a.order - b.order);
 });

@@ -1097,6 +1097,8 @@ Seven rules the client must not re-derive:
    `bypassed_loras`, and `default_recipe.loras` does not list it. A run from
    `picture_ids` or `saved_recipe_id` keeps it. `add_loras` is how a client
    says who a workflow run is of (the Run popup's person picker).
+   `default_recipe.loras[].strength` is null for a LoRA whose loaders run at
+   different strengths; each loader's own is in the workflow's LoRA chain.
    `skip_stages: ["upscale" | "face_detailer" | "seed_variance" | "intermediate_save"]` (#1621)
    switches an optional
    stage off for the run: its nodes are bypassed on the run's copy and what

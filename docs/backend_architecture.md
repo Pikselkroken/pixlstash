@@ -3988,6 +3988,14 @@ splice the graph may refuse. A run made from pictures or a saved recipe places
 person is `add_loras`: the Run popup's person picker
 (`docs/frontend_architecture.md`, `RunDialog.vue`) and the MCP run tools.
 
+**A default LoRA's `strength` is null where no one number is true.** A graph can
+load one file in two loaders at different strengths, one for each pass say.
+Each sampled picture then votes for "its loaders differ" instead of for the
+last loader read, and when that wins the strength is null: Run, Open in
+ComfyUI, Save and the export leave every loader of the file at the graph's
+own. A strength the owner set (`EDITED`, #1917) is one number and goes to all of
+them.
+
 **The run's pictures are of the people whose LoRAs it loaded.** `_submit_every`
 asks `_lora_people` of each graph as it is submitted, so a LoRA a recipe
 placed, one `add_loras` named and one the workflow kept all answer alike: the

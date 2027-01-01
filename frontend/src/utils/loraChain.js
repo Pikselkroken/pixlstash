@@ -27,6 +27,11 @@ export function loraStem(filename) {
   return dot > 0 ? base.slice(0, dot) : base;
 }
 
+/** Whether two file names are one name, whatever folder or letter case each has. */
+export function sameLoraName(a, b) {
+  return loraStem(a).toLowerCase() === loraStem(b).toLowerCase();
+}
+
 /**
  * The comparable form of a filename: lowercase, no folder.
  *
