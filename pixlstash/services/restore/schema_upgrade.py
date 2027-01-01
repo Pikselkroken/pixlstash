@@ -190,10 +190,12 @@ def snapshot_engine(db_path: str):
     default, since ``NORMAL`` is only crash-safe under WAL.
 
     Foreign-key enforcement is left **on** (the shared default). Most of these
-    engines only read, where it has no effect at all. Of the two writers,
+    engines only read, where it has no effect at all. Of the three writers,
     ``_fill_snapshot_hashes_at`` only ever updates ``picture.metadata_hash``,
-    which is neither a child key nor a parent key, and ``_follow_live_files``
-    adds a reference folder before it points a picture at it. Pre-existing
+    which is neither a child key nor a parent key, ``_follow_live_files``
+    adds a reference folder before it points a picture at it, and a full
+    restore's ``_post_restore_cleanup`` needs it, so that the rows of a picture
+    it deletes go with the picture. Pre-existing
     violations inside a snapshot are never scanned for, so a snapshot restored
     "as a unit" from an intermediate state still opens fine.
 

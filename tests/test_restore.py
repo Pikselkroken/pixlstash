@@ -3789,10 +3789,10 @@ def test_full_restore_preserves_newer_snapshots_in_index(server):
     )
 
 
-def test_a_restore_that_stops_after_the_swap_loses_no_snapshot(server, monkeypatch):
-    """The older database is live and lists none of the snapshots on disk: not
-    the newer one, nor the safety snapshot the restore took. The next start
-    must list them all again, however old they are by then."""
+def test_a_restore_that_stopped_after_the_swap_loses_no_snapshot(server, monkeypatch):
+    """Earlier versions listed the snapshots again in a job after the swap. A
+    library whose restore stopped before that job lists none of the snapshots on
+    disk. The next start must list them all again, however old they are by then."""
     service = server.vault.snapshot_service
     _create_file(server, "stopped.jpg")
     pic = _add_picture(server, filename="stopped.jpg", description="older")
@@ -3805,14 +3805,13 @@ def test_a_restore_that_stops_after_the_swap_loses_no_snapshot(server, monkeypat
     server.vault.db.run_task(_mutate)
     newer = service.create_snapshot("MANUAL")
 
-    def _stopped(*_args, **_kwargs):
-        raise RuntimeError("server stopped after the swap")
+    server.vault.restore_service.restore_full(older.id)
 
-    with monkeypatch.context() as patched:
-        patched.setattr(full_restore_module, "restore_skin_detail_maps", _stopped)
-        with pytest.raises(RuntimeError, match="server stopped"):
-            server.vault.restore_service.restore_full(older.id)
-    assert service.list_snapshots() == [], "the restored database lists none of them"
+    def _list_none(session):
+        session.exec(delete(Snapshot))
+        session.commit()
+
+    server.vault.db.run_task(_list_none)
     later = time.time() + 365 * 24 * 60 * 60
     monkeypatch.setattr(snapshot_service, "time", SimpleNamespace(time=lambda: later))
 
@@ -6637,7 +6636,7 @@ def test_a_stop_right_after_the_swap_leaves_no_tokens(server, monkeypatch):
     def _stopped(*_args, **_kwargs):
         raise RuntimeError("server stopped after the swap job")
 
-    monkeypatch.setattr(full_restore_module, "restore_skin_detail_maps", _stopped)
+    monkeypatch.setattr(server.vault.restore_service, "_reset_auth_state", _stopped)
     with pytest.raises(RuntimeError, match="server stopped"):
         server.vault.restore_service.restore_full(cp.id)
 
@@ -6666,41 +6665,6 @@ def _session_status(server, headers: dict) -> int:
     )
 
 
-def test_a_stop_during_the_swap_still_ends_every_token(server, monkeypatch):
-    """A server stop that lands on the swap leaves no token working.
-
-    ``VaultDatabase.close()`` lets the writer's running job finish and
-    refuses every job submitted after it, so anything the restore leaves to
-    a later job never runs. The next start resets the in-memory auth state
-    and runs the open-time sweep, which does not end library-wide tokens.
-    """
-    bearer = _library_token_header(server)
-    _create_file(server, "stop_during_swap.jpg")
-    _add_picture(server, filename="stop_during_swap.jpg")
-    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-
-    db = server.vault.db
-    service = server.vault.restore_service
-    swap = service._swap_database
-
-    def _swap_while_the_server_stops(live_db_path, new_db_path):
-        monkeypatch.setattr(db, "_closed", True)
-        swap(live_db_path, new_db_path)
-
-    monkeypatch.setattr(service, "_swap_database", _swap_while_the_server_stops)
-    with pytest.raises(RuntimeError, match="VaultDatabase is closed"):
-        service.restore_full(cp.id)
-    monkeypatch.undo()
-
-    server.auth.reset_after_restore()
-    server.auth.reopen_auth_after_restore()
-    server.auth.revoke_stale_resource_tokens(db, server.vault.library_uuid)
-
-    assert _session_status(server, bearer) == 401, (
-        "a token from before the restore opens the restored library"
-    )
-
-
 def test_a_refused_swap_leaves_every_token_working(server, monkeypatch):
     """Tokens end with the swap, so a swap that refuses ends none."""
     bearer = _library_token_header(server)
@@ -6718,6 +6682,117 @@ def test_a_refused_swap_leaves_every_token_working(server, monkeypatch):
     server.auth.reopen_auth_after_restore()
 
     assert _session_status(server, bearer) == 200
+
+
+def _restore_while_the_server_stops(server, monkeypatch, snapshot_id):
+    """Run a full restore whose swap is the last job the closing vault runs."""
+    service = server.vault.restore_service
+    swap = service._swap_database
+
+    def _swap_while_the_server_stops(live_db_path, new_db_path):
+        patched.setattr(server.vault.db, "_closed", True)
+        swap(live_db_path, new_db_path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "_swap_database", _swap_while_the_server_stops)
+        service.restore_full(snapshot_id)
+
+
+def test_a_stop_during_the_swap_deletes_no_picture_in_use(server, monkeypatch):
+    """A picture taken out of the Scrapheap since the snapshot keeps its file.
+
+    The snapshot still has it in the Scrapheap, past its retention. The restore
+    starts that time over, or the next automatic clean-up deletes the file.
+    """
+    path = _create_file(server, "taken_out.jpg")
+    pic = _add_picture(server, filename="taken_out.jpg")
+    long_ago = datetime.now(timezone.utc) - timedelta(days=400)
+    _set_deleted(server, pic.id, long_ago)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _take_out(session):
+        row = session.get(Picture, pic.id)
+        row.deleted, row.deleted_at = False, None
+        session.commit()
+
+    server.vault.db.run_task(_take_out)
+
+    _restore_while_the_server_stops(server, monkeypatch, cp.id)
+
+    due = scrapheap_service.find_due_retention_picture_ids(
+        server.vault, datetime.now(timezone.utc), 30, None, 100
+    )
+    scrapheap_service.purge_scrapheap_pictures(server.vault, due, False)
+    assert os.path.exists(path), "the clean-up deleted a picture in use"
+
+
+def test_a_stop_during_the_swap_leaves_a_finished_library(server, monkeypatch):
+    """Nothing the restore has to do is left for after the stop.
+
+    The library that goes live has the list of snapshots, the record of deleted
+    files and the snapshot's freckle maps, and no earlier token opens it.
+    """
+    bearer = _library_token_header(server)
+    _create_file(server, "records.jpg")
+    pic = _add_picture(server, filename="records.jpg")
+    older = server.vault.snapshot_service.create_snapshot("MANUAL")
+    newer = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _delete_forever(session):
+        session.delete(session.get(Picture, pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_delete_forever)
+    _add_deleted_log(server, "records.jpg")
+    saved_maps = os.path.join(
+        server.vault.image_root,
+        server.vault.snapshot_service._skin_detail_relative_path(
+            older.manifest_relative_path
+        ),
+    )
+    os.makedirs(saved_maps)
+    Path(saved_maps, "freckles.png").write_bytes(b"map")
+
+    _restore_while_the_server_stops(server, monkeypatch, older.id)
+
+    assert _get_picture(server, pic.id) is None, "a deleted picture came back"
+    assert _count_deleted_log(server, "records.jpg") == 1
+    listed = {
+        row.relative_path for row in server.vault.snapshot_service.list_snapshots()
+    }
+    assert {older.relative_path, newer.relative_path} <= listed
+    live_map = Path(
+        server.vault.image_root, snapshot_service_module.SKIN_DETAIL_DIR, "freckles.png"
+    )
+    assert live_map.read_bytes() == b"map"
+    assert _session_status(server, bearer) == 401, (
+        "a token from before the restore opens the restored library"
+    )
+
+
+def test_a_restore_that_fails_before_the_swap_leaves_the_library_as_it_was(
+    server, monkeypatch
+):
+    """Whatever the restore still has to change, it changes in the staged copy."""
+    _create_file(server, "unchanged.jpg")
+    pic = _add_picture(server, filename="unchanged.jpg", description="older")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _describe(session):
+        session.get(Picture, pic.id).description = "newer"
+        session.commit()
+
+    server.vault.db.run_task(_describe)
+
+    def _fails(*_args, **_kwargs):
+        raise RuntimeError("the clean-up failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(server.vault.restore_service, "_kept_missing_ids", _fails)
+        with pytest.raises(RuntimeError, match="the clean-up failed"):
+            server.vault.restore_service.restore_full(cp.id)
+
+    assert _get_picture(server, pic.id).description == "newer"
 
 
 def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monkeypatch):
