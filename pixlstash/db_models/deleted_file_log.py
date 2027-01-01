@@ -18,6 +18,10 @@ class DeletedFileLog(LibraryScoped, table=True):
     and a vault picture's path is only an opaque UUID anyway. Matching needs
     exact equality, never the original string, so a hash is sufficient.
 
+    Each deletion has a row of its own. A path can be used again after its
+    picture is gone, so one ``path_sha`` can have several rows, each with the
+    content hash of the picture that was deleted there.
+
     Attributes:
         id: Primary key.
         path_sha: SHA-256 hex digest of the deleted picture's vault file path.

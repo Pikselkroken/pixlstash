@@ -4656,7 +4656,7 @@ def test_full_restore_keeps_kept_file_reference_picture_not_in_live_db(server):
     that is NOT present in the live DB - so the content-aware live-active rescue
     net (which only saves pictures alive in the live DB) does not apply.
 
-    This isolates the ``_load_deleted_file_index`` ``file_removed`` filter from
+    This isolates the ``_permanently_deleted_ids`` ``file_removed`` filter from
     the secondary rescue net: the picture was removed from the library but its
     file kept (protected reference folder), a snapshot captured it ALIVE, and on
     rollback restore must bring it back because its content is not gone. With the
@@ -5259,6 +5259,148 @@ def test_preview_full_warns_about_permanently_deleted(server):
 
 
 # ---------------------------------------------------------------------------
+# The ledger says which picture was deleted forever. It knows a path and a
+# content, and another picture can have either one.
+# ---------------------------------------------------------------------------
+
+
+def _delete_forever(server, pic: Picture, path: str, pixel_sha=None):
+    """Leave what "Delete forever" leaves: no file, no row, a ledger row."""
+    _remove_file(server, path)
+    _drop_picture_row(server, pic.id)
+    _add_deleted_log(server, path, pixel_sha=pixel_sha)
+
+
+def _two_exact_copies(server, stem: str) -> tuple[Picture, Picture, int, int]:
+    """Two pictures with one content in one set, and a snapshot that holds them.
+
+    Returns:
+        The first picture, the second, the id of their set and of the snapshot.
+    """
+    sha = f"sha-{stem}"
+    pictures = []
+    for name in (f"{stem}_kept.jpg", f"{stem}_gone.jpg"):
+        _create_file(server, name)
+        pictures.append(_add_picture(server, name, "snapshot version", sha))
+
+    def _make_set(session):
+        picture_set = PictureSet(name=f"{stem}_set")
+        session.add(picture_set)
+        session.flush()
+        for picture in pictures:
+            session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_make_set)
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+    return *pictures, set_id, snapshot.id
+
+
+def _edit_picture(server, pic_id: int, **values):
+    def _do(session):
+        picture = session.get(Picture, pic_id)
+        for name, value in values.items():
+            setattr(picture, name, value)
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+def test_the_kept_one_of_two_exact_copies_is_restored(server):
+    """Deleting one copy forever must not refuse the other one."""
+    kept, gone, set_id, snapshot_id = _two_exact_copies(server, "copies")
+    _delete_forever(server, gone, "copies_gone.jpg", "sha-copies")
+    _edit_picture(server, kept.id, description="edited since")
+    service = server.vault.restore_service
+
+    preview = service.preview_resource(snapshot_id, "picture", kept.id)
+    assert not any("permanently deleted" in w for w in preview.warnings), (
+        preview.warnings
+    )
+    assert service.preview_full(snapshot_id).summary["permanently_deleted"] == 1
+
+    report = service.restore_resource(snapshot_id, "picture", kept.id)
+    assert report.permanently_deleted_count == 0, report.errors
+    assert _get_picture(server, kept.id).description == "snapshot version"
+
+    _edit_picture(server, kept.id, description="edited again")
+    report = service.restore_resource(snapshot_id, "picture_set", set_id)
+    assert report.missing_files_count == 1  # the copy that is gone
+    assert report.permanently_deleted_count == 0, report.errors
+    assert _get_picture(server, kept.id).description == "snapshot version"
+    assert _get_picture(server, gone.id) is None
+
+
+def test_full_restore_brings_a_kept_copy_back_from_the_scrapheap(server):
+    """A copy in the Scrapheap was not deleted forever, whatever the other was."""
+    kept, gone, _, snapshot_id = _two_exact_copies(server, "binned")
+    _delete_forever(server, gone, "binned_gone.jpg", "sha-binned")
+    _edit_picture(server, kept.id, deleted=True)
+
+    report = server.vault.restore_service.restore_full(snapshot_id)
+
+    assert report.permanently_deleted_count == 1
+    restored = _get_picture(server, kept.id)
+    assert restored is not None, "the kept copy was dropped with the deleted one"
+    assert not restored.deleted
+    assert _get_picture(server, gone.id) is None
+
+
+@pytest.mark.parametrize("scope", ["full", "picture"])
+@pytest.mark.parametrize("path", ["again.jpg", "first.jpg"], ids=["content", "path"])
+def test_a_deletion_the_snapshot_knew_refuses_none_of_its_pictures(server, scope, path):
+    """A picture imported again after its deletion is in the snapshot on purpose.
+
+    Its row is gone from the live library without a deletion, as an older
+    snapshot leaves it: going forward again must bring it back.
+    """
+    _add_deleted_log(server, "first.jpg", pixel_sha="sha-again")
+    _create_file(server, path)
+    picture = _add_picture(server, path, pixel_sha="sha-again")
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _drop_picture_row(server, picture.id)
+    service = server.vault.restore_service
+
+    if scope == "full":
+        assert service.preview_full(snapshot.id).summary["permanently_deleted"] == 0
+        report = service.restore_full(snapshot.id)
+    else:
+        report = service.restore_resource(snapshot.id, "picture", picture.id)
+
+    assert report.permanently_deleted_count == 0, report.errors
+    assert _get_picture(server, picture.id) is not None
+
+
+@pytest.mark.parametrize("scope", ["full", "picture"])
+def test_a_second_deletion_at_one_path_still_refuses_the_picture(server, scope):
+    """Only the deletions the snapshot knew are set aside, not the path itself."""
+    _add_deleted_log(server, "twice.jpg", pixel_sha="sha-twice")
+    _create_file(server, "twice.jpg")
+    picture = _add_picture(server, "twice.jpg", pixel_sha="sha-twice")
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _delete_forever(server, picture, "twice.jpg", "sha-twice")
+    _create_file(server, "twice.jpg")  # another file has the name by now
+    service = server.vault.restore_service
+
+    if scope == "full":
+        report = service.restore_full(snapshot.id)
+        logged = server.vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(DeletedFileLog.deleted_at).where(
+                    DeletedFileLog.path_sha == DeletedFileLog.hash_path("twice.jpg")
+                )
+            ).all()
+        )
+        assert len(set(logged)) == 2, "the restore lost the later deletion"
+    else:
+        report = service.restore_resource(snapshot.id, "picture", picture.id)
+
+    assert report.permanently_deleted_count == 1
+    assert _get_picture(server, picture.id) is None
+
+
+# ---------------------------------------------------------------------------
 # Legacy snapshots at an *intermediate* schema (has metadata_hash, but predates
 # later columns) must be alembic-upgraded, not sniffed for a single column.
 # ---------------------------------------------------------------------------
@@ -5735,10 +5877,9 @@ def test_full_restore_paths_open_snapshots_through_the_shared_engine_helper(serv
             f"snapshot_engine: {calls}"
         )
 
-        # Site 2: the permanent-deletion ledger cross-check. It short-circuits
-        # on an empty ledger, so hand it a hash to look for.
+        # Site 2: the permanent-deletion ledger cross-check.
         calls.clear()
-        svc._find_permanently_deleted_ids(legacy_abs, {"0" * 64}, set())
+        svc._find_permanently_deleted_ids(legacy_abs)
         assert len(calls) == 1, (
             f"_find_permanently_deleted_ids did not open the snapshot through "
             f"snapshot_engine: {calls}"

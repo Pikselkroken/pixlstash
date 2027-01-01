@@ -22,7 +22,6 @@ from pixlstash.database import (
 )
 from pixlstash.db_models import (
     Character,
-    DeletedFileLog,
     Face,
     Picture,
     PictureSet,
@@ -812,10 +811,7 @@ class PreviewMixin:
         # Permanent-deletion ledger: surface how many snapshot pictures will be
         # withheld because their content was permanently deleted (these also
         # appear under missing_files when their file is already gone from disk).
-        path_shas, pixel_shas = self._load_deleted_file_index()
-        deleted_ids = self._match_deleted_picture_ids(
-            snap_session, path_shas, pixel_shas
-        )
+        deleted_ids = self._permanently_deleted_ids(snap_session)
         permanently_deleted = len(deleted_ids)
         if missing_files:
             kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
@@ -939,11 +935,7 @@ class PreviewMixin:
                     preview.warnings.append(
                         f"Picture id={resource_id} file missing on disk."
                     )
-                path_shas, pixel_shas = self._load_deleted_file_index()
-                if (
-                    snap_pic.file_path
-                    and DeletedFileLog.hash_path(snap_pic.file_path) in path_shas
-                ) or (snap_pic.pixel_sha and snap_pic.pixel_sha in pixel_shas):
+                if self._permanently_deleted_ids(snap_session, [resource_id]):
                     preview.warnings.append(
                         f"Picture id={resource_id} was permanently deleted and "
                         "will not be restored."
