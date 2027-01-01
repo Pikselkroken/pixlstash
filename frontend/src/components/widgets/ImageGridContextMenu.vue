@@ -223,6 +223,19 @@
             <v-icon class="ctx-icon">mdi-image-search-outline</v-icon>
             Reverse image search
           </button>
+          <!-- 3b. Every picture from this picture's workflow (#4067). -->
+          <button
+            v-if="contextImage?.id"
+            class="ctx-item"
+            role="menuitem"
+            data-testid="show-workflow-pictures"
+            :disabled="!pictureWorkflow.id"
+            @click="showWorkflowPictures"
+          >
+            <Tooltip :text="showWorkflowTitle" activator="parent" />
+            <v-icon class="ctx-icon">mdi-sitemap-outline</v-icon>
+            Show all from this workflow
+          </button>
           <!-- 4. Use this picture as the input of another workflow (#1406).
                Acts on the lightbox picture and closes the lightbox, which the
                popup would otherwise open behind.
@@ -802,6 +815,18 @@
               <v-icon class="ctx-icon">mdi-image-search-outline</v-icon>
               Reverse image search
             </button>
+            <!-- One picture only (#4067): a selection has no one workflow. -->
+            <button
+              v-if="contextImage?.id && selectedImageIds.length === 1"
+              class="ctx-item"
+              data-testid="show-workflow-pictures"
+              :disabled="!pictureWorkflow.id"
+              @click="showWorkflowPictures"
+            >
+              <Tooltip :text="showWorkflowTitle" activator="parent" />
+              <v-icon class="ctx-icon">mdi-sitemap-outline</v-icon>
+              Show all from this workflow
+            </button>
             <!-- Any two pictures, ComfyUI or not; mirrors SelectionMenu.vue. -->
             <button
               class="ctx-item"
@@ -980,6 +1005,10 @@ import { entityMenuWidth } from "../../utils/dom.js";
 import { useSnapshotsStore } from "../../stores/useSnapshotsStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
+import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { getPictureRecipe } from "../../api/comfyui";
+import { getWorkflowCard } from "../../api/workflows";
+import { recipeForPanel } from "../../utils/pictureRecipe";
 import AddToEntityControl from "./AddToEntityControl.vue";
 import EditStackMenu from "./EditStackMenu.vue";
 import OpenWithMenu from "./OpenWithMenu.vue";
@@ -1116,6 +1145,7 @@ const emit = defineEmits([
   "rotate-right",
   "open-with",
   "show-in-folder",
+  "show-workflow-pictures",
 ]);
 
 const menuRef = ref(null);
@@ -1635,6 +1665,89 @@ const pluginOptions = computed(() => {
     return true;
   });
 });
+
+// ── Show all from this workflow (#4067) ─────────────────────────────────────
+// The workflow is read when the menu opens on one picture, so the entry is
+// greyed with a reason rather than offered and then refused. The read is the
+// Recipe tab's (`preflight: false`: one file read, no ComfyUI), and its
+// `workflow_id` resolves the way `GET /pictures?workflow=` filters.
+const workflowsStore = useWorkflowsStore();
+const pictureWorkflow = ref({ state: "idle", id: null });
+let pictureWorkflowRead = null;
+
+const workflowPictureId = computed(() =>
+  props.visible &&
+  props.contextImage?.id != null &&
+  (props.lightboxMode || selectedCount.value === 1)
+    ? props.contextImage.id
+    : null,
+);
+
+watch(
+  workflowPictureId,
+  async (id) => {
+    pictureWorkflowRead?.abort();
+    pictureWorkflowRead = null;
+    if (id == null) {
+      pictureWorkflow.value = { state: "idle", id: null };
+      return;
+    }
+    const read = (pictureWorkflowRead = new AbortController());
+    pictureWorkflow.value = { state: "loading", id: null };
+    let next;
+    try {
+      const recipe = recipeForPanel(
+        await getPictureRecipe(id, { preflight: false, signal: read.signal }),
+      );
+      const workflowId = recipe?.workflowId ?? null;
+      next = workflowId
+        ? { state: "found", id: workflowId }
+        : { state: "none", id: null };
+    } catch (err) {
+      if (read.signal.aborted) return;
+      console.warn(`Failed to read the workflow of picture ${id}:`, err);
+      next = { state: "error", id: null };
+    }
+    if (read !== pictureWorkflowRead) return;
+    pictureWorkflow.value = next;
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => pictureWorkflowRead?.abort());
+
+const showWorkflowTitle = computed(
+  () =>
+    ({
+      loading: "Looking up this picture's workflow…",
+      none: "This picture has no workflow recorded",
+      error: "Could not read this picture's workflow",
+    })[pictureWorkflow.value.state] ??
+    "Show every picture made by the same workflow",
+);
+
+/**
+ * The chip's name: the Workflows screen's cards when they are loaded, the card
+ * read otherwise, the id when even that fails - the action is not held up for
+ * a label.
+ */
+async function workflowName(id) {
+  const cached = workflowsStore.cards.find((card) => card.id === id);
+  if (cached) return cached.name || "Unnamed workflow";
+  try {
+    const body = await getWorkflowCard(id);
+    return body?.card?.name || "Unnamed workflow";
+  } catch (err) {
+    console.warn(`Failed to read the name of workflow ${id}:`, err);
+    return id;
+  }
+}
+
+async function showWorkflowPictures() {
+  const id = pictureWorkflow.value.id;
+  if (!id) return;
+  emit("close");
+  emit("show-workflow-pictures", { id, name: await workflowName(id) });
+}
 
 // ── Actions ─────────────────────────────────────────────────────────────────
 

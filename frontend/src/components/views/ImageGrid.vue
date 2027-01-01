@@ -175,6 +175,7 @@
       @remove-picture-shares="openRevokeSharesDialog"
       @reverse-image-search="handleReverseImageSearch"
       @find-similar-faces="handleFindSimilarFaces"
+      @show-workflow-pictures="showPictures"
       @rotate-left="rotateSelectedPictures(ROTATE_CCW)"
       @rotate-right="rotateSelectedPictures(ROTATE_CW)"
       @open-with="openPictureInApp"
@@ -207,6 +208,7 @@
       @share-picture="handleLightboxShare"
       @find-similar-faces="handleLightboxFindSimilarFaces"
       @reverse-image-search="handleLightboxReverseImageSearch"
+      @show-workflow-pictures="handleLightboxShowWorkflowPictures"
       @segment="openLightboxSegmentDialog"
       @delete-selected="handleLightboxDelete()"
       @remove-from-group="handleLightboxScrapheapRestore"
@@ -1450,6 +1452,7 @@ import SetTabs from "../widgets/SetTabs.vue";
 import { useGridSetTabs } from "../../composables/useGridSetTabs.js";
 import StackEdgeTicks from "../widgets/StackEdgeTicks.vue";
 import { useGridComfyuiRuns } from "../../composables/useGridComfyuiRuns";
+import { useWorkflowPictures } from "../../composables/useWorkflowPictures";
 import { useDetachedLightbox } from "../../composables/useDetachedLightbox";
 import ProgressOverlay from "../widgets/ProgressOverlay.vue";
 import ShareDialog from "../io/ShareDialog.vue";
@@ -1619,6 +1622,8 @@ const sortStore = useSortStore();
 const projectStore = useProjectStore();
 const wsStore = useWsStore();
 const searchStore = useSearchStore();
+// "Show all from this workflow" (#4067): the Workflow tab's own arrival.
+const { showPictures } = useWorkflowPictures();
 const gridStore = useGridStore();
 const sidebarStore = useSidebarStore();
 const userPrefsStore = useUserPrefsStore();
@@ -7073,6 +7078,10 @@ const detachedLightbox = useDetachedLightbox({
 /** A search display 2's Lightbox asked for: its results belong in this grid. */
 function runDisplay2GridAction(action, id) {
   if (id == null) return;
+  if (action === "show-workflow-pictures") {
+    showPictures(id);
+    return;
+  }
   const before = buildGridFetchKey();
   if (action === "reverse-image-search") {
     faceLikenessSearchFaceId.value = null;
@@ -9687,6 +9696,19 @@ function handleLightboxFindSimilarFaces(faceId) {
   closeLightbox(false);
   searchStore.clearTextSearch();
   reloadIfSearchUnchanged(before);
+}
+
+// The overlay's "Show all from this workflow": lands on All Pictures with a
+// Workflow chip, so the lightbox closes out of the way, as its search siblings
+// do. A detached window hands it to the main window, which owns the grid.
+function handleLightboxShowWorkflowPictures(workflow) {
+  if (!workflow?.id) return;
+  if (detachedLightbox.store.isLightboxWindow) {
+    detachedLightbox.store.sendGridAction("show-workflow-pictures", workflow);
+    return;
+  }
+  closeLightbox(false);
+  showPictures(workflow);
 }
 
 function openLightboxSegmentDialog() {
