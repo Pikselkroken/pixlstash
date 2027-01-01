@@ -835,7 +835,8 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
     """The import writes each new file into the library before it saves the
     rows. Wrong if a failed save leaves those copies behind, where each retry
     while the failure lasts would add another, if a later scan does not offer
-    the files again, or if a failure after the save removes saved files."""
+    the files again, or if a failure after the save removes saved files or
+    leaves them unannounced."""
     watch = tmp_path / "watch"
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
@@ -890,10 +891,10 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
 
         with monkeypatch.context() as patched:
             patched.setattr(db, "run_task", a_step_after_the_save_fails)
-            with pytest.raises(sqlite3.OperationalError):
-                retry.run()
+            retry.run()
         pictures = db.run_task(lambda session: Picture.find(session))
         assert [pic.original_file_name for pic in pictures] == ["first.png"]
+        assert retry.result["imported_picture_ids"] == [pictures[0].id]
         saved = ImageUtils.resolve_picture_path(db.image_root, pictures[0].file_path)
         assert os.path.exists(saved), "the saved picture's file was removed"
 
@@ -979,12 +980,18 @@ def test_a_long_import_saves_its_pictures_as_it_goes(
 
 
 @pytest.mark.parametrize("delete_after_import", [False, True])
+@pytest.mark.parametrize(
+    "failing_step, saved",
+    # The second batch fails before its rows are saved, and after.
+    [("insert_pictures", 1), ("update_last_checked", 2)],
+)
 def test_a_save_that_fails_late_keeps_what_the_import_already_saved(
-    tmp_path, monkeypatch, delete_after_import
+    tmp_path, monkeypatch, delete_after_import, failing_step, saved
 ):
-    """Wrong if a failure halfway undoes the pictures saved before it, leaves
-    the failed batch's copy in the library or takes its file out of the watch
-    folder, or if the retry adds a saved picture again."""
+    """Wrong if a failure halfway undoes the pictures saved before it or leaves
+    them unannounced, leaves the failed batch's copy in the library or takes
+    its file out of the watch folder, or if the retry adds a saved picture
+    again."""
     watch = tmp_path / "watch"
     watch.mkdir()
     for shade in range(3):
@@ -997,31 +1004,34 @@ def test_a_save_that_fails_late_keeps_what_the_import_already_saved(
             monkeypatch, server, watch, delete_after_import
         )
         real_run_task = db.run_task
-        saves = []
+        steps = []
 
-        def the_second_save_fails(fn, *args, **kwargs):
-            if fn.__name__ == "insert_pictures":
-                saves.append(fn)
-                if len(saves) == 2:
+        def the_second_batch_fails(fn, *args, **kwargs):
+            if fn.__name__ == failing_step:
+                steps.append(fn)
+                if len(steps) == 2:
                     raise sqlite3.OperationalError("test-induced disk I/O error")
             return real_run_task(fn, *args, **kwargs)
 
         with monkeypatch.context() as patched:
             written = _on_each_library_copy(patched, lambda _: None)
-            patched.setattr(db, "run_task", the_second_save_fails)
-            with pytest.raises(sqlite3.OperationalError) as failed:
-                task.run()
-        finder.on_task_complete(task, failed.value)
+            patched.setattr(db, "run_task", the_second_batch_fails)
+            task.run()
+        finder.on_task_complete(task, None)
 
-        first, second = written
+        assert len(steps) == 2, "the import must stop at the failed batch"
         kept = db.run_task(lambda session: Picture.find(session))
-        assert [pic.file_path for pic in kept] == [first]
-        assert os.path.exists(ImageUtils.resolve_picture_path(db.image_root, first))
-        assert not os.path.exists(
-            ImageUtils.resolve_picture_path(db.image_root, second)
+        assert sorted(pic.file_path for pic in kept) == sorted(written[:saved])
+        assert sorted(task.result["imported_picture_ids"]) == sorted(
+            pic.id for pic in kept
         )
-        left = [os.path.exists(path) for path in task.candidate_paths]
-        assert left == [not delete_after_import, True, True]
+        assert [
+            os.path.exists(ImageUtils.resolve_picture_path(db.image_root, copy))
+            for copy in written
+        ] == [index < saved for index in range(2)]
+        assert [os.path.exists(path) for path in task.candidate_paths] == [
+            index >= saved or not delete_after_import for index in range(3)
+        ]
 
         finder._find_task_from_db(rows)
         finder._find_task_from_db(rows).run()

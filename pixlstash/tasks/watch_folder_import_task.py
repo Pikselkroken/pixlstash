@@ -201,6 +201,10 @@ class WatchFolderImportTask(BaseTask):
         # New pictures whose files are written into the library and whose rows
         # are not saved yet. Emptied once the rows commit.
         self._unsaved: list[Picture] = []
+        # The pictures whose rows are saved: their ids, and the `changed` entries
+        # the finished task reports for them.
+        self._imported_ids: list[int] = []
+        self._changed: list[tuple] = []
         # Stack id -> the pictures the saved batches put at its front, in order.
         self._stack_fronts: dict[int, list[int]] = {}
 
@@ -232,26 +236,34 @@ class WatchFolderImportTask(BaseTask):
         return None
 
     def _run_task(self):
-        changed = []
-        imported_ids = []
         start = 0
         try:
             while True:
-                start, batch_changed, batch_ids = self._import_batch(start)
-                changed.extend(batch_changed)
-                imported_ids.extend(batch_ids)
+                start = self._import_batch(start)
                 if start >= len(self._candidate_files):
                     break
-        except BaseException:
+        except BaseException as exc:
             # The finder offers the batch again, and each retry would write
             # another copy, which the library scan then indexes as a picture.
             unsaved, self._unsaved = self._unsaved, []
             self._remove_unsaved_copies(unsaved)
-            raise
+            if not self._imported_ids or not isinstance(exc, Exception):
+                raise
+            # Only a finished task has its pictures announced, and the retry
+            # skips the saved ones, so this is the only chance to announce them.
+            logger.exception(
+                "A watch folder import stopped early with %d pictures saved; "
+                "the %d files from %s on are tried again on a later scan",
+                len(self._imported_ids),
+                len(self._candidate_files) - start,
+                self.candidate_paths[start],
+            )
+            if self._finder is not None:
+                self._finder.discard_seen_paths(self.candidate_paths[start:])
         return {
-            "changed_count": len(changed),
-            "changed": changed,
-            "imported_picture_ids": imported_ids,
+            "changed_count": len(self._changed),
+            "changed": self._changed,
+            "imported_picture_ids": self._imported_ids,
             "candidate_count": self._total_candidates,
         }
 
@@ -316,13 +328,13 @@ class WatchFolderImportTask(BaseTask):
                 )
             ImageUtils.remove_thumbnail(self._db.image_root, pic.file_path)
 
-    def _import_batch(self, start: int) -> tuple[int, list[tuple], list[int]]:
+    def _import_batch(self, start: int) -> int:
         """Import the candidates from *start* on until a batch is full, and save
         them.
 
         Returns:
-            ``(next, changed, imported_ids)``: where the next batch starts, past
-            the last candidate once the import is done, and what this one saved.
+            Where the next batch starts, past the last candidate once the
+            import is done.
         """
         next_start = len(self._candidate_files)
         first_copied_at = 0.0
@@ -590,8 +602,6 @@ class WatchFolderImportTask(BaseTask):
 
         import_dedup_service.save_full_shas(self._db, learned)
 
-        changed = []
-        imported_ids = []
         if self._unsaved:
             # Read before the write: the inserter runs on the writer thread.
             plan = caption_plan()
@@ -631,6 +641,13 @@ class WatchFolderImportTask(BaseTask):
                 priority=DBPriority.IMMEDIATE,
             )
 
+            saved = [pic for pic in inserted or [] if pic.id is not None]
+            self._imported_ids.extend(pic.id for pic in saved)
+            self._changed.extend(
+                (Picture, pic.id, "imported_at", pic.imported_at) for pic in saved
+            )
+            logger.info("Added %d new pictures from watch folders.", len(saved))
+
             if stack_assignments:
 
                 def apply_stack_assignments(session: Session, assignments: list[tuple]):
@@ -666,14 +683,6 @@ class WatchFolderImportTask(BaseTask):
                         priority=DBPriority.IMMEDIATE,
                     )
                 )
-
-            for pic in inserted or []:
-                if getattr(pic, "id", None) is None:
-                    continue
-                imported_ids.append(pic.id)
-                changed.append((Picture, pic.id, "imported_at", pic.imported_at))
-
-            logger.info("Added %d new pictures from watch folders.", len(imported_ids))
 
             if delete_paths:
                 for file_path, folder, imported, copy in delete_paths:
@@ -726,4 +735,4 @@ class WatchFolderImportTask(BaseTask):
         if failed_paths and self._finder is not None:
             self._finder.discard_seen_paths(failed_paths)
 
-        return next_start, changed, imported_ids
+        return next_start
