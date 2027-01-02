@@ -18,6 +18,7 @@ from typing import Optional
 
 from sqlmodel import Session, select
 from sqlalchemy import (
+    case,
     delete as sa_delete,
     select as sa_select,
     update as sa_update,
@@ -707,11 +708,19 @@ class FullRestoreMixin:
                 # rows at upgrade. This only ever moves a deadline LATER, so it cannot
                 # weaken any existing restore/ledger invariant: rows the ledger or the
                 # ghost/missing-file guards decided to drop were already deleted
-                # above, and ``deleted`` itself is untouched.
+                # above, and ``deleted`` itself is untouched. A picture binned for
+                # its missing file keeps that mark (``is_vanished``), so the next
+                # scan can still bring it back with its file.
+                restored_at = datetime.now(timezone.utc)
                 rearmed = session.execute(
                     sa_update(Picture)
                     .where(Picture.deleted.is_(True))
-                    .values(deleted_at=datetime.now(timezone.utc))
+                    .values(
+                        deleted_at=restored_at,
+                        vanished_at=case(
+                            (Picture.vanished_at == Picture.deleted_at, restored_at)
+                        ),
+                    )
                 )
                 if rearmed.rowcount:
                     logger.info(

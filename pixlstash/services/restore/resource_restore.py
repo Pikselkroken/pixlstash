@@ -34,7 +34,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import is_vanished, picture_file_is_gone
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     enforce_set_not_locked,
@@ -1336,7 +1336,9 @@ class ResourceRestoreMixin:
         # just restored (and write ``file_removed=True``, making a re-restore
         # unable to bring it back). Re-stamp to now, for the same reason
         # migration 0079 backfills to the migration time: a restore is a fresh
-        # start for the retention clock, never a resumed one.
+        # start for the retention clock, never a resumed one. A picture binned
+        # for its missing file keeps that mark, so the next scan can still bring
+        # it back with its file.
         restore_stamp = datetime.now(timezone.utc)
         # Oldest first: a picture is made after the one it was made from.
         for pic in sorted(snap_rows.get("pictures", []), key=lambda p: p.id):
@@ -1344,6 +1346,7 @@ class ResourceRestoreMixin:
             merged = session.merge(pic)
             count += 1
             if getattr(merged, "deleted", False):
+                merged.vanished_at = restore_stamp if is_vanished(merged) else None
                 merged.deleted_at = restore_stamp
                 session.add(merged)
 

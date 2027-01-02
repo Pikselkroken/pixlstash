@@ -687,6 +687,63 @@ def test_purge_removes_expired_unprotected_and_skips_protected(server, tmp_path)
     )
 
 
+def _vanish(server, picture_id, when):
+    """Bin a picture the way a sweep does when its file is missing."""
+
+    def _update(session: Session):
+        pic = session.get(Picture, picture_id)
+        pic.deleted = True
+        pic.deleted_at = pic.vanished_at = when
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_update)
+
+
+def test_auto_purge_keeps_a_file_the_owner_put_back(server, tmp_path, monkeypatch):
+    """The file of a vanished picture can be back before a scan has seen it.
+
+    The purge leaves both to the scan, which brings the picture back or, for a
+    different file, gives up the path. A picture whose file is still missing is
+    purged as before, also when the ones left alone would fill a whole batch.
+    """
+    monkeypatch.setattr(ScrapheapRetentionPurgeTask, "BATCH_SIZE", 1)
+    same_id, same_path = _make_reference_picture(
+        server, str(tmp_path / "same"), "same.png", allow_delete=True
+    )
+    gone_id, gone_path = _make_reference_picture(
+        server, str(tmp_path / "gone"), "gone.png", allow_delete=True
+    )
+    os.remove(gone_path)
+    # A library picture: nothing compares hashes before its file is removed.
+    other_path = os.path.join(server.vault.image_root, "other.png")
+
+    def _insert(session: Session):
+        pic = Picture(file_path="other.png", pixel_sha="of-the-old-file", format="PNG")
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    other_id = server.vault.db.run_task(_insert)
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(other_path, format="PNG")
+    long_ago = datetime.now(timezone.utc) - timedelta(days=400)
+    for pid in (same_id, other_id, gone_id):
+        _vanish(server, pid, long_ago)
+
+    result = _run_purge_sweep(server)
+    assert _get_picture(server, gone_id) is None
+    assert result == {"purged": 1, "skipped": 0, "skipped_locked": 0, "retained": 0}
+    assert _run_purge_sweep(server) is None
+    # The files came back while the task was waiting for its turn.
+    result = ScrapheapRetentionPurgeTask(server.vault, [same_id, other_id]).run()
+    assert result == {"purged": 0, "skipped": 0, "skipped_locked": 0, "retained": 2}
+
+    for pid, path in ((same_id, same_path), (other_id, other_path)):
+        assert os.path.isfile(path), f"the purge removed a file put back: {path}"
+        assert _get_picture(server, pid) is not None
+        assert _ledger_flags_for(server, path) == []
+
+
 def test_purge_task_refuses_a_protected_id_handed_to_it_directly(server, tmp_path):
     """Second layer: even if the finder mis-selects, the TASK must not destroy
     a protected original.
