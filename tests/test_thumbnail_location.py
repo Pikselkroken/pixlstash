@@ -112,3 +112,21 @@ def test_write_lands_in_the_hidden_folder(tmp_path):
     assert written == ImageUtils.get_thumbnail_path(root, "Mira/d.png")
     assert os.path.isfile(written)
     assert not os.path.exists(os.path.join(root, "Mira", "d_thumb.webp"))
+
+
+def test_a_very_long_name_still_gets_a_stored_thumbnail(tmp_path):
+    root = str(tmp_path)
+    # The longest stem that fits whole beside "_<16 hash digits>_thumb.webp".
+    longest = "a" * (255 - len("_0123456789abcdef_thumb.webp"))
+
+    kept = ImageUtils.get_thumbnail_path(root, f"{longest}.png")
+    assert os.path.basename(kept).startswith(f"{longest}_"), "a name that fits is kept"
+
+    first, second = f"{longest}bbbbb.png", f"{longest}ccccc.png"
+    for stored in (first, second, "図" * 80 + ".png"):
+        written = ImageUtils.write_thumbnail_bytes(root, stored, stored.encode())
+        assert written, f"no thumbnail stored for a {len(stored)} character name"
+        assert ImageUtils.find_thumbnail(root, stored) == written
+    # Alike up to the cut: the hash still tells them apart.
+    with open(ImageUtils.find_thumbnail(root, first), "rb") as fh:
+        assert fh.read() == first.encode()

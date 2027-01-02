@@ -1,0 +1,1 @@
+- Fixed: a picture with a very long file name now gets a stored thumbnail.

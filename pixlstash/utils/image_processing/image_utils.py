@@ -9,6 +9,7 @@ import piexif
 import piexif.helper
 import re
 import shutil
+import sys
 import tempfile
 import uuid
 
@@ -483,9 +484,22 @@ class ImageUtils:
 
     @staticmethod
     def _hashed_name(file_path: str, suffix: str) -> str:
+        """``<stem>_<hash of file_path><suffix>``, cut to a name a disk accepts.
+
+        Only a name over the limit loses the end of its stem, so every file
+        already written keeps its name; the hash keeps two cut names apart.
+        """
         path_hash = hashlib.sha256(file_path.encode()).hexdigest()[:16]
         stem = os.path.splitext(os.path.basename(file_path))[0]
-        return f"{stem}_{path_hash}{suffix}"
+        tail = f"_{path_hash}{suffix}"
+        # Linux allows 255 bytes; Windows and macOS 255 UTF-16 units.
+        encoding, limit = (
+            ("utf-16-le", 510)
+            if sys.platform in ("win32", "darwin")
+            else ("utf-8", 255)
+        )
+        room = limit - len(tail.encode(encoding))
+        return stem.encode(encoding)[:room].decode(encoding, "ignore") + tail
 
     @staticmethod
     def derived_media_path(
