@@ -579,6 +579,9 @@ paths, PixlStash generates a **self-signed certificate** automatically. Browsers
 will show a security warning for self-signed certs. To get a trusted certificate
 without warnings, choose one of the options below.
 
+If only one of the two files exists, PixlStash does not start and tells you which
+file is missing. It never overwrites a key or certificate that is already there.
+
 #### Option A — Replace the auto-generated certificate with a real one
 
 If you already have a certificate (e.g. from certbot or your DNS provider), drop

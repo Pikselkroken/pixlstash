@@ -366,8 +366,9 @@ class StartupChecks:
         if self._server_config.get("require_ssl", False):
             keyfile = self._server_config.get("ssl_keyfile", "")
             certfile = self._server_config.get("ssl_certfile", "")
-            certs_exist = os.path.exists(keyfile) and os.path.exists(certfile)
-            if not certs_exist:
+            # With only one missing nothing is generated: the start stops
+            # (``ssl_setup``).
+            if not (os.path.exists(keyfile) or os.path.exists(certfile)):
                 outcome.warnings.append(
                     "require_ssl is enabled but no existing certificate files were found. "
                     "PixlStash will generate a self-signed certificate automatically."

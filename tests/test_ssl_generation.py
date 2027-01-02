@@ -1,14 +1,30 @@
 """Tests for automatic self-signed SSL certificate generation."""
 
 import datetime
+import errno
 import os
+import ssl
+import stat
+from pathlib import Path
 
-
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
 
+from pixlstash import ssl_setup
+from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
+from pixlstash.startup_checks import (
+    StartupCheckError,
+    StartupCheckOutcome,
+    StartupChecks,
+)
+
+logger = get_logger(__name__)
+needs_links = pytest.mark.skipif(
+    os.name == "nt", reason="links need a privilege on Windows"
+)
 
 
 def _make_ssl_config(tmpdir, keyfile_name="key.pem", certfile_name="cert.pem"):
@@ -115,6 +131,114 @@ class TestEnsureSslCertificates:
 
         assert os.path.exists(config["ssl_keyfile"])
         assert os.path.exists(config["ssl_certfile"])
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+    def test_the_key_and_its_new_folder_are_private(self, tmp_path):
+        config = _make_ssl_config(str(tmp_path / "ssl"))
+        old_umask = os.umask(0o022)
+        try:
+            _call_ensure_ssl(config)
+        finally:
+            os.umask(old_umask)
+
+        assert stat.S_IMODE(os.stat(config["ssl_keyfile"]).st_mode) == 0o600
+        assert stat.S_IMODE(os.stat(tmp_path / "ssl").st_mode) == 0o700
+
+    @pytest.mark.parametrize(
+        "there, link",
+        [
+            ("ssl_keyfile", False),
+            pytest.param("ssl_keyfile", True, marks=needs_links),
+            ("ssl_certfile", False),
+        ],
+    )
+    def test_one_missing_file_stops_and_the_other_is_left_alone(
+        self, tmp_path, there, link
+    ):
+        """The one that is there can be the owner's own key, and nobody can make
+        that again."""
+        config = _make_ssl_config(str(tmp_path), "k/key.pem", "c/cert.pem")
+        (absent,) = {"ssl_keyfile", "ssl_certfile"} - {there}
+        path = Path(config[there])
+        path.parent.mkdir()
+        own = tmp_path / "own.pem" if link else path
+        own.write_bytes(b"the owner's file")
+        own.chmod(0o640)
+        if link:
+            path.symlink_to(own)
+        before = own.stat()
+
+        with pytest.raises(StartupCheckError) as refused:
+            _call_ensure_ssl(config)
+
+        assert absent in str(refused.value) and config[absent] in str(refused.value)
+        assert own.read_bytes() == b"the owner's file"
+        assert own.stat().st_mode == before.st_mode
+        assert path.is_symlink() == link
+        assert not os.path.lexists(os.path.dirname(config[absent]))
+        # The checks that run just before must not promise a new certificate.
+        outcome = StartupCheckOutcome()
+        StartupChecks(config, "", logger)._check_optional_dependencies(outcome)
+        assert not [w for w in outcome.warnings if "self-signed" in w]
+
+    @needs_links
+    def test_a_link_to_a_missing_file_is_not_replaced(self, tmp_path):
+        """certbot's files are links, and dead when its folder is not mounted."""
+        config = _make_ssl_config(str(tmp_path))
+        link = tmp_path / "key.pem"
+        link.symlink_to(tmp_path / "archive" / "privkey1.pem")
+
+        with pytest.raises(StartupCheckError, match="ssl_keyfile .*link"):
+            _call_ensure_ssl(config)
+
+        assert list(tmp_path.iterdir()) == [link] and link.is_symlink()
+
+    @pytest.mark.parametrize(
+        "full_at", ["key write", "certificate write", "certificate move"]
+    )
+    def test_a_full_disk_leaves_no_part_of_the_pair(
+        self, tmp_path, monkeypatch, full_at
+    ):
+        """A cut file would count as present, so no later start could recover."""
+        config = _make_ssl_config(str(tmp_path))
+        full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        def opening(real, step):
+            def opens(*args, **kwargs):
+                f = real(*args, **kwargs)
+                if step == full_at:
+                    write = f.write
+
+                    def cut(data):
+                        write(data[:20])
+                        f.flush()
+                        raise full
+
+                    f.write = cut
+                return f
+
+            return opens
+
+        def moving(src, dst, real=os.replace):
+            if full_at == "certificate move" and dst == config["ssl_certfile"]:
+                raise full
+            real(src, dst)
+
+        with monkeypatch.context() as disk:
+            disk.setattr(os, "fdopen", opening(os.fdopen, "key write"))
+            disk.setattr(
+                ssl_setup, "open", opening(open, "certificate write"), raising=False
+            )
+            disk.setattr(os, "replace", moving)
+            with pytest.raises(OSError) as refused:
+                _call_ensure_ssl(config)
+
+        assert refused.value is full
+        assert list(tmp_path.iterdir()) == []
+        _call_ensure_ssl(config)
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
+            config["ssl_certfile"], config["ssl_keyfile"]
+        )
 
     def test_key_matches_cert_public_key(self, tmp_path):
         config = _make_ssl_config(str(tmp_path))
