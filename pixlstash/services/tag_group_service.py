@@ -158,8 +158,6 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
     )
     if within is not None:
         stmt = stmt.where(Tag.tag.in_(within))
-    if unfiled_only:
-        stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
     if pictures is not None:
         # A share scope: a list of ids, not a join, so a small scope drives the
         # read. Joined, SQLite starts from the pictures and probes every one.
@@ -170,6 +168,8 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
                 )
             )
         )
+        if unfiled_only:
+            stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
         return stmt.group_by(Tag.tag).subquery()
     # The whole library: count from the tag index alone and subtract the rows
     # on binned pictures, so only those pictures are looked up. Looking up the
@@ -184,12 +184,16 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
     )
     counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
     total = func.sum(counted.c.pictures)
-    return (
+    counts = (
         select(counted.c.tag.label("tag"), total.label("pictures"))
         .group_by(counted.c.tag)
         .having(total > 0)
-        .subquery()
     )
+    if unfiled_only:
+        # Checked once per counted tag: in *stmt*'s WHERE, every tag row of
+        # every picture would probe the filings.
+        counts = counts.having(~counted.c.tag.in_(select(TagGroupMember.tag)))
+    return counts.subquery()
 
 
 def list_tags_in_session(
