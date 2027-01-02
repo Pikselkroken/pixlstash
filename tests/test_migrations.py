@@ -3866,7 +3866,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3875,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
@@ -3909,3 +3908,57 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
                 "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
             ).fetchall()
         assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_hands_back_a_webp_with_empty_generation_columns():
+    """A WebP's EXIF is read for its graphs now, so one stored with no prompt,
+    model or LoRA is re-offered. A WebP that has any of them, and any other
+    format, keep both markers.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        empty = dict(
+            workflow_hash_version="v2", comfyui_models="[]", comfyui_loras="[]"
+        )
+        rows = {
+            "empty.webp": empty,
+            "UPPER.WEBP": empty,
+            "prompt.webp": {**empty, "comfyui_positive_prompt": "a castle"},
+            "model.webp": {**empty, "comfyui_models": '["sdxl.safetensors"]'},
+            "lora.webp": {**empty, "comfyui_loras": '["film.safetensors"]'},
+            "photo.jpg": empty,
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for file_path, values in rows.items():
+                insert_minimal_row(conn, "picture", file_path=file_path, **values)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = "
+                "'0180_merge_reference_sets_and_face_frame_time'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            handed_back = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT file_path FROM picture "
+                    "WHERE workflow_hash_version IS NULL AND comfyui_models IS NULL"
+                )
+            }
+            kept = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT file_path FROM picture "
+                    "WHERE workflow_hash_version = 'v2' "
+                    "AND comfyui_models IS NOT NULL"
+                )
+            }
+        assert handed_back == {"empty.webp", "UPPER.WEBP"}
+        assert kept == {"prompt.webp", "model.webp", "lora.webp", "photo.jpg"}
