@@ -4174,7 +4174,7 @@ class Vault:
                 return
             self._last_aggressive_unload_at = now
 
-        logger.warning("All workers idle; aggressively unloading models.")
+        logger.debug("All workers idle; aggressively unloading models.")
         # The setting can be switched back on while the unload waits.
         self._unload_models_on_worker(when=lambda: not self._keep_models_in_memory)
 

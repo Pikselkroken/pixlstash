@@ -9,6 +9,7 @@ must end as exactly ``TaskCancelledError``, whatever it raised on the way out.
 A real ``TaskRunner`` with plain fake tasks: no ``Server``, nothing to load.
 """
 
+import logging
 import queue
 import threading
 import time
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.resources.arbiter import LeaseState, ResourceArbiter
 from pixlstash.resources.ledger import DeviceReading
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
@@ -547,6 +549,20 @@ def test_an_unload_queued_before_the_setting_is_switched_back_on_is_skipped(runn
     batch.release.set()
     assert _until(lambda: "UnloadModels" in runner.endings)
     assert unloaded == []
+
+
+def test_the_idle_sweep_leaves_the_log_alone(caplog):
+    """An idle server repeats the sweep every few minutes, with no model loaded
+    most of the time, so it writes nothing at the default log level."""
+    vault = _vault_on(None, ModelLifecycleManager("cpu").aggressive_unload)
+
+    with caplog.at_level(logging.INFO):
+        Vault._maybe_aggressive_unload(vault, {})
+
+    assert vault._last_aggressive_unload_at, "the sweep did not run"
+    assert [
+        r.getMessage() for r in caplog.records if r.name.startswith("pixlstash")
+    ] == []
 
 
 def test_the_idle_sweep_runs_with_nothing_polling(monkeypatch, tmp_path):

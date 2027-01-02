@@ -819,7 +819,13 @@ class PreviewMixin:
         permanently_deleted = len(deleted_ids)
         if missing_files:
             kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
-            if kept:
+            if kept == missing_files:
+                preview.warnings.append(
+                    f"{missing_files} picture file(s) missing on disk; "
+                    "those rows will be kept after restore, because locked "
+                    "sets hold them."
+                )
+            elif kept:
                 held = "a locked set holds" if kept == 1 else "locked sets hold"
                 preview.warnings.append(
                     f"{missing_files} picture file(s) missing on disk; "
