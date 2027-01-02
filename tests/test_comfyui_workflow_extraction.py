@@ -1303,6 +1303,151 @@ def test_the_seed_is_the_one_the_picture_was_made_with(extra, seed):
     assert extract_generation_info(make_graph(extra=extra))["seed"] == seed
 
 
+def _paid(**inputs) -> dict:
+    """A paid node that turns words into a picture, and the node that saves it."""
+    return {
+        "1": {"class_type": "GeminiNanoBanana2V2", "inputs": inputs},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+    }
+
+
+_LOADED = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
+
+
+@pytest.mark.parametrize(
+    "graph, prompt, seed",
+    [
+        (_paid(prompt="a red kite", seed=7), "a red kite", 7),
+        (
+            _paid(**{"model": "m", "model.prompt": "a red kite", "model.seed": 7}),
+            "a red kite",
+            7,
+        ),
+        # Instructions for the picture model are not the prompt.
+        (_paid(prompt="a red kite", system_prompt="be bold"), "a red kite", None),
+        # The saved picture is also compared with the one it was made from.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "images.image_1": ["2", 0]}),
+                "2": _paid(prompt="a plain sky")["1"],
+                "3": {
+                    "class_type": "ImageCompare",
+                    "inputs": {"image_a": ["2", 0], "image_b": ["9", 0]},
+                },
+            },
+            "a red kite",
+            None,
+        ),
+        # A picture node before it only made its reference.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["2", 0]}),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+            },
+            "a red kite",
+            7,
+        ),
+        # Resized on the way to the save node, and a video.
+        (
+            {
+                "1": _paid(prompt="a red kite", seed=7)["1"],
+                "2": {"class_type": "ImageScaleBy", "inputs": {"image": ["1", 0]}},
+                "3": {"class_type": "CreateVideo", "inputs": {"images": ["2", 0]}},
+                "9": {"class_type": "SaveVideo", "inputs": {"video": ["3", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Nothing is saved: the picture shown is the one, and a text about it
+        # is none.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7),
+                "9": {"class_type": "PreviewImage", "inputs": {"images": ["1", 0]}},
+                "3": {"class_type": "ClaudeNode", "inputs": {"image": ["1", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Shown on the way, which is not the picture that is saved.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["2", 0]}),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "3": {"class_type": "PreviewImage", "inputs": {"images": ["2", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Two pictures from two prompts: the file does not say which it is.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "8": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+            },
+            None,
+            None,
+        ),
+        # A sampler made the picture, and its words are not in the file.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7, image=["2", 0]),
+                "2": {"class_type": "KSampler", "inputs": {"positive": ["5", 0]}},
+            },
+            None,
+            None,
+        ),
+    ],
+    ids=[
+        "prompt",
+        "model-prompt",
+        "instructions",
+        "compared",
+        "reference",
+        "video",
+        "only-shown",
+        "shown-on-the-way",
+        "two-pictures",
+        "sampler",
+    ],
+)
+def test_a_paid_node_s_own_prompt_and_seed_are_the_picture_s(graph, prompt, seed):
+    info = extract_generation_info(graph)
+    assert (info["positive_prompt"], info["seed"]) == (prompt, seed)
+
+
+@pytest.mark.parametrize(
+    "asked, prompt",
+    [
+        ({"prompt": "a kite", "system_prompt": "Write a prompt."}, "a kite"),
+        (
+            {"model.prompt": "a kite", "model.system_prompt": "Write a prompt."},
+            "a kite",
+        ),
+        # With no instructions beside it the prompt can hold them.
+        ({"prompt": "Write a prompt about a kite.", "system_prompt": ""}, None),
+        ({"prompt": "Write a prompt about a kite."}, None),
+    ],
+)
+@pytest.mark.parametrize("writer", ["ClaudeNode", "GeminiNodeV3", "OpenAIChatNodeV2"])
+def test_what_a_paid_language_model_is_told_is_not_the_prompt(writer, asked, prompt):
+    graph = _paid(prompt=["2", 0])
+    graph["2"] = {"class_type": writer, "inputs": {**asked, "image": ["3", 0]}}
+    graph["3"] = _LOADED
+    # Its answer is also shown, and the answer is no picture.
+    graph["4"] = {"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}}
+    assert extract_generation_info(graph)["positive_prompt"] == prompt
+
+    # Put behind typed words, those are what the file says.
+    graph["1"]["inputs"]["prompt"] = ["5", 0]
+    graph["5"] = {
+        "class_type": "StringConcatenate",
+        "inputs": {"string_a": "a red kite", "string_b": ["2", 0], "delimiter": ", "},
+    }
+    assert extract_generation_info(graph)["positive_prompt"] == "a red kite"
+
+
 @pytest.mark.parametrize(
     "declared",
     [("add_noise", "noise_seed"), ("noise_seed",), ()],
