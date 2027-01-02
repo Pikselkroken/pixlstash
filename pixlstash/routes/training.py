@@ -1839,7 +1839,7 @@ def create_router(server) -> APIRouter:
             }
 
         step_times = trainer.step_times(handle)
-        pace = live_view.speed(step_times, total)
+        pace = live_view.speed(step_times, total, job.get("continued_from_step"))
         if not live:
             pace["remaining_low_s"] = pace["remaining_high_s"] = None
 

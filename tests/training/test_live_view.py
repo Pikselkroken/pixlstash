@@ -278,6 +278,19 @@ def test_speed_is_the_median_step_and_the_range_includes_the_pauses(tmp_path):
     assert pace["last_step_at"] == rows[-1][1]
 
 
+def test_a_run_trained_longer_is_timed_without_the_days_it_lay_finished():
+    first = [(step, 1000.0 + 2.0 * step) for step in range(1, 101)]
+    two_days_later = 1000.0 + 2 * 86_400
+    more = [(step, two_days_later + 2.0 * step) for step in range(101, 111)]
+
+    pace = live_view.speed(first + more, 200, continued_from=100)
+    assert (pace["remaining_low_s"], pace["remaining_high_s"]) == (180.0, 180.0)
+
+    # Still loading: the speed it trained at before is all there is to go on.
+    pace = live_view.speed(first, 200, continued_from=100)
+    assert (pace["remaining_low_s"], pace["remaining_high_s"]) == (200.0, 200.0)
+
+
 def test_speed_is_unknown_before_two_steps_and_without_a_log(tmp_path):
     assert live_view.speed([], 100)["seconds_per_step"] is None
     assert live_view.speed([(1, 5.0)], 100)["remaining_low_s"] is None

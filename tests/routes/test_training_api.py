@@ -1039,6 +1039,32 @@ def test_live_view_of_a_run_that_finished_while_pixlstash_was_closed():
         _teardown(temp_dir, server)
 
 
+def test_live_view_of_a_run_trained_longer_days_later_says_the_time_really_left():
+    from pixlstash.services.training_service import handle_for_run
+
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        job_id, job_uuid, _, _ = _live_run(
+            server, temp_dir, step=1010, continued_from_step=1000
+        )
+        job = training_runs.get_run_by_uuid(server.vault.hub, job_uuid)
+        handle = handle_for_run(os.path.join(server.vault.image_root, "training"), job)
+        two_days_later = 1_700_000_000.0 + 2 * 86_400
+        conn = sqlite3.connect(handle.loss_db_path)
+        conn.executemany(
+            "INSERT INTO steps VALUES (?, ?)",
+            [(step, two_days_later + 2.0 * step) for step in range(1001, 1011)],
+        )
+        conn.commit()
+        conn.close()
+
+        speed = owner.get(f"/training/jobs/{job_id}/live").json()["speed"]
+        assert speed["remaining_low_s"] == 980.0
+        assert speed["remaining_high_s"] == 980.0
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_live_view_rows_from_disk_keep_the_documented_shape():
     """#2650: with no readable prompts, a row per sample index on disk, role null."""
     temp_dir, owner, server, read_token = _setup()

@@ -1988,6 +1988,37 @@ def _run_to_end(hub, service, job, timeout=60.0):
     return _job_status(hub, job["uuid"])
 
 
+@pytest.mark.parametrize("continued, stored", [(None, 10.0), (1000, None)])
+def test_a_run_trained_longer_does_not_measure_its_previews(
+    hub, repo_dir, monkeypatch, continued, stored
+):
+    """Its folder holds the samples of its first training as well."""
+    recorded = []
+    monkeypatch.setattr(
+        measurements, "record", lambda *_, **fields: recorded.append(fields)
+    )
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    trainer = SimpleNamespace(step_times=lambda _: [])
+    monkeypatch.setattr(service, "_trainer", lambda _: trainer)
+    watch = training_service_module._Watch(seconds={"previews": 40.0})
+    measurements.note_peak(watch.peaks, "training", 9000, 4000)
+    service._record_run(
+        {"uuid": "run", "continued_from_step": continued},
+        None,
+        TrainingProgress("completed", "", 1500, 1500, "", samples=["a.jpg"] * 4),
+        StubLease(),
+        watch,
+        {"fingerprint": "key", "preset": "zimage-turbo", "profile": "q8"},
+    )
+    assert recorded[0]["seconds_per_preview"] == stored
+
+
 def test_an_unmeasured_setup_is_checked_then_learned_from(
     hub, repo_dir, watched, monkeypatch
 ):

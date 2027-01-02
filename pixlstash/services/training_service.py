@@ -1967,7 +1967,7 @@ class TrainingService:
             self._drop_early_saves(info, progress, resolution)
             return True
         # Recorded even on shutdown: only the preview passes wait for a start.
-        self._record_run(info["uuid"], handle, progress, lease, watch, resolution)
+        self._record_run(info, handle, progress, lease, watch, resolution)
         if self._stop.is_set():
             return True
         self._drop_early_saves(info, progress, resolution)
@@ -2025,7 +2025,7 @@ class TrainingService:
 
     def _record_run(
         self,
-        job_uuid: str,
+        info: dict,
         handle,
         progress: TrainingProgress,
         lease: Lease,
@@ -2033,6 +2033,7 @@ class TrainingService:
         resolution: dict,
     ) -> None:
         """Store what a finished run measured under its setup's fingerprint."""
+        job_uuid = info["uuid"]
         key = resolution.get("fingerprint")
         if not key or not watch.peaks:
             return
@@ -2042,6 +2043,9 @@ class TrainingService:
             setup = watch.seconds["loading"] + watch.seconds.get("caching", 0.0)
         previews = watch.seconds.get("previews")
         images = len(progress.samples)
+        # A run trained longer lists the samples of its first training too, so
+        # this one's preview time cannot be shared out over them.
+        counted = watch.from_start and info.get("continued_from_step") is None
         try:
             measurements.record(
                 self._hub,
@@ -2055,7 +2059,7 @@ class TrainingService:
                 ],
                 setup_seconds=setup,
                 seconds_per_preview=previews / images
-                if previews and images and watch.from_start
+                if previews and images and counted
                 else None,
                 source="run",
             )

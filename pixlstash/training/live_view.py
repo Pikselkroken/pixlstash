@@ -208,7 +208,11 @@ def checkpoint_columns(
     return sorted(step for step in steps if step >= 0)
 
 
-def speed(step_times: list[tuple[int, float]], total_steps: int | None) -> dict:
+def speed(
+    step_times: list[tuple[int, float]],
+    total_steps: int | None,
+    continued_from: int | None = None,
+) -> dict:
     """Seconds per update and the time left, from the logged step times.
 
     Seconds per update is the median gap between consecutive steps over the
@@ -216,6 +220,9 @@ def speed(step_times: list[tuple[int, float]], total_steps: int | None) -> dict:
     not count as a slow step. The time left is a range: its low end is that
     median for every step to go, its high end the run's own average so far,
     which does include the previews and saves still to come.
+
+    A run trained longer averages only the steps after *continued_from*: the
+    log's gap before them is the time it lay finished, not training.
 
     Returns:
         ``{seconds_per_step, remaining_low_s, remaining_high_s, last_step_at}``;
@@ -232,8 +239,13 @@ def speed(step_times: list[tuple[int, float]], total_steps: int | None) -> dict:
     if per_step is not None and total_steps:
         done = step_times[-1][0]
         left = max(0, total_steps - done)
-        span = step_times[-1][0] - step_times[0][0]
-        average = (step_times[-1][1] - step_times[0][1]) / span if span else per_step
+        stretch = [
+            entry
+            for entry in step_times
+            if continued_from is None or entry[0] > continued_from
+        ]
+        span = stretch[-1][0] - stretch[0][0] if stretch else 0
+        average = (stretch[-1][1] - stretch[0][1]) / span if span else per_step
         low = left * per_step
         high = left * max(average, per_step)
     return {
