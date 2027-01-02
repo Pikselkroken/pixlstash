@@ -8,10 +8,12 @@
        never passes through the card. The Tab wrap is bound to that content
        box itself (content-props), which is where focus sits on open. -->
   <v-dialog
+    ref="dialogEl"
     :model-value="open"
     width="auto"
     :scrim="true"
     :persistent="persistent"
+    :close-on-back="false"
     :transition="reducedMotion ? false : undefined"
     :aria-labelledby="title ? titleId : undefined"
     :content-props="{ onKeydown: onTabKeydown }"
@@ -54,8 +56,74 @@
   </v-dialog>
 </template>
 
+<script>
+// Back (and Forward) with a dialog open closes the top dialog and keeps the
+// page. Vuetify's own close-on-back reads only history entries the router
+// pushed: it skips one written with `replace`, as the entry the app started
+// on is, so Back there changed the page behind an open Settings. Every open
+// AppDialog shares one handler on the router: the router's history reports a
+// Back or Forward before any guard runs, and the guard then refuses that
+// navigation (the router puts the address back) and hands it to the top dialog.
+//
+// The guard is a `beforeResolve` one, so it runs after every `beforeEach`:
+// a menu's own close-on-back, which Vuetify adds when the menu mounts (after
+// the dialog's guard, for a menu in a dialog), answers first. A menu over the
+// top dialog is then the top overlay, and Back closes it alone; on an entry
+// the router replaced, which the menu skips, the dialog and the page stay.
+
+/** The open dialogs, the last one opened on top: what Back does to each. */
+const openDialogs = [];
+let stopBackHandler = null;
+
+function startBackHandler(router) {
+  const history = router.options.history;
+  let fromHistory = false;
+  let delta = 0;
+  const stopListening = history.listen((_to, _from, info) => {
+    fromHistory = true;
+    delta = info.delta;
+  });
+  const removeGuard = router.beforeResolve((to) => {
+    const isBack = fromHistory;
+    fromHistory = false;
+    const top = openDialogs.at(-1);
+    if (!isBack || !top) return true;
+    if (top.isTop()) top.back();
+    // The router puts the address back after a refused Back, but not when the
+    // entry's path redirects (an old /training-runs, kept in the tab across an
+    // upgrade that made it a redirect): it follows that as a new navigation.
+    // Put it back here as the router does for any other entry.
+    if (to.redirectedFrom) history.go(delta ? -delta : -1, false);
+    return false;
+  });
+  // An earlier guard that refused the navigation skipped this one; the next
+  // navigation is not that Back.
+  const removeAfter = router.afterEach(() => {
+    fromHistory = false;
+  });
+  stopBackHandler = () => {
+    stopListening();
+    removeGuard();
+    removeAfter();
+    stopBackHandler = null;
+  };
+}
+
+function addOpenDialog(entry, router) {
+  if (!stopBackHandler) startBackHandler(router);
+  openDialogs.push(entry);
+}
+
+function removeOpenDialog(entry) {
+  const at = openDialogs.indexOf(entry);
+  if (at === -1) return;
+  openDialogs.splice(at, 1);
+  if (!openDialogs.length) stopBackHandler?.();
+}
+</script>
+
 <script setup>
-import { onUnmounted, ref, useId, watch } from "vue";
+import { getCurrentInstance, onUnmounted, ref, useId, watch } from "vue";
 import { VDialog } from "vuetify/components";
 import AppBarButton from "./AppBarButton.vue";
 import { isImeKey } from "../../utils/keyboard";
@@ -161,6 +229,33 @@ watch(
 onUnmounted(() => {
   if (props.open) restoreFocus();
 });
+
+// Back with this dialog on top closes it; a persistent one stays, and the
+// page under it stays either way. No router (a test mount): nothing to do.
+// The router is read as `$router`, as Vuetify reads it, not injected: a test
+// that mocks vue-router with useRouter and useRoute only still mounts this.
+const router = getCurrentInstance()?.proxy?.$router ?? null;
+const dialogEl = ref(null);
+const backEntry = {
+  // Vuetify's own answer to whether an overlay sits over this one (a menu
+  // opened in it): the stack its menus check before they close on Back.
+  isTop: () => dialogEl.value?.globalTop !== false,
+  back: () => {
+    if (!props.persistent) emit("close");
+  },
+};
+
+watch(
+  () => props.open,
+  (open) => {
+    if (!router) return;
+    if (open) addOpenDialog(backEntry, router);
+    else removeOpenDialog(backEntry);
+  },
+  { immediate: true },
+);
+
+onUnmounted(() => removeOpenDialog(backEntry));
 
 // `update:model-value` is the one close source. Vuetify emits `click:outside`
 // even on a persistent dialog (it only stops closing itself), which let a stray

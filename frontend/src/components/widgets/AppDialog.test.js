@@ -22,6 +22,13 @@ vi.mock("vuetify/components", () => ({
   },
 }));
 
+// As the suites of the views that open a dialog mock it: useRouter and
+// useRoute only. AppDialog must mount under such a mock.
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRoute: () => ({ query: {}, params: {}, path: "/" }),
+}));
+
 import AppDialog from "./AppDialog.vue";
 
 const BodyStub = {
@@ -145,6 +152,11 @@ describe("AppDialog keyboard contract", () => {
     const id = w.find("h2").attributes("id");
     expect(id).toBeTruthy();
     expect(w.find("[aria-labelledby]").attributes("aria-labelledby")).toBe(id);
+  });
+
+  it("mounts under a vue-router mock with only useRouter and useRoute", () => {
+    const w = mountDialog();
+    expect(w.find("h2").text()).toBe("T");
   });
 
   it("sizes by step, md by default", () => {

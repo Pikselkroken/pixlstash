@@ -780,6 +780,8 @@ function onKey(event) {
     startTitle();
   }
   else if (event.key === "Escape") emit("close");
+  // Alt+← and Alt+→ are Back and Forward (useGlobalKeydown), never a step.
+  else if (event.altKey) return;
   else if (event.key === "ArrowLeft") step(-1);
   else if (event.key === "ArrowRight") step(1);
 }

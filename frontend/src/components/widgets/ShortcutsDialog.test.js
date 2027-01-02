@@ -146,3 +146,36 @@ describe("ShortcutsDialog: the lightbox info panel", () => {
     );
   });
 });
+
+// Alt+Left and Alt+Right are the desktop app's own: a browser lists them in its
+// own help, and macOS goes Back with ⌘[.
+describe("ShortcutsDialog: Back and Forward", () => {
+  function historyRow(agent, desktop) {
+    vi.stubGlobal("navigator", { userAgent: agent });
+    if (desktop) vi.stubGlobal("pixlstashDesktop", {});
+    const row = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [createPinia()], stubs: { AppDialog: AppDialogStub } },
+    })
+      .findAll("tr")
+      .find((r) => r.text().includes("back or forward"));
+    return row
+      ? row.findAll("td").map((td) => td.text().replace(/\s+/g, " "))
+      : null;
+  }
+
+  it("lists Alt+Left and Alt+Right in the desktop app", () => {
+    expect(
+      historyRow("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", true),
+    ).toEqual(["Alt ← Alt →", "Go back or forward, or close the open dialog"]);
+  });
+
+  it("leaves them out in a browser and on macOS", () => {
+    expect(
+      historyRow("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", false),
+    ).toBeNull();
+    expect(
+      historyRow("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", true),
+    ).toBeNull();
+  });
+});
