@@ -4581,6 +4581,28 @@ async function deleteSelected(
   // A delete chunk commits as one operation and names only what it skipped,
   // so an answered chunk's other ids are confirmed deleted.
   const deletedIds = new Set();
+  // Ids the server refused because a locked set freezes them. Collected across
+  // every chunk so the outcome message counts the whole operation, and a later
+  // chunk's failure can still report what the earlier ones answered.
+  const skippedLocked = new Set();
+  // A move's other ways of leaving a picture here: the other library already
+  // has it, live or in its Scrapheap, or the file could not be copied.
+  const alreadyThere = new Set();
+  const inOtherScrapheap = new Set();
+  const notCopied = new Set();
+  const copiedButLocked = new Set();
+  const copiedButNotMoved = new Set();
+  const copiedSourceUnknown = new Set();
+  const moveOutcomeCounts = () => ({
+    movedCount: movedIds.size,
+    lockedCount: skippedLocked.size,
+    alreadyThereCount: alreadyThere.size,
+    inOtherScrapheapCount: inOtherScrapheap.size,
+    notCopiedCount: notCopied.size,
+    copiedButLockedCount: copiedButLocked.size,
+    copiedButNotMovedCount: copiedButNotMoved.size,
+    copiedSourceUnknownCount: copiedSourceUnknown.size,
+  });
   let chunk;
   try {
     // Soft-delete via the bulk endpoint instead of one DELETE per id, which
@@ -4589,17 +4611,6 @@ async function deleteSelected(
     // the server's per-request id cap so a huge selection is a handful of
     // requests, not thousands; each chunk broadcasts a single ``removed`` event.
     const BULK_DELETE_CHUNK = 1000;
-    // Ids the server refused because a locked set freezes them. Collected across
-    // every chunk so the outcome message counts the whole operation.
-    const skippedLocked = new Set();
-    // A move's other ways of leaving a picture here: the other library already
-    // has it, live or in its Scrapheap, or the file could not be copied.
-    const alreadyThere = new Set();
-    const inOtherScrapheap = new Set();
-    const notCopied = new Set();
-    const copiedButLocked = new Set();
-    const copiedButNotMoved = new Set();
-    const copiedSourceUnknown = new Set();
     // One selection remains one undo batch across request chunks.
     const batchId = newOperationBatchId();
     for (let i = 0; i < idsToRemove.length; i += BULK_DELETE_CHUNK) {
@@ -4675,16 +4686,7 @@ async function deleteSelected(
     // Lightbox deletes ask once per run of them (`handleLightboxDelete`).
     if (!lightboxDelete) emit("refresh-sidebar");
     if (moveTo) {
-      showLibraryMoveNotice(moveTo, {
-        movedCount: movedIds.size,
-        lockedCount: skippedLocked.size,
-        alreadyThereCount: alreadyThere.size,
-        inOtherScrapheapCount: inOtherScrapheap.size,
-        notCopiedCount: notCopied.size,
-        copiedButLockedCount: copiedButLocked.size,
-        copiedButNotMovedCount: copiedButNotMoved.size,
-        copiedSourceUnknownCount: copiedSourceUnknown.size,
-      });
+      showLibraryMoveNotice(moveTo, moveOutcomeCounts());
     } else {
       showLockedDeleteNotice(
         buildLockedDeleteMessage({
@@ -4718,12 +4720,27 @@ async function deleteSelected(
     preserveScrollOnNextFetch.value = true;
     debouncedFetchAllGridImages();
     emit("refresh-sidebar");
-    noticeStore.error(
-      moveTo
-        ? `Couldn't move those pictures to ${moveTo.name}. ${errorDetail(err)}`
-        : `Couldn't delete those pictures. ${errorDetail(err)}`,
-      { key: moveTo ? "pictures-move" : "pictures-delete" },
-    );
+    let text = moveTo
+      ? `Couldn't move those pictures to ${moveTo.name}. ${errorDetail(err)}`
+      : `Couldn't delete those pictures. ${errorDetail(err)}`;
+    // What the answered chunks reported still stands, copies now in both
+    // libraries among it, so the failure names it too.
+    const answered =
+      moveTo &&
+      buildLibraryMoveMessage({
+        libraryName: moveTo.name,
+        ...moveOutcomeCounts(),
+      });
+    if (answered) {
+      // The server's reason may end without a full stop. The failed request
+      // may have moved pictures before its answer was lost, so the summary is
+      // scoped to the requests that answered.
+      const failure = /[.!?]$/.test(text) ? text : `${text}.`;
+      text = `${failure} Before it stopped: ${answered.body}`;
+    }
+    noticeStore.error(text, {
+      key: moveTo ? "pictures-move" : "pictures-delete",
+    });
     return [];
   }
 }

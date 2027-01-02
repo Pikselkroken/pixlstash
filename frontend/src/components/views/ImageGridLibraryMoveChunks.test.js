@@ -160,6 +160,49 @@ describe("a move spanning multiple requests", () => {
       JSON.stringify(apiGet.mock.calls.map(([url]) => url)),
     ).toBe(true), { timeout: 2500 });
   });
+
+  it("still reports what the answered chunks kept when a later chunk fails", async () => {
+    await prepareGrid();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const newerChange = "Another change was saved while this action was running, " +
+      "so it stopped here; what it already did can still be undone";
+    apiPost.mockReset()
+      .mockResolvedValueOnce({ data: {
+        moved: ids.slice(0, 997), moved_count: 997,
+        skipped_locked: [998], copied_but_not_moved: [999, 1000],
+      } })
+      .mockRejectedValueOnce(Object.assign(new Error("Request failed with status code 409"), {
+        response: { status: 409, data: { detail: newerChange } },
+      }));
+
+    await wrapper.vm.$.setupState.moveSelectedToLibrary(library);
+
+    expect(useNoticeStore().notices.find((n) => n.key === "pictures-move")).toMatchObject({
+      level: "error",
+      text: `Couldn't move those pictures to Archive. ${newerChange}. ` +
+        "Before it stopped: Moved 997 pictures to Archive. " +
+        "1 picture stayed here because a locked set holds it; unlock the set to move it. " +
+        "2 pictures were copied to Archive but stayed here because moving the source " +
+        "to the Scrapheap failed. Undo will not remove them from Archive.",
+    });
+  });
+
+  it("claims nothing about the request whose answer was lost", async () => {
+    await prepareGrid();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    apiPost.mockReset()
+      .mockResolvedValueOnce({ data: { moved: [], skipped_already_there: ids.slice(0, 1000) } })
+      // The request may have moved its pictures before the connection dropped.
+      .mockRejectedValueOnce(new Error("Network Error"));
+
+    await wrapper.vm.$.setupState.moveSelectedToLibrary(library);
+
+    expect(useNoticeStore().notices.find((n) => n.key === "pictures-move")?.text).toBe(
+      "Couldn't move those pictures to Archive. Network Error. Before it stopped: " +
+        "Nothing was moved to Archive. " +
+        "1000 pictures stayed here because Archive already has them.",
+    );
+  });
 });
 
 describe("a delete spanning multiple requests", () => {
