@@ -464,6 +464,40 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         writer_future.result(timeout=5)
 
 
+def test_a_smart_score_sorted_set_answers_while_the_writer_is_held(shared_server):
+    """A set sorted by smart score reads its unscored ids and page off the writer."""
+    client, server = shared_server
+    (picture_id,), _ = _seed_pictures(server, total=1)
+    created = client.post("/picture_sets", json={"name": "Held writer set"})
+    assert created.status_code == 200, created.text
+    set_id = created.json()["picture_set"]["id"]
+    added = client.post(f"/picture_sets/{set_id}/members/{picture_id}")
+    assert added.status_code == 200, added.text
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=20)
+
+    writer_future = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        # Generous: the shared server's own background work may be queued ahead.
+        assert writer_started.wait(timeout=20)
+        view = executor.submit(
+            client.get, f"/picture_sets/{set_id}", params={"sort": "SMART_SCORE"}
+        )
+        listed = view.result(timeout=5)
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()["pictures"]] == [picture_id]
+        assert writer_future.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer_future.result(timeout=5)
+
+
 def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
     shared_server,
 ):
