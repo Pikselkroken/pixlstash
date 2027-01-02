@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import shutil
+import sqlite3
 import stat
 import struct
 import threading
@@ -1381,6 +1382,14 @@ class VaultDatabase:
             with self._engine.connect() as initial_connection:
                 if location_guard is not None:
                     location_guard.verify_after_open()
+                logger.info(
+                    "SQLite %s (threadsafety %d, at most %d variables per statement)",
+                    sqlite3.sqlite_version,
+                    sqlite3.threadsafety,
+                    initial_connection.connection.dbapi_connection.getlimit(
+                        sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER
+                    ),
+                )
                 if pre_migration_hook is not None:
                     pre_migration_hook(initial_connection)
                 _run_migrations(initial_connection, self._db_path, db_exists)
