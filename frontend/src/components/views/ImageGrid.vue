@@ -8978,6 +8978,36 @@ watch(
   },
 );
 
+// One set, one person or one whole project, with nothing narrowing it: an empty
+// grid here is an empty set, person or project, not a filter that matched
+// nothing. A set or person inside a project keeps the filters card, because the
+// project narrows it to its own pictures; so do the pictures in no project.
+const emptyEntityTitle = computed(() => {
+  if (
+    filterChips(filterStore).length ||
+    searchStore.isSearchActive ||
+    selectionStore.selectedFolderFilter ||
+    // Hidden tags take pictures out too, and show no filter chip.
+    (userPrefsStore.applyTagFilter && userPrefsStore.hiddenTags?.length)
+  ) {
+    return null;
+  }
+  if (isProjectScopedView.value) {
+    return projectStore.selectedProjectId != null &&
+      !hasSetSelection.value &&
+      isAllPicturesFilterView.value
+      ? "This project has no pictures yet"
+      : null;
+  }
+  if (hasSetSelection.value) {
+    return isSetOverlapView.value ? null : "This set has no pictures yet";
+  }
+  if (isMultiCharacterView.value) return null;
+  return seedPersonId(selectionStore.selectedCharacter) != null
+    ? "This person has no pictures yet"
+    : null;
+});
+
 const emptyStateTitle = computed(() => {
   if (gridFetchPending.value) return "Loading…";
   if (imagesError.value) return "Couldn't load pictures";
@@ -8988,9 +9018,11 @@ const emptyStateTitle = computed(() => {
     return "No pictures in the scrap heap";
   }
   if (inboxEmpty.value) return inboxEmpty.value.title;
+  if (emptyEntityTitle.value) return emptyEntityTitle.value;
   // The `totalAllPicturesCount === 0` arm is what `LibraryEmptyState` now
   // answers; this branch is only reached for a view that has its own empty
-  // question (scrap heap, set overlap) or a filter that matched nothing.
+  // question (scrap heap, set overlap, one empty set, person or project) or a
+  // filter that matched nothing.
   return "No pictures match the current filters";
 });
 
@@ -9004,6 +9036,7 @@ const emptyStateSubtitle = computed(() => {
     return "Are all your pictures that good?";
   }
   if (inboxEmpty.value) return inboxEmpty.value.subtitle;
+  if (emptyEntityTitle.value) return "";
   return "Try clearing filters, adjusting your search, or switching sets.";
 });
 

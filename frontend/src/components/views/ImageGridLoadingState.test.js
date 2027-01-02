@@ -13,6 +13,7 @@ import { useSortStore } from "../../stores/useSortStore.js";
 import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useGridStore } from "../../stores/useGridStore.js";
 import { useSearchStore } from "../../stores/useSearchStore.js";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { resetFilterCounts } from "../../composables/useFilterCounts";
 import { ref, nextTick } from "vue";
 
@@ -77,7 +78,7 @@ vi.mock("vue-router", () => ({
 import ImageGrid from "./ImageGrid.vue";
 import LibraryEmptyState from "./LibraryEmptyState.vue";
 
-function mountGrid({ stubs = {}, props = {} } = {}) {
+function mountGrid({ stubs = {}, props = {}, view = {}, project = {} } = {}) {
   const selectionStore = useSelectionStore();
   const projectStore = useProjectStore();
   const sortStore = useSortStore();
@@ -88,6 +89,8 @@ function mountGrid({ stubs = {}, props = {} } = {}) {
   projectStore.selectedProjectId = null;
   sortStore.selectedSort = "DATE";
   sortStore.selectedDescending = true;
+  Object.assign(selectionStore, view);
+  Object.assign(projectStore, project);
   return mount(ImageGrid, {
     shallow: true,
     global: {
@@ -127,8 +130,8 @@ const COUNT_ZERO = () => Promise.resolve({ data: { count: 0 } });
 const DOWN = () => Promise.reject(new Error("Request failed with status code 503"));
 
 /** Mount, let the 80 ms first-fetch timer and the 350 ms card delay pass. */
-async function settle() {
-  const wrapper = mountGrid();
+async function settle(view = {}, project = {}) {
+  const wrapper = mountGrid({ view, project });
   await wait(800);
   await nextTick();
   return wrapper;
@@ -261,6 +264,77 @@ describe("once the fetch has answered with nothing", () => {
     expect(showAll(wrapper).exists()).toBe(true);
     expect(retry(wrapper).exists()).toBe(false);
   });
+});
+
+describe("an empty set, person or project with nothing narrowing it", () => {
+  // Opening a new set, or one whose pictures all went to the scrap heap, said
+  // "No pictures match the current filters" with no filter on.
+  for (const [what, view, title] of [
+    ["set", { selectedSet: 7, selectedSetIds: [7] }, "This set has no pictures yet"],
+    ["person", { selectedCharacter: "4" }, "This person has no pictures yet"],
+  ]) {
+    it(`says the ${what} has no pictures yet`, async () => {
+      answer({ count: COUNT_ZERO, stream: never });
+      const wrapper = await settle(view);
+
+      expect(cardText(wrapper)).toContain(title);
+      expect(cardText(wrapper)).not.toContain("filters");
+    });
+  }
+
+  it("still says no pictures match while a filter is on", async () => {
+    answer({ count: COUNT_ZERO, stream: never });
+    useFilterStore().favouriteOnlyFilter = true;
+    const wrapper = await settle({ selectedSet: 7, selectedSetIds: [7] });
+
+    expect(cardText(wrapper)).toContain("No pictures match the current filters");
+  });
+
+  // The hidden tags take pictures out like a filter, but only while they are on.
+  it.each([
+    [true, "No pictures match the current filters"],
+    [false, "This set has no pictures yet"],
+  ])("with a hidden tag and the tag filter %s", async (on, title) => {
+    answer({ count: COUNT_ZERO, stream: never });
+    Object.assign(useUserPrefsStore(), {
+      applyTagFilter: on,
+      hiddenTags: ["x"],
+    });
+    const wrapper = await settle({ selectedSet: 7, selectedSetIds: [7] });
+
+    expect(cardText(wrapper)).toContain(title);
+  });
+
+  const PROJECT = { projectViewMode: "project", selectedProjectId: 3 };
+
+  it("says a whole project has no pictures yet", async () => {
+    answer({ count: COUNT_ZERO, stream: never });
+    const wrapper = await settle({}, PROJECT);
+
+    expect(cardText(wrapper)).toContain("This project has no pictures yet");
+    expect(cardText(wrapper)).not.toContain("filters");
+  });
+
+  // Each of these is part of something: the project's pictures of one person or
+  // in one set, or the library's pictures that are in no project.
+  for (const [what, view, project] of [
+    ["a person inside a project", { selectedCharacter: "4" }, PROJECT],
+    [
+      "a set inside a project",
+      { selectedCharacter: null, selectedSet: 7, selectedSetIds: [7] },
+      PROJECT,
+    ],
+    ["the pictures in no project", {}, { projectViewMode: "project" }],
+  ]) {
+    it(`does not call ${what} an empty project`, async () => {
+      answer({ count: COUNT_ZERO, stream: never });
+      const wrapper = await settle(view, project);
+
+      expect(cardText(wrapper)).toContain(
+        "No pictures match the current filters",
+      );
+    });
+  }
 });
 
 describe("the match count beside the filters", () => {
