@@ -166,6 +166,9 @@ class DedupScanTask(BaseTask):
                     )
                 seen_pictures: set[int] = set()
                 pair_cache: dict[tuple[int, int], float] = {}
+                near_forest = dedup_tier_service.dedup_sweep_service._LikenessForest()
+                # Each near group's signature, keyed by its lowest picture id.
+                near_signatures: dict[int, str] = {}
                 pair_cap_reported = False
                 for index, bucket in enumerate(buckets, start=1):
                     result = self._run_low_slice(
@@ -178,18 +181,29 @@ class DedupScanTask(BaseTask):
                         total_pictures,
                         exact_found,
                         pair_cache,
+                        near_forest,
+                        near_signatures,
                         seen_pictures,
                         pair_cap_reported,
                     )
-                    found = int(result["groups_found"])
+                    near_forest = result["forest"]
                     pair_cap_reported = bool(result["pair_cap_reported"])
-                    signatures_by_tier[DedupTier.NEAR.value] = set(
-                        result["near_signatures"]
-                    )
                     if result["incomplete"]:
                         incomplete_tiers.add(DedupTier.NEAR.value)
                         partial_reasons.extend(result["partial_reasons"])
                     self._set_task_progress(exact_phases + 1 + index, total_phases)
+                # A picture deleted or changed during the scan can alter a group
+                # no later bucket touched, so the groups kept come from one
+                # pass over every pair.
+                near_group_signatures = self._run_low_slice(
+                    DedupScanTask._final_near_groups_slice,
+                    self._scan_id,
+                    [(a, b, sim) for (a, b), sim in pair_cache.items()],
+                    policy,
+                    set(near_signatures.values()),
+                )
+                found = exact_found + len(near_group_signatures)
+                signatures_by_tier[DedupTier.NEAR.value] = set(near_group_signatures)
 
             if policy.embedding_enabled:
                 in_scope = self._db.run_immediate_read_task(
@@ -450,11 +464,18 @@ class DedupScanTask(BaseTask):
         total_pictures: int,
         exact_found: int,
         pair_cache: dict[tuple[int, int], float],
+        forest: dedup_tier_service.dedup_sweep_service._LikenessForest,
+        near_signatures: dict[int, str],
         seen_pictures: set[int],
         pair_cap_reported: bool,
     ) -> dict:
-        """Compare and persist one capped bucket; all carried state is plain."""
+        """Compare and persist one capped bucket; all carried state is plain.
+
+        *forest* holds every pair kept so far and *near_signatures* every near
+        group, so the bucket assembles only the groups it touched.
+        """
         touched: set[int] = set()
+        refold = False
         bucket_status: dict = {}
         for a, b, similarity in dedup_tier_service.near_pairs_in_bucket(
             session, bucket, policy.threshold, bucket_status
@@ -477,27 +498,32 @@ class DedupScanTask(BaseTask):
                     pair_cap_reported = True
                 continue
             if similarity > pair_cache.get(key, 0.0):
+                refold = refold or key in pair_cache
                 pair_cache[key] = similarity
+                forest.add_edge(a, b, similarity)
                 touched.update(key)
         seen_pictures.update(bucket.picture_ids)
 
-        near_groups = 0
-        groups = []
-        if pair_cache:
-            groups = dedup_tier_service.groups_from_pairs(
-                session,
-                [(a, b, sim) for (a, b), sim in pair_cache.items()],
-                policy,
-                DedupTier.NEAR,
+        if refold:
+            # The forest keeps each group's weakest link, so a pair seen again
+            # closer (its hash recomputed meanwhile) needs every pair refolded.
+            forest = dedup_tier_service.dedup_sweep_service._LikenessForest()
+            for (a, b), similarity in pair_cache.items():
+                forest.add_edge(a, b, similarity)
+        if touched:
+            components = forest.components_of(touched, policy.min_group_size)
+            # A touched component holds every member of the groups it joined.
+            for member_ids, _low, _high in components:
+                for picture_id in member_ids:
+                    near_signatures.pop(picture_id, None)
+            changed = dedup_tier_service.groups_from_components(
+                session, components, policy, DedupTier.NEAR
             )
-            near_groups = len(groups)
-            if touched:
-                changed = [
-                    group for group in groups if touched.intersection(group.picture_ids)
-                ]
-                dedup_tier_service.persist_groups_in_session(session, changed, scan_id)
+            for group in changed:
+                near_signatures[min(group.picture_ids)] = group.signature
+            dedup_tier_service.persist_groups_in_session(session, changed, scan_id)
 
-        found = exact_found + near_groups
+        found = exact_found + len(near_signatures)
         scan = session.get(DedupScan, scan_id)
         if scan is None:
             raise ValueError(f"DedupScan {scan_id} no longer exists")
@@ -519,14 +545,34 @@ class DedupScanTask(BaseTask):
                 "tracked-pair cap"
             )
         return {
-            "groups_found": found,
+            "forest": forest,
             "pair_cap_reported": pair_cap_reported,
-            "near_signatures": [group.signature for group in groups]
-            if pair_cache
-            else [],
             "incomplete": bool(partial_reasons),
             "partial_reasons": partial_reasons,
         }
+
+    @staticmethod
+    def _final_near_groups_slice(
+        session: Session,
+        scan_id: int,
+        pairs: list[tuple[int, int, float]],
+        policy: TierPolicy,
+        stored_signatures: set[str],
+    ) -> list[str]:
+        """Assemble every kept pair once and store the groups no bucket stored.
+
+        Returns the signatures of all the groups, stored before or now.
+        """
+        groups = dedup_tier_service.groups_from_pairs(
+            session, pairs, policy, DedupTier.NEAR
+        )
+        dedup_tier_service.persist_groups_in_session(
+            session,
+            [group for group in groups if group.signature not in stored_signatures],
+            scan_id,
+        )
+        session.commit()
+        return [group.signature for group in groups]
 
     @staticmethod
     def _embedding_scope_read(

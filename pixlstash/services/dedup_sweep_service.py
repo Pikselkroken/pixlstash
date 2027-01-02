@@ -381,7 +381,7 @@ class _LikenessForest:
 
     def __init__(self) -> None:
         self._parent: dict[int, int] = {}
-        self._size: dict[int, int] = {}
+        self._members: dict[int, list[int]] = {}
         self._extremes: dict[int, tuple[float, float]] = {}
         self.edge_count = 0
 
@@ -391,10 +391,10 @@ class _LikenessForest:
         root_a = self._find(self._ensure(node_a))
         root_b = self._find(self._ensure(node_b))
         if root_a != root_b:
-            if self._size[root_a] < self._size[root_b]:
+            if len(self._members[root_a]) < len(self._members[root_b]):
                 root_a, root_b = root_b, root_a
             self._parent[root_b] = root_a
-            self._size[root_a] += self._size[root_b]
+            self._members[root_a].extend(self._members.pop(root_b))
             low_b, high_b = self._extremes.pop(root_b)
             low_a, high_a = self._extremes[root_a]
             self._extremes[root_a] = (min(low_a, low_b), max(high_a, high_b))
@@ -421,10 +421,28 @@ class _LikenessForest:
         result.sort(key=lambda item: item[0][0])
         return result
 
+    def components_of(
+        self, nodes: Iterable[int], min_size: int
+    ) -> list[tuple[list[int], float, float]]:
+        """As :meth:`components`, for only the components holding one of *nodes*.
+
+        Reads the members kept on each root, so its cost follows the size of
+        those components, not of the whole forest.
+        """
+        result: list[tuple[list[int], float, float]] = []
+        for root in {self._find(node) for node in nodes}:
+            members = self._members[root]
+            if len(members) < min_size:
+                continue
+            low, high = self._extremes[root]
+            result.append((sorted(members), low, high))
+        result.sort(key=lambda item: item[0][0])
+        return result
+
     def _ensure(self, node: int) -> int:
         if node not in self._parent:
             self._parent[node] = node
-            self._size[node] = 1
+            self._members[node] = [node]
             self._extremes[node] = (float("inf"), float("-inf"))
         return node
 

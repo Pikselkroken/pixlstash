@@ -1569,6 +1569,7 @@ def test_which_scan_steps_hold_the_writer(server, monkeypatch):
         "reader:find_exact_keys_in_session",
         "reader:build_near_buckets",
         "writer:_prepare_near_slice",
+        "writer:_final_near_groups_slice",
         "reader:_embedding_scope_read",
         "writer:_embedding_edge_page_slice",
         "reader:_obsolete_groups_read",
@@ -1661,6 +1662,176 @@ def test_sliced_scan_preserves_cross_bucket_chaining_and_restart(server):
         ).all(),
     )
     assert sorted(members) == sorted(ids)
+
+
+def _run_near_scan(server):
+    progress = _run(
+        server, tiers.request_scan_in_session, TierPolicy(near_enabled=True), None
+    )
+    DedupScanTask(server.vault.db, progress["scan_id"])._run_task()
+    return _run(server, lambda session: session.get(DedupScan, progress["scan_id"]))
+
+
+def test_a_near_bucket_regroups_only_the_groups_it_touched(server, monkeypatch):
+    """Four pairs, each found in its own folder bucket and seen again in its
+    size bucket: each bucket assembles the one pair it found, not every pair
+    found so far, so a step does not cost more as the scan goes on. The scan
+    assembles every pair once, at the end."""
+    _seed(
+        server,
+        [
+            {
+                "perceptual_hash": phash,
+                "width": 100 + pair,
+                "file_path": f"/pair{pair}/{name}.png",
+            }
+            for pair in range(4)
+            for name, phash in (("a", PHASH_ZERO), ("b", PHASH_ONE_BIT))
+        ],
+    )
+    regrouped = []
+    original = tiers.groups_from_components
+
+    def counting(session, components, *args):
+        components = list(components)
+        regrouped.append(sum(len(members) for members, _low, _high in components))
+        return original(session, components, *args)
+
+    monkeypatch.setattr(tiers, "groups_from_components", counting)
+    assert _run_near_scan(server).groups_found == 4
+    assert regrouped == [2, 2, 2, 2, 8]
+
+
+def test_two_groups_joined_by_a_later_bucket_are_stored_as_one(server, monkeypatch):
+    """A-B and C-D are found in two folder buckets, then the size bucket of
+    B and C joins them: the scan stores the one group a single pass finds,
+    and the count it shows after that bucket drops back to one."""
+    _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "width": 101, "file_path": "/m1/a.png"},
+            {"perceptual_hash": "0000000000000001", "file_path": "/m1/b.png"},
+            {"perceptual_hash": "0000000000000003", "file_path": "/m2/c.png"},
+            {
+                "perceptual_hash": "0000000000000007",
+                "width": 103,
+                "file_path": "/m2/d.png",
+            },
+        ],
+    )
+    counts = []
+    original = DedupScanTask._run_near_bucket_slice
+
+    def run(session, scan_id, *rest):
+        result = original(session, scan_id, *rest)
+        counts.append(session.get(DedupScan, scan_id).groups_found)
+        return result
+
+    monkeypatch.setattr(DedupScanTask, "_run_near_bucket_slice", staticmethod(run))
+    scan = _run_near_scan(server)
+    expected = _run(
+        server, tiers.find_near_groups_in_session, TierPolicy(near_enabled=True)
+    )
+    rows = _run(
+        server,
+        lambda session: session.exec(
+            select(DedupGroup).where(DedupGroup.tier == "near")
+        ).all(),
+    )
+    assert [(row.signature, row.member_count) for row in rows] == [
+        (group.signature, 4) for group in expected
+    ]
+    assert scan.groups_found == 1
+    assert counts == [1, 2, 1]
+
+
+def _near_groups(server):
+    return _run(
+        server,
+        lambda session: session.exec(
+            select(DedupGroup).where(DedupGroup.tier == "near")
+        ).all(),
+    )
+
+
+def _change_before_the_last_near_bucket(monkeypatch, change):
+    original = DedupScanTask._run_near_bucket_slice
+
+    def run(session, scan_id, bucket, policy, index, total_buckets, *rest):
+        if index == total_buckets:
+            change(session)
+            session.commit()
+        return original(session, scan_id, bucket, policy, index, total_buckets, *rest)
+
+    monkeypatch.setattr(DedupScanTask, "_run_near_bucket_slice", staticmethod(run))
+
+
+def test_a_near_group_that_loses_a_picture_during_the_scan_is_dropped(
+    server, monkeypatch
+):
+    """A-B are grouped by their folder bucket, then B is deleted before their
+    size bucket, which finds no pair: the scan neither counts nor keeps the
+    group."""
+    _a, b = _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "file_path": "/p/a.png"},
+            {"perceptual_hash": PHASH_ONE_BIT, "file_path": "/p/b.png"},
+        ],
+    )
+
+    def delete_b(session):
+        session.get(Picture, b).deleted = True
+
+    _change_before_the_last_near_bucket(monkeypatch, delete_b)
+    scan = _run_near_scan(server)
+    assert (scan.groups_found, _near_groups(server)) == (0, [])
+
+
+def test_a_near_group_that_loses_one_of_three_pictures_keeps_the_other_two(
+    server, monkeypatch
+):
+    """A-B-C are grouped by their folder bucket, then C is deleted before their
+    size bucket, which finds A-B again unchanged: the scan stores the A-B group
+    a single pass finds in place of A-B-C."""
+    _a, _b, c = _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "file_path": "/p/a.png"},
+            {"perceptual_hash": PHASH_ONE_BIT, "file_path": "/p/b.png"},
+            {"perceptual_hash": "0000000000000003", "file_path": "/p/c.png"},
+        ],
+    )
+
+    def delete_c(session):
+        session.get(Picture, c).deleted = True
+
+    _change_before_the_last_near_bucket(monkeypatch, delete_c)
+    scan = _run_near_scan(server)
+    rows = _near_groups(server)
+    assert (scan.groups_found, [row.member_count for row in rows]) == (1, [2])
+
+
+def test_a_near_pair_that_grows_closer_during_the_scan_sets_the_confidence(
+    server, monkeypatch
+):
+    """A-B are grouped at 60/64 by their folder bucket, then B's hash is
+    recomputed one bit from A's before their size bucket: the stored group
+    has the 63/64 a single pass over the new hashes gives."""
+    _a, b = _seed(
+        server,
+        [
+            {"perceptual_hash": PHASH_ZERO, "file_path": "/p/a.png"},
+            {"perceptual_hash": PHASH_FOUR_BITS, "file_path": "/p/b.png"},
+        ],
+    )
+
+    def rehash_b(session):
+        session.get(Picture, b).perceptual_hash = PHASH_ONE_BIT
+
+    _change_before_the_last_near_bucket(monkeypatch, rehash_b)
+    _run_near_scan(server)
+    assert [group.confidence for group in _near_groups(server)] == [63 / 64]
 
 
 def test_task_runner_shutdown_stops_scan_after_current_slice():
@@ -1789,6 +1960,8 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
                     "total_pictures": 0,
                     "groups_found": 0,
                 }
+            if func.__name__ == "_final_near_groups_slice":
+                return []
             raise AssertionError(f"unexpected slice {func.__name__}")
 
         def run_immediate_read_task(self, func, *args):
