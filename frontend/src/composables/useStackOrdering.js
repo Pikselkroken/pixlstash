@@ -1,4 +1,4 @@
-import { ref, computed, toRaw, watch } from "vue";
+import { ref, computed, watch } from "vue";
 import {
   applyStackOrderToList,
   buildStackLeaderMap,
@@ -104,13 +104,11 @@ export function useStackOrdering(
   // Stacked cards read this while they render. Reading each row through
   // the reactive proxy made it depend on two things per picture, so on a large
   // library a re-render after a size change spent tens of seconds re-checking
-  // and re-running it (#3662). `map` tracks the array once, and fires on any
-  // row replaced by index; rows are read raw. Rows are only ever replaced, never
-  // given a new stack id in place, so nothing is missed.
+  // and re-running it (#3662). `rawRows` fires on any row replaced by index, as
+  // every loaded thumbnail does. Rows are only ever replaced, never given a new
+  // stack id in place, so nothing is missed.
   const stackVisualOrderMap = computed(() => {
-    const stackIds = (allGridImages.value ?? []).map((img) =>
-      getPictureStackId(toRaw(img)),
-    );
+    const stackIds = rawRows(allGridImages.value).map(getPictureStackId);
     const cols = Math.max(1, gridStore.columns || 1);
     const result = new Map();
     let stackAppearanceIndex = 0;
@@ -270,14 +268,14 @@ export function useStackOrdering(
   // ── Expand/collapse helpers ───────────────────────────────────────────────
   function getRenderedStackMemberIds(stackId) {
     if (!stackId) return [];
-    return allGridImages.value
+    return rawRows(allGridImages.value)
       .filter((item) => getPictureStackId(item) === stackId && item?.id != null)
       .map((item) => String(item.id));
   }
 
   function getLocalStackMembers(stackId, rows = lastFetchedGridImages.value) {
     if (!stackId) return [];
-    const source = Array.isArray(rows) ? rows : [];
+    const source = rawRows(rows);
     if (!source.length) return [];
     // An open stack is laid out in its own order, cover first, under any sort:
     // the sort places the stack, the stack orders its members. That is the
@@ -375,7 +373,7 @@ export function useStackOrdering(
 
   function insertExpandedStackMembers(stackId, fallbackCount) {
     if (!stackId) return 0;
-    const items = allGridImages.value.slice();
+    const items = rawRows(allGridImages.value);
     if (!items.length) return 0;
     const headerIndex = items.findIndex(
       (item) => getPictureStackId(item) === stackId,
@@ -401,7 +399,7 @@ export function useStackOrdering(
     );
     if (filteredHeaderIndex === -1) return 0;
     const existingById = new Map(
-      allGridImages.value
+      items
         .filter((img) => img && img.id != null)
         .map((img) => [getPictureId(img.id), img]),
     );
@@ -470,7 +468,7 @@ export function useStackOrdering(
 
   function removeExpandedStackMembers(stackId) {
     if (!stackId) return;
-    const items = allGridImages.value.slice();
+    const items = rawRows(allGridImages.value);
     if (!items.length) return;
     const headerIndex = items.findIndex(
       (item) => getPictureStackId(item) === stackId,
@@ -791,7 +789,7 @@ export function useStackOrdering(
 
     const toLoad = [];
     for (const stackId of expanded) {
-      const headerIndex = allGridImages.value.findIndex(
+      const headerIndex = rawRows(allGridImages.value).findIndex(
         (item) => getPictureStackId(item) === stackId,
       );
       if (headerIndex === -1) {
@@ -865,7 +863,7 @@ export function useStackOrdering(
     if (!pending.length) return;
     for (const stackId of pending) {
       if (!expandedStackIds.value.has(stackId)) continue;
-      const headerIndex = allGridImages.value.findIndex(
+      const headerIndex = rawRows(allGridImages.value).findIndex(
         (item) => getPictureStackId(item) === stackId,
       );
       if (headerIndex === -1) continue;
@@ -888,7 +886,9 @@ export function useStackOrdering(
   }
 
   async function expandAllStacks() {
-    const autoIds = collectExpandableStackIds(lastFetchedGridImages.value);
+    const autoIds = collectExpandableStackIds(
+      rawRows(lastFetchedGridImages.value),
+    );
     expandedStackIds.value = new Set(autoIds);
     rebuildGridImagesFromLastFetch();
     await refreshExpandedStacksAfterFetch();
@@ -900,7 +900,7 @@ export function useStackOrdering(
    */
   function closeAndDeselectHidden(close) {
     const gridIds = () =>
-      new Set(allGridImages.value.map((img) => String(img?.id)));
+      new Set(rawRows(allGridImages.value).map((img) => String(img?.id)));
     const before = gridIds();
     close();
     const after = gridIds();
@@ -1047,7 +1047,7 @@ export function useStackOrdering(
 
   function buildStackReorderDragState(sourceId) {
     if (!sourceId) return null;
-    const source = allGridImages.value.find(
+    const source = rawRows(allGridImages.value).find(
       (item) => item?.id != null && String(item.id) === String(sourceId),
     );
     if (!source) return null;
@@ -1065,7 +1065,7 @@ export function useStackOrdering(
   const gridImageById = computed(
     () =>
       new Map(
-        allGridImages.value
+        rawRows(allGridImages.value)
           .filter((item) => item?.id != null)
           .map((item) => [String(item.id), item]),
       ),
@@ -1200,7 +1200,7 @@ export function useStackOrdering(
   }
 
   function applyStackOrderLocal(stackId, orderedIds) {
-    const items = allGridImages.value.slice();
+    const items = rawRows(allGridImages.value);
     const stackItems = items.filter(
       (item) => getPictureStackId(item) === stackId && item?.id != null,
     );
@@ -1227,9 +1227,7 @@ export function useStackOrdering(
     expandedStackMembers.value = nextMembers;
 
     const nextFetched = applyStackOrderToList(
-      Array.isArray(lastFetchedGridImages.value)
-        ? lastFetchedGridImages.value.slice()
-        : [],
+      rawRows(lastFetchedGridImages.value),
       stackId,
       orderedMembers,
     );
@@ -1318,7 +1316,7 @@ export function useStackOrdering(
     const targetId = String(img.id);
     if (sourceId === targetId) return;
 
-    const stackItems = allGridImages.value.filter(
+    const stackItems = rawRows(allGridImages.value).filter(
       (item) => getPictureStackId(item) === stackId && item?.id != null,
     );
     const currentIds = stackItems.map((item) => String(item.id));
@@ -1350,7 +1348,7 @@ export function useStackOrdering(
     const result = new Map();
     if (!expandedStackIds.value.size) return result;
     const byStack = new Map();
-    for (const img of allGridImages.value) {
+    for (const img of rawRows(allGridImages.value)) {
       const stackId = getPictureStackId(img);
       if (!stackId || img?.id == null) continue;
       if (!expandedStackIds.value.has(stackId)) continue;
@@ -1401,7 +1399,7 @@ export function useStackOrdering(
    * @returns {boolean} whether anything moved.
    */
   function moveStackMember(pictureId, where) {
-    const img = allGridImages.value.find(
+    const img = rawRows(allGridImages.value).find(
       (item) => item?.id != null && String(item.id) === String(pictureId),
     );
     const place = getOpenStackPlace(img);
@@ -1481,7 +1479,7 @@ export function useStackOrdering(
     let restacked = false;
     try {
       await keepViewAnchored(() => {
-        lastFetchedGridImages.value = (lastFetchedGridImages.value || []).map(
+        lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).map(
           (img) => {
             const place = placeById.get(getPictureId(img?.id));
             if (!place) return img;
@@ -1503,7 +1501,7 @@ export function useStackOrdering(
     }
     const streaming =
       imagesLoading.value ||
-      (allGridImages.value || []).some((img) => img?.id == null);
+      rawRows(allGridImages.value).some((img) => img?.id == null);
     const sort = String(sortStore.selectedSort || "").toUpperCase();
     return (
       folded === placeById.size &&
@@ -1519,9 +1517,7 @@ export function useStackOrdering(
       ? selectedImageIds.value
       : [];
     if (!ids.length) return;
-    const gridImages = Array.isArray(allGridImages.value)
-      ? allGridImages.value
-      : [];
+    const gridImages = rawRows(allGridImages.value);
     const gridIndexById = new Map(
       gridImages.map((img, i) => [String(img?.id), i]),
     );
@@ -1559,7 +1555,7 @@ export function useStackOrdering(
           if (!Array.isArray(idsToRemove) || !idsToRemove.length) return;
           await removeStackMembers(stackId, idsToRemove);
           const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
-          allGridImages.value = allGridImages.value.map((img) => {
+          allGridImages.value = rawRows(allGridImages.value).map((img) => {
             if (!img || !removed.has(getPictureId(img.id))) return img;
             return {
               ...img,
@@ -1643,7 +1639,7 @@ export function useStackOrdering(
     try {
       await removeStackMembers(stackId, idsToRemove);
       const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
-      allGridImages.value = allGridImages.value.map((img) => {
+      allGridImages.value = rawRows(allGridImages.value).map((img) => {
         if (!img || !removed.has(getPictureId(img.id))) {
           return img;
         }
@@ -1697,7 +1693,7 @@ export function useStackOrdering(
     const source = Array.isArray(lastFetchedGridImages.value)
       ? lastFetchedGridImages.value
       : allGridImages.value;
-    const images = Array.isArray(source) ? source : [];
+    const images = rawRows(source);
     const imageById = new Map(
       images
         .filter((img) => img && img.id != null)

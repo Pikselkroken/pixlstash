@@ -2,7 +2,8 @@
 // the whole grid (#3332). The grid hears of it through the backend's
 // origin-stamped tags_changed event, and refetches only when a tag filter can
 // change what it shows: the filter strip's tags, or the hidden-tag filter.
-// A descriptions_changed event re-reads only a few cards, never a bulk batch.
+// A descriptions_changed event asks once for the cards on screen it names, never
+// for a bulk batch.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -10,6 +11,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useSortStore } from "../../stores/useSortStore.js";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { useWsStore } from "../../stores/useWsStore.js";
 
@@ -244,29 +246,177 @@ describe("a re-read that changes what the grid shows", () => {
 });
 
 describe("a descriptions_changed event", () => {
-  // Cards show no description, so a bulk event (a reset of the whole
-  // selection, a folder's sidecar read-in) must not read every card again.
-  async function metadataReadsAfter(eventIds) {
+  // Cards show no caption, but in an import this event is the first news an
+  // open grid gets of the faces, the crop and the problem mark found before it.
+  // They come with the thumbnail request, one for the named cards on screen.
+  const range = (from, to) =>
+    Array.from({ length: to - from }, (_, i) => from + i);
+
+  async function openGrid(cards) {
+    apiPost.mockImplementation((url, body) =>
+      Promise.resolve({
+        data: Object.fromEntries(
+          (body?.ids ?? []).map((id) => [
+            id,
+            { thumbnail: `/t/${id}.webp?v=1`, faces: [{ id: `face-${id}` }] },
+          ]),
+        ),
+      }),
+    );
     const wrapper = mountGrid();
     await vi.advanceTimersByTimeAsync(3000);
-    wrapper.vm.allGridImages = eventIds.map((id) => ({ id }));
-    apiGet.mockClear();
-    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: eventIds };
-    await vi.advanceTimersByTimeAsync(100);
-    const reads = apiGet.mock.calls.filter(([url]) =>
-      /^\/pictures\/\d+\/metadata/.test(String(url ?? "")),
-    ).length;
-    wrapper.unmount();
-    return reads;
+    wrapper.vm.allGridImages = cards;
+    await showFrom(wrapper, 0);
+    return wrapper;
   }
 
-  const ids = (n) => Array.from({ length: n }, (_, i) => i + 1);
+  // Scroll so that slot `start` is on screen, and let its cards load.
+  async function showFrom(wrapper, start) {
+    wrapper.vm.visibleStart = start;
+    wrapper.vm.visibleEnd = start + 40;
+    await wrapper.vm.$nextTick();
+    wrapper.vm.updateVisibleThumbnails();
+    await vi.advanceTimersByTimeAsync(400);
+  }
 
-  it("re-reads each card it names when it names a few", async () => {
-    expect(await metadataReadsAfter(ids(3))).toBe(3);
+  const cards = (n) => range(0, n).map((idx) => ({ id: idx + 1, idx }));
+
+  // The metadata reads and the thumbnail requests that `act` sends.
+  async function requestsDuring(act) {
+    apiGet.mockClear();
+    apiPost.mockClear();
+    await act();
+    await vi.advanceTimersByTimeAsync(400);
+    return {
+      metadata: apiGet.mock.calls
+        .map(([url]) => /^\/pictures\/(\d+)\/metadata/.exec(String(url ?? "")))
+        .filter(Boolean)
+        .map((match) => Number(match[1])),
+      thumbnails: apiPost.mock.calls
+        .filter(([url]) => url === "/pictures/thumbnails")
+        .map(([, body]) => body.ids.map(Number)),
+    };
+  }
+
+  let eventKey = 0;
+  const describeEvent = (pictureIds) => async () => {
+    useWsStore().wsDescriptionUpdate = { key: ++eventKey, pictureIds };
+  };
+
+  it.each([
+    ["one card", [5]],
+    ["two cards", [5, 6]],
+    ["two cards far apart", [3, 38]],
+    ["ten scattered cards", [1, 4, 9, 13, 14, 20, 25, 29, 33, 40]],
+    ["a batch of cards", range(1, 33)],
+  ])("asks once for %s on screen, and for no other", async (_, named) => {
+    const wrapper = await openGrid(cards(200));
+    const sent = await requestsDuring(describeEvent(named));
+
+    expect(sent).toEqual({ metadata: [], thumbnails: [named] });
+    wrapper.unmount();
   });
 
-  it("re-reads no card when it names more than fifty", async () => {
-    expect(await metadataReadsAfter(ids(51))).toBe(0);
+  it("asks again for a card it names while an answer is on its way", async () => {
+    const wrapper = await openGrid(cards(200));
+    const sent = await requestsDuring(async () => {
+      let answer;
+      apiPost.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+      );
+      await describeEvent([8, 9, 10])();
+      await vi.advanceTimersByTimeAsync(10);
+      await describeEvent([9])();
+      await vi.advanceTimersByTimeAsync(10);
+      // Read before the second event, so without the face it is about.
+      answer({ data: { 9: { thumbnail: "/t/9.webp?v=1", faces: [] } } });
+    });
+
+    expect(sent.thumbnails).toEqual([[8, 9, 10], [9]]);
+    expect(wrapper.vm.allGridImages[8].faces).toEqual([{ id: "face-9" }]);
+    wrapper.unmount();
+  });
+
+  it("puts the faces found since the last read on the card", async () => {
+    const wrapper = await openGrid(cards(200));
+    wrapper.vm.allGridImages[2].faces = [];
+    await requestsDuring(describeEvent([3]));
+
+    expect(wrapper.vm.allGridImages[2].faces).toEqual([{ id: "face-3" }]);
+    wrapper.unmount();
+  });
+
+  it("changes the named cards only, and none between them", async () => {
+    const wrapper = await openGrid(cards(200));
+    const facesAt = () =>
+      [2, 19, 37].map((idx) => wrapper.vm.allGridImages[idx].faces);
+    for (const idx of [2, 19, 37]) wrapper.vm.allGridImages[idx].faces = [];
+    await requestsDuring(describeEvent([3, 38]));
+
+    expect(facesAt()).toEqual([[{ id: "face-3" }], [], [{ id: "face-38" }]]);
+    wrapper.unmount();
+  });
+
+  it("leaves a card off screen until it is scrolled to", async () => {
+    const wrapper = await openGrid(cards(400));
+    await showFrom(wrapper, 300);
+    await showFrom(wrapper, 0);
+
+    const sent = await requestsDuring(describeEvent([311]));
+    expect(sent).toEqual({ metadata: [], thumbnails: [] });
+
+    const back = await requestsDuring(() => showFrom(wrapper, 300));
+    expect(back.thumbnails.flat()).toContain(311);
+    wrapper.unmount();
+  });
+
+  // The value these sorts print on a card comes with the card's own read only.
+  it.each([
+    "SMART_SCORE",
+    "TEXT_CONTENT",
+    "TAG_UNCERTAINTY",
+    "ANOMALY_TAG_UNCERTAINTY",
+  ])("reads each card it names when sorted by %s", async (sort) => {
+    const wrapper = await openGrid(cards(200));
+    useSortStore().selectedSort = sort;
+    await vi.advanceTimersByTimeAsync(3000);
+    wrapper.vm.allGridImages = cards(200);
+    const sent = await requestsDuring(describeEvent([1, 2, 3]));
+
+    expect(sent.metadata).toEqual([1, 2, 3]);
+    wrapper.unmount();
+  });
+
+  it("reads a card that holds a caption, so the old one does not stay", async () => {
+    const [first, second, ...rest] = cards(200);
+    const wrapper = await openGrid([
+      first,
+      { ...second, description: "an old caption" },
+      ...rest,
+    ]);
+    const sent = await requestsDuring(describeEvent([1, 2, 3]));
+
+    expect(sent.metadata).toEqual([2]);
+    wrapper.unmount();
+  });
+
+  it("asks for no other card when it names that one again", async () => {
+    const [first, second, ...rest] = cards(200);
+    const held = { ...second, description: "a caption" };
+    const wrapper = await openGrid([first, held, ...rest]);
+
+    for (let event = 0; event < 3; event += 1) {
+      const sent = await requestsDuring(describeEvent([2]));
+      expect(sent).toEqual({ metadata: [2], thumbnails: [[2]] });
+    }
+    wrapper.unmount();
+  });
+
+  it("asks for nothing when it names more than fifty", async () => {
+    const wrapper = await openGrid(cards(200));
+    const sent = await requestsDuring(describeEvent(range(1, 52)));
+
+    expect(sent).toEqual({ metadata: [], thumbnails: [] });
+    wrapper.unmount();
   });
 });

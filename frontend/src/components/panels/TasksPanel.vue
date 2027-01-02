@@ -2424,7 +2424,7 @@ const tmSystemItems = computed(() => {
   justify-items: end;
 }
 
-.tm-figure:has(> .tm-acts) > * {
+.tm-figure:has(> .tm-acts) > :is(.tm-fig-text, .tm-acts, .tm-caret) {
   grid-area: 1 / 1;
 }
 

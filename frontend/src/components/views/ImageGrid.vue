@@ -608,7 +608,7 @@
         ></div>
         <div
           v-for="(img, idx) in gridImagesToRender"
-          :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
+          :key="cardKeys[idx]"
           :style="getJustifiedCardStyle(img, idx)"
           :class="[
             'image-card',
@@ -635,7 +635,6 @@
             },
           ]"
           :data-picture-id="img.id"
-          :ref="(element) => setImageCardRef(img.idx, element)"
           :role="img.id && !isImageGhosted(img) ? 'row' : 'presentation'"
           :tabindex="imageCardTabIndex(img)"
           :aria-label="img.id ? imageCardAriaLabel(img) : undefined"
@@ -933,7 +932,7 @@
                 <!-- Face bounding box overlays: must be rendered after the image for correct stacking -->
                 <template v-if="isThumbnailReady(img.id) && img.thumbnail">
                   <button
-                    v-for="overlay in getFaceBboxOverlays(img)"
+                    v-for="overlay in getFaceBboxOverlays(img, idx)"
                     :key="
                       overlay.faceId +
                       '-' +
@@ -984,7 +983,7 @@
                 <!-- Object detection (segmentation) overlays -->
                 <template v-if="isThumbnailReady(img.id) && img.thumbnail">
                   <div
-                    v-for="overlay in getDetectionBboxOverlays(img)"
+                    v-for="overlay in getDetectionBboxOverlays(img, idx)"
                     :key="'det-' + overlay.detId + '-' + img.id"
                     class="face-bbox-overlay"
                     :style="overlay.style"
@@ -1132,6 +1131,7 @@
                    what a set dragged over the card would do. -->
               <SetTabs
                 :sets="cardSetTabs(img)"
+                :card-idx="img.idx"
                 :slot-set="
                   setDropFor(img) && !setDropFor(img).refused
                     ? setDropFor(img).drag
@@ -1587,6 +1587,7 @@ import {
   rowOfIndex,
   JUSTIFIED_ROW_GAP,
 } from "../../composables/useJustifiedLayout.js";
+import { useMovedHover } from "../../composables/useMovedHover.js";
 import { useMultiSelect } from "../../composables/useMultiSelect.js";
 import { useGridDragDrop } from "../../composables/useGridDragDrop.js";
 import { useStackOrdering } from "../../composables/useStackOrdering.js";
@@ -2003,6 +2004,7 @@ const lastFetchedGridImages = ref([]);
 // loading and stack composable)
 const loadedRanges = ref([]);
 let pendingRanges = [];
+let thumbnailRequestsOut = 0;
 
 // ============================================================
 // PLUGIN / EXPORT STATE
@@ -2108,8 +2110,8 @@ async function handleGenerateDescription({ model } = {}) {
   const ids = selectedPictureIds();
   if (!ids.length || !props.backendUrl) return;
   try {
-    // One request marks the whole selection; each finished caption arrives
-    // over descriptions_changed and refreshes its own card. No grid reload:
+    // One request marks the whole selection; the rail and the lightbox read
+    // each finished caption when descriptions_changed names it. No grid reload:
     // that is what blanked the grid (#1162).
     await resetPicturesDescriptions(ids, model ? { model } : {});
   } catch (err) {
@@ -2976,11 +2978,17 @@ watch(
   },
 );
 
-// Above this many pictures a descriptions_changed event refreshes no cards.
-// Cards show no description, so a bulk reset or a folder's sidecar read-in
-// would only cost one metadata read per card. The rail and the lightbox
+// Above this many pictures a descriptions_changed event refreshes no cards: it
+// is a bulk reset or a folder's sidecar read-in. The rail and the lightbox
 // re-read their own picture from the same event.
 const MAX_DESCRIPTION_CARD_REFRESH = 50;
+
+// These sorts print a value on the card that is worked out after the import,
+// and only the card's own read brings it.
+const CARD_READ_SORTS = /SMART_SCORE|TEXT_CONTENT|TAG_UNCERTAINTY/;
+
+// Pictures a descriptions_changed event named and the grid has not read again.
+const captionedIds = new Set();
 
 watch(
   () => wsStore.wsDescriptionUpdate,
@@ -2994,11 +3002,35 @@ watch(
       : [];
     if (!pictureIds.length) return;
     if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
-    for (const id of pictureIds) {
-      refreshGridImage(id);
-    }
+    for (const id of pictureIds) captionedIds.add(getPictureId(id));
+    refreshCaptionedCards();
   },
 );
+
+// Cards show no caption, but in an import it comes last, after the faces, the
+// crop and the problem mark that no event names. The thumbnail request brings
+// those: once for the named cards on screen, and later for the others.
+function refreshCaptionedCards() {
+  // A thumbnail answer still on its way can be older than the event, and would
+  // mark its cards as loaded. Its end calls this again.
+  if (!captionedIds.size || thumbnailRequestsOut) return;
+  const readCards = CARD_READ_SORTS.test(sortStore.selectedSort);
+  const onScreen = [];
+  rawRows(allGridImages.value).forEach((row, idx) => {
+    if (!captionedIds.delete(getPictureId(row?.id))) return;
+    // A card that holds a caption is read too, so the old one does not stay.
+    if (readCards || row.description !== undefined) {
+      refreshGridImage(row.id);
+      return;
+    }
+    invalidateThumbnailIndex(idx);
+    if (idx >= renderStart.value && idx < renderEnd.value) onScreen.push(idx);
+  });
+  captionedIds.clear();
+  if (onScreen.length) {
+    fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1, { slots: onScreen });
+  }
+}
 
 watch(
   () => wsStore.wsPluginProgress,
@@ -3200,12 +3232,9 @@ function getSquareCropImgStyle(img) {
 // Helper to calculate face/detection bbox overlay style. Square-crop mode maps
 // the bitmap-space bbox through the stored crop; otherwise it mirrors the
 // object-fit:cover render (justified whole-bitmap, or the square-mode fallback).
-function getFaceBboxStyle(bbox, idx, img, el, isSelected) {
-  if (!el) return { display: "none" };
-  const container = el.parentElement;
+function getFaceBboxStyle(bbox, idx, img, container, isSelected) {
   if (!container) return { display: "none" };
-  const containerWidth = container.clientWidth;
-  const containerHeight = container.clientHeight;
+  const { width: containerWidth, height: containerHeight } = container;
   const naturalWidth = img.thumbnail_width || img.width || 1;
   const naturalHeight = img.thumbnail_height || img.height || 1;
   const cropParams = isSquareCropActive(img) ? squareCropParams(img) : null;
@@ -3239,7 +3268,22 @@ function getFaceBboxStyle(bbox, idx, img, el, isSelected) {
   };
 }
 
-function getFaceBboxOverlays(img) {
+// The size of the box a card's picture fills. A packed row knows it, so a card
+// that stays when its row is packed again has its boxes right in the same
+// render. Measured then, it would still have its old size.
+function getThumbBoxSize(img, localIdx, el) {
+  const geo = _justifiedItemGeometry(img, localIdx);
+  if (geo) {
+    return {
+      width: geo.width,
+      height: geo.cardHeight - justifiedInfoRowExtra.value,
+    };
+  }
+  const box = el.parentElement;
+  return box && { width: box.clientWidth, height: box.clientHeight };
+}
+
+function getFaceBboxOverlays(img, localIdx) {
   void faceOverlayRedrawKey.value; // depend on redraw key
   void selectedFaceIds.value;
   void thumbnailReadyMap[img.id];
@@ -3254,6 +3298,7 @@ function getFaceBboxOverlays(img) {
   }
   const el = thumbnailRefs[img.id];
   if (!el) return [];
+  const container = getThumbBoxSize(img, localIdx, el);
   const firstFrameFaces = img.faces
     .map((face, faceIdx) => ({ face, faceIdx }))
     .filter((entry) => entry.face.frame_index === 0);
@@ -3262,7 +3307,7 @@ function getFaceBboxOverlays(img) {
       entry.face.bbox,
       colorIdx,
       img,
-      el,
+      container,
       isFaceSelected(img.id, entry.faceIdx),
     ),
     faceIdx: entry.faceIdx,
@@ -3274,7 +3319,7 @@ function getFaceBboxOverlays(img) {
 
 // Detection (object) bbox overlays - mirror getFaceBboxOverlays, but colour
 // each box by its label so boxes sharing a label share a colour.
-function getDetectionBboxOverlays(img) {
+function getDetectionBboxOverlays(img, localIdx) {
   void faceOverlayRedrawKey.value; // depend on redraw key
   void thumbnailReadyMap[img.id];
   if (
@@ -3288,6 +3333,7 @@ function getDetectionBboxOverlays(img) {
   }
   const el = thumbnailRefs[img.id];
   if (!el) return [];
+  const container = getThumbBoxSize(img, localIdx, el);
   const labelColorIndex = new Map();
   const firstFrameDetections = img.detections
     .map((det, detIdx) => ({ det, detIdx }))
@@ -3299,7 +3345,7 @@ function getDetectionBboxOverlays(img) {
     }
     const colorIdx = labelColorIndex.get(label);
     return {
-      style: getFaceBboxStyle(entry.det.bbox, colorIdx, img, el, false),
+      style: getFaceBboxStyle(entry.det.bbox, colorIdx, img, container, false),
       detIdx: entry.detIdx,
       detId: entry.det.id,
       det: entry.det,
@@ -3313,23 +3359,28 @@ function getDetectionBboxOverlays(img) {
 // ============================================================
 // HOVER STATE + THUMBNAIL INFO DISPLAY ITEMS
 // ============================================================
-const hoveredImageIdx = ref(null);
+// The picture is what is kept, not its place: an opened stack moves the cards
+// behind it while the pointer stands still.
+const hoveredImageId = ref(null);
+const hoveredImageIdx = computed(() => drawnIdxOf(hoveredImageId.value));
 const hoveredStackId = ref(null);
 
 function handleImageMouseEnter(img) {
   // `inert` already blocks the event in supporting browsers; this is the
-  // testable half of the same rule. `hoveredImageIdx` is what the digit-scoring
+  // testable half of the same rule. `hoveredImageId` is what the digit-scoring
   // shortcut acts on when nothing is selected, so a ghost must never be hovered.
   if (isImageGhosted(img)) return;
-  hoveredImageIdx.value = img.idx;
+  hoveredImageId.value = img.id ?? null;
   hoveredStackId.value = getPictureStackId(img) ?? null;
 }
 function handleImageMouseLeave(img) {
-  if (hoveredImageIdx.value === img.idx) hoveredImageIdx.value = null;
+  if (hoveredImageId.value === img.id) hoveredImageId.value = null;
   if (hoveredStackId.value && getPictureStackId(img) === hoveredStackId.value) {
     hoveredStackId.value = null;
   }
 }
+// A new order moves the cards while the pointer rests on one of them.
+useMovedHover(gridContainer);
 
 // Number of images before/after viewport to load thumbnails for
 // Format date to ISO (YYYY-MM-DD HH:mm:ss)
@@ -5779,7 +5830,7 @@ function moveSelectedStackMember(where) {
 
 function openSelectedStack() {
   const id = selectedImageIds.value[0];
-  const img = allGridImages.value.find(
+  const img = rawRows(allGridImages.value).find(
     (item) => item?.id != null && String(item.id) === String(id),
   );
   if (img && !isStackExpandedForImage(img)) void toggleStackExpand(img);
@@ -7864,7 +7915,9 @@ async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
   const findCard = () =>
-    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+    rawRows(allGridImages.value).findIndex(
+      (img) => getPictureId(img?.id) === dId,
+    );
   const startIdx = findCard();
   if (startIdx === -1) return;
   const seq = ++cardRefreshSeq;
@@ -7898,7 +7951,7 @@ async function refreshGridImage(imageId, options = {}) {
         }
       }
     }
-    const nextImages = allGridImages.value.slice();
+    const nextImages = rawRows(allGridImages.value);
     nextImages[idx] = {
       ...merged,
       idx: current.idx ?? idx,
@@ -7907,10 +7960,8 @@ async function refreshGridImage(imageId, options = {}) {
     // The fetched row too, as a rating or heart given here does: expanding or
     // collapsing stacks rebuilds the cards from it, and would put the value
     // from before an undo back on the card.
-    const rows = lastFetchedGridImages.value;
-    const rowIdx = Array.isArray(rows)
-      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
-      : -1;
+    const rows = rawRows(lastFetchedGridImages.value);
+    const rowIdx = rows.findIndex((img) => getPictureId(img?.id) === dId);
     if (rowIdx !== -1) {
       const row = rows[rowIdx];
       const nextRow = { ...row };
@@ -8255,7 +8306,7 @@ async function focusGridIfDropped(index) {
     (grid?.contains(active) && active.classList.contains("image-card"));
   if (!dropped) return;
   const tile =
-    (index != null && imageCardRefs.get(Number(index))) ||
+    (index != null && imageCardAt(index)) ||
     grid?.querySelector('.image-card[tabindex="0"]');
   tile?.focus({ preventScroll: true });
 }
@@ -9079,7 +9130,19 @@ const gridImagesToRender = computed(() => {
   return filtered.slice(renderStart.value, renderEnd.value);
 });
 
-const imageCardRefs = new Map();
+// One key per drawn card that stays with its picture, so a card whose place in
+// the list shifts is kept and not built again. A picture can be drawn twice:
+// its next cards add their count.
+const cardKeys = computed(() => {
+  const drawn = new Map();
+  return gridImagesToRender.value.map((img) => {
+    if (!img.id) return `placeholder-${img.idx}`;
+    const count = (drawn.get(img.id) ?? 0) + 1;
+    drawn.set(img.id, count);
+    return count === 1 ? `img-${img.id}` : `img-${img.id}-${count}`;
+  });
+});
+
 const firstFocusableRenderedIndex = computed(
   () =>
     gridImagesToRender.value.find(
@@ -9087,11 +9150,15 @@ const firstFocusableRenderedIndex = computed(
     )?.idx ?? -1,
 );
 
-function setImageCardRef(index, element) {
-  const normalizedIndex = Number(index);
-  if (!Number.isFinite(normalizedIndex)) return;
-  if (element) imageCardRefs.set(normalizedIndex, element);
-  else imageCardRefs.delete(normalizedIndex);
+/** The drawn card of the picture at `index` in the list, if there is one. */
+function imageCardAt(index) {
+  const place = gridImagesToRender.value.findIndex(
+    (img) => img.idx === Number(index),
+  );
+  // The children, not a selector: that would walk every element in the cards.
+  return [...(gridContainer.value?.children ?? [])].filter((element) =>
+    element.classList.contains("image-card"),
+  )[place];
 }
 
 function imageCardTabIndex(image) {
@@ -9108,12 +9175,33 @@ function imageCardAriaLabel(image) {
 
 async function focusGridCursor(index) {
   await nextTick();
-  imageCardRefs.get(Number(index))?.focus({ preventScroll: true });
+  imageCardAt(index)?.focus({ preventScroll: true });
 }
 
 function handleImageCardFocus(image) {
-  if (image?.id && !isImageGhosted(image)) cursorIdx.value = image.idx;
+  if (!image?.id || isImageGhosted(image)) return;
+  cursorIdx.value = image.idx;
+  focusedImageId.value = image.id;
 }
+
+/** The place in the list of a drawn picture, or null. */
+function drawnIdxOf(id) {
+  if (id === null) return null;
+  return gridImagesToRender.value.find((img) => img.id === id)?.idx ?? null;
+}
+
+// A card keeps the focus when pictures before it come or go, so the cursor
+// goes with it.
+const focusedImageId = ref(null);
+watch(
+  () => drawnIdxOf(focusedImageId.value),
+  (now, before) => {
+    if (now === null || before === null || cursorIdx.value !== before) return;
+    if (document.activeElement?.classList.contains("image-card")) {
+      cursorIdx.value = now;
+    }
+  },
+);
 
 // Batch fetch metadata (including thumbnail) for visible range
 // ============================================================
@@ -9133,6 +9221,10 @@ const THUMBNAIL_BATCH_FIELDS = [
   "penalised_tags",
 ];
 
+/**
+ * Ask for the thumbnails of the slots from `start` up to `end`, or only for
+ * `meta.slots` between them.
+ */
 async function fetchThumbnailsBatch(start, end, meta = {}) {
   if (start === undefined || start === null) {
     start = renderStart.value;
@@ -9149,7 +9241,9 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
   if (!meta?.force && rangeCovers(loadedRanges.value, start, end)) {
     return;
   }
-  pendingRanges.push([start, end]);
+  const ranges = meta.slots?.map((slot) => [slot, slot + 1]) ?? [[start, end]];
+  pendingRanges.push(...ranges);
+  thumbnailRequestsOut += 1;
   // Fetch batch metadata for visible range
   try {
     let images = [];
@@ -9159,12 +9253,14 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     // doesn't know about expanded stack members; slicing it with absolute
     // indices would overwrite expanded members with wrong images and leave
     // placeholder thumbnails permanently broken.
-    images = allGridImages.value.slice(start, end);
+    images =
+      meta.slots?.map((slot) => allGridImages.value[slot]) ??
+      allGridImages.value.slice(start, end);
     // Prepare grid image objects
     const gridImages = images.map((img, idx) => ({
       ...img,
       score: img.score ?? 0,
-      idx: start + idx, // Ensure idx is global index
+      idx: meta.slots?.[idx] ?? start + idx, // Ensure idx is global index
       thumbnail: img?.thumbnail ?? null,
       faces: Array.isArray(img?.faces) ? img.faces : [],
       detections: Array.isArray(img?.detections) ? img.detections : [],
@@ -9191,8 +9287,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
         gridImg.thumbnail = appendShareToken(
           rawUrl.startsWith("http") ? rawUrl : `${props.backendUrl}${rawUrl}`,
         );
-        allGridImages.value[start + i] = {
-          ...allGridImages.value[start + i],
+        allGridImages.value[gridImg.idx] = {
+          ...allGridImages.value[gridImg.idx],
           thumbnail: gridImg.thumbnail,
         };
       }
@@ -9330,7 +9426,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       if (img.id == null) {
         continue;
       }
-      // Resolve the picture's CURRENT slot rather than trusting start + i.
+      // Resolve the picture's CURRENT slot rather than trusting its old one.
       // gridImages was sliced out of allGridImages before the await above, and a
       // smart-score reposition (repositionImageBySmartScore → _spliceAndReinsert)
       // re-orders allGridImages *without* bumping thumbnailRequestEpoch, so the
@@ -9340,7 +9436,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       // leaving the just-tagged card with stale data (no problem indicator) and
       // corrupting an unrelated card. The original index is still preferred when it
       // holds the right picture, so the common no-movement case is unchanged.
-      let targetIndex = start + i;
+      let targetIndex = img.idx;
       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
         const moved = movedIndexOf(img.id);
         if (moved === undefined) {
@@ -9371,7 +9467,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     }
     // Placeholders in the snapshot are filled by a later stream batch, which
     // then asks for this range again; marking it loaded now would refuse that.
-    if (everySlotHasPicture(gridImages)) loadedRanges.value.push([start, end]);
+    if (everySlotHasPicture(gridImages)) loadedRanges.value.push(...ranges);
     if (overlayNeedsRedraw) {
       triggerFaceOverlayRedraw();
     }
@@ -9379,8 +9475,11 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
     console.error("[BATCH ERROR]", err);
   } finally {
     pendingRanges = pendingRanges.filter(
-      ([rangeStart, rangeEnd]) => rangeStart !== start || rangeEnd !== end,
+      ([rangeStart, rangeEnd]) =>
+        !ranges.some(([from, to]) => rangeStart === from && rangeEnd === to),
     );
+    thumbnailRequestsOut -= 1;
+    refreshCaptionedCards();
   }
 }
 

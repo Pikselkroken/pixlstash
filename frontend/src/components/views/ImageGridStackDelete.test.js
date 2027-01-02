@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { ref } from "vue";
+import { isReactive, ref, toRaw } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
+import { useGridStore } from "../../stores/useGridStore";
 import { useOperationStore } from "../../stores/useOperationStore";
+import { restPointerOn } from "../../testing/restingPointer.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -185,10 +187,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountGrid() {
+async function mountGrid(props = {}) {
   wrapper = mount(ImageGrid, {
     shallow: true,
-    props: { backendUrl: "/api/v1" },
+    props: { backendUrl: "/api/v1", ...props },
     global: {
       stubs: { "v-icon": true, "v-snackbar": true },
       config: {
@@ -328,4 +330,214 @@ describe("deleting pictures from a stack", () => {
     expect(leaders(5).map((p) => String(p.id))).toEqual(["1300", "1100"]);
     expect(shownIds()).toEqual(["1300", "1100"]);
   }, 30000);
+});
+
+describe("opening the selected stack", () => {
+  it("opens it without reading the rows through their proxies", async () => {
+    const grid = await mountGrid();
+    let proxyReads = 0;
+    for (const row of toRaw(wrapper.vm.allGridImages)) {
+      const id = toRaw(row).id;
+      Object.defineProperty(toRaw(row), "id", {
+        enumerable: true,
+        get() {
+          if (isReactive(this)) proxyReads += 1;
+          return id;
+        },
+      });
+    }
+    wrapper.vm.selectedImageIds = [1201];
+    proxyReads = 0;
+
+    grid.openSelectedStack();
+    expect(proxyReads).toBe(0);
+
+    await flushPromises();
+    expect([...grid.expandedStackIds]).toEqual(["22"]);
+    expect(shownIds()).toEqual(liveIds());
+  });
+});
+
+describe("the cards when their place in the list shifts", () => {
+  const card = (id) =>
+    wrapper.element.querySelector(`.image-card[data-picture-id="${id}"]`);
+  const drawnIds = () =>
+    [...wrapper.element.querySelectorAll(".image-card")].map((el) =>
+      Number(el.dataset.pictureId),
+    );
+  const toggle = async (grid) => {
+    await grid.toggleStackExpand(
+      wrapper.vm.allGridImages.find((img) => img.stack_id === 22),
+    );
+    await flushPromises();
+  };
+  const open = live;
+
+  it("are kept when a stack opens and closes in front of them", async () => {
+    const grid = await mountGrid();
+    const before = [1300, 1201, 1100].map(card);
+
+    await toggle(grid);
+    expect(drawnIds()).toEqual(open().map((p) => p.id));
+    expect([1300, 1201, 1100].map(card)).toEqual(before);
+    expect(card(1100)).toBe(before[2]);
+
+    await toggle(grid);
+    expect(drawnIds()).toEqual([1300, 1201, 1100]);
+    expect(card(1100)).toBe(before[2]);
+  });
+
+  it("keep the focus, with the keyboard cursor on the same picture", async () => {
+    const grid = await mountGrid();
+    document.body.append(wrapper.element);
+    card(1100).focus();
+    expect(grid.cursorIdx).toBe(2);
+
+    await toggle(grid);
+    expect(document.activeElement).toBe(card(1100));
+    expect(grid.cursorIdx).toBe(open().length - 1);
+    expect(card(1100).classList).toContain("image-card-cursor");
+
+    // The cursor finds the card of any place after the shift.
+    await toggle(grid);
+    expect(grid.cursorIdx).toBe(2);
+    await grid.focusGridCursor(1);
+    expect(document.activeElement).toBe(card(1201));
+    await grid.focusGridCursor(2);
+    expect(document.activeElement).toBe(card(1100));
+  });
+
+  it("leave the cursor where it is when the focus is somewhere else", async () => {
+    const grid = await mountGrid();
+    document.body.append(wrapper.element);
+    card(1100).focus();
+    card(1100).blur();
+
+    await toggle(grid);
+    expect(grid.cursorIdx).toBe(2);
+  });
+
+  it("rate the picture under a pointer that stands still", async () => {
+    const grid = await mountGrid();
+    card(1100).dispatchEvent(new MouseEvent("mouseenter"));
+
+    await toggle(grid);
+    expect(wrapper.vm.allGridImages[grid.hoveredImageIdx].id).toBe(1100);
+
+    card(1100).dispatchEvent(new MouseEvent("mouseleave"));
+    expect(grid.hoveredImageIdx).toBe(null);
+  });
+
+  it("lose the pointer when a new order moves them from under it", async () => {
+    const grid = await mountGrid();
+    document.body.append(wrapper.element);
+    const rows = (ids) => ids.map((id, idx) => ({ id, idx }));
+    restPointerOn(card(1100));
+    expect(grid.hoveredImageId).toBe(1100);
+
+    wrapper.vm.allGridImages = rows([1100, 1300, 1201]);
+    await flushPromises();
+    expect(drawnIds()).toEqual([1100, 1300, 1201]);
+    expect(grid.hoveredImageId).toBe(null);
+  });
+
+  it("are one each for a picture the list holds twice", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await mountGrid();
+    const rows = (ids) => ids.map((id, idx) => ({ id, idx }));
+
+    wrapper.vm.allGridImages = rows([1300, 1100, 1300]);
+    await flushPromises();
+    expect(drawnIds()).toEqual([1300, 1100, 1300]);
+
+    wrapper.vm.allGridImages = rows([1201, 1300, 1100, 1300, 1200]);
+    await flushPromises();
+    expect(drawnIds()).toEqual([1201, 1300, 1100, 1300, 1200]);
+    expect(
+      warn.mock.calls.some(([text]) => String(text).includes("Duplicate keys")),
+    ).toBe(false);
+  });
+
+  const px = (value) => parseFloat(value) || 0;
+  const packedIds = [1300, 1190, 1140, 1201, 1130, 1160, 1110, 1150];
+  // Pictures of different widths, each with a face that fills it.
+  const packedRows = (ids) =>
+    ids.map((id, idx) => ({
+      id,
+      idx,
+      width: 100 + (id % 100),
+      height: 100,
+      thumbnail: `/${id}`,
+      faces: [{ id, frame_index: 0, bbox: [0, 0, 100 + (id % 100), 100] }],
+    }));
+  const mountPackedGrid = async (props) => {
+    // jsdom lays nothing out: a box has the size its card was given.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      function () {
+        return px(this.closest(".image-card")?.style.width);
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function () {
+        return px(this.style.height);
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 804,
+    });
+    useGridStore().thumbnailMode = "justified";
+    await mountGrid(props);
+  };
+
+  it("draw their face boxes at the size the row gives them", async () => {
+    useGridStore().showFaceBboxes = true;
+    await mountPackedGrid();
+    const widths = () =>
+      drawnIds().map((id) => [
+        px(card(id).style.width),
+        px(card(id).querySelector(".face-bbox-overlay").style.width),
+      ]);
+
+    wrapper.vm.allGridImages = packedRows(packedIds);
+    await flushPromises();
+    const before = card(1140).style.width;
+    // No card is added, so only the new sizes ask for new boxes.
+    wrapper.vm.allGridImages = packedRows(packedIds.toSpliced(1, 1));
+    await flushPromises();
+    expect(card(1140).style.width).not.toBe(before);
+    // The box covers the picture, which fills its card but for whole pixels.
+    for (const [cardWidth, box] of widths()) {
+      expect(Math.abs(box - cardWidth)).toBeLessThan(1);
+    }
+  });
+
+  it("are drawn no more often with their face boxes on", async () => {
+    const drawn = vi.fn();
+    await mountPackedGrid({ onVnodeUpdated: drawn });
+    const drawsFor = async (change) => {
+      drawn.mockClear();
+      change();
+      await flushPromises();
+      return drawn.mock.calls.length;
+    };
+    const draws = async (boxes) => {
+      useGridStore().showFaceBboxes = boxes;
+      wrapper.vm.allGridImages = packedRows(packedIds);
+      await settle(1000);
+      const cards = wrapper.vm.allGridImages;
+      return {
+        // The rows are packed again and every size stays.
+        sameSizes: await drawsFor(() => {
+          cards[2] = { ...cards[2], score: 4 };
+        }),
+        newSizes: await drawsFor(() => {
+          wrapper.vm.allGridImages = packedRows(packedIds.toSpliced(1, 1));
+        }),
+      };
+    };
+
+    const boxesOff = await draws(false);
+    expect(boxesOff.sameSizes).toBeGreaterThan(0);
+    expect(await draws(true)).toEqual(boxesOff);
+  });
 });

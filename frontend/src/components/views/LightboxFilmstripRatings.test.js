@@ -11,7 +11,7 @@ vi.mock("vuetify/components", async () => {
 
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { watch } from "vue";
+import { isReactive, ref, watch } from "vue";
 
 import Lightbox from "./Lightbox.vue";
 import LightboxFilmstrip from "./LightboxFilmstrip.vue";
@@ -326,6 +326,59 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
     await rate(wrapper, 1, 5);
     expect(item(wrapper, 1).rating).toBe(5);
     expect(rail(wrapper).props("score")).toBe(5);
+  });
+
+  // Opening the viewer copied the grid's whole list through one reactive proxy
+  // per row, and each star or heart did it again.
+  it("opens and rates without reading every row through its proxy", async () => {
+    async function proxiedReads(n) {
+      let reads = 0;
+      const through = (one) => {
+        if (isReactive(one)) reads += 1;
+      };
+      const rows = Array.from({ length: n }, (_, i) => ({
+        get id() {
+          through(this);
+          return i + 1;
+        },
+        tags: [],
+        score: 2,
+      }));
+      // Taking a row out of the reactive list makes its proxy: that counts too.
+      rows.forEach((row, i) =>
+        Object.defineProperty(rows, i, {
+          get() {
+            through(this);
+            return row;
+          },
+        }),
+      );
+      const during = {};
+      const count = async (name, act) => {
+        reads = 0;
+        await act();
+        during[name] = reads;
+      };
+      // The grid hands its own reactive list down. Counted from a second
+      // opening: mounting makes the test library itself read every row once.
+      const wrapper = await openOn(1, ref(rows).value);
+      await wrapper.setProps({ open: false });
+      await count("open", async () => {
+        await wrapper.setProps({ open: true });
+        await flush();
+        await flush();
+      });
+      await count("star", () => rate(wrapper, 1, 5));
+      await count("heart", async () => {
+        strip(wrapper).vm.$emit("toggle-favourite", item(wrapper, 2));
+        await flush();
+      });
+      expect(item(wrapper, 1).rating).toBe(5);
+      expect(rail(wrapper).props("score")).toBe(5);
+      expect(item(wrapper, 2).favourite).toBe(true);
+      return during;
+    }
+    expect(await proxiedReads(200)).toEqual(await proxiedReads(20));
   });
 
   it("refuses a locked picture, but not its heart", async () => {

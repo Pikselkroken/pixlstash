@@ -620,7 +620,7 @@
 .touch-select-mode .image-card:hover .thumbnail-top-right-badges > *,
 /* A favourite's strip, drawn at rest, must also clear the corner for the ✓
    that a touch-selection stamps at top-right. */
-.touch-select-mode .image-card:has(.selection-overlay) .thumbnail-top-right-badges > * {
+.touch-select-mode .image-card:has(.selection-overlay) .thumbnail-top-right-badges > .star-overlay {
   opacity: 0 !important;
   pointer-events: none !important;
 }

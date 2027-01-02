@@ -199,8 +199,8 @@ describe("a picture the realtime path inserts", () => {
 });
 
 describe("a card the realtime path reads again", () => {
-  // A caption run sends a description event per picture, and the grid's rows
-  // can move while that picture's metadata read is out.
+  // An undo or a tag edit reads a card again, and the grid's rows can move
+  // while that picture's metadata read is out.
   const shown = (wrapper) =>
     wrapper.vm.allGridImages.map((img) => String(img?.id));
 
@@ -227,7 +227,7 @@ describe("a card the realtime path reads again", () => {
     // With no sort chosen the grid is newest id first.
     expect(shown(wrapper)).toEqual(["103", "102", "101"]);
 
-    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: [102] };
+    wrapper.vm.refreshGridImage(102);
     await settle(wrapper);
     wrapper.vm.removeImagesById([removedId]);
     answerMetadata({ data: { id: 102, description: "a beach" } });

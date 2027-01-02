@@ -3,7 +3,7 @@
 // all known to be on screen must offer no order at all.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { ref } from "vue";
+import { isReactive, ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 vi.mock("../api/stacks", () => ({
@@ -17,7 +17,9 @@ vi.mock("../api/stacks", () => ({
 import { useStackOrdering } from "./useStackOrdering.js";
 import {
   createStack,
+  getStack,
   listStackPictures,
+  removeStackMembers,
   setStackMemberPosition,
 } from "../api/stacks";
 import { useSortStore } from "../stores/useSortStore";
@@ -53,8 +55,11 @@ function makeStack(
   const callbacks = new Proxy(
     {},
     {
-      get: (_, name) =>
-        name === "debouncedFetchAllGridImages" ? refetch : vi.fn(() => []),
+      get: (_, name) => {
+        if (name === "debouncedFetchAllGridImages") return refetch;
+        if (name === "keepViewAnchored") return async (change) => change();
+        return vi.fn(() => []);
+      },
     },
   );
   const stack = useStackOrdering(deps, {}, vi.fn(), callbacks);
@@ -583,6 +588,174 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
   });
 });
 
+// Opening or closing one stack read every row of the grid through its reactive
+// proxy about ten times, which took over a second on a large library.
+describe("useStackOrdering: a stack action does not walk the grid's proxies", () => {
+  const TILE = member(1, 0, { stackCount: 3 });
+
+  /** A grid of `n` loose cards with stack 7's tile in the middle, on screen. */
+  function countingStack(n) {
+    const reads = { proxied: 0 };
+    const loose = (i) => ({
+      get id() {
+        if (isReactive(this)) reads.proxied += 1;
+        return 100 + i;
+      },
+      get stack_id() {
+        if (isReactive(this)) reads.proxied += 1;
+        return null;
+      },
+      // The first two are one likeness group.
+      stack_index: i < 2 ? 5 : null,
+      idx: null,
+    });
+    const cards = Array.from({ length: n }, (_, i) => loose(i));
+    const fetched = [...cards];
+    cards.splice(n / 2, 0, { ...TILE });
+    fetched.splice(n / 2, 0, member(1, 0), member(2, 1), member(3, 2));
+    const stack = makeStack(cards, fetched, {
+      visibleStart: ref(n / 2 - 2),
+      visibleEnd: ref(n / 2 + 2),
+    });
+    stack.expandedStackIds.value = new Set();
+    return { stack, reads };
+  }
+
+  async function readsWhile(n, { setUp, run }) {
+    const { stack, reads } = countingStack(n);
+    await setUp?.(stack);
+    reads.proxied = 0;
+    await run(stack);
+    return reads.proxied;
+  }
+
+  // Where an open stack's cards say they are: every one reads it on a render.
+  const place = (stack, id) => stack.getOpenStackPlace(member(id))?.position;
+
+  const open = async (stack) => {
+    await stack.toggleStackExpand(TILE);
+    expect(place(stack, 3)).toBe(2);
+  };
+  const close = async (stack) => {
+    await stack.toggleStackExpand(TILE);
+    expect(place(stack, 3)).toBeUndefined();
+  };
+  const select = (ids) => async (stack) => {
+    await open(stack);
+    stack.selection.value = ids;
+  };
+  const carrying = (id) => ({
+    dataTransfer: {
+      types: ["application/json"],
+      files: [],
+      effectAllowed: "move",
+      getData: () => JSON.stringify({ type: "image-ids", imageIds: [id] }),
+    },
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+  });
+
+  const actions = {
+    opening: { run: open },
+    closing: { setUp: open, run: close },
+    "opening every stack": {
+      run: async (stack) => {
+        await stack.expandAllStacks();
+        expect(place(stack, 3)).toBe(2);
+      },
+    },
+    "loading an open stack scrolled into view": {
+      setUp: (stack) => {
+        stack.expandedStackIds.value = new Set(["7"]);
+      },
+      run: async (stack) => {
+        await stack.loadExpandedStacksInView();
+        expect(place(stack, 3)).toBe(2);
+      },
+    },
+    "refreshing the open stacks after a grid read": {
+      setUp: open,
+      run: async (stack) => {
+        await stack.refreshExpandedStacksAfterFetch();
+        expect(place(stack, 3)).toBe(2);
+      },
+    },
+    "moving a member": {
+      setUp: open,
+      run: (stack) => {
+        stack.moveStackMember(3, "cover");
+        expect(place(stack, 3)).toBe(0);
+      },
+    },
+    "dropping a member in its stack": {
+      setUp: open,
+      run: (stack) => {
+        stack.handleStackReorderDrop(member(1, 0), carrying(3));
+        expect(place(stack, 3)).toBe(0);
+      },
+    },
+    "dragging a picture over a stack": {
+      run: (stack) => {
+        stack.handleStackReorderDragOver(TILE, carrying(100));
+        expect(stack.stackAddHoverId.value).toBe("1");
+      },
+    },
+    "stacking a selection": {
+      setUp: select([100, 101]),
+      run: async (stack) => {
+        createStack.mockResolvedValueOnce({ id: 9, picture_ids: [100, 101] });
+        await stack.createStackFromSelection();
+        expect(stack.grid.value[0].stack_id).toBe(9);
+      },
+    },
+    "stacking a likeness group": {
+      setUp: (stack) => {
+        useSortStore().selectedSort = "LIKENESS_GROUPS";
+        stack.selection.value = [100];
+      },
+      run: async (stack) => {
+        createStack.mockResolvedValueOnce({ id: 9, picture_ids: [100, 101] });
+        await stack.createStacksFromSelectedGroups();
+        expect(createStack).toHaveBeenLastCalledWith([100, 101]);
+        expect(stack.grid.value[0].stack_id).toBe(9);
+      },
+    },
+    "taking a member out": {
+      setUp: select([3]),
+      run: async (stack) => {
+        await stack.removeSelectedFromStack();
+        expect(removeStackMembers).toHaveBeenLastCalledWith("7", [3]);
+        expect(stack.refetch).toHaveBeenCalled();
+      },
+    },
+    "taking a stack apart": {
+      setUp: select([1]),
+      run: async (stack) => {
+        getStack.mockResolvedValueOnce({ picture_ids: [1, 2, 3] });
+        await stack.dissolveSelectedStacks();
+        expect(removeStackMembers).toHaveBeenLastCalledWith("7", [1, 2, 3]);
+        expect(place(stack, 3)).toBeUndefined();
+      },
+    },
+  };
+
+  it.each(Object.entries(actions))(
+    "%s reads as few row proxies in 200 rows as in 20",
+    async (_name, action) => {
+      expect(await readsWhile(200, action)).toBe(await readsWhile(20, action));
+    },
+  );
+
+  it("numbers every card's place again on opening and on closing", async () => {
+    const { stack } = countingStack(20);
+    const places = () => stack.grid.value.map((img) => img.idx);
+    await open(stack);
+    expect(places()).toEqual(Array.from({ length: 23 }, (_, i) => i));
+    await close(stack);
+    expect(places()).toEqual(Array.from({ length: 21 }, (_, i) => i));
+  });
+});
+
 // Changing the thumbnail size on a large stacked library stalled for tens of
 // seconds (#3662). Every stacked card reads the stack colours while it renders,
 // and the colour map depended on each row of the grid, so every thumbnail that
@@ -617,6 +790,27 @@ describe("useStackOrdering: stack colours depend on the grid, not each row", () 
     stack.grid.value[250].stack_id = 999;
     stack.getStackCardColor(first);
     expect(reads.stack).toBeLessThan(5);
+  });
+
+  it("makes no reactive proxy per row", () => {
+    const { cards } = countingGrid(500);
+    const stack = makeStack(cards);
+    const first = stack.grid.value[0];
+    const NativeProxy = Proxy;
+    let made = 0;
+    vi.stubGlobal("Proxy", function (target, handler) {
+      made += 1;
+      return new NativeProxy(target, handler);
+    });
+    try {
+      stack.getStackCardColor(first);
+      expect(made).toBeLessThan(5);
+      // The count above sees a proxy when one is made.
+      void stack.grid.value[250];
+      expect(made).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("still recolours when a row is replaced", () => {

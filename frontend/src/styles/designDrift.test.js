@@ -267,6 +267,49 @@ describe("design drift", () => {
     ).toEqual([]);
   });
 
+  // One such rule makes the browser restyle every element of the page each
+  // time a tooltip opens or a control is pressed. So the last part of a rule
+  // with :has() names what it is for: an element, a class, an id or an
+  // attribute. A bare `*`, `:hover` or `:not(.x)` names nothing.
+  const UNNAMED_AFTER_HAS = (() => {
+    // Parentheses with up to two more pairs inside.
+    const pair = String.raw`\((?:[^(){}]|\((?:[^(){}]|\([^(){}]*\))*\))*\)`;
+    // The rest of the selector, or the blocks still open at a nested rule.
+    const rest = String.raw`(?:[^(){},;]|\)|${pair})*`;
+    const blocks = String.raw`(?:[^{};]*\{(?:[^{}]|\{[^{}]*\})*)*`;
+    // :is(), :where() and Vue's own wrappers hold the names inside.
+    const pseudo = String.raw`::?(?!(?:is|where|deep|slotted|global)\()[\w-]+`;
+    return new RegExp(
+      String.raw`(?<!selector\():has${pair}(?:${rest}|${blocks})` +
+        String.raw`[\s>+~](?:\*|(?=:))(?:${pseudo}(?:${pair})?)*\s*(?=[,{])`,
+      "g",
+    );
+  })();
+
+  it("ends no rule with :has() in a part without a name", () => {
+    expect(hits(UNNAMED_AFTER_HAS)).toEqual([]);
+  });
+
+  it.each([
+    [".a:has(.b) > * {", true],
+    [".a:has(.b) .c *, .d {", true],
+    [".a:has(.b) > *:hover {", true],
+    [".a:has(.b) > *::before {", true],
+    [".a:has(.b) > :not(.x) {", true],
+    [".a:has(.b:not(:is(.c, .d))) > * {", true],
+    [".a:has(.b) { color: red; > * {", true],
+    [".a:has(.b), .c { .d { top: 0; } .e { & > *:hover {", true],
+    [".a:has(.b):hover, .a > * {", false],
+    [".a:has(> *) .c:not(.d, .e):hover {", false],
+    [".a:has(.b) > :is(.c, .d) {", false],
+    [".a:has(.b) :deep(.c) {", false],
+    [".a:has(.b) { color: red; } .c > * {", false],
+    [".a:has(.b) > * > .c {", false],
+    ["@supports selector(:has(*)) { .a > * {", false],
+  ])("reads %s", (rule, unnamed) => {
+    expect(rule.search(UNNAMED_AFTER_HAS) >= 0).toBe(unnamed);
+  });
+
   it("writes no z-index as a number", () => {
     expect(hits(/z-index:[^;}]*\d[^;}]*/g)).toEqual([
       "components/panels/FilterStrip.vue: z-index: calc(var(--z-sticky) - 1)",

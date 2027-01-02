@@ -141,6 +141,8 @@ const props = defineProps({
   sets: { type: Array, default: () => [] },
   /** A set being dragged onto the card (`activeSetDrag`), drawn dashed. */
   slotSet: { type: Object, default: null },
+  /** The card's place in the list: the shelf does not follow it to another. */
+  cardIdx: { type: Number, default: null },
 });
 
 const emit = defineEmits(["open"]);
@@ -169,6 +171,7 @@ const shelfStyle = ref({});
 // Sets whose name ends in an ellipsis on the shelf: they get a tooltip.
 const clipped = ref(new Set());
 let openTimer = null;
+let stopPlaceWatch = null;
 
 const groupLabel = computed(
   () => `In ${props.sets.length} ${props.sets.length === 1 ? "set" : "sets"}`,
@@ -223,8 +226,19 @@ function place() {
   );
 }
 
+// The shelf stands where the card was when the pointer came. Every card of the
+// grid has these tabs, so only one that opens has the watcher.
+function closeOnNewPlace() {
+  stopPlaceWatch?.();
+  stopPlaceWatch = watch(
+    () => props.cardIdx,
+    () => close(),
+  );
+}
+
 async function openShelf() {
   clearTimeout(openTimer);
+  closeOnNewPlace();
   // A resting tab with keyboard focus is about to be hidden; its twin on the
   // shelf takes the focus, so it does not fall to the page body.
   const resting = [
@@ -246,6 +260,7 @@ function shelfTabs() {
 
 function scheduleOpen() {
   clearTimeout(openTimer);
+  closeOnNewPlace();
   openTimer = setTimeout(openShelf, OPEN_DELAY_MS);
 }
 
@@ -254,6 +269,7 @@ function scheduleOpen() {
 // fall to the page body. Not on a press elsewhere: that press takes focus.
 function close({ restoreFocus = true } = {}) {
   clearTimeout(openTimer);
+  stopPlaceWatch?.();
   const hadFocus =
     restoreFocus && Boolean(shelf.value?.contains(document.activeElement));
   open.value = false;
