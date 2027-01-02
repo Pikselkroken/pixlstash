@@ -4865,6 +4865,51 @@ def test_a1111_text_is_detected_and_split():
     assert fields["Size"] == "512x768"
 
 
+SDNEXT_FIELDS = (
+    "Steps: 20, Size: 1024x1024, Seed: 7, App: SD.Next, Model: base, "
+    "Model hash: 0123456789"
+)
+
+
+@pytest.mark.parametrize(
+    "written, negative",
+    [
+        ("Template: a castle\nNegative template: blurry", "blurry"),
+        ("Template: a castle\non a hill\nNegative template: blurry\nlow", "blurry"),
+        ("Template: a castle", "blurry"),
+        ("Negative template: blurry", "blurry"),
+        # SD.Next writes the negative prompt line for an empty one too.
+        ("Template: a castle", ""),
+        # Typed by the author: SD.Next's own lines have a space after the colon.
+        (None, "blurry\nTemplate:literal\nNegative template:literal"),
+    ],
+)
+def test_sdnext_templates_are_not_part_of_the_negative_prompt(written, negative):
+    """SD.Next repeats both prompts after the negative one, as typed."""
+    lines = SDNEXT_FIELDS if written is None else f"{written}\n{SDNEXT_FIELDS}"
+    prompt, read, fields = parse_infotext(infotext("a castle", negative, lines))
+    assert (prompt, read) == ("a castle", negative)
+    assert fields["Model"] == "base"
+
+
+def test_a_template_line_in_a_prompt_is_kept():
+    """In an SD.Next positive prompt, and in any other program's negative one."""
+    typed = "a castle\nTemplate: a hill"
+    assert parse_infotext(infotext(typed, "blurry", SDNEXT_FIELDS))[:2] == (
+        typed,
+        "blurry",
+    )
+    assert parse_infotext(infotext("a castle", typed))[:2] == ("a castle", typed)
+
+
+def test_an_sdnext_lora_is_counted_once():
+    """Its tag stands in the prompt and again in the template."""
+    typed = "a castle <lora:example-style:0.8>"
+    text = infotext(typed, "blurry", f"Template: {typed}\n{SDNEXT_FIELDS}")
+    nodes = reduce_a1111({"png": {"parameters": text}}).nodes
+    assert dict(nodes["lora_0"].instance_widgets)["strength"] == "0.8"
+
+
 def test_other_text_is_not_a1111():
     assert parse_infotext("just a caption") is None
     # Fooocus writes JSON into the same chunk.
