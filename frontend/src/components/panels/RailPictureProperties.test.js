@@ -67,6 +67,20 @@ describe("RailPicture's File", () => {
     expect(value(video, "Runtime", { videoDuration: 65 })).toBe("1:05");
   });
 
+  it("names a shape people know when the size is close to it", () => {
+    // 854 x 480 reduces to 427:240 but is 16:9 to within a rounding pixel.
+    expect(value({ id: 1, width: 854, height: 480 }, "Dimensions")).toBe(
+      "854 × 480 (16:9)",
+    );
+    expect(value({ id: 1, width: 1080, height: 1920 }, "Dimensions")).toBe(
+      "1080 × 1920 (9:16)",
+    );
+    // A shape far from every named one keeps its exact ratio.
+    expect(value({ id: 1, width: 1000, height: 700 }, "Dimensions")).toBe(
+      "1000 × 700 (10:7)",
+    );
+  });
+
   it("shows a one-frame video's count, but not an unknown one", () => {
     expect(value({ id: 1, format: "mp4", frame_count: 1 }, "Frames")).toBe("1");
     expect(value({ id: 1, format: "mp4", frame_count: null }, "Frames")).toBeUndefined();
