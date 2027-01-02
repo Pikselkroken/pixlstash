@@ -39,6 +39,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -609,6 +610,9 @@ def plan_restore(
     _require_empty_destination(folder)
 
     config_dir = os.path.dirname(os.path.abspath(hub_path))
+    # Read here as well as in perform_restore, so a damaged hub is refused
+    # before the library is unpacked.
+    _read_live_registrations(hub_path)
     _assert_server_not_running(hub_path)
 
     manifest, hub_copy, peek_dir = _peek(archive)
@@ -687,6 +691,41 @@ _CARRIED_LIBRARY_COLUMNS = (
 )
 
 
+def _read_live_registrations(live_hub_path: str) -> tuple[list[tuple], list[tuple]]:
+    """Read the live hub's library rows and its ledger of issued uuids.
+
+    Returns:
+        The ``_CARRIED_LIBRARY_COLUMNS`` rows and the ``library_uuid_issued``
+        rows, both empty when there is no hub.
+
+    Raises:
+        RestoreError: The hub is there but cannot be read.
+    """
+    if not os.path.isfile(live_hub_path):
+        return [], []
+    try:
+        with closing(
+            sqlite3.connect(
+                sqlite_file_uri(live_hub_path, read_only=True), uri=True, timeout=5
+            )
+        ) as live:
+            rows = live.execute(
+                f"SELECT {_CARRIED_LIBRARY_COLUMNS} FROM library"
+            ).fetchall()
+            issued = live.execute(
+                "SELECT uuid, issued_at, first_path FROM library_uuid_issued"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise RestoreError(
+            f"The current hub at {live_hub_path} could not be read, so its library "
+            f"registrations cannot be kept: {exc}. Nothing was changed. If the file "
+            "is damaged, stop PixlStash, move hub.db out of that folder (with "
+            "hub.db-wal and hub.db-shm, if they are there) and run this again. Any "
+            "other libraries must then be attached again."
+        ) from exc
+    return rows, issued
+
+
 def _carry_live_registrations(hub, live_hub_path: str, restored_uuid: str) -> int:
     """Re-register the live hub's other libraries in the restored hub, unchanged.
 
@@ -713,32 +752,8 @@ def _carry_live_registrations(hub, live_hub_path: str, restored_uuid: str) -> in
         RestoreError: The live hub cannot be read, or a live row clashes with the
             restored one.
     """
-    if not os.path.isfile(live_hub_path):
-        return 0
-    try:
-        live = sqlite3.connect(
-            sqlite_file_uri(live_hub_path, read_only=True), uri=True, timeout=5
-        )
-    except sqlite3.Error as exc:
-        raise RestoreError(
-            f"The current hub at {live_hub_path} could not be read, so its library "
-            f"registrations cannot be kept: {exc}. Nothing was changed."
-        ) from exc
-    try:
-        rows = live.execute(
-            f"SELECT {_CARRIED_LIBRARY_COLUMNS} FROM library WHERE uuid != ?",
-            (restored_uuid,),
-        ).fetchall()
-        issued = live.execute(
-            "SELECT uuid, issued_at, first_path FROM library_uuid_issued"
-        ).fetchall()
-    except sqlite3.Error as exc:
-        raise RestoreError(
-            f"The current hub at {live_hub_path} could not be read, so its library "
-            f"registrations cannot be kept: {exc}. Nothing was changed."
-        ) from exc
-    finally:
-        live.close()
+    live_rows, issued = _read_live_registrations(live_hub_path)
+    rows = [row for row in live_rows if row[0] != restored_uuid]
 
     with hub.transaction() as conn:
         restored_name = conn.execute(

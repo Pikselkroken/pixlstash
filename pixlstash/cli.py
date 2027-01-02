@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -836,7 +837,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (HubPermissionError, HubSchemaTooNewError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_HUB_UNAVAILABLE
-    except OSError as exc:
+    except (OSError, sqlite3.DatabaseError) as exc:
         print(
             f"error: could not open the hub database at "
             f"{args.hub or default_hub_path()}: {exc}",
