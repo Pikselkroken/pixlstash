@@ -18,7 +18,10 @@ at.** ``/object_info`` is the same map the frontend builds its widgets from: it
 names every input of every installed class, in declaration order, and marks the
 ones that carry an extra frontend-only widget (``control_after_generate`` after
 a seed, the upload button on a file picker). With it in hand the positional
-``widgets_values`` array maps onto named inputs the way the editor maps it.
+``widgets_values`` array maps onto named inputs the way the editor maps it. A
+file from a current ComfyUI also keeps every value by name
+(``widgets_values_named``), and then the names are read and the array is not,
+which is what the editor does when it opens the file.
 
 What the map does not say is read from the frontend's own source (ComfyUI
 frontend 1.55.18) into small rules here: the widgets an extension adds to a
@@ -40,6 +43,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import NamedTuple
 
 from pixlstash.services.workflow_hash import (
     _MAX_INLINED_NODES,
@@ -57,12 +61,29 @@ logger = logging.getLogger(__name__)
 #
 # Besides the built-in five, the custom widgets the editor draws for a type
 # and queues as saved (frontend `scripts/widgets.ts`, no `serializeValue`): a
-# colour's hex string, a canvas's boxes. The frontend registers more; an input
-# of a type not listed is read as a socket, so a file that saved a value for it
-# is refused for carrying one more value than its inputs account for.
+# colour's hex string, a box, a canvas's boxes, a curve. The frontend registers
+# more; an input of a type not listed is read as a socket, so a file that saved
+# a value for it is refused for carrying one more value than its inputs account
+# for.
 _WIDGET_TYPES = frozenset(
-    {"INT", "FLOAT", "STRING", "BOOLEAN", "COMBO", "COLOR", "BOUNDING_BOXES"}
+    {
+        "INT",
+        "FLOAT",
+        "STRING",
+        "BOOLEAN",
+        "COMBO",
+        "COLOR",
+        "BOUNDING_BOX",
+        "BOUNDING_BOXES",
+        "CURVE",
+    }
 )
+
+# One box. Its value holds all four numbers, and the editor saves each of them
+# once more in a slot of its own (`useBoundingBoxWidget.ts`), which it never
+# queues.
+_BOUNDING_BOX = "BOUNDING_BOX"
+_BOX_FIELDS = ("x", "y", "width", "height")
 
 # A widget the editor still queues but no longer saves, with the value it is
 # made with: ImageCompare's slider (`useImageCompareWidget.ts` sets
@@ -250,6 +271,7 @@ _GET_NODE = "GetNode"
 # widget is dropped and another added, and the values land on the wrong inputs.
 # A swap between two widgets of the SAME type is invisible to this and to any
 # other check the array allows - the honest residual, not a claim of safety.
+# A node that also saves its values by name does not have this problem.
 _TYPE_HOLDS = {
     "INT": lambda value: isinstance(value, int) and not isinstance(value, bool),
     "FLOAT": lambda value: (
@@ -258,8 +280,17 @@ _TYPE_HOLDS = {
     "STRING": lambda value: isinstance(value, str),
     "BOOLEAN": lambda value: isinstance(value, bool),
     "COLOR": lambda value: isinstance(value, str),
+    _BOUNDING_BOX: lambda value: (
+        isinstance(value, dict)
+        and all(_TYPE_HOLDS["FLOAT"](value.get(field)) for field in _BOX_FIELDS)
+    ),
     "BOUNDING_BOXES": lambda value: isinstance(value, list),
+    "CURVE": lambda value: isinstance(value, dict),
 }
+
+# Where a current ComfyUI keeps a node's widget values by widget name, beside the
+# positional array. Its editor restores from this one and ignores the array.
+_NAMED_VALUES = "widgets_values_named"
 
 # Node.mode in the editor graph: 2 is muted, 4 is bypassed. Neither runs.
 _MODE_MUTED = 2
@@ -336,6 +367,27 @@ def _dynamic_option_inputs(
     return None
 
 
+# ComfyUI's V3 dynamic group: a number of rows that each hold the same inputs,
+# such as the LoRAs of `LoadLoraModel`. The editor inserts the rows' widgets
+# straight after the one that counts them, named `<group>.<row>.<input>`
+# (frontend `dynamicGroupWidget.ts`), and never sends the count itself.
+_DYNAMIC_GROUP = "COMFY_DYNAMICGROUP_V3"
+
+
+def _dynamic_group_inputs(
+    name: str, options: dict, rows
+) -> list[tuple[str, object, dict, bool]] | None:
+    """The inputs of a group's rows, or None for a count it cannot have."""
+    if not _TYPE_HOLDS["INT"](rows) or rows > options.get("max", rows):
+        return None
+    row = _declared_inputs({"input": options.get("template") or {}})
+    return [
+        (f"{name}.{number}.{n}", t, o, r)
+        for number in range(max(rows, options.get("min", 0)))
+        for n, t, o, r in row
+    ]
+
+
 _NO_DEFAULT = object()
 
 
@@ -343,9 +395,12 @@ def _declared_default(type_field, options: dict):
     """The value ComfyUI gives a widget the file has no value for.
 
     The declared ``default``, else a combo's first choice (a list type, or the
-    ``options`` of a ``COMBO``, or a dynamic combo's first key) - what the
-    editor shows on a fresh node. ``_NO_DEFAULT`` when there is none.
+    ``options`` of a ``COMBO``, or a dynamic combo's first key), or a dynamic
+    group's fewest rows - what the editor shows on a fresh node.
+    ``_NO_DEFAULT`` when there is none.
     """
+    if type_field == _DYNAMIC_GROUP:
+        return options.get("min", 0)
     if "default" in options:
         return options["default"]
     if isinstance(type_field, list) and type_field:
@@ -373,12 +428,61 @@ def _is_widget(type_field, options: dict) -> bool:
         return False
     if not isinstance(type_field, str):
         return True
-    return type_field in _WIDGET_TYPES or type_field == _DYNAMIC_COMBO
+    return type_field in _WIDGET_TYPES or type_field in (
+        _DYNAMIC_COMBO,
+        _DYNAMIC_GROUP,
+    )
 
 
-def _extra_widget_slots(options: dict) -> int:
-    """The declared control widget the editor draws right after its input."""
+def _extra_widget_slots(type_field, options: dict) -> int:
+    """The slots the editor saves right after an input's own, besides a control
+    it adds by name: a declared control widget, or the numbers of a box."""
+    if type_field == _BOUNDING_BOX:
+        return len(_BOX_FIELDS)
     return 1 if options.get("control_after_generate") else 0
+
+
+def _leaves_controls(options: dict) -> bool:
+    """Whether changing this choice left a control widget behind in the file.
+
+    An option's seed comes with a control. Until 2026-12-17 the editor took the
+    seed away with its option and forgot the control, once per change, so a file
+    can hold any number of them. They come after the chosen option's widgets
+    (frontend `dynamicWidgets.ts`).
+    """
+    return any(
+        nested.get("control_after_generate")
+        for option in options.get("options") or ()
+        if isinstance(option, dict)
+        for _name, _type, nested, _required in _declared_inputs(
+            {"input": option.get("inputs") or {}}
+        )
+    )
+
+
+def _can_hold_a_control(type_field, options: dict) -> bool:
+    """Whether a control's word may be this widget's own value.
+
+    A text can hold any word, and so may a list this ComfyUI does not spell out.
+    The word is then read as the value, and the count of values decides.
+    """
+    if type_field in ("INT", "FLOAT", "BOOLEAN"):
+        return False
+    choices = options.get("options") if type_field == "COMBO" else type_field
+    if isinstance(choices, list) and choices:
+        return any(word in choices for word in _CONTROL_VALUES)
+    return True
+
+
+def _past_left_controls(positional: list, at: int) -> int:
+    """The first slot from *at* on that does not hold a control's value."""
+    while (
+        at < len(positional)
+        and isinstance(positional[at], str)
+        and positional[at] in _CONTROL_VALUES
+    ):
+        at += 1
+    return at
 
 
 def _prompt_value(value):
@@ -457,8 +561,20 @@ def _constant_name(node: dict) -> str | None:
 
 # A value a subgraph instance supplies for an inner widget, keyed by widget name.
 # Set by `inline_subgraphs` on the inner node; `_node_inputs` prefers it to the
-# node's own `widgets_values`, which hold the definition's default.
-_WIDGET_OVERRIDES = "_pixlstash_widget_overrides"
+# node's own `widgets_values`, which hold the definition's default. A tuple,
+# because a file's keys are strings: none can set one itself.
+_WIDGET_OVERRIDES = ("widget overrides",)
+
+# On an inlined node's socket: the inner widget whose value it takes.
+_SHARED_WIDGET = ("shared widget",)
+
+
+class _InnerWidget(NamedTuple):
+    """A widget inside an expanded subgraph."""
+
+    node: object
+    name: str
+
 
 # A subgraph's two boundary nodes, as their definitions number them.
 _SUBGRAPH_INPUT_ID = -10
@@ -490,6 +606,8 @@ class _Inliner:
         self.nodes: dict = {}
         # (target key, target slot) -> (origin key, origin slot)
         self.edges: dict = {}
+        # id of a definition -> its `_widget_slots`
+        self._slots: dict = {}
         self._flatten(workflow.get("nodes"), workflow.get("links"), "", 0)
 
     @staticmethod
@@ -550,9 +668,12 @@ class _Inliner:
                 return index
         return None
 
-    def _instance_value(self, instance: dict, slot: int):
+    def _instance_value(self, instance: dict, slot: int, name):
         """``(True, value)`` the instance supplies for definition input *slot*."""
         node, definition = instance["node"], instance["definition"]
+        named = node.get(_NAMED_VALUES)
+        if isinstance(named, dict):
+            return name in named, named.get(name)
         values = node.get("widgets_values")
         if not isinstance(values, list) or not values:
             return False, None
@@ -568,12 +689,19 @@ class _Inliner:
             return False, None
         return True, values[rank]
 
-    def _widget_slots(self, definition: dict) -> set[int]:
-        """Definition input slots that feed a widget of an inner node."""
+    def _widget_slots(self, definition: dict) -> dict[int, tuple]:
+        """Definition input slots that feed a widget of an inner node.
+
+        Each with the first such widget, ``(node id, input name)``: the one the
+        instance shows, and whose value it has while it keeps none of its own.
+        """
+        if id(definition) in self._slots:
+            return self._slots[id(definition)]
         inner = {
             n.get("id"): n for n in definition.get("nodes") or () if isinstance(n, dict)
         }
-        slots = set()
+        slots: dict[int, tuple] = {}
+        self._slots[id(definition)] = slots
         for origin, origin_slot, target, target_slot in _normalized_ui_links(
             definition.get("links")
         ):
@@ -582,14 +710,15 @@ class _Inliner:
             inputs = (inner.get(target) or {}).get("inputs") or []
             entry = inputs[target_slot] if 0 <= target_slot < len(inputs) else None
             if isinstance(entry, dict) and entry.get("widget"):
-                slots.add(origin_slot)
+                slots.setdefault(origin_slot, (target, entry.get("name")))
         return slots
 
     def origin(self, key, slot: int, depth: int = 0):
         """What really feeds output *slot* of *key*.
 
         ``("node", key, slot)``, ``("value", v)`` for an instance's own value,
-        or ``None`` when nothing does.
+        ``("widget", w)`` for an input with neither, which the instance shows as
+        the :class:`_InnerWidget` *w*, or ``None`` when nothing does.
         """
         if depth > _MAX_LINK_DEPTH:
             self.problems.append("a wire runs in a circle through subgraphs")
@@ -612,12 +741,17 @@ class _Inliner:
                 if outer_slot is not None
                 else None
             )
-            if edge is not None:
-                found = self.origin(*edge, depth + 1)
-                if found is not None:
-                    return found
-            has, value = self._instance_value(instance, slot)
-            return ("value", value) if has else None
+            found = self.origin(*edge, depth + 1) if edge is not None else None
+            if found is not None and found[0] != "widget":
+                return found
+            has, value = self._instance_value(instance, slot, name)
+            if has:
+                return ("value", value)
+            shown = self._widget_slots(instance["definition"]).get(slot)
+            if shown is None:
+                return found
+            inner = self._key(f"{entry['instance']}:", shown[0])
+            return ("widget", _InnerWidget(inner, shown[1]))
         if entry["kind"] == "instance":
             outputs = entry["node"].get("outputs") or []
             name = (
@@ -675,6 +809,9 @@ class _Inliner:
                         )
                     else:
                         overrides[str(name)] = found[1]
+                elif found and not slot_entry.get("widget"):
+                    # A widget keeps its own value; a plain socket has none.
+                    slot_entry[_SHARED_WIDGET] = found[1]
                 inputs.append(slot_entry)
             node["inputs"] = inputs
             if overrides:
@@ -752,6 +889,8 @@ class _Converter:
     def __init__(self, workflow: dict, object_info: dict):
         self.object_info = object_info
         self.problems: list[str] = []
+        # (a node's inputs, socket name, the inner widget that fills it)
+        self.shared: list[tuple[dict, str, _InnerWidget]] = []
         self.nodes: dict = {}
         for node in workflow.get("nodes") or []:
             if not isinstance(node, dict) or node.get("id") is None:
@@ -1038,12 +1177,19 @@ class _Converter:
     def _node_inputs(self, node: dict, node_class: str) -> dict | None:
         """The API ``inputs`` map for one node, or None when it cannot be read.
 
-        **Both spellings of ``widgets_values`` are accounted for.** The list is
-        positional, so an unexplained entry shifts every value after it; the
-        dict is keyed by name and cannot shift, but a key this class does not
-        declare, or a widget this class declares and the file does not carry,
-        still means the file and ``/object_info`` disagree about the node - and
-        a rebuild from a disagreement is not the rebuild it claims to be.
+        **The values a node saved by name are read by name**, as the editor
+        reads them: a widget the map does not hold takes its declared default,
+        and a name this class does not declare is a widget of the editor's own
+        or one the node has lost, and is not sent. Nothing can shift, so
+        nothing has to be counted.
+
+        **Without that map, both spellings of ``widgets_values`` are accounted
+        for.** The list is positional, so an unexplained entry shifts every
+        value after it; the dict is keyed by name and cannot shift, but a key
+        this class does not declare, or a widget this class declares and the
+        file does not carry, still means the file and ``/object_info`` disagree
+        about the node - and a rebuild from a disagreement is not the rebuild it
+        claims to be.
         """
         declared = list(_declared_inputs(self.object_info[node_class]))
         upload = _has_upload_button(declared)
@@ -1059,18 +1205,36 @@ class _Converter:
         overrides = node.get(_WIDGET_OVERRIDES) or {}
         by_name = isinstance(widget_values, dict)
         positional = widget_values if isinstance(widget_values, list) else []
+        named = node.get(_NAMED_VALUES)
+        if by_name or not isinstance(named, dict):
+            named = {}
+        else:
+            positional = []
+        typed = {**named, **overrides}
         where = f"{node_class} (node {node.get('id')})"
         inputs: dict = {}
         consumed = 0
         widget_names: set[str] = set()
         undefaulted: list[str] = []
+        # The choice whose left-behind controls may come next, as the prefix of
+        # its own inputs.
+        left_by = ""
         index = -1
         while index + 1 < len(declared):
             index += 1
             name, type_field, options, required = declared[index]
-            is_widget = _is_widget(type_field, options)
+            # A name the node saved a value under is a widget, also of a type
+            # only the editor knows (a colour list, an arrangement of layers).
+            is_widget = _is_widget(type_field, options) or name in named
             if is_widget:
                 widget_names.add(name)
+            if left_by and is_widget:
+                # Also before the option's own widgets: a node can gain one
+                # after the file was saved, and it then meets these controls.
+                if not _can_hold_a_control(type_field, options):
+                    consumed = _past_left_controls(positional, consumed)
+                if not name.startswith(left_by):
+                    left_by = ""
             if name in connected:
                 resolved = self._resolve(
                     connected[name], want_type=input_types.get(name)
@@ -1105,7 +1269,7 @@ class _Converter:
                 # the array: the editor keeps the last typed value behind the
                 # socket.
                 if is_widget and not by_name:
-                    consumed += 1 + _extra_widget_slots(options)
+                    consumed += 1 + _extra_widget_slots(type_field, options)
                     control = self._control_slot_by_name(
                         positional, consumed, name, type_field, options, where
                     )
@@ -1143,11 +1307,11 @@ class _Converter:
                 ):
                     return None
                 continue
-            if name in overrides or consumed < len(positional):
+            if name in typed or consumed < len(positional):
                 # The slot is consumed either way; an instance's own value
                 # replaces the default the definition keeps there, and stands
                 # in for one the inner node's file is too old to carry.
-                value = overrides[name] if name in overrides else positional[consumed]
+                value = typed[name] if name in typed else positional[consumed]
                 holds = (
                     _TYPE_HOLDS.get(type_field) if isinstance(type_field, str) else None
                 )
@@ -1168,17 +1332,31 @@ class _Converter:
                     undefaulted.append(name)
                 else:
                     inputs[name] = _prompt_value(default)
-            consumed += 1 + _extra_widget_slots(options)
+            consumed += 1 + _extra_widget_slots(type_field, options)
             control = self._control_slot_by_name(
                 positional, consumed, name, type_field, options, where
             )
             if control is None:
                 return None
             consumed += control
-            if type_field == _DYNAMIC_COMBO and not self._expand_dynamic(
-                declared, index, name, options, inputs.get(name), where
-            ):
-                return None
+            if type_field == _DYNAMIC_COMBO:
+                if not self._expand_dynamic(
+                    declared, index, name, options, inputs.get(name), where
+                ):
+                    return None
+                if _leaves_controls(options):
+                    left_by = f"{name}."
+            if type_field == _DYNAMIC_GROUP:
+                count = inputs.pop(name)
+                rows = _dynamic_group_inputs(name, options, count)
+                if rows is None:
+                    self.problems.append(
+                        f"{where} has {said_of(count)} for the number of its "
+                        f"{name!r}, which this ComfyUI's version of the node "
+                        "does not allow"
+                    )
+                    return None
+                declared[index + 1 : index + 1] = rows
         # **Every wire is sent, declared or not**, under the socket's own name:
         # that is what the editor does when it queues a graph, and it is how a
         # socket this class grows at run time reaches ComfyUI (a V3 autogrow
@@ -1201,6 +1379,16 @@ class _Converter:
                 return None
             if resolved is not None:
                 inputs[name] = resolved
+        # So is a value a subgraph holds for a plain socket of this node. A
+        # widget was read above, unless this ComfyUI's node no longer has it.
+        for entry in node.get("inputs") or []:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if name is None or entry.get("widget"):
+                continue
+            if name in overrides:
+                inputs[name] = _prompt_value(overrides[name])
+            elif _SHARED_WIDGET in entry:
+                self.shared.append((inputs, name, entry[_SHARED_WIDGET]))
         if by_name:
             unknown = sorted(k for k in widget_values if k not in declared_names)
             missing = sorted(
@@ -1222,11 +1410,20 @@ class _Converter:
                 return None
             return inputs
         if node_class == _CUSTOM_COMBO:
+            if named:
+                # Laid out as the array has them, which is how they are read. By
+                # the number in the name: a saved map may hold them in any order.
+                options = (name for name in named if name.startswith("option"))
+                choices = [named[n] for n in sorted(options, key=lambda n: (len(n), n))]
+                positional = [named.get("choice"), named.get("index"), *choices]
+                consumed = 1
             chosen_at = self._custom_combo_index(positional, consumed, inputs, where)
             if chosen_at is None:
                 return None
             inputs["index"] = chosen_at
             consumed = len(positional)
+        if left_by:
+            consumed = _past_left_controls(positional, consumed)
         trailing = list(_EDITOR_WIDGETS.get(node_class, ()))
         if upload:
             trailing.append(_upload_value)
@@ -1291,6 +1488,10 @@ class _Converter:
                 "class_type": node_class,
                 "_meta": {"title": title},
             }
+        for inputs, name, widget in self.shared:
+            source = (prompt.get(str(widget.node)) or {}).get("inputs", {})
+            if widget.name in source:
+                inputs[name] = source[widget.name]
         return prompt
 
 

@@ -20,7 +20,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
+from pixlstash.routes.comfyui import without_peoples_picks
 from pixlstash.services.comfyui_editor_graph import (
     _depths,
     cloud_document,
@@ -1398,6 +1400,46 @@ DYNAMIC_OBJECT_INFO = {
     },
 }
 
+# A paid node's choice of model, where only one model takes a seed.
+_MODEL = [
+    "COMFY_DYNAMICCOMBO_V3",
+    {
+        "options": [
+            {
+                "key": "new",
+                "inputs": {
+                    "required": {
+                        "prompt": ["STRING", {}],
+                        "seed": ["INT", {"control_after_generate": True}],
+                    }
+                },
+            },
+            {"key": "old", "inputs": {"required": {"prompt": ["STRING", {}]}}},
+        ]
+    },
+]
+PAID_OBJECT_INFO = {
+    "PaidVideo": {"input": {"required": {"model": _MODEL}}},
+    "PaidUpscale": {
+        "input": {
+            "required": {
+                "model": _MODEL,
+                "grain": ["INT", {}],
+                "sharp": ["BOOLEAN", {}],
+            }
+        }
+    },
+    "PaidEdit": {"input": {"required": {"model": _MODEL, "note": ["STRING", {}]}}},
+    "PaidBatch": {
+        "input": {
+            "required": {
+                "model": _MODEL,
+                "seeds": ["COMBO", {"options": ["random", "fixed"]}],
+            }
+        }
+    },
+}
+
 
 def _textgen(values):
     return _graph([_node(1, "TextGen", widgets=values)], [])
@@ -1463,6 +1505,104 @@ class TestDynamicCombos:
         prompt, problems = convert_ui_graph_to_api(graph, DYNAMIC_OBJECT_INFO)
         assert problems == []
         assert prompt["1"]["inputs"]["sampling_mode.temperature"] == 0.5
+
+    @pytest.mark.parametrize(
+        "values, model",
+        [
+            (["new", "a cat", 7, "randomize"], "new"),
+            (["new", "a cat", 7, "randomize", "randomize"], "new"),
+            (["new", "a cat", 7, "fixed", "fixed", "increment"], "new"),
+            (["old", "a cat", "randomize"], "old"),
+        ],
+        ids=["never changed", "changed once", "changed twice", "to one with no seed"],
+    )
+    def test_controls_left_by_a_changed_choice_are_passed_over(self, values, model):
+        """The editor of 2026 forgot to take the seed's control away."""
+        graph = _graph([_node(1, "PaidVideo", widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, PAID_OBJECT_INFO)
+        assert problems == []
+        seed = {"model.seed": 7} if model == "new" else {}
+        assert prompt["1"]["inputs"] == {
+            "model": model,
+            "model.prompt": "a cat",
+            **seed,
+        }
+
+    @pytest.mark.parametrize("wired", [False, True])
+    def test_the_nodes_own_settings_come_after_the_controls_left(self, wired):
+        values = ["new", "a cat", 7, "fixed", "randomize", "fixed", 3, True]
+        entry = {"name": "grain", "type": "INT", "widget": {"name": "grain"}}
+        upscale = _node(
+            1,
+            "PaidUpscale",
+            inputs=[entry | {"link": 1}] if wired else [],
+            widgets=values,
+        )
+        number = _node(2, "Number", outputs=[{"type": "INT", "links": [1]}])
+        graph = _graph(
+            [upscale, number] if wired else [upscale],
+            [[1, 2, 0, 1, 0, "INT"]] if wired else [],
+        )
+        info = PAID_OBJECT_INFO | {"Number": {"input": {}, "output": ["INT"]}}
+        prompt, problems = convert_ui_graph_to_api(graph, info)
+        assert problems == []
+        assert prompt["1"]["inputs"] == {
+            "model": "new",
+            "model.prompt": "a cat",
+            "model.seed": 7,
+            "grain": ["2", 0] if wired else 3,
+            "sharp": True,
+        }
+
+    @pytest.mark.parametrize(
+        "gained",
+        [
+            ["COMBO", {"options": ["disabled", "enabled"], "default": "disabled"}],
+            [["disabled", "enabled"], {"default": "disabled"}],
+            ["BOOLEAN", {"default": False}],
+        ],
+        ids=["a choice", "a choice in the older form", "a switch"],
+    )
+    def test_a_setting_the_model_gained_later_keeps_its_default(self, gained):
+        info = deepcopy(PAID_OBJECT_INFO)
+        model = info["PaidVideo"]["input"]["required"]["model"][1]["options"][0]
+        model["inputs"]["required"]["audio"] = gained
+        values = ["new", "a cat", 7, "fixed", "randomize", "randomize"]
+        graph = _graph([_node(1, "PaidVideo", widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, info)
+        assert problems == []
+        assert prompt["1"]["inputs"]["model.seed"] == 7
+        assert prompt["1"]["inputs"]["model.audio"] == gained[1]["default"]
+
+    @pytest.mark.parametrize(
+        "node_type, setting", [("PaidEdit", "note"), ("PaidBatch", "seeds")]
+    )
+    def test_a_setting_that_can_hold_a_controls_word_keeps_it(self, node_type, setting):
+        values = ["new", "a cat", 7, "randomize", "fixed"]
+        graph = _graph([_node(1, node_type, widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, PAID_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"][setting] == "fixed"
+
+    @pytest.mark.parametrize(
+        "node_type, values",
+        [
+            # Is "fixed" the note, or was it left behind?
+            ("PaidEdit", ["new", "a cat", 7, "randomize", "fixed", "a note"]),
+            # No model of this choice brings a control to leave behind.
+            ("TextGen", [256, "on", 0.7, 64, 0.0, True, "fixed"]),
+            ("TextGen", [256, "off", "fixed", True]),
+            # Not a control's word.
+            ("PaidVideo", ["new", "a cat", 7, "randomize", "a dog"]),
+        ],
+    )
+    def test_any_other_value_too_many_is_still_refused(self, node_type, values):
+        graph = _graph([_node(1, node_type, widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(
+            graph, DYNAMIC_OBJECT_INFO | PAID_OBJECT_INFO
+        )
+        assert prompt is None
+        assert problems
 
 
 # ---------------------------------------------------------------------------
@@ -1785,6 +1925,19 @@ CUSTOM_WIDGET_OBJECT_INFO = {
         "input": {"required": {"choice": ["COMBO", {"options": []}]}},
         "input_order": {"required": ["choice"]},
     },
+    "ImageCrop": {
+        "input": {
+            "required": {
+                "crop_region": ["BOUNDING_BOX", {"socketless": True}],
+                "zoom": ["INT", {}],
+            }
+        },
+        "input_order": {"required": ["crop_region", "zoom"]},
+    },
+    "CurveEditor": {
+        "input": {"required": {"curve": ["CURVE", {}]}},
+        "input_order": {"required": ["curve"]},
+    },
 }
 
 
@@ -1846,6 +1999,47 @@ class TestCustomWidgetTypes:
         assert prompt is None
         assert any("options for it do not account" in p for p in problems)
 
+    def test_a_box_is_sent_once_and_its_four_numbers_passed_over(self):
+        """The four numbers can be older than the box: only the box is sent."""
+        box = {"x": 0, "y": 0, "width": 1669, "height": 2688}
+        values = [box, 0, 0, 512, 512, 2]
+        graph = _graph([_node(1, "ImageCrop", widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"crop_region": box, "zoom": 2}
+
+    @pytest.mark.parametrize(
+        "box",
+        [7, {"x": 0, "y": 0, "width": 8}, {"x": 0, "y": 0, "width": 8, "height": "8"}],
+    )
+    def test_half_a_box_is_refused(self, box):
+        graph = _graph([_node(1, "ImageCrop", widgets=[box, 0, 0, 8, 8, 2])], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert prompt is None
+        assert any("takes a BOUNDING_BOX" in p for p in problems)
+
+    def test_a_box_pixlstash_writes_has_the_slots_the_editor_reads(self):
+        box = {"x": 1, "y": 2, "width": 30, "height": 40}
+        graph = {
+            "1": {"class_type": "ImageCrop", "inputs": {"crop_region": box, "zoom": 2}}
+        }
+        layout, why = editor_graph(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert why is None
+        assert layout["nodes"][0]["widgets_values"] == [box, 1, 2, 30, 40, 2]
+
+    def test_a_curve_is_a_widget_and_its_value_is_sent(self):
+        curve = {"points": [[0, 0], [1, 1]], "interpolation": "linear"}
+        graph = _graph([_node(1, "CurveEditor", widgets=[curve])], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"curve": curve}
+
+    def test_a_number_in_a_curves_slot_is_refused(self):
+        graph = _graph([_node(1, "CurveEditor", widgets=[3])], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert prompt is None
+        assert any("takes a CURVE" in p for p in problems)
+
 
 # ---------------------------------------------------------------------------
 # The deprecated PrimitiveNode writes its value into what it is wired to
@@ -1875,6 +2069,281 @@ def _encoder(node_id=6, stale="the encoder's own stale text"):
         ],
         widgets=[stale],
     )
+
+
+_ROWS = {
+    "template": {
+        "required": {
+            "lora_name": [["a.safetensors", "b.safetensors"], {}],
+            "strength": ["FLOAT", {"default": 1.0}],
+            "enabled": ["BOOLEAN", {"default": True}],
+        }
+    },
+    "min": 1,
+    "max": 3,
+}
+NAMED_OBJECT_INFO = {
+    # As ComfyUI 0.50 declares it: ``chroma_subsampling`` is newer than the
+    # file, and ``codec`` is a widget only the editor draws.
+    "MakeVideo": {
+        "input": {
+            "required": {"fps": ["FLOAT", {"default": 30.0}]},
+            "optional": {
+                "bit_depth": [["auto", "8"], {"default": "auto"}],
+                "chroma_subsampling": [["auto", "none"], {"default": "auto"}],
+                "color_space": [["sRGB", "HDR"], {"default": "sRGB"}],
+            },
+        },
+    },
+    "Palette": {
+        "input": {"required": {"palette": ["COLORS", {}], "count": ["INT", {}]}}
+    },
+    "LoadLoras": {
+        "input": {
+            "required": {
+                "loras": ["COMFY_DYNAMICGROUP_V3", _ROWS],
+                "note": ["STRING", {"default": ""}],
+            }
+        },
+    },
+}
+
+
+def _named(node_type, values, named):
+    """One node that holds its values in both of ComfyUI's forms."""
+    node = _node(1, node_type, widgets=values) | {"widgets_values_named": named}
+    prompt, problems = convert_ui_graph_to_api(_graph([node], []), NAMED_OBJECT_INFO)
+    return prompt and prompt["1"]["inputs"], problems
+
+
+class TestValuesSavedByName:
+    """ComfyUI saves each setting by position and, since 1.59, by name too.
+
+    It restores a file by name, so a file reads here as it opens there.
+    """
+
+    def test_a_setting_the_node_gained_since_does_not_shift_the_others(self):
+        named = {
+            "fps": 24,
+            "bit_depth": "8",
+            "color_space": "sRGB",
+            "codec": "none",
+        }
+        inputs, problems = _named("MakeVideo", [24, "8", "sRGB", "none"], named)
+        assert problems == []
+        assert inputs == {
+            "fps": 24,
+            "bit_depth": "8",
+            "chroma_subsampling": "auto",
+            "color_space": "sRGB",
+        }
+
+    def test_a_name_the_file_lacks_takes_its_default_and_not_its_position(self):
+        inputs, problems = _named("MakeVideo", [24, "8", "none", "HDR"], {"fps": 12})
+        assert problems == []
+        assert inputs == {
+            "fps": 12,
+            "bit_depth": "auto",
+            "chroma_subsampling": "auto",
+            "color_space": "sRGB",
+        }
+
+    def test_a_value_only_the_editor_can_draw_is_sent(self):
+        colors = ["#102030", "#405060"]
+        inputs, problems = _named(
+            "Palette", [colors, 2], {"palette": colors, "count": 2}
+        )
+        assert problems == []
+        # A list would read as a wire, so ComfyUI wraps one.
+        assert inputs == {"palette": {"__value__": colors}, "count": 2}
+
+    def test_a_subgraph_reads_its_own_values_by_name(self):
+        graph = _subgraph_workflow(instance_values=["gone", 9.0])
+        graph["nodes"][1]["widgets_values_named"] = {"factor": 2.5}
+        prompt, problems = convert_ui_graph_to_api(graph, SUBGRAPH_OBJECT_INFO)
+        assert problems == []
+        assert prompt["2:5"]["inputs"]["factor"] == 2.5
+
+    def test_a_custom_combo_reads_its_options_by_name(self):
+        named = {"choice": "Music", "index": 0, "option1": "SFX", "option2": "Music"}
+        node = _node(1, "CustomCombo", widgets=["SFX", 0, "SFX", "Music", ""])
+        prompt, problems = convert_ui_graph_to_api(
+            _graph([node | {"widgets_values_named": named}], []),
+            CUSTOM_WIDGET_OBJECT_INFO,
+        )
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"choice": "Music", "index": 1}
+
+    def test_a_custom_combo_takes_its_options_by_their_number(self):
+        named = {"option2": "Music", "option1": "SFX", "choice": "Music", "index": 0}
+        node = _node(1, "CustomCombo", widgets=["Music", 0, "SFX", "Music", ""])
+        prompt, problems = convert_ui_graph_to_api(
+            _graph([node | {"widgets_values_named": named}], []),
+            CUSTOM_WIDGET_OBJECT_INFO,
+        )
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"choice": "Music", "index": 1}
+
+    def test_a_subgraph_keeps_its_value_by_name_only(self):
+        """A value typed on the instance is read without the array beside it."""
+        graph = _subgraph_workflow(instance_values=[])
+        graph["nodes"][1]["widgets_values_named"] = {"factor": 2.5}
+        prompt, problems = convert_ui_graph_to_api(graph, SUBGRAPH_OBJECT_INFO)
+        assert problems == []
+        assert prompt["2:5"]["inputs"]["factor"] == 2.5
+
+    def test_a_persons_lora_named_only_by_name_refuses_the_export(self):
+        """What is converted here is what was checked for people's LoRAs."""
+        node = _node(1, "LoraLoader", widgets=["style.safetensors", 1])
+        named = {"lora_name": "Ann.safetensors", "strength_model": 1}
+        graph = _graph([node | {"widgets_values_named": named}], [])
+        with pytest.raises(HTTPException) as refused:
+            without_peoples_picks(graph, {"0" * 64}, filenames={"ann.safetensors"})
+        assert refused.value.status_code == 409
+
+
+class TestSubgraphValueOnAPlainSocket:
+    """A subgraph's setting that also goes to a socket with no setting of its own.
+
+    Here *factor* goes to ``Scale``, which has a widget for it, and to
+    ``Compare``, which only has a socket.
+    """
+
+    OBJECT_INFO = SUBGRAPH_OBJECT_INFO | {
+        "Compare": {
+            "input": {"required": {"image": ["IMAGE"], "value": ["*"]}},
+            "output": ["IMAGE"],
+        },
+    }
+
+    def _workflow(self, *, socket="value", scale=True, **instance):
+        """The subgraph, and the key its ``Compare`` has once it is expanded."""
+        definition = _definition()
+        scaled = definition["nodes"][0]
+        compare = _node(
+            6,
+            "Compare",
+            inputs=[
+                {"name": "image", "type": "IMAGE", "link": 4},
+                {"name": socket, "type": "*", "link": 5},
+            ],
+            outputs=[{"name": "IMAGE", "type": "IMAGE", "links": [3]}],
+        )
+        scaled["outputs"][0]["links"] = [4]
+        definition["nodes"].append(compare)
+        link = {"type": "*", "target_id": 6}
+        definition["links"][2] |= {"origin_id": 6, "origin_slot": 0}
+        definition["links"] += [
+            link | {"id": 4, "origin_id": 5, "origin_slot": 0, "target_slot": 0},
+            link | {"id": 5, "origin_id": -10, "origin_slot": 1, "target_slot": 1},
+        ]
+        if not scale:
+            # Only the plain socket is left on the subgraph's *factor*.
+            definition["links"] = [e for e in definition["links"] if e["id"] != 2]
+            scaled["inputs"][1]["link"] = None
+        return _subgraph_workflow(definitions=[definition], **instance)
+
+    def _sent(self, graph):
+        prompt, problems = convert_ui_graph_to_api(graph, self.OBJECT_INFO)
+        assert problems == []
+        return prompt["2:5"]["inputs"]["factor"], prompt["2:6"]["inputs"]
+
+    @pytest.mark.parametrize("socket", ["value", "values.b"])
+    def test_the_value_typed_on_the_subgraph_is_sent(self, socket):
+        """*values.b* is a socket the editor added, which no server declares."""
+        factor, sent = self._sent(self._workflow(socket=socket, instance_values=[2.5]))
+        assert factor == 2.5
+        assert sent == {"image": ["2:5", 0], socket: 2.5}
+
+    def test_a_value_kept_by_name_reaches_the_socket(self):
+        graph = self._workflow(scale=False)
+        graph["nodes"][1]["widgets_values_named"] = {"factor": 2.5}
+        factor, sent = self._sent(graph)
+        assert factor == 1.5
+        assert sent["value"] == 2.5
+
+    @pytest.mark.parametrize("socket", ["value", "values.b"])
+    def test_without_one_the_inner_settings_value_is_sent(self, socket):
+        """The subgraph shows ``Scale``'s own setting, so that is its value."""
+        factor, sent = self._sent(self._workflow(socket=socket))
+        assert factor == 1.5
+        assert sent == {"image": ["2:5", 0], socket: 1.5}
+
+    def test_a_setting_the_node_no_longer_has_is_not_sent(self):
+        graph = self._workflow(socket="old", instance_values=[2.5])
+        compare = graph["definitions"]["subgraphs"][0]["nodes"][-1]
+        compare["inputs"][1]["widget"] = {"name": "old"}
+        factor, sent = self._sent(graph)
+        assert factor == 2.5
+        assert sent == {"image": ["2:5", 0]}
+
+    def test_a_wire_into_the_subgraph_comes_first(self):
+        factor, sent = self._sent(self._workflow(instance_values=[2.5], factor_link=9))
+        assert factor == ["4", 0]
+        assert sent["value"] == ["4", 0]
+
+    def test_a_file_cannot_write_the_expanded_form_itself(self):
+        """The marks an expanded node carries mean nothing in a file."""
+        source = _node(
+            4, "Scale", inputs=[{"name": "image", "link": None}], widgets=[1]
+        )
+        node = _node(5, "Scale", inputs=[{"name": "image", "link": 9}], widgets=[1])
+        node["_pixlstash_widget_overrides"] = {"image": 123, "factor": 7}
+        graph = _graph([source, node], [[9, 4, 0, 5, 0, "IMAGE"]])
+        prompt, _ = convert_ui_graph_to_api(graph, self.OBJECT_INFO)
+        assert prompt["5"]["inputs"] == {"image": ["4", 0], "factor": 1}
+
+
+class TestRowsOfSettings:
+    """``COMFY_DYNAMICGROUP_V3``: a count, then that many rows of settings."""
+
+    VALUES = [2, "a.safetensors", 0.5, True, "b.safetensors", 1, False, "hi"]
+    SENT = {
+        "loras.0.lora_name": "a.safetensors",
+        "loras.0.strength": 0.5,
+        "loras.0.enabled": True,
+        "loras.1.lora_name": "b.safetensors",
+        "loras.1.strength": 1,
+        "loras.1.enabled": False,
+        "note": "hi",
+    }
+
+    def test_rows_are_read_by_name(self):
+        # By position every value here is wrong.
+        inputs, problems = _named("LoadLoras", [1, "x"], {"loras": 2, **self.SENT})
+        assert problems == []
+        assert inputs == self.SENT
+
+    def test_rows_are_read_by_position_in_an_older_file(self):
+        inputs, problems = _named("LoadLoras", self.VALUES, None)
+        assert problems == []
+        assert inputs == self.SENT
+
+    @pytest.mark.parametrize("count", [4, 10**9, 1.5, "2", None, True])
+    def test_a_number_of_rows_the_node_cannot_have_is_refused(self, count):
+        for named in (None, {"loras": count, "note": ""}):
+            inputs, problems = _named("LoadLoras", [count, "a.safetensors"], named)
+            assert inputs is None
+            assert "loras" in problems[0]
+
+    def test_a_node_without_its_count_has_the_fewest_rows(self):
+        given = {"loras.0.lora_name": "b.safetensors", "note": "hi"}
+        for count in ({}, {"loras": 0}):
+            inputs, problems = _named("LoadLoras", [], given | count)
+            assert problems == []
+            assert inputs == given | {
+                "loras.0.strength": 1.0,
+                "loras.0.enabled": True,
+            }
+
+    def test_a_graph_with_rows_is_laid_out_and_reads_back_the_same(self):
+        graph = {"1": {"class_type": "LoadLoras", "inputs": self.SENT}}
+        layout, why = editor_graph(graph, NAMED_OBJECT_INFO)
+        assert why is None
+        assert layout["nodes"][0]["widgets_values"] == self.VALUES
+        prompt, problems = convert_ui_graph_to_api(layout, NAMED_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"] == self.SENT
 
 
 class TestPrimitiveNode:
@@ -2684,3 +3153,69 @@ def test_nodes_numbered_anew_come_back_under_their_own_ids():
     back = with_own_ids(back, document)
     assert set(back) == {"30:6", "2"}
     assert back["2"]["inputs"]["source"] == ["30:6", 0]
+
+
+def _by_name(node, **named):
+    return node | {"widgets_values_named": named}
+
+
+def test_a_value_changed_here_wins_over_the_name_the_layout_saved_it_under():
+    """The layout's copy by name is from before; the graph is what runs."""
+    layout, why = editor_graph(_RUNS, _KEYED)
+    assert why is None
+    layout["nodes"] = [
+        _by_name(node, text="a cat") if node["type"] == "Text" else node
+        for node in layout["nodes"]
+    ]
+    graph = deepcopy(_RUNS)
+    graph["1"]["inputs"]["text"] = "a dog"
+    document, why, removed = cloud_document(
+        graph, _KEYED, layout, SECRET_FIELD_RE.search
+    )
+    assert why is None
+    assert "rebuilt" not in removed, "the saved layout is not used"
+    assert "a cat" not in json.dumps(document)
+    back, _ = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    prompt, problems = convert_ui_graph_to_api(back, _KEYED)
+    assert problems == []
+    assert prompt["1"]["inputs"] == {"text": "a dog"}
+
+
+def _key_back(saved):
+    """A bypassed node's key after Comfy Cloud saved the node as *saved*."""
+    _, document, removed = _sent(
+        _by_name(
+            _bypassed(widgets_values=["mine", SECRET]), name="mine", api_key=SECRET
+        )
+    )
+    assert SECRET not in json.dumps(document)
+    sent = next(node for node in document["nodes"] if node["id"] == 9)
+    assert "widgets_values_named" not in sent
+    sent |= saved
+    back, _ = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    return next(node for node in back["nodes"] if node["id"] == 9)
+
+
+def test_a_key_comes_back_under_its_name_too():
+    """Comfy Cloud writes its own copy by name, with the key left empty."""
+    node = _key_back({"widgets_values_named": {"name": "mine", "api_key": ""}})
+    assert node["widgets_values"] == ["mine", SECRET]
+    assert node["widgets_values_named"] == {"name": "mine", "api_key": SECRET}
+
+
+def test_a_key_typed_on_comfy_cloud_stands_under_its_name_too():
+    node = _key_back(
+        {
+            "widgets_values": ["mine", "typed there"],
+            "widgets_values_named": {"name": "mine", "api_key": "typed there"},
+        }
+    )
+    assert node["widgets_values"] == ["mine", "typed there"]
+    assert node["widgets_values_named"] == {"name": "mine", "api_key": "typed there"}
+
+
+def test_a_key_whose_name_the_node_lost_is_still_read():
+    """Without a place by name, the copy by name would hide the key."""
+    node = _key_back({"widgets_values_named": {"name": "mine"}})
+    assert node["widgets_values"] == ["mine", SECRET]
+    assert "widgets_values_named" not in node
