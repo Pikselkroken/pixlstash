@@ -102,6 +102,11 @@ class CreateResult:
 # git and gh
 # ----------------------------------------------------------------------
 
+# git and gh write UTF-8 whatever the system's own encoding is. Read with that
+# encoding, a name such as "Jørn" in git's settings came out garbled on Windows,
+# or ended the command in a decoding error.
+_OUTPUT_TEXT = {"encoding": "utf-8", "errors": "replace"}
+
 
 def _run(command: list[str], *, cwd: Path | None = None) -> str:
     """Run *command*, returning its stdout and turning a failure into a refusal."""
@@ -110,8 +115,8 @@ def _run(command: list[str], *, cwd: Path | None = None) -> str:
             command,
             cwd=cwd,
             capture_output=True,
-            text=True,
             check=False,
+            **_OUTPUT_TEXT,
         )
     except OSError as exc:
         raise PluginError(f"could not run {command[0]}: {exc}") from exc
@@ -165,7 +170,7 @@ def _gh(*arguments: str) -> str | None:
     """Run a ``gh`` command, returning its stdout or None if it did not work."""
     try:
         result = subprocess.run(
-            ["gh", *arguments], capture_output=True, text=True, check=False
+            ["gh", *arguments], capture_output=True, check=False, **_OUTPUT_TEXT
         )
     except OSError:
         # No `gh` on this machine. The caller has a fallback for every use of
@@ -285,7 +290,11 @@ def _has_fork_remote(directory: Path) -> bool:
     contributor to check their remotes, where raising would stop the scaffold.
     """
     listed = subprocess.run(
-        ["git", "remote"], cwd=directory, capture_output=True, text=True, check=False
+        ["git", "remote"],
+        cwd=directory,
+        capture_output=True,
+        check=False,
+        **_OUTPUT_TEXT,
     )
     remotes = listed.stdout.split() if listed.returncode == 0 else []
     return "origin" in remotes and "upstream" in remotes
@@ -347,8 +356,8 @@ def git_identity(directory: Path) -> str | None:
                 ["git", "config", key],
                 cwd=directory,
                 capture_output=True,
-                text=True,
                 check=False,
+                **_OUTPUT_TEXT,
             ).stdout.strip()
         except OSError:
             # No git on this machine. Not fatal here: the caller falls back to
@@ -1186,8 +1195,8 @@ def compare_url(submission: Submission) -> str:
             ["git", "remote", "get-url", "origin"],
             cwd=submission.checkout,
             capture_output=True,
-            text=True,
             check=False,
+            **_OUTPUT_TEXT,
         )
     except OSError as exc:
         # No git on PATH, or a checkout that is no longer there. Neither is

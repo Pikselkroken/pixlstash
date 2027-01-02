@@ -419,6 +419,30 @@ def test_a_zip_holding_a_symlink_is_refused(tmp_path, capsys):
     assert "symlink" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("fault", ["password", "compression", "damaged"])
+def test_a_zip_whose_entry_cannot_be_read_is_refused(
+    tmp_path, plugin_root, capsys, fault
+):
+    archive = tmp_path / "unreadable.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("my_filter.py", IMAGE_PLUGIN)
+    data = bytearray(archive.read_bytes())
+    # The flags and the compression method stand in both headers of the entry.
+    local, central = data.find(b"PK\x03\x04"), data.find(b"PK\x01\x02")
+    if fault == "password":
+        data[local + 6] |= 1
+        data[central + 8] |= 1
+    elif fault == "compression":
+        data[local + 8] = data[central + 10] = 9
+    else:
+        data[local + 30 + len("my_filter.py")] ^= 0xFF
+    archive.write_bytes(data)
+
+    assert _install(archive) == cli.EXIT_REFUSED
+    assert "unreadable.zip is not a readable zip" in capsys.readouterr().err
+    assert not (plugin_root / "image-plugins").exists()
+
+
 def test_a_zip_past_the_size_cap_is_refused(tmp_path, plugin_root, monkeypatch, capsys):
     # Cap lowered so a small, otherwise valid plugin zip crosses it.
     monkeypatch.setattr(plugin_install, "_ZIP_MAX_UNCOMPRESSED_BYTES", 4096)

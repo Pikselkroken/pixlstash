@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+import zlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError
@@ -493,7 +494,13 @@ def _extract_zip(archive: Path, target: Path) -> Path:
                         "Refusing the whole archive."
                     )
             bundle.extractall(root)
-    except zipfile.BadZipFile as exc:
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        NotImplementedError,  # a compression method this Python cannot read
+        RuntimeError,  # an entry that needs a password
+    ) as exc:
         raise PluginError(f"{archive.name} is not a readable zip: {exc}") from exc
 
     # A zip made from a folder (or downloaded from GitHub) has one directory at

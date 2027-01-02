@@ -242,6 +242,36 @@ def test_the_git_identity_is_the_default_author(checkout, monkeypatch):
     assert 'author = "Ada <a@b.com>"' in module.read_text(encoding="utf-8")
 
 
+def test_a_git_name_is_read_as_utf8_whatever_the_system_encoding_is(tmp_path):
+    """A child process, because the encoding is fixed when Python starts."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for key, value in (("name", "Jørn Дом"), ("email", "me@example.com")):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), "config", f"user.{key}", value], check=True
+        )
+    read = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; from pixlstash import plugin_create;"
+            "print(ascii(plugin_create.git_identity(Path(sys.argv[1]))))",
+            str(tmp_path),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "LC_ALL": "C",
+            "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert read.returncode == 0, read.stderr
+    assert read.stdout.strip().splitlines()[-1] == ascii("Jørn Дом <me@example.com>")
+
+
 def test_a_machine_with_no_git_identity_still_gets_a_valid_placeholder(
     checkout, monkeypatch
 ):
