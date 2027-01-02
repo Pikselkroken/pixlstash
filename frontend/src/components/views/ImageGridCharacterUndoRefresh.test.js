@@ -220,7 +220,7 @@ describe("character assignment undo grid reconciliation", () => {
   it("refetches the active character after the undo succeeds", async () => {
     const store = primeUndo();
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.undo();
@@ -237,7 +237,7 @@ describe("character assignment undo grid reconciliation", () => {
   it("does not refetch All Pictures for the same undo", async () => {
     const store = primeUndo();
     const wrapper = mountGrid("ALL");
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.undo();
@@ -267,7 +267,7 @@ describe("character assignment redo grid reconciliation", () => {
     characterHasPicture = false;
     const store = primeRedo();
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     expect(wrapper.vm.allGridImages).toEqual([]);
     apiGet.mockClear();
 
@@ -304,7 +304,7 @@ describe("character assignment redo grid reconciliation", () => {
       return { data: {} };
     });
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.redo();
@@ -320,7 +320,7 @@ describe("character assignment redo grid reconciliation", () => {
     characterHasPicture = false;
     const store = primeRedo();
     const wrapper = mountGrid("ALL");
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.redo();
@@ -334,7 +334,7 @@ describe("character assignment redo grid reconciliation", () => {
     const unrelated = { ...ASSIGNMENT, id: 19, op_type: "pictures.tags.add" };
     const store = primeRedo(unrelated);
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.redo();
@@ -349,7 +349,7 @@ describe("character assignment redo grid reconciliation", () => {
     const store = primeRedo();
     apiPost.mockRejectedValueOnce(new Error("redo failed"));
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.redo();
@@ -364,7 +364,7 @@ describe("character assignment redo grid reconciliation", () => {
     characterHasPicture = false;
     const store = primeRedo();
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     wrapper.vm.$.setupState.lightboxOpen = true;
     apiGet.mockClear();
 
@@ -485,7 +485,7 @@ describe("a person created from selected pictures says what was assigned", () =>
       return { data: {} };
     });
     const wrapper = mountGrid("ALL");
-    await flushPromises();
+    await settleMount();
     wrapper.vm.$.setupState.selectedImageIds = [101, 102];
     await wrapper.vm.$.setupState.handleCreateCharacterFromMenu("Wren");
     await wrapper.vm.$.setupState.handleCreatePersonSaved({
@@ -575,7 +575,7 @@ describe("rating undo card refresh", () => {
     // The rating is not a character change, so the character refetch above
     // stays out of it: only the card refresh can repair the card.
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     wrapper.vm.$.setupState.allGridImages = [
       { id: 101, name: "rated.jpg", width: 100, height: 100, score: 3 },
     ];
@@ -673,7 +673,7 @@ describe("rating undo card refresh", () => {
     if (view.favouritesOnly) useFilterStore().favouriteOnlyFilter = true;
     const store = primeUndo({ ...RATING, op_type: opType });
     const wrapper = mountGrid("ALL");
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.undo();

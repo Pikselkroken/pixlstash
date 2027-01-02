@@ -162,6 +162,8 @@ export class NoticeHost {
   async setTheme(mode) {
     const res = await this.page.request.patch('/api/v1/users/me/config', {
       data: { theme_mode: mode },
+      // Its own connection, as in `ownerApi` (fixtures/test.js).
+      headers: { Connection: 'close' },
     })
     expect(res.ok(), `saving theme_mode=${mode} failed: ${res.status()}`).toBe(
       true,

@@ -169,8 +169,9 @@ pruned fixture lands, then activates automatically.
 ```
 e2e/
   fixtures/test.js   extended `test` — apiContext (ALL token), credentials,
-                     grid/lightbox/settings page-object fixtures, and
-                     loginToFreshSession() for the isolated logout spec
+                     grid/lightbox/settings page-object fixtures,
+                     loginToFreshSession() for the isolated logout spec, and
+                     putSettingsBack(), which every worker runs first
   fixtures/workflowsApi.js
                      the real workflow API for the Workflows specs that run
                      without fakes: store/duplicate a workflow, clean up
@@ -214,6 +215,9 @@ checklist shrinks as coverage grows.
   specs after it. The logout
   spec mints an isolated session (`loginToFreshSession`) because the backend
   tracks sessions in-memory and logout would otherwise pop the shared session.
+- A spec that changes a user setting puts it back itself. If it fails before
+  that, the worker Playwright starts next puts back every setting to its value
+  at the start of the run, so neither the retry nor a later spec sees it.
 - Models shelf specs that move or delete files act only on stubs they stage
   themselves (`stageStub` in `pages/ModelShelfPage.js`, through
   `POST /model-files` into the seeded folder) and delete them in `afterEach`.
