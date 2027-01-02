@@ -132,11 +132,12 @@ from pixlstash.hub.workflows import (
     recipes_for_topology,
     unvouched_model_values,
 )
-from pixlstash.pixl_logging import get_logger
+from pixlstash.pixl_logging import get_logger, setting_for_log
 from pixlstash.routes._helpers import require_hub
 from pixlstash.services.a1111_recipe import reduce_a1111
 from pixlstash.services.comfyui_recipe_service import (
     CLIP_TYPE_BY_FAMILY,
+    FILE_SAVE_NODE_CLASSES,
     LORA_DIGEST_FIELD_RE,
     LORA_FILENAME_FIELD_RE,
     MAX_SEED_64,
@@ -178,7 +179,6 @@ from pixlstash.services.comfyui_recipe_service import (
     swap_to_adapter_loader,
 )
 from pixlstash.services.comfyui_service import (
-    FILE_SAVE_NODE_CLASSES,
     PIXLSTASH_PICTURE_LOADER,
     _extract_output_node_ids,
     RUN_CLIENT_ID,
@@ -3157,7 +3157,7 @@ def _mark_shelf_copies(groups: list[RunGroup], hub) -> None:
     """Mark ``on_shelf`` each missing model PixlStash's shelf has a copy of.
 
     Present only when true, like ``downloadable``: the shelf has it, but this
-    run cannot load it from there (ComfyUI on another computer, two shelf
+    run cannot load it from there (ComfyUI in Docker on this computer, two shelf
     files of that name). Without it the file is in neither PixlStash nor
     ComfyUI, and the Run popup says so. A model a loader names by digest is
     looked up by its digest; any other by name among shelf files of its
@@ -9707,8 +9707,8 @@ def create_router(server) -> APIRouter:
             "takes; nothing in between reaches the library. Poll GET "
             "/studio/figure-shoots/{job_id}. 409 when the packages are not "
             "installed, a shoot is running or ComfyUI cannot be read; 422 when "
-            "the scene is not ready (no location picture, no cast, someone "
-            "with no box or no reference picture)."
+            "the scene is not ready (no location picture, no cast, more than "
+            "nine people, someone with no box or no reference picture)."
         ),
         response_model=FigureShootStarted,
     )
@@ -10653,7 +10653,7 @@ def create_router(server) -> APIRouter:
     def _tag_save_nodes(graph: dict, tagged_prefix) -> bool:
         """Rewrite each file saver's ``filename_prefix`` to ``tagged_prefix(own)``.
 
-        ``SaveImage`` and the video savers (``FILE_SAVE_NODE_CLASSES``).
+        The picture and the video savers (``FILE_SAVE_NODE_CLASSES``).
 
         Each save node keeps its OWN prefix under the tag; one wired from
         another node is left alone, since overwriting it drops the link.
@@ -16054,11 +16054,11 @@ def create_router(server) -> APIRouter:
         for d, now in changed:
             logger.info(
                 "[workflows] Workflow %s: the graph saved over it changes %s "
-                "from %r to %r%s.",
+                "from %s to %s%s.",
                 workflow_id,
                 d.label,
-                d.value,
-                now,
+                setting_for_log(d.value),
+                setting_for_log(now),
                 ", over the value typed for it" if d.provenance == EDITED else "",
             )
 

@@ -73,6 +73,7 @@
         class="ctx-item wcs-row"
         role="menuitemradio"
         :aria-checked="String(row.current)"
+        :disabled="!!row.unsupported"
         :data-testid="`workflows-comfyui-row-${row.id}`"
         @click="pick(row)"
       >
@@ -133,7 +134,15 @@
 </template>
 
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 import ComfyuiIcon from "../widgets/ComfyuiIcon.vue";
 import ConnectComfyCloudDialog from "./ConnectComfyCloudDialog.vue";
@@ -168,6 +177,7 @@ const STATUS = {
   connected: "Connected",
   offline: "Offline",
   unknown: "Not checked",
+  unsupported: "Not supported",
 };
 
 // As the server matches them: case and a trailing slash aside.
@@ -198,7 +208,9 @@ function describe(entry) {
   const answer = answers[urlKey(entry.url)];
   let state = entry.status || "checking";
   let gpu = gpuLabel(entry.gpu, entry.vram_mb);
-  if (answer === "failed") state = "unknown";
+  // On another computer, kept from an older version (#5396): never run on.
+  if (entry.unsupported) state = "unsupported";
+  else if (answer === "failed") state = "unknown";
   else if (answer) {
     state = answer.reachable ? "connected" : "offline";
     gpu = answer.reachable ? gpuLabel(answer.gpu, answer.vram_mb) : "";
@@ -211,6 +223,7 @@ function describe(entry) {
     current: sameUrl(entry.url, filterStore.comfyuiUrl),
     state,
     gpu,
+    unsupported: entry.unsupported || "",
   };
 }
 
@@ -249,8 +262,47 @@ async function check(url) {
   }
 }
 
-// ponytail: checked on mount, on an address change and on each menu open, not
-// polled; a ComfyUI that stops reads Connected until the menu is next opened.
+// shortcut: checked on mount, on an address change and on each menu open; only
+// rechecked on waking or by timer while not connected, so a ComfyUI that stops
+// reads Connected until the menu is next opened.
+const RETRY_MS = 30_000;
+
+function recheck() {
+  const url = filterStore.comfyuiUrl;
+  if (document.visibilityState !== "visible") return;
+  if (state.value !== "offline" && state.value !== "unknown") return;
+  if (filterStore.comfyuiConfigured && url) check(url);
+}
+
+// After a laptop sleeps the probe can fail before the network is back, so a
+// ComfyUI that is not connected is asked again: on waking, and every
+// RETRY_MS until it answers.
+let retryTimer = null;
+watch(
+  state,
+  (now) => {
+    clearInterval(retryTimer);
+    retryTimer =
+      now === "offline" || now === "unknown"
+        ? setInterval(recheck, RETRY_MS)
+        : null;
+  },
+  { immediate: true },
+);
+
+onMounted(() => {
+  document.addEventListener("visibilitychange", recheck);
+  window.addEventListener("focus", recheck);
+  window.addEventListener("online", recheck);
+});
+
+onBeforeUnmount(() => {
+  clearInterval(retryTimer);
+  document.removeEventListener("visibilitychange", recheck);
+  window.removeEventListener("focus", recheck);
+  window.removeEventListener("online", recheck);
+});
+
 watch(
   () => filterStore.comfyuiUrl,
   (url) => {
@@ -269,7 +321,7 @@ watch(open, async (on) => {
     return;
   }
   await load();
-  rows.value.forEach((row) => check(row.url));
+  rows.value.filter((row) => !row.unsupported).forEach((row) => check(row.url));
 });
 
 /** Run on *row* from now on: what the config PATCH of `comfyui_url` does. */

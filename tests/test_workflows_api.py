@@ -213,7 +213,7 @@ from tests.authz_guard import (  # noqa: F401
     matched_route_paths,
     no_spa_fallback,
 )
-from tests.network_vectors import LAN_IPV4, PRIVATE_10_IPV4
+from tests.network_vectors import LAN_IPV4, PRIVATE_172_IPV4
 from tests.utils import bearer_client, mint_read_token, quiesce_background_work
 from pixlstash.db_models.adapter_attachment import AdapterAttachment
 from pixlstash.services.comfyui_recipe_service import detect_lora_targets
@@ -1678,12 +1678,12 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
         monkeypatch, (200, {"system": {"comfyui_version": "0.3.62"}})
     )
     r = workflow_env.owner.post(
-        f"{API}/comfyui/probe", json={"url": " https://comfy.example.com:8188 "}
+        f"{API}/comfyui/probe", json={"url": " https://localhost:8188 "}
     )
     assert r.status_code == 200, r.text
     assert r.json() == {
         "reachable": True,
-        "url": "https://comfy.example.com:8188/",
+        "url": "https://localhost:8188/",
         "version": "0.3.62",
         "detail": None,
         # system_stats carried no argv, so whether it listens is not known.
@@ -1694,10 +1694,78 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
         # It answered, so the nodes were asked for, and are not there.
         "can_open_workflows": False,
     }
-    assert asked == [
-        "https://comfy.example.com:8188/system_stats",
-        "https://comfy.example.com:8188/extensions",
-    ]
+    # Asked at the address the name was vetted to, not by the name again.
+    pinned = comfyui_link_service.locate("https://localhost:8188/")[1]
+    assert asked == [f"{pinned}system_stats", f"{pinned}extensions"]
+
+
+@pytest.mark.parametrize(
+    "url, where",
+    [
+        ("http://localhost:8188/", "this_computer"),
+        ("http://LOCALHOST.:8188/", "this_computer"),
+        ("http://127.0.1.1:8188/", "this_computer"),
+        ("http://[::1]:8188/", "this_computer"),
+        ("http://[::ffff:127.0.0.1]:8188/", "this_computer"),
+        ("http://0.0.0.0:8188/", None),
+        ("http://192.0.2.20:8188/", None),
+        ("http://comfy.example.com:8188/", None),
+    ],
+)
+def test_the_place_of_a_comfyui_is_read_from_its_host_name(url, where):
+    assert comfyui_service.comfyui_place(url) == where
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://comfy.example.com:8188",
+        f"http://{LAN_IPV4}:8188",
+        "http://host.docker.internal:8188",
+        "http://0.0.0.0:8188",
+    ],
+)
+def test_every_route_refuses_a_comfyui_on_another_computer(
+    workflow_env, monkeypatch, url
+):
+    """The probe, adding, moving and picking a connection answer 400 and ask
+    nothing (#5396); the same routes take an address on this computer."""
+    monkeypatch.delenv("PIXLSTASH_IN_DOCKER", raising=False)
+    monkeypatch.setattr(os.path, "exists", lambda path: False)
+    monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
+    asked = _system_stats_answer(monkeypatch, (200, {"system": {}}))
+    owner = workflow_env.owner
+    before = owner.get(f"{API}/comfyui/connections").json()
+    here = "http://127.0.0.1:8191/"
+    r = owner.post(f"{API}/comfyui/connections", json={"url": here})
+    assert r.status_code == 200, r.text
+    moved = next(c for c in r.json()["connections"] if c["url"] == here)
+    try:
+        for method, path, body in (
+            ("POST", f"{API}/comfyui/probe", {"url": url}),
+            ("POST", f"{API}/comfyui/connections", {"url": url}),
+            ("PATCH", f"{API}/comfyui/connections/{moved['id']}", {"url": url}),
+            ("PATCH", f"{API}/users/me/config", {"comfyui_url": url}),
+        ):
+            r = owner.request(method, path, json=body)
+            assert r.status_code == 400, f"{method} {path}: {r.text}"
+            assert r.json()["detail"] == comfyui_service.OTHER_COMPUTER_DETAIL
+        assert asked == []
+        after = owner.get(f"{API}/comfyui/connections").json()
+        assert [c["url"] for c in after["connections"]] == [
+            c["url"] for c in before["connections"]
+        ] + [here]
+        assert after["current"] == before["current"]
+        # The control: each route takes an address on this computer.
+        r = owner.post(f"{API}/comfyui/probe", json={"url": "http://[::1]:8191"})
+        assert r.status_code == 200, r.text
+        r = owner.patch(
+            f"{API}/comfyui/connections/{moved['id']}",
+            json={"url": "http://localhost:8192"},
+        )
+        assert r.status_code == 200, r.text
+    finally:
+        owner.delete(f"{API}/comfyui/connections/{moved['id']}")
 
 
 @pytest.mark.parametrize(
@@ -1822,7 +1890,7 @@ def test_the_probe_refuses_an_address_that_is_not_http(workflow_env, monkeypatch
 # ===========================================================================
 
 _THIS_PC = "http://127.0.0.1:8188/"
-_RENDER_BOX = "http://192.0.2.20:8188/"
+_RENDER_BOX = "http://127.0.0.1:8189/"
 
 
 @pytest.fixture
@@ -1916,6 +1984,7 @@ def test_a_single_saved_address_upgrades_to_one_current_connection(
                 "nodes": None,
                 "cloud": False,
                 "link": _UNLINKED,
+                "unsupported": None,
             }
         ],
         "current": comfyui_connections.SAVED_ADDRESS_ID,
@@ -1929,7 +1998,7 @@ def test_adding_a_connection_does_not_switch_and_picking_it_does(
 ):
     r = workflow_env.owner.post(
         f"{API}/comfyui/connections",
-        json={"url": " http://192.0.2.20:8188 ", "name": "Render box"},
+        json={"url": " http://127.0.0.1:8189 ", "name": "Render box"},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -1958,7 +2027,7 @@ def test_adding_a_connection_does_not_switch_and_picking_it_does(
 def test_clearing_the_address_removes_that_connection_and_the_next_takes_over(
     workflow_env, saved_address
 ):
-    laptop = "http://192.0.2.30:8188/"
+    laptop = "http://127.0.0.1:8190/"
     for url in (_RENDER_BOX, laptop):
         workflow_env.owner.post(f"{API}/comfyui/connections", json={"url": url})
     r = workflow_env.owner.patch(f"{API}/users/me/config", json={"comfyui_url": None})
@@ -2212,7 +2281,7 @@ def test_picking_a_listed_address_spelled_differently_does_not_move_the_current(
     workflow_env.owner.post(f"{API}/comfyui/connections", json={"url": _RENDER_BOX})
     before = _connections(workflow_env)["connections"]
     workflow_env.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "HTTP://192.0.2.20:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "HTTP://127.0.0.1:8189"}
     )
     body = _connections(workflow_env)
     assert body["connections"] == before
@@ -2222,15 +2291,16 @@ def test_picking_a_listed_address_spelled_differently_does_not_move_the_current(
 def test_a_stored_entry_is_read_whole():
     """A row missing its name, or with a field of the wrong type, still answers
     the response model instead of failing it."""
+    elsewhere = "http://192.0.2.20:8188/"
     stored = json.dumps(
-        [{"id": "x", "url": _RENDER_BOX, "status": "weird", "gpu": 3, "vram_mb": "8"}]
+        [{"id": "x", "url": elsewhere, "status": "weird", "gpu": 3, "vram_mb": "8"}]
     )
     user = User(comfyui_url=_THIS_PC, comfyui_connections=stored)
     [entry] = comfyui_connections.read(user)
     assert entry == {
         "id": "x",
         "name": "192.0.2.20",
-        "url": _RENDER_BOX,
+        "url": elsewhere,
         "status": None,
         "gpu": None,
         "vram_mb": None,
@@ -2343,8 +2413,11 @@ class _FakeComfyUI:
         # What a client that follows redirects would have re-sent to the
         # Location: a host nobody checked.
         self.followed: list[dict] = []
+        self.asked: list[str] = []
+        self.posted: list[str] = []
 
     def get(self, url, timeout=None, headers=None, **kwargs):
+        self.asked.append(url)
         path = urlsplit(url).path
         if path.endswith("/system_stats"):
             system = {"comfyui_version": "0.38.2"}
@@ -2382,6 +2455,7 @@ class _FakeComfyUI:
             "the settings write carries the token and must not go through a proxy"
         )
         self.writes.append(json)
+        self.posted.append(url)
         if 300 <= self.settings_status < 400 and allow_redirects:
             self.followed.append(json)
         if self.settings_status != 200:
@@ -2423,11 +2497,23 @@ def comfy_at(workflow_env, monkeypatch):
     monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
     fakes: list[_FakeComfyUI] = []
 
-    def at(url: str, **kwargs) -> _FakeComfyUI:
+    def at(url: str, *, saved_by_older_build: bool = False, **kwargs) -> _FakeComfyUI:
         fake = _FakeComfyUI(workflow_env.server, **kwargs)
         fakes.append(fake)
         monkeypatch.setattr(comfyui_link_service.requests, "get", fake.get)
         monkeypatch.setattr(comfyui_link_service.requests, "post", fake.post)
+        if saved_by_older_build:
+            # An address the routes now refuse (#5396), saved as an older
+            # build did.
+            def change(user) -> bool:
+                comfyui_connections.add(user, None, url)
+                comfyui_connections.set_url(user, url)
+                return True
+
+            comfyui_connections.save(
+                workflow_env.server, workflow_env.server.auth.get_user().id, change
+            )
+            return fake
         r = workflow_env.owner.patch(
             f"{API}/users/me/config", json={"comfyui_url": url}
         )
@@ -3443,10 +3529,13 @@ def test_the_link_says_when_other_computers_can_reach_comfyui(
     assert (status["where"], status["exposure"]) == (where, exposure)
 
 
-def test_a_comfyui_on_another_computer_is_always_reachable_by_others():
-    probe = {"listens_on_network": False}
-    assert comfyui_link_service.exposure("local_network", probe) == "other_computer"
-    assert comfyui_link_service.exposure("this_computer", probe) is None
+def test_only_listen_makes_a_comfyui_reachable_by_others():
+    assert comfyui_link_service.exposure("this_computer", {}) is None
+    assert comfyui_link_service.exposure("docker_host", {}) is None
+    # An older build's "other_computer" warning is gone with its links.
+    assert comfyui_link_service.exposure("local_network", {}) is None
+    probe = {"listens_on_network": True}
+    assert comfyui_link_service.exposure("this_computer", probe) == "listening"
 
 
 def test_no_token_is_minted_when_the_nodes_are_missing(workflow_env, comfy_at):
@@ -3462,34 +3551,223 @@ def test_no_token_is_minted_when_the_nodes_are_missing(workflow_env, comfy_at):
     assert _link_tokens(workflow_env.server) == []
 
 
-def test_a_comfyui_outside_the_local_network_is_left_to_set_up_by_hand(
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://8.8.8.8:8188/",
+        f"http://{LAN_IPV4}:8188/",
+        "http://comfy.example.com:8188/",
+        # Docker's name for its host, but PixlStash is not in Docker.
+        "http://host.docker.internal:8188/",
+    ],
+)
+def test_a_comfyui_on_another_computer_is_never_linked(
+    workflow_env, comfy_at, monkeypatch, url
+):
+    """An address an older build saved: nothing is asked of it and no key is
+    made, whatever the server listens on (#5396)."""
+    monkeypatch.delenv("PIXLSTASH_IN_DOCKER", raising=False)
+    monkeypatch.setattr(os.path, "exists", lambda path: False)
+    monkeypatch.setitem(workflow_env.server._server_config, "host", "0.0.0.0")
+    fake = comfy_at(url, saved_by_older_build=True)
+    steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
+    assert (steps["reach"]["state"], steps["reach"]["reason"]) == (
+        "failed",
+        "other_computer",
+    ), steps
+    assert steps["reach"]["detail"] == comfyui_service.OTHER_COMPUTER_DETAIL
+    assert fake.asked == [] and fake.writes == []
+    assert _link_tokens(workflow_env.server) == []
+
+
+def _public_id(server, token_id: int) -> str:
+    def find(session):
+        return session.get(UserToken, token_id).public_id
+
+    return server.auth._db.run_task(find, priority=DBPriority.IMMEDIATE)
+
+
+def test_start_up_revokes_the_key_of_a_comfyui_on_another_computer(
     workflow_env, comfy_at
 ):
-    fake = comfy_at("http://8.8.8.8:8188/")
-    steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
-    assert (steps["link"]["state"], steps["link"]["reason"]) == (
-        "needs_you",
-        "not_local",
+    """An older build's link to a ComfyUI on the network: its key is revoked,
+    the connection stays listed as no longer supported, and runs move to the
+    ComfyUI on this computer. A link here is left alone (#5396)."""
+    server = workflow_env.server
+    here = "http://127.0.0.1:18188/"
+    elsewhere = f"http://{LAN_IPV4}:8188/"
+    comfy_at(here)
+    assert workflow_env.owner.post(f"{API}/comfyui/link").json()["linked"] is True
+    here_id = comfyui_connections.current_id(server.auth.get_user())
+    here_record = comfyui_link_service.link_record(server, here_id)
+    comfy_at(elsewhere, saved_by_older_build=True)
+    user = server.auth.get_user()
+    elsewhere_id = comfyui_connections.current_id(user)
+    assert elsewhere_id != here_id
+    minted = workflow_env.owner.post(
+        f"{API}/users/me/token", json={"description": "older link", "scope": "ALL"}
+    ).json()
+    public_id = _public_id(server, minted["token_id"])
+    comfyui_link_service._save_record(
+        server,
+        elsewhere_id,
+        {
+            "token_public_id": public_id,
+            "comfyui_url": elsewhere,
+            # Mislabelled, so the address alone has to catch it.
+            "where": "this_computer",
+        },
     )
-    assert fake.writes == []
-    assert _link_tokens(workflow_env.server) == []
+    older = bearer_client(server, minted["token"])
+    assert older.get(f"{API}/pictures").status_code == 200, "the key was never live"
+
+    comfyui_link_service.retire_other_computers(server)
+
+    assert older.get(f"{API}/pictures").status_code == 401
+    assert comfyui_link_service.link_record(server, elsewhere_id) == {}
+    assert comfyui_link_service.link_record(server, here_id) == here_record
+    body = _connections(workflow_env)
+    by_id = {c["id"]: c for c in body["connections"]}
+    assert by_id[elsewhere_id]["unsupported"] == comfyui_service.OTHER_COMPUTER_DETAIL
+    assert by_id[here_id]["unsupported"] is None
+    assert body["current"] == here_id
+    # Runs on it are refused with the same reason, before anything is sent.
+    with pytest.raises(HTTPException) as refused:
+        comfyui_service._submit_comfyui_prompt(elsewhere.rstrip("/"), {})
+    assert (refused.value.status_code, refused.value.detail) == (
+        409,
+        comfyui_service.OTHER_COMPUTER_DETAIL,
+    )
+    with pytest.raises(HTTPException):
+        comfyui_service._upload_image_to_comfyui(elsewhere.rstrip("/"), __file__)
+    # A settings save sending the current address back unchanged still works
+    # while an older build's address is current.
+    comfy_at(elsewhere, saved_by_older_build=True)
+    r = workflow_env.owner.patch(
+        f"{API}/users/me/config", json={"comfyui_url": elsewhere}
+    )
+    assert r.status_code == 200, r.text
+    # Any other spelling of it is a change, and checked.
+    r = workflow_env.owner.patch(
+        f"{API}/users/me/config", json={"comfyui_url": elsewhere.upper()}
+    )
+    assert r.status_code == 400, r.text
+    # The owner can still remove it.
+    r = workflow_env.owner.delete(f"{API}/comfyui/connections/{elsewhere_id}")
+    assert r.status_code == 200, r.text
 
 
-def test_a_comfyui_on_the_local_network_needs_remote_access_with_https(
+def test_a_key_that_could_not_be_revoked_is_tried_again_at_the_next_start(
     workflow_env, comfy_at, monkeypatch
 ):
-    fake = comfy_at(f"http://{LAN_IPV4}:8188/")
-    # This server listens on loopback only: remote access is effectively off.
-    steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
-    assert steps["reach"]["state"] == "done", steps
-    assert steps["link"]["reason"] == "remote_access_off", steps
-    # Listening on the network, but plain HTTP.
-    monkeypatch.setitem(workflow_env.server._server_config, "host", "0.0.0.0")
-    monkeypatch.setitem(workflow_env.server._server_config, "require_ssl", False)
-    steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
-    assert steps["link"]["reason"] == "https_off", steps
-    assert fake.writes == []
-    assert _link_tokens(workflow_env.server) == []
+    """Fails closed: a failed revoke keeps the record, so nothing forgets the
+    live key, and the next start revokes it (#5396)."""
+    server = workflow_env.server
+    elsewhere = f"http://{LAN_IPV4}:8188/"
+    comfy_at(elsewhere, saved_by_older_build=True)
+    connection_id = comfyui_connections.current_id(server.auth.get_user())
+    minted = workflow_env.owner.post(
+        f"{API}/users/me/token", json={"description": "older link", "scope": "ALL"}
+    ).json()
+    record = {
+        "token_public_id": _public_id(server, minted["token_id"]),
+        "comfyui_url": elsewhere,
+        "where": "local_network",
+    }
+    comfyui_link_service._save_record(server, connection_id, record)
+    older = bearer_client(server, minted["token"])
+    real_delete = comfyui_link_service._delete_key
+    monkeypatch.setattr(comfyui_link_service, "_delete_key", lambda *a: False)
+    try:
+        comfyui_link_service.retire_other_computers(server)
+        assert comfyui_link_service.link_record(server, connection_id) == record
+    finally:
+        monkeypatch.setattr(comfyui_link_service, "_delete_key", real_delete)
+    comfyui_link_service.retire_other_computers(server)
+    assert comfyui_link_service.link_record(server, connection_id) == {}
+    assert older.get(f"{API}/pictures").status_code == 401
+    workflow_env.owner.delete(f"{API}/comfyui/connections/{connection_id}")
+
+
+def test_start_up_leaves_comfyui_turned_off(workflow_env):
+    """No current address is ComfyUI turned off: start-up does not switch it
+    on to a saved connection (#5396)."""
+    server = workflow_env.server
+    owner = server.auth.get_user()
+    saved = (owner.comfyui_url, owner.comfyui_connections)
+
+    def turn_off(user):
+        comfyui_connections.add(user, None, "http://127.0.0.1:18194/")
+        user.comfyui_url = None
+        return True
+
+    comfyui_connections.save(server, owner.id, turn_off)
+    try:
+        comfyui_link_service.retire_other_computers(server)
+        assert server.auth.get_user().comfyui_url is None
+    finally:
+
+        def restore(user):
+            user.comfyui_url, user.comfyui_connections = saved
+            return True
+
+        comfyui_connections.save(server, owner.id, restore)
+
+
+def test_a_record_an_older_build_placed_on_the_network_is_revoked(
+    workflow_env, comfy_at
+):
+    """The older build's own ``local_network`` counts, whatever the address
+    reads as under today's rules (#5396)."""
+    server = workflow_env.server
+    comfy_at("http://127.0.0.1:18188/")
+    connection_id = comfyui_connections.current_id(server.auth.get_user())
+    minted = workflow_env.owner.post(
+        f"{API}/users/me/token", json={"description": "older link", "scope": "ALL"}
+    ).json()
+    comfyui_link_service._save_record(
+        server,
+        connection_id,
+        {
+            "token_public_id": _public_id(server, minted["token_id"]),
+            "comfyui_url": "http://127.0.0.1:18188/",
+            "where": "local_network",
+        },
+    )
+    comfyui_link_service.retire_other_computers(server)
+    assert comfyui_link_service.link_record(server, connection_id) == {}
+    older = bearer_client(server, minted["token"])
+    assert older.get(f"{API}/pictures").status_code == 401
+
+
+def test_a_comfyui_on_the_docker_host_is_linked_through_loopback(
+    workflow_env, comfy_at, monkeypatch
+):
+    """PixlStash in Docker reaches a ComfyUI on its host by Docker's name for
+    it, which resolves to a private address on Docker's own network."""
+    monkeypatch.setenv("PIXLSTASH_IN_DOCKER", "1")
+    real = socket.getaddrinfo
+
+    def answers(host, *args, **kwargs):
+        if host == comfyui_service.DOCKER_HOST_NAME:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PRIVATE_172_IPV4, 0))]
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(comfyui_link_service.socket, "getaddrinfo", answers)
+    fake = comfy_at("http://host.docker.internal:8188/")
+    reply = workflow_env.owner.post(f"{API}/comfyui/link").json()
+    assert reply["linked"] is True, reply
+    status = workflow_env.owner.get(f"{API}/comfyui/link").json()
+    assert status["where"] == "docker_host"
+    assert status["pixlstash_url"].startswith("http://127.0.0.1:"), status
+    # Every request went to the address that was vetted, not to a second lookup.
+    assert all(
+        url.startswith(f"http://{PRIVATE_172_IPV4}:8188/") for url in fake.asked
+    ), fake.asked
+    # The key went to the address that was vetted, not to a second lookup.
+    assert fake.posted and set(fake.posted) == {
+        f"http://{PRIVATE_172_IPV4}:8188/settings"
+    }
 
 
 def test_a_redirect_never_carries_the_token_to_another_host(workflow_env, comfy_at):
@@ -3516,7 +3794,9 @@ def test_a_redirect_never_carries_the_token_to_another_host(workflow_env, comfy_
     ],
 )
 def test_an_address_parsers_disagree_on_is_never_linked(workflow_env, comfy_at, url):
-    fake = comfy_at(url)
+    r = workflow_env.owner.patch(f"{API}/users/me/config", json={"comfyui_url": url})
+    assert r.status_code == 400, r.text
+    fake = comfy_at(url, saved_by_older_build=True)
     steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
     assert steps["reach"]["state"] == "failed", steps
     assert fake.writes == []
@@ -3529,11 +3809,11 @@ def test_every_address_a_host_resolves_to_must_be_local(
     workflow_env, comfy_at, monkeypatch
 ):
     """The HTTP client tries each address in turn, so one public address among
-    loopback ones is a host outside the local network."""
+    loopback ones is another computer, even for ``localhost``."""
     real = socket.getaddrinfo
 
     def answers(host, *args, **kwargs):
-        if host == "both.example":
+        if host == "localhost":
             return [
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
@@ -3541,10 +3821,40 @@ def test_every_address_a_host_resolves_to_must_be_local(
         return real(host, *args, **kwargs)
 
     monkeypatch.setattr(comfyui_link_service.socket, "getaddrinfo", answers)
-    fake = comfy_at("http://both.example:18188/")
+    fake = comfy_at("http://localhost:18188/")
     steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
-    assert steps["link"]["reason"] == "not_local", steps
+    assert steps["reach"]["reason"] == "other_computer", steps
     assert fake.writes == []
+    assert _link_tokens(workflow_env.server) == []
+
+
+def test_a_name_that_does_not_resolve_is_a_lookup_to_retry(
+    workflow_env, comfy_at, monkeypatch
+):
+    """A failed lookup of a name on this computer asks nothing, like another
+    computer, but says to try again instead of calling it another computer."""
+    real = socket.getaddrinfo
+
+    def answers(host, *args, **kwargs):
+        if host == "localhost":
+            raise socket.gaierror("test- lookup failed")
+        return real(host, *args, **kwargs)
+
+    fake = comfy_at("http://localhost:18188/")
+    monkeypatch.setattr(comfyui_link_service.socket, "getaddrinfo", answers)
+    asked = _system_stats_answer(monkeypatch, (200, {"system": {}}))
+    steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
+    assert steps["reach"]["state"] == "failed", steps
+    assert steps["reach"]["reason"] is None
+    assert "try again" in steps["reach"]["detail"]
+    r = workflow_env.owner.post(
+        f"{API}/comfyui/probe", json={"url": "http://localhost:18188"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["reachable"] is False
+    assert "try again" in r.json()["detail"]
+    assert fake.writes == []
+    assert asked == []
     assert _link_tokens(workflow_env.server) == []
 
 
@@ -3738,39 +4048,6 @@ def _self_signed(path, *ips: str) -> str:
     return str(path)
 
 
-def test_a_local_network_link_hands_over_the_certificate_that_covers_it(
-    tmp_path, monkeypatch
-):
-    """The pack verifies against PixlStash's own certificate, so the URL must
-    be an address that certificate names; one it does not is refused before
-    any token exists."""
-    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
-    certfile = _self_signed(tmp_path / "cert.pem", "127.0.0.1", LAN_IPV4)
-    server = SimpleNamespace(
-        _server_config={
-            "host": "0.0.0.0",
-            "port": 9537,
-            "require_ssl": True,
-            "ssl_certfile": certfile,
-        }
-    )
-    monkeypatch.setattr(comfyui_link_service, "_address_toward", lambda h, p: LAN_IPV4)
-    url, cert = comfyui_link_service.link_target(
-        server, "local_network", f"http://{LAN_IPV4}:8188/"
-    )
-    assert url == f"https://{LAN_IPV4}:9537"
-    assert cert == Path(certfile).read_text()
-
-    monkeypatch.setattr(
-        comfyui_link_service, "_address_toward", lambda h, p: PRIVATE_10_IPV4
-    )
-    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
-        comfyui_link_service.link_target(
-            server, "local_network", f"http://{PRIVATE_10_IPV4}:8188/"
-        )
-    assert refused.value.reason == "certificate_mismatch"
-
-
 @pytest.mark.parametrize("certfile", [None, "missing.pem"])
 def test_https_without_a_readable_certificate_is_a_refusal(
     tmp_path, monkeypatch, certfile
@@ -3780,102 +4057,70 @@ def test_https_without_a_readable_certificate_is_a_refusal(
     if certfile:
         config["ssl_certfile"] = str(tmp_path / certfile)
     server = SimpleNamespace(_server_config=config)
-    monkeypatch.setattr(comfyui_link_service, "_address_toward", lambda h, p: LAN_IPV4)
     for where, url in (
         ("this_computer", "http://127.0.0.1:8188/"),
-        ("local_network", f"http://{LAN_IPV4}:8188/"),
+        ("docker_host", f"http://{PRIVATE_172_IPV4}:8188/"),
     ):
         with pytest.raises(comfyui_link_service.LinkRefused) as refused:
             comfyui_link_service.link_target(server, where, url)
         assert refused.value.reason == "certificate_missing"
 
 
-def test_an_ipv6_comfyui_is_routed_over_ipv6_on_the_scheme_port(tmp_path, monkeypatch):
-    """The route is asked over the address family of the pinned host, at the
-    port its scheme implies; the URL handed back brackets an IPv6 address."""
+def test_a_certificate_without_loopback_is_a_refusal_where_comfyui_calls_loopback(
+    tmp_path, monkeypatch
+):
+    """Outside the desktop ComfyUI always calls 127.0.0.1, so a certificate
+    that does not name it would only fail the round trip later."""
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
-    asked = []
-
-    class Probe:
-        def __init__(self, family, kind):
-            self.family = family
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def connect(self, address):
-            asked.append((self.family, address))
-
-        def getsockname(self):
-            return ("fd00::5%eth0", 1, 0, 0)
-
-    monkeypatch.setattr(comfyui_link_service.socket, "socket", Probe)
-    certfile = _self_signed(tmp_path / "cert.pem", "fd00::5")
-    server = SimpleNamespace(
-        _server_config={
-            "host": "::",
-            "port": 9537,
-            "require_ssl": True,
-            "ssl_certfile": certfile,
-        }
-    )
-    url, _ = comfyui_link_service.link_target(
-        server, "local_network", "https://[fd00::7]/"
-    )
-    assert asked == [(socket.AF_INET6, ("fd00::7", 443))]
-    assert url == "https://[fd00::5]:9537"
-
-
-def test_a_network_link_uses_the_address_set_in_the_environment(tmp_path, monkeypatch):
-    """PIXLSTASH_HOST and PIXLSTASH_PORT decide where the server listens, so
-    the config's own address says neither whether another computer can reach it
-    nor on which port."""
-    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
-    monkeypatch.setenv("PIXLSTASH_HOST", "0.0.0.0")
-    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
-    monkeypatch.setattr(comfyui_link_service, "_address_toward", lambda h, p: LAN_IPV4)
-    certfile = _self_signed(tmp_path / "cert.pem", LAN_IPV4)
-    config = {
-        "host": "localhost",
-        "port": 9537,
-        "require_ssl": True,
-        "ssl_certfile": certfile,
-    }
+    certfile = _self_signed(tmp_path / "cert.pem", "192.0.2.10")
+    config = {"port": 9537, "require_ssl": True, "ssl_certfile": certfile}
     server = SimpleNamespace(_server_config=config)
-    comfyui = f"http://{LAN_IPV4}:8188/"
-
-    url, _ = comfyui_link_service.link_target(server, "local_network", comfyui)
-    assert url == f"https://{LAN_IPV4}:61234"
-
-    config["host"] = "0.0.0.0"
-    monkeypatch.setenv("PIXLSTASH_HOST", "127.0.0.1")
-    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
-        comfyui_link_service.link_target(server, "local_network", comfyui)
-    assert refused.value.reason == "remote_access_off"
+    for where, url in (
+        ("this_computer", "http://127.0.0.1:8188/"),
+        ("docker_host", f"http://{PRIVATE_172_IPV4}:8188/"),
+    ):
+        with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+            comfyui_link_service.link_target(server, where, url)
+        assert refused.value.reason == "certificate_mismatch"
 
 
-def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
+def test_work_for_an_unreadable_address_is_a_refusal_not_a_crash():
+    with pytest.raises(HTTPException) as refused:
+        comfyui_service._refuse_another_computer("http://[::1")
+    assert refused.value.status_code == 409
+
+
+def test_a_docker_host_link_uses_the_port_set_in_the_environment(tmp_path, monkeypatch):
+    """PIXLSTASH_PORT decides the port the container listens on, which a
+    ComfyUI on the Docker host reaches through its own loopback."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
+    certfile = _self_signed(tmp_path / "cert.pem", "127.0.0.1")
+    config = {"host": "0.0.0.0", "port": 9537, "require_ssl": False}
+    server = SimpleNamespace(_server_config=config)
+    comfyui = f"http://{PRIVATE_172_IPV4}:8188/"
+    assert comfyui_link_service.link_target(server, "docker_host", comfyui) == (
+        "http://127.0.0.1:61234",
+        None,
+    )
+    config.update(require_ssl=True, ssl_certfile=certfile)
+    assert comfyui_link_service.link_target(server, "docker_host", comfyui) == (
+        "https://127.0.0.1:61234",
+        Path(certfile).read_text(),
+    )
+
+
+def test_the_desktop_links_this_computer_on_the_configured_port_when_served(
     tmp_path,
     monkeypatch,
 ):
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
-    ready = {"password": False}
+    ready = {"password": True}
     server = SimpleNamespace(
         _server_config={"external_server_enabled": False, "require_ssl": True},
         _external_listener_password_ready=lambda: ready["password"],
         _external_listener_error=None,
     )
-    # No password is reported first: remote access will not bind without one.
-    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
-        comfyui_link_service.link_target(server, "local_network", "http://x:8188/")
-    assert refused.value.reason == "password_missing"
-    ready["password"] = True
-    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
-        comfyui_link_service.link_target(server, "local_network", "http://x:8188/")
-    assert refused.value.reason == "remote_access_off"
     # With nothing on the configured port, this computer goes through the
     # window's own listener: plain HTTP, no cert.
     monkeypatch.setenv("PIXLSTASH_PORT", "61001")
@@ -3914,22 +4159,16 @@ def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
         server, "this_computer", "http://127.0.0.1:8188/"
     ) == ("http://127.0.0.1:9537", None)
     # Another program holds the configured port: ComfyUI must not be sent there
-    # with its key, and a network link has nothing to reach.
+    # with its key.
     server._external_listener_error = "Address already in use"
     assert comfyui_link_service.link_target(
         server, "this_computer", "http://127.0.0.1:8188/"
     ) == ("http://127.0.0.1:61001", None)
-    server._server_config["require_ssl"] = True
-    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
-        comfyui_link_service.link_target(server, "local_network", "http://x:8188/")
-    assert refused.value.reason == "remote_port_unavailable"
-    assert "port 9537" in str(refused.value)
-    assert "Address already in use" in str(refused.value)
 
 
 def test_each_linked_comfyui_here_is_told_once_a_session(monkeypatch):
     """Each connection on this computer has its own key and its own record,
-    so each is told; one on the network is not. Told even when the record
+    so each is told; one on the Docker host is not. Told even when the record
     already names this port: another PixlStash on this computer may have moved
     ComfyUI off it, which no record here can see."""
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
@@ -3954,7 +4193,9 @@ def test_each_linked_comfyui_here_is_told_once_a_session(monkeypatch):
                     "http://127.0.0.1:8189/", "this_computer", "http://127.0.0.1:61002"
                 ),
                 "c": record(
-                    "http://192.0.2.20:8188/", "local_network", "http://127.0.0.1:61001"
+                    "http://host.docker.internal:8188/",
+                    "docker_host",
+                    "http://127.0.0.1:61001",
                 ),
             }
         }
@@ -4827,7 +5068,7 @@ def test_the_link_reply_offers_the_install_only_for_this_computer(
     comfy_at("http://127.0.0.1:18188/", pack=False)
     reply = workflow_env.owner.post(f"{API}/comfyui/link").json()
     assert reply["can_install_pack"] is True, reply
-    comfy_at(f"http://{LAN_IPV4}:8188/", pack=False)
+    comfy_at(f"http://{LAN_IPV4}:8188/", pack=False, saved_by_older_build=True)
     reply = workflow_env.owner.post(f"{API}/comfyui/link").json()
     assert reply["can_install_pack"] is False, reply
 
@@ -12527,7 +12768,7 @@ def test_an_unreachable_comfyui_is_reported_and_a_configured_one_says_so(runnabl
         config_routes, "register_comfyui_model_folders", lambda *a: []
     )
     r = runnable.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "http://comfyui.test:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "http://localhost:18188"}
     )
     assert r.status_code == 200, r.text
     try:
@@ -15668,13 +15909,15 @@ def test_each_save_node_keeps_its_own_prefix_under_the_stack_tag(i2i):
         "SaveAnimatedWEBP",
         "SaveAnimatedPNG",
         "VHS_VideoCombine",
+        "SaveImageAdvanced",
     ],
 )
 def test_a_graph_that_saves_a_video_runs_and_its_saver_is_tagged(
     i2i, monkeypatch, saver
 ):
     """An image-to-video graph ends in a video saver and in no `SaveImage`: it
-    runs, that saver is the node collected, and its prefix carries the tags."""
+    runs, that saver is the node collected, and its prefix carries the tags.
+    So does a graph that ends in ComfyUI's advanced picture saver."""
     i2i.graph["4"] = {
         "class_type": saver,
         "inputs": {"filename_prefix": f"video/out__wf_{'c' * 32}", "video": ["3", 0]},
@@ -28537,7 +28780,7 @@ def test_the_checkpoint_loader_goes_in_only_where_it_can_read_the_file(id_loader
 
     assert opened() == ["PixlStashCheckpointLoader", "PixlStashPictureLoader"]
     env.monkeypatch.setattr(
-        workflows_routes, "locate", lambda url: ("local_network", url)
+        workflows_routes, "locate", lambda url: ("docker_host", url)
     )
     assert opened() == ["CheckpointLoaderSimple", "PixlStashPictureLoader"]
 
@@ -28815,7 +29058,7 @@ def test_a_run_loads_a_checkpoint_comfyui_lacks_off_the_shelf(id_loaders):
     # The loader cannot fetch the file: away from this computer it is missing,
     # though the shelf has it.
     env.monkeypatch.setattr(
-        workflows_routes, "locate", lambda url: ("local_network", url)
+        workflows_routes, "locate", lambda url: ("docker_host", url)
     )
     assert missing() == [
         {"file": _SHELF_FILENAME, "folder": "checkpoints", "on_shelf": True}
@@ -29321,7 +29564,7 @@ def test_a_pack_from_before_the_shelf_widget_says_restart_comfyui(id_loaders):
 
     # A ComfyUI elsewhere could not load it with any pack, shelf or not.
     env.monkeypatch.setattr(
-        workflows_routes, "locate", lambda url: ("local_network", url)
+        workflows_routes, "locate", lambda url: ("docker_host", url)
     )
     assert reasons() == {"missing_models": [{**model, "on_shelf": True}]}
     env.monkeypatch.setattr(
@@ -29842,11 +30085,11 @@ def test_a_graph_read_with_the_waiting_changes_clears_them(saving):
     assert _changes(saving, saving.manual)["count"] == 0
 
 
-def _with_steps(env, name, steps=20):
+def _with_steps(env, name, steps=20, **inputs):
     """A manual workflow that is CHAIN_DOCUMENT with a step count, and the
     address of that parameter."""
     graph = json.loads(json.dumps(CHAIN_DOCUMENT))
-    graph["3"]["inputs"]["steps"] = steps
+    graph["3"]["inputs"].update(steps=steps, **inputs)
     manual = workflows_routes.store_manual_workflow(
         env.server.hub, name, graph, "import"
     )
@@ -29863,7 +30106,9 @@ def _opened(env, workflow_id, **params) -> dict:
     return r.json()
 
 
-def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(saving):
+def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(
+    saving, caplog
+):
     """Ctrl+S in ComfyUI means one thing: the canvas is the workflow.
 
     Wrong if the next run still uses the value typed in PixlStash (the edit
@@ -29888,11 +30133,21 @@ def test_a_parameter_changed_in_a_saved_graph_is_the_workflows_from_then_on(savi
     assert _run(saving, workflow_id=manual)["3"]["inputs"]["steps"] == 30
 
     # A parameter nobody typed is named the same way.
-    plain, _steps = _with_steps(saving, "Steps read")
+    plain, _steps = _with_steps(saving, "Steps read", sampler_name="euler")
     graph = _opened(saving, plain)["workflow"]
     graph["3"]["inputs"]["steps"] = 12
-    r = _put_graph(saving, plain, graph)
-    assert [(c["was"], c["now"]) for c in r.json()["parameters"]] == [(20, 12)]
+    # Text among them may be a prompt: the log gives its length, the answer it.
+    graph["3"]["inputs"]["sampler_name"] = "a very private portrait"
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=workflows_routes.logger.name):
+        r = _put_graph(saving, plain, graph)
+    assert {(c["was"], c["now"]) for c in r.json()["parameters"]} == {
+        (20, 12),
+        ("euler", "a very private portrait"),
+    }
+    assert "from 20 to 12" in caplog.text
+    assert "from text of 5 characters to text of 23 characters" in caplog.text
+    assert "a very private portrait" not in caplog.text
 
 
 def test_a_saved_graph_leaves_the_workflow_its_prompt_and_seed(saving):

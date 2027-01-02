@@ -180,6 +180,7 @@ from pixlstash.routes.model_files import create_router as create_model_files_rou
 from pixlstash.routes.model_folders import create_router as create_model_folders_router
 from pixlstash.routes.model_folders import register_model_folder
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
+from pixlstash.services import training_output
 from pixlstash.routes.model_imports import create_router as create_model_imports_router
 from pixlstash.routes.model_moves import create_router as create_model_moves_router
 from pixlstash.routes.model_shelf import create_router as create_model_shelf_router
@@ -194,6 +195,9 @@ from pixlstash.routes.share import create_router as create_share_router
 from pixlstash.routes.taggers import create_router as create_taggers_router
 from pixlstash.routes.snapshots import create_router as create_snapshots_router
 from pixlstash.routes.training import create_router as create_training_router
+from pixlstash.routes.training_computers import (
+    create_router as create_training_computers_router,
+)
 from pixlstash.routes.telemetry import create_router as create_telemetry_router
 from pixlstash.routes.resources import create_router as create_resources_router
 from pixlstash.routes.test_hooks import create_router as create_test_hooks_router
@@ -1482,6 +1486,9 @@ class Server(
         vault.training_service.set_source_folder_registrar(
             lambda path: register_model_folder(self, path, SOURCE_FOLDER_KIND)
         )
+        vault.training_service.default_output_folder = training_output.default_folder(
+            os.path.dirname(self.server_config_path)
+        )
         return vault
 
     def _active_library_uuid(self):
@@ -1621,6 +1628,8 @@ class Server(
         # removed connection's key is revoked (#2194).
         comfyui_link_service.adopt_single_record(self)
         comfyui_connections.forget_unlisted_cloud_key(self.auth.get_user())
+        # A link to a ComfyUI on another computer has its key revoked (#5396).
+        comfyui_link_service.retire_other_computers(self)
         # A link from before the ComfyUI scope (#1811) is held to it.
         comfyui_link_service.narrow_recorded_key(self)
         # Each linked ComfyUI on this computer is told where PixlStash is, once
@@ -2406,6 +2415,11 @@ class Server(
         )
         self.api.include_router(
             create_training_router(self),
+            prefix=API_V1_PREFIX,
+            dependencies=gate,
+        )
+        self.api.include_router(
+            create_training_computers_router(self),
             prefix=API_V1_PREFIX,
             dependencies=gate,
         )

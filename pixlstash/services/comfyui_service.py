@@ -64,7 +64,7 @@ from pixlstash.services.comfyui_recipe_service import (
     PICTURE_LOADER_LIBRARY,
     PIXLSTASH_CHECKPOINT_LOADER,
     PIXLSTASH_PICTURE_LOADER,
-    VIDEO_SAVE_CLASSES,
+    SAVE_NODE_CLASSES,
     format_prompt_rejection,
 )
 from pixlstash.services.edit_copies import PinnedVaultServer
@@ -74,6 +74,7 @@ from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
 from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.vram_utils import is_vram_oom
 
 from pixlstash.pixl_logging import get_logger
@@ -97,14 +98,6 @@ PIXLSTASH_IDS_KEY = "picture_ids"
 
 # Every class in the ComfyUI-PixlStash pack starts with this.
 PIXLSTASH_NODE_PREFIX = "PixlStash"
-
-# The savers that write a file under their own ``filename_prefix`` and report
-# it in the prompt's history, for PixlStash to download.
-FILE_SAVE_NODE_CLASSES = frozenset({"SaveImage"}) | VIDEO_SAVE_CLASSES
-
-# Every class that ends a graph with a picture or video PixlStash can end up
-# owning.
-SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | PIXLSTASH_SAVER_CLASSES
 
 # Where VideoHelperSuite's combine lists the file it wrote; every ComfyUI saver
 # lists its own, a video included, under ``images``.
@@ -876,6 +869,7 @@ def _upload_image_to_comfyui(
     picture inputs (#1457), once per distinct picture and only after every
     refusal has been decided.
     """
+    _refuse_another_computer(base_url)
     mime_type, _ = mimetypes.guess_type(file_path)
     if not mime_type:
         mime_type = "application/octet-stream"
@@ -942,6 +936,7 @@ def _submit_comfyui_prompt(
     workflow: dict,
     client_id: str | None = None,
 ) -> dict:
+    _refuse_another_computer(base_url)
     # Strip PixlStash-specific metadata keys before sending to ComfyUI.
     # ComfyUI iterates all top-level entries as nodes and will crash on any
     # non-dict value (e.g. the list stored in "pixlstash_output_nodes").
@@ -2251,6 +2246,27 @@ def _duplicates_notice(added: int, duplicates: int) -> str:
     return f"The run also made {made} this library already has, not added again."
 
 
+def _unsupported_ext(entry: dict) -> str | None:
+    """The extension of a file no library can hold, else None."""
+    ext = os.path.splitext(entry["filename"])[1].lower()
+    return ext if ext and ext not in SUPPORTED_MEDIA_EXTS else None
+
+
+def _unsupported_notice(entries: list[dict]) -> str:
+    """What to say of files a run saved that no library can hold."""
+    kinds = " or ".join(sorted({_unsupported_ext(entry) for entry in entries}))
+    made, are = (
+        ("a file", "it is")
+        if len(entries) == 1
+        else (f"{len(entries)} files", "they are")
+    )
+    return (
+        f"PixlStash cannot import {kinds} files. The run saved {made} of that "
+        f"kind; {are} still in ComfyUI's output folder. Choose PNG in the save "
+        "node to get the picture here."
+    )
+
+
 def _faces_done(
     base_url: str, prompt_id: str, face_nodes: list[str]
 ) -> tuple[list[dict], int]:
@@ -2581,6 +2597,18 @@ def _process_comfyui_outputs(
             logger.warning("ComfyUI produced no outputs for prompt %s", prompt_id)
             emit_failure(rejected or "ComfyUI finished without outputs.")
             return
+        unsupported = [entry for entry in images if _unsupported_ext(entry)]
+        if unsupported:
+            logger.warning(
+                "Prompt %s saved files no library can hold, so they are not "
+                "imported: %s",
+                prompt_id,
+                [entry["filename"] for entry in unsupported],
+            )
+            images = [entry for entry in images if entry not in unsupported]
+            if not images and pixlstash_ids is None:
+                emit_failure(_unsupported_notice(unsupported))
+                return
         entries = []
         for entry in images:
             img_bytes, ext = _download_comfyui_image(base_url, entry)
@@ -2730,7 +2758,10 @@ def _process_comfyui_outputs(
                     prompt_id,
                     exc,
                 )
-        notice = _duplicates_notice(len(new_ids), len(held)) if held else None
+        notices = [_duplicates_notice(len(new_ids), len(held))] if held else []
+        if unsupported:
+            notices.append(_unsupported_notice(unsupported))
+        notice = " ".join(notices) or None
         if failed is not None:
             emit_failure(failed[0], code=failed[1], picture_ids=new_ids)
             return
@@ -2964,6 +2995,85 @@ def normalize_comfyui_url(url: str) -> str:
     if parts.port == {"http": 80, "https": 443}[parts.scheme]:
         netloc = netloc.rsplit(":", 1)[0]
     return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}/"
+
+
+# Why a ComfyUI anywhere but this computer is refused (#5396).
+OTHER_COMPUTER = "other_computer"
+OTHER_COMPUTER_DETAIL = (
+    "PixlStash only works with a ComfyUI on this computer. ComfyUI has no "
+    "password, so one on another computer is open to everyone on your network. "
+    "Run PixlStash on the computer that runs ComfyUI, and open PixlStash from "
+    "your other devices with remote access."
+)
+DOCKER_HOST_NAME = "host.docker.internal"
+
+
+def comfyui_place(url: str) -> str | None:
+    """Where the ComfyUI at *url* is, from its host name alone (#5396).
+
+    ``"this_computer"`` for ``localhost`` or a loopback address,
+    ``"docker_host"`` for ``host.docker.internal`` when PixlStash runs in
+    Docker, else None: another computer, which PixlStash does not work with.
+    Nothing is resolved, so the answer does not change with the network.
+
+    Raises:
+        ValueError: *url* is not a plain http(s) address.
+    """
+    host = (urlsplit(normalize_comfyui_url(url)).hostname or "").lower()
+    host = host.rstrip(".")
+    if host == "localhost":
+        return "this_computer"
+    if host == DOCKER_HOST_NAME:
+        # pixlstash.server imports this module.
+        from pixlstash.server import Server
+
+        return "docker_host" if Server.running_in_docker() else None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    # Unwrapped by hand: Python before 3.13 reads ::ffff:127.0.0.1 as not loopback.
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return "this_computer" if address.is_loopback else None
+
+
+def on_another_computer(url: str | None) -> bool:
+    """Whether *url* is a ComfyUI PixlStash refuses: not Comfy Cloud, and not
+    on this computer. An address that does not read is refused too."""
+    if comfy_cloud.is_cloud(url or ""):
+        return False
+    try:
+        return comfyui_place(url or "") is None
+    except ValueError:
+        return True
+
+
+def require_this_computer(url: str) -> str:
+    """*url* normalised, when it is Comfy Cloud or on this computer.
+
+    Raises:
+        ValueError: *url* does not read, or names another computer.
+    """
+    base = normalize_comfyui_url(url)
+    if on_another_computer(base):
+        raise ValueError(OTHER_COMPUTER_DETAIL)
+    return base
+
+
+def _refuse_another_computer(base_url: str) -> None:
+    """A 409 before a picture or a prompt is sent to another computer."""
+    if on_another_computer(base_url):
+        try:
+            host = urlsplit(base_url).hostname
+        except ValueError:
+            host = "an address that does not read"
+        logger.warning(
+            "Refused to send work to ComfyUI at %s: %s",
+            host,
+            OTHER_COMPUTER_DETAIL,
+        )
+        raise HTTPException(status_code=409, detail=OTHER_COMPUTER_DETAIL)
 
 
 def comfyui_listens_on_network(argv) -> bool | None:

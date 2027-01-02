@@ -99,10 +99,16 @@ describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
       "Delete the picture (on the Edit tab, with ComfyUI, X is Extend)",
     ]);
     expect(rows).toContainEqual(["Q", "Add or remove the tag “portfolio”"]);
+    expect(rows).toContainEqual(["Q / R", "Give the key the selected tags"]);
     expect(rows).toContainEqual([
       "R",
       "Add or remove a tag you choose: press R to choose it (on the Edit tab, with ComfyUI: Rectangle)",
     ]);
+  });
+
+  it("names every tag of a key that holds several", () => {
+    const rows = lightboxRows([["portfolio", "hero"], ""]);
+    expect(rows).toContainEqual(["Q", "Add or remove the tags “portfolio”, “hero”"]);
   });
 });
 
