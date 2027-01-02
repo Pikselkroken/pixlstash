@@ -957,7 +957,11 @@ def prompt_text_match(prompt, query) -> float:
     Returns:
         1.0 on a match, else 0.0.
     """
-    text = _PROMPT_NETWORK_RE.sub(" ", str(prompt or ""))
+    # Taking the file names out is the slow part, and it adds no word. So only a
+    # prompt that holds the words as it stands gets there.
+    if not _holds_query_words(prompt, query):
+        return 0.0
+    text = _PROMPT_NETWORK_RE.sub(" ", str(prompt))
     text = _PROMPT_EMBEDDING_RE.sub(" ", text)
     return float(_holds_query_words(text, query))
 
