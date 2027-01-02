@@ -10,16 +10,20 @@ const LIGHTBOX_ONLY_QUERY = ["overlay", "from", "window", "pair"];
 // Detached window: the Lightbox's tab and Edit instruction over a reload.
 const RELOAD_HANDOFF_KEY = "pixlstash:lightboxReloadHandoff";
 
-// The grid's listing state that no route holds: the filter menu, the text
-// search and the sort, as `[store, key, default]`. The detached window starts
-// with none of it, so it travels on that window's URL as `?listing=` (#3886),
-// each key still at its default left out. Applied in this order: a new
-// query resets `textMatchesOnly`, and a new person clears
-// `faceClusterFilter`, so both come after what resets them. The Random
-// sort's seed is not here: see `listingQuery`.
+// The grid's listing state that no route holds: the filter menu, the text and
+// picture searches and the sort, as `[store, key, default]`. The detached
+// window starts with none of it, so it travels on that window's URL as
+// `?listing=` (#3886), each key still at its default left out. Applied in this
+// order: a new query resets `textMatchesOnly`, and a new person clears
+// `faceClusterFilter`, so both come after what resets them. The Random sort's
+// seed is not here: see `listingQuery`.
 const LISTING_STATE = [
   ["search", "searchQuery", ""],
   ["search", "textMatchesOnly", false],
+  ["search", "imageSearchPictureIds", []],
+  ["search", "faceSearchFaceId", null],
+  ["search", "suggestPerson", null],
+  ["search", "suggestSet", null],
   ["sort", "selectedSort", ""],
   ["sort", "selectedDescending", true],
   ["sort", "selectedSimilarityCharacter", null],

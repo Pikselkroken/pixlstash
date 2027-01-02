@@ -14,9 +14,10 @@
 // this asserts on the wire: after a view change the grid issues its ordinary
 // list query and does NOT re-post /pictures/face-search.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
+import { useLightboxWindowStore } from "../../stores/useLightboxWindowStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useDedupStore } from "../../stores/useDedupStore.js";
 import { ref } from "vue";
@@ -85,6 +86,7 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({
     push: vi.fn(),
     replace: vi.fn(),
+    beforeEach: vi.fn(() => () => {}),
     currentRoute: ref({ query: {} }),
   }),
 }));
@@ -396,6 +398,67 @@ describe("the set suggestion search", () => {
         );
       }),
     ).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("display 2's filmstrip follows a picture search", () => {
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  /** The person search as the other window gets it. */
+  async function storedSearch() {
+    const { useSearchStore } = await import("../../stores/useSearchStore.js");
+    return useSearchStore().suggestPerson;
+  }
+
+  /** The detached window, started on a search the main grid runs. */
+  function asLightboxWindow(search) {
+    const listing = encodeURIComponent(JSON.stringify(search));
+    window.history.replaceState(
+      null,
+      "",
+      `/?window=lightbox&pair=p&listing=${listing}`,
+    );
+    expect(useLightboxWindowStore().isLightboxWindow).toBe(true);
+  }
+
+  it("keeps a moved slider with the search, for display 2", async () => {
+    const wrapper = mountGrid();
+    await wrapper.vm.$nextTick();
+    await armSuggestion(wrapper);
+    expect(await storedSearch()).toEqual({ id: 9, name: "Walter" });
+
+    wrapper.vm.faceSuggest.setThreshold(0.61);
+    await vi.waitFor(async () =>
+      expect(await storedSearch()).toEqual({
+        id: 9,
+        name: "Walter",
+        threshold: 0.61,
+        min: 1,
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("the Lightbox window cuts where the main grid's sliders stand", async () => {
+    asLightboxWindow({
+      suggestPerson: { id: 9, name: "Walter", threshold: 0.61, min: 2 },
+    });
+    const wrapper = mountGrid();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.faceSearchThreshold).toBe(0.61);
+    expect(wrapper.vm.faceSearchMinRefs).toBe(2);
+    wrapper.unmount();
+  });
+
+  it("the Lightbox window keeps the search while its view comes in", async () => {
+    asLightboxWindow({ suggestPerson: { id: 9, name: "Walter" } });
+    const wrapper = mountGrid();
+    await wrapper.vm.$nextTick();
+    // The sidebar fills in the view's folder once it has loaded its list.
+    useSelectionStore().selectedCharacter = 42;
+    await wrapper.vm.$nextTick();
+    expect(await storedSearch()).toEqual({ id: 9, name: "Walter" });
     wrapper.unmount();
   });
 });

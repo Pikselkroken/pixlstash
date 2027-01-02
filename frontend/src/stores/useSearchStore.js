@@ -34,8 +34,9 @@ export const useSearchStore = defineStore("search", () => {
   // state itself rather than from a reload request each caller has to send.
   const imageSearchPictureIds = ref([]);
   const faceSearchFaceId = ref(null);
-  const suggestPerson = ref(null); // { id, name }
-  const suggestSet = ref(null); // { id, name }
+  // { id, name }, and { threshold, min } once the reader moved a slider.
+  const suggestPerson = ref(null);
+  const suggestSet = ref(null);
 
   const isSearchActive = computed(() => !!searchQuery.value?.trim());
 

@@ -8538,7 +8538,13 @@ watch(
     // Only on an actual change of place. This watcher also fires for sort,
     // search text and search state changes, none of which are a reason to throw
     // a search away.
-    if (VIEW_WATCH_INDICES.some((i) => next[i] !== prev?.[i])) {
+    //
+    // Not in display 2's window: a new view reloads it, and what changes here
+    // is its first view still coming in (a folder, once the sidebar knows it).
+    if (
+      !detachedLightbox.store.isLightboxWindow &&
+      VIEW_WATCH_INDICES.some((i) => next[i] !== prev?.[i])
+    ) {
       dropSearchesForViewChange();
     }
     // A new sort mostly shows the same pictures in a new order, so the
@@ -10993,6 +10999,13 @@ function suggestSearch({
   // response stops reading as immediate.
   const recut = debounce(() => {
     if (!subject.value) return;
+    // The store's copy, for display 2's filmstrip. A cut nobody moved stays
+    // out of it: that window seats the same one.
+    subject.value = {
+      ...subject.value,
+      threshold: threshold.value,
+      min: min.value,
+    };
     fetchAllGridImages({ force: false }).then(() => updateVisibleThumbnails());
   }, 200);
 
@@ -11005,8 +11018,14 @@ function suggestSearch({
     armedView.value = null;
   }
   // Ended from outside the grid, through the search store: forget the rest too.
+  // Started from outside it, in display 2's window: take its moved knobs.
   watch(subject, (next) => {
-    if (!next) clear();
+    if (!next) {
+      clear();
+    } else if (next.threshold !== undefined) {
+      threshold.value = next.threshold;
+      min.value = next.min;
+    }
   });
 
   /** Move the strength cut, 0-1. The ref is set now so the count tracks the drag. */

@@ -204,6 +204,43 @@ describe("the filmstrip lists what the main grid lists (#3886)", () => {
     expect(carriedListing(show)).toEqual({ tagFilter: ["boat"] });
   });
 
+  it.each([
+    ["find similar", { imageSearchPictureIds: [10, 20] }],
+    ["find this person", { faceSearchFaceId: 7 }],
+    [
+      "suggest for a person",
+      { suggestPerson: { id: 9, name: "Ada", threshold: 0.4, min: 2 } },
+    ],
+    ["suggest for a set", { suggestSet: { id: 5, name: "Beach" } }],
+  ])("%s on the main grid reaches display 2", async (_name, search) => {
+    const { show } = mountMain();
+    Object.assign(useSearchStore(), search);
+    await nextTick();
+    expect(show.mock.lastCall[0].query.overlay).toBe("10");
+    expect(carriedListing(show)).toEqual(search);
+
+    // Display 2 starts on it.
+    const { listing } = show.mock.lastCall[0].query;
+    setActivePinia(createPinia());
+    window.history.replaceState(
+      null,
+      "",
+      `/?overlay=10&window=lightbox&pair=p&listing=${encodeURIComponent(listing)}`,
+    );
+    mountMain({ answered: false });
+    expect(useSearchStore()).toMatchObject(search);
+  });
+
+  it("ending a picture search sends display 2 the plain listing", async () => {
+    const { show } = mountMain();
+    useSearchStore().suggestSet = { id: 5, name: "Beach" };
+    await nextTick();
+    useSearchStore().clearPictureSearches();
+    await nextTick();
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(carriedListing(show)).toEqual({});
+  });
+
   it("sends a change made while display 2 reloads once it answers", async () => {
     const { show, fromDisplay2 } = mountMain();
     // Display 2 is loading the last listing: it is gone until it answers.
