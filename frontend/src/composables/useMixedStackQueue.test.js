@@ -173,6 +173,27 @@ describe("useMixedStackQueue: the focus and the selection", () => {
     expect(q.focusedRow.value.stack_id).toBe(1);
   });
 
+  it("stays on the same stack when a row above it leaves or comes back", async () => {
+    const rows = [1, 2, 3, 4].map((id) => row({ stack_id: id }));
+    const store = fakeStore(rows);
+    const q = useMixedStackQueue(store);
+    // Stack 1 is being split while the user has moved on to stack 2.
+    q.setFocus(1);
+    store.mixedStacks = rows.slice(1);
+    await nextTick();
+    expect(q.focusedRow.value.stack_id).toBe(2);
+
+    // An undone Keep re-reads the list with stack 1 back on top.
+    store.mixedStacks = rows;
+    await nextTick();
+    expect(q.focusedRow.value.stack_id).toBe(2);
+
+    // The focused stack itself leaving still advances to the next one.
+    store.mixedStacks = rows.filter((r) => r.stack_id !== 2);
+    await nextTick();
+    expect(q.focusedRow.value.stack_id).toBe(3);
+  });
+
   it("never wraps at either end", () => {
     const store = fakeStore([row({ stack_id: 1 }), row({ stack_id: 2 })]);
     const q = useMixedStackQueue(store);
