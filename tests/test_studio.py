@@ -24,7 +24,7 @@ from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
-from pixlstash.services import comfyui_service, location_angles
+from pixlstash.services import comfyui_service, location_angles, studio_takes
 from pixlstash.services import studio as studio_service
 from pixlstash.services.studio import (
     Item,
@@ -1480,11 +1480,12 @@ def test_a_finished_run_becomes_takes_and_a_lost_one_is_said(env):
     cards = client.get(f"{API_PREFIX}/studio/overview").json()["scenes"]
     assert {c["id"]: c["cover_aspect"] for c in cards}[scene["id"]] == 1.5
 
-    # A picture already filed is not filed again, by another run or twice.
+    # A picture already filed is not filed again, by another run or twice, and
+    # one deleted since is no take.
     again = f"run-{uuid.uuid4().hex}"
     client.post(f"{url}/runs", json={"runs": [{"key": again}]})
     comfyui_service.record_run_outcome(
-        again, "completed", picture_ids=[picture_id, picture_id]
+        again, "completed", picture_ids=[picture_id, picture_id, 9_999_999]
     )
     refiled = client.get(url).json()
     assert [t["picture_id"] for t in refiled["takes"]] == [picture_id]
@@ -1649,6 +1650,180 @@ def _pictures(env, count, stem):
             files.append(("file", (f"{stem}-{n}.png", f.read(), "image/png")))
     status = upload_pictures_and_wait(env.client, files)
     return sorted(r["picture_id"] for r in status["results"])
+
+
+# ── A shoot is filed when it ends, whether or not its scene is open ─────────
+
+
+@pytest.fixture
+def shoot(env, monkeypatch):
+    """A scene following one run, and that run's end as ComfyUI brings it.
+
+    ``end(error)`` runs the import thread's body to its end and then forgets
+    every outcome, as a restart of PixlStash does.
+    """
+    client, server = env.client, env.server
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Shoot"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    run_id, prompt_id = f"run-{uuid.uuid4().hex}", f"prompt-{uuid.uuid4().hex}"
+    lease = server.library_coordinator.acquire_read()
+    library_uuid = lease.library_uuid
+    server.library_coordinator.release_read(lease)
+    said = []
+
+    def start(key=run_id):
+        comfyui_service.record_run_outcome(
+            prompt_id, "running", library_uuid=library_uuid, run_id=run_id
+        )
+        monkeypatch.setitem(comfyui_service._run_ids, run_id, prompt_id)
+        run = {"key": key, "kind": "clip", "from_picture_id": 999}
+        assert client.post(f"{url}/runs", json={"runs": [run]}).status_code == 200
+
+    def end(error=None, forget=True):
+        def outputs(*_args, **_kwargs):
+            if error:
+                raise RuntimeError(error)
+            return [{"filename": "shot.png"}], None
+
+        seed = zlib.crc32(prompt_id.encode())
+        made = io.BytesIO()
+        Image.new("RGB", (64, 48), (seed & 0xFF, seed >> 8 & 0xFF, 77)).save(
+            made, format="PNG"
+        )
+        monkeypatch.setattr(comfyui_service, "_wait_for_comfyui_outputs", outputs)
+        monkeypatch.setattr(
+            comfyui_service,
+            "_download_comfyui_image",
+            lambda *_args, **_kwargs: (made.getvalue(), ".png"),
+        )
+        # What the card says at the moment the ending is announced.
+        monkeypatch.setattr(
+            comfyui_service,
+            "_emit_comfyui_progress",
+            lambda _server, _prompt, status, *_a, **_k: said.append((status, card())),
+        )
+        comfyui_service._process_comfyui_outputs(
+            server,
+            "http://comfy",
+            prompt_id,
+            None,
+            None,
+            None,
+            origin_library_uuid=library_uuid,
+        )
+        made_ids = comfyui_service.run_outcome(prompt_id)["picture_ids"]
+        if forget:
+            with comfyui_service._run_outcomes_lock:
+                comfyui_service._run_outcomes.clear()
+        return made_ids
+
+    def card():
+        scenes = client.get(f"{API_PREFIX}/studio/overview").json()["scenes"]
+        return next(s for s in scenes if s["id"] == scene["id"])
+
+    return SimpleNamespace(
+        url=url,
+        run_id=run_id,
+        prompt_id=prompt_id,
+        start=start,
+        end=end,
+        card=card,
+        said=said,
+    )
+
+
+@pytest.mark.parametrize("named_by", ["run_id", "prompt_id"])
+def test_a_shoot_is_filed_when_it_ends_with_nobody_looking(env, shoot, named_by):
+    """It was filed only by opening the scene, so one that ended before a
+    restart was lost to it, and the card said it was still drawing."""
+    client, key = env.client, getattr(shoot, named_by)
+    shoot.start(key)
+    started = shoot.card()
+    assert started["running"] == 1
+    [made] = shoot.end()
+
+    # Filed before anybody was told, so a card read on hearing of it is right.
+    [(status, card)] = [entry for entry in shoot.said if entry[0] != "running"]
+    assert status == "completed"
+    for seen in (card, shoot.card()):
+        assert (seen["running"], seen["take_count"]) == (0, 1)
+        assert seen["cover_picture_id"] == made
+        # The scene shot last comes first.
+        assert seen["updated_at"] > started["updated_at"]
+
+    opened = client.get(shoot.url).json()
+    [take] = opened["takes"]
+    assert (take["picture_id"], take["kind"]) == (made, "clip")
+    assert take["from_picture_id"] == 999
+    assert opened["ended"] == [
+        {"key": key, "status": "completed", "message": None, "picture_count": 1}
+    ]
+    assert opened["runs"] == []
+    # Said once.
+    assert client.get(shoot.url).json()["ended"] == []
+
+
+def test_a_shoot_that_failed_says_why_after_a_restart(env, shoot):
+    client = env.client
+    shoot.start()
+    assert shoot.end(error="The sampler broke") == []
+    assert shoot.said[-1][0] == "failed"
+    assert (shoot.said[-1][1]["running"], shoot.said[-1][1]["take_count"]) == (0, 0)
+    [ended] = client.get(shoot.url).json()["ended"]
+    assert (ended["key"], ended["status"]) == (shoot.run_id, "failed")
+    assert "The sampler broke" in ended["message"]
+
+
+def test_a_change_to_the_scene_leaves_an_ending_to_be_told(env, shoot):
+    """The page asks how its runs did for as long as an answer lists one."""
+    client = env.client
+    shoot.start()
+    shoot.end()
+    before = shoot.card()["updated_at"]
+    changed = client.patch(shoot.url, json={"name": "Renamed"}).json()
+    assert changed["runs"] == [
+        {"key": shoot.run_id, "kind": "clip", "from_picture_id": 999}
+    ]
+    assert len(changed["takes"]) == 1
+    # Following it again does not draw it again.
+    again = client.post(f"{shoot.url}/runs", json={"runs": [{"key": shoot.run_id}]})
+    assert [run["key"] for run in again.json()["runs"]] == [shoot.run_id]
+    moved = shoot.card()["updated_at"]
+    assert moved > before
+    [ended] = client.get(shoot.url).json()["ended"]
+    assert ended["status"] == "completed"
+    # Reading how it ended is no shoot: the scene keeps its place.
+    assert shoot.card()["updated_at"] == moved
+
+
+def test_a_run_of_no_scene_waits_for_no_writer(env, monkeypatch):
+    written = []
+    monkeypatch.setattr(
+        studio_takes.studio_db, "run_write", lambda *_args: written.append(1)
+    )
+    outcome = comfyui_service.record_run_outcome(
+        f"prompt-{uuid.uuid4().hex}", "completed", run_id=f"run-{uuid.uuid4().hex}"
+    )
+    studio_takes.file_ended_run(env.server.vault, outcome)
+    assert written == []
+
+
+def test_a_shoot_that_cannot_be_filed_still_ends(env, shoot, monkeypatch, caplog):
+    client = env.client
+
+    def broken(*_args):
+        raise RuntimeError("the library is busy")
+
+    shoot.start()
+    with monkeypatch.context() as patch:
+        patch.setattr(studio_takes, "file_ended_run", broken)
+        [made] = shoot.end(forget=False)
+    assert shoot.said[-1][0] == "completed"
+    assert shoot.run_id in caplog.text and "the library is busy" in caplog.text
+    # Not filed, but over: the card says so, and opening the scene files it.
+    assert (shoot.card()["running"], shoot.card()["take_count"]) == (0, 0)
+    opened = client.get(shoot.url).json()
+    assert [take["picture_id"] for take in opened["takes"]] == [made]
 
 
 def test_a_scene_s_take_is_put_in_no_picture_set(env):
