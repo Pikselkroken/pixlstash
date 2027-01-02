@@ -51,6 +51,12 @@ _FRAME_AT_LATE_CORRECTIONS = 3
 # to eightfold took at most six; the rest is for one that ends before its
 # header says it does.
 _SEEK_NEAR_TRIES = 10
+# How many failed ``grab()`` calls ``VideoUtils._read_stopped_early`` makes in
+# search of a frame after a break. One call can pass as little as one damaged
+# frame, so this is over two minutes of damage at 30 fps. The stated number of
+# frames is no limit: long sound after the last frame can make it 100,000 for a
+# clip of 30.
+_READ_ON_MAX_FAILED_GRABS = 4096
 # Frame times are float ms; a frame this close to a moment counts as at it.
 _FRAME_TIME_EPSILON_MS = 0.5
 # Frames closer in time than this are one moment, as a browser treats them.
@@ -715,18 +721,26 @@ class VideoUtils:
         off in a damaged stretch instead of reaching the end of the clip.
 
         ``grab()`` fails the same way for both. Only a break has frames
-        after it, so this seeks to the end and looks for one more than
-        ``_FRAME_AT_MARGIN_MS`` later. Less does not count: a seek can reach
-        a few frames that reading on does not, at the end of a file that was
-        cut off. Moves the capture, unless the target is that near.
+        after it, so this looks for one more than ``_FRAME_AT_MARGIN_MS``
+        later, in two ways that each miss some breaks. Reading on passes
+        damaged frames, but not a part of an MP4 whose place in the file is
+        wrong. A seek to the last frame the file says it has passes both, but
+        finds nothing when the sound runs on after the last frame. Less than
+        the margin does not count: a seek can reach a few frames that reading
+        on does not, at the end of a file that was cut off. Moves the capture,
+        unless the target is that near.
         """
         if target_ms - last_ms <= _FRAME_AT_MARGIN_MS:
             return False
+        later_ms = last_ms + _FRAME_AT_MARGIN_MS
+        failed = 0
+        while failed < _READ_ON_MAX_FAILED_GRABS:
+            if not cap.grab():
+                failed += 1
+            elif cap.get(cv2.CAP_PROP_POS_MSEC) > later_ms:
+                return True
         cap.set(cv2.CAP_PROP_POS_FRAMES, cap.get(cv2.CAP_PROP_FRAME_COUNT) - 1)
-        return (
-            cap.grab()
-            and cap.get(cv2.CAP_PROP_POS_MSEC) > last_ms + _FRAME_AT_MARGIN_MS
-        )
+        return cap.grab() and cap.get(cv2.CAP_PROP_POS_MSEC) > later_ms
 
     @staticmethod
     def frame_at(
@@ -1231,9 +1245,17 @@ class VideoUtils:
                     file_path,
                 )
                 return []
-            by_time = {}
+            # From the last tile to the first. A frame that is on screen at one
+            # moment and began before an earlier one is on screen there too, so
+            # it is not searched for again. A file can say it is much longer
+            # than its frames are; each search past the last one would decode
+            # the end of the clip.
             tiles = []
-            for moment in moments:
+            landed = None
+            for moment in reversed(moments):
+                if landed is not None and landed <= first + moment:
+                    tiles.append(tiles[-1])
+                    continue
                 found = VideoUtils.frame_at(
                     cap, file_path, first + moment, handle=handle
                 )
@@ -1246,12 +1268,8 @@ class VideoUtils:
                     )
                     return []
                 frame, landed = found
-                if landed not in by_time:
-                    by_time[landed] = Image.fromarray(
-                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    )
-                tiles.append(by_time[landed])
-            return tiles
+                tiles.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+            return tiles[::-1]
         finally:
             cap.release()
 

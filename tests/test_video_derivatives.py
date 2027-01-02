@@ -120,6 +120,19 @@ def _expected_tiles(at_ms, frames, length_ms):
     return [max(n for n in range(frames) if at_ms(n) <= m + 0.5) for m in moments]
 
 
+def _with_longer_sound(clip) -> str:
+    """The clip's frames as they are, with 30 s of sound, as an MKV."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    longer = str(Path(clip).with_name("sound-runs-on.mkv"))
+    cmd = [exe, "-y", "-loglevel", "error", "-i", str(clip), "-f", "lavfi"]
+    subprocess.run(
+        [*cmd, "-i", "sine=d=30", "-c:v", "copy", "-c:a", "aac", longer], check=True
+    )
+    assert _reported_length_ms(longer) == pytest.approx(30000, abs=200)
+    return longer
+
+
 def _reported_length_ms(clip) -> float:
     cap = cv2.VideoCapture(clip)
     try:
@@ -139,9 +152,10 @@ def test_tile_i_is_the_frame_on_screen_at_i_tenths_of_the_clip(tmp_path):
         assert abs(_mean(frame) - _shade(expected)) < 4, (i, _mean(frame))
 
 
-# Two clips of 30 frames whose frames are not evenly spaced in time, as ms
-# per frame number: one fast then slow, one slow then fast. OpenCV seeks both
-# to the wrong frame, the second one past its target.
+# Clips of 30 frames whose frames are not evenly spaced in time, as ms per
+# frame number: one fast then slow, one slow then fast. OpenCV seeks both to
+# the wrong frame, the second one past its target. The third holds frame 9 for
+# eight seconds, as a screen recording does while nothing changes.
 _VARIABLE_RATES = {
     "fast-then-slow": (
         "if(lt(N,20),N*25,500+(N-20)*100)",
@@ -150,6 +164,10 @@ _VARIABLE_RATES = {
     "slow-then-fast": (
         "if(lt(N,10),N*100,1000+(N-10)*25)",
         lambda n: n * 100 if n < 10 else 1000 + (n - 10) * 25,
+    ),
+    "one-frame-held": (
+        "if(lt(N,10),N*100,8000+N*100)",
+        lambda n: n * 100 if n < 10 else 8000 + n * 100,
     ),
 }
 
@@ -216,6 +234,28 @@ def test_a_last_frame_without_a_time_stays_last(tmp_path, monkeypatch, read_thro
     assert len(frames) == STORYBOARD_FRAMES
     for i, frame in enumerate(frames):
         assert abs(_mean(frame) - _shade(min(3 * i, 29))) < 4, (i, _mean(frame))
+
+
+def test_a_clip_shorter_than_it_says_is_searched_to_its_end_once(tmp_path, monkeypatch):
+    """Sound that runs on after the picture makes an MKV report more frames
+    than it has. Every tile past the last frame is that frame, so it is
+    looked for once, not per tile."""
+    clip = _with_longer_sound(_write_clip(str(tmp_path / "even.mp4"), 30))
+    monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    searched = []
+    real = VideoUtils.frame_at
+
+    def counted(cap, file_path, target_ms, **options):
+        searched.append(target_ms)
+        return real(cap, file_path, target_ms, **options)
+
+    monkeypatch.setattr(VideoUtils, "frame_at", counted)
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(frames) == STORYBOARD_FRAMES
+    for i, frame in enumerate(frames):
+        assert abs(_mean(frame) - _shade(0 if i == 0 else 29)) < 4, (i, _mean(frame))
+    # The last tile, whose frame is the last one, at 2.9 s, and the first.
+    assert searched == pytest.approx([30000, 0], abs=200)
 
 
 @pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
@@ -421,11 +461,13 @@ def test_frame_at_does_not_reopen_a_clip_over_the_pixel_limit(
 
 
 @pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+@pytest.mark.parametrize("longer_sound", [False, True], ids=["exact", "sound-runs-on"])
 def test_a_clip_damaged_in_the_middle_makes_no_strip(
-    tmp_path, monkeypatch, read_through
+    tmp_path, monkeypatch, longer_sound, read_through
 ):
     """Reading stops at the damage as it does at the end of a clip, but there
-    are frames after it, so no earlier frame stands in for the unread ones."""
+    are frames after it, so no earlier frame stands in for the unread ones.
+    With sound that runs on, the stated end of the clip has no frame at all."""
     clip = Path(_write_clip(str(tmp_path / "damaged.mp4"), 30))
     data = bytearray(clip.read_bytes())
     start = data.find(b"mdat") + 4
@@ -433,6 +475,8 @@ def test_a_clip_damaged_in_the_middle_makes_no_strip(
     low, high = start + int(size * 0.3), start + int(size * 0.4)
     data[low:high] = bytes(high - low)
     clip.write_bytes(data)
+    if longer_sound:
+        clip = _with_longer_sound(clip)
     cap = cv2.VideoCapture(str(clip))
     try:
         decoded = 0
@@ -444,6 +488,61 @@ def test_a_clip_damaged_in_the_middle_makes_no_strip(
     if not read_through:
         monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
     assert VideoUtils.extract_storyboard_frames(str(clip), STORYBOARD_FRAMES) == []
+
+
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_a_clip_with_a_part_out_of_reach_makes_no_strip(
+    tmp_path, monkeypatch, read_through
+):
+    """An MP4 lists where each part of its picture is. Reading never gets past
+    a place that is outside the file, but a seek reaches the frames after it."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    clip = tmp_path / "parts.mp4"
+    # Sound between the frames puts each frame in a part of its own.
+    cmd = [exe, "-loglevel", "error", "-i", _write_clip(str(tmp_path / "v.mp4"), 30)]
+    cmd += ["-f", "lavfi", "-i", "sine=d=3", "-c:v", "copy", "-c:a", "aac", str(clip)]
+    subprocess.run(cmd, check=True)
+    data = bytearray(clip.read_bytes())
+    parts = data.index(b"stco", data.index(b"vmhd")) + 8
+    assert struct.unpack_from(">I", data, parts)[0] == 30
+    struct.pack_into(">I", data, parts + 4 + 4 * 10, 0x7FFFFFFF)
+    clip.write_bytes(data)
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    assert VideoUtils.extract_storyboard_frames(str(clip), STORYBOARD_FRAMES) == []
+
+
+def test_the_search_for_a_later_frame_ends_long_before_the_stated_length(
+    tmp_path, monkeypatch
+):
+    """A clip can say it has 100,000 frames and hold 30. Each read past the
+    last one fails, and they are not tried one by one up to the stated count."""
+    clip = _with_longer_sound(_write_clip(str(tmp_path / "even.mp4"), 30))
+    data = bytearray(Path(clip).read_bytes())
+    # The Duration element, an 8-byte float: 10,000 s in place of 30 s.
+    at = data.index(b"\x44\x89\x88") + 3
+    struct.pack_into(">d", data, at, struct.unpack_from(">d", data, at)[0] * 1000 / 3)
+    Path(clip).write_bytes(data)
+    assert _reported_length_ms(clip) == pytest.approx(10_000_000, rel=0.01)
+    real = cv2.VideoCapture
+    grabs = []
+
+    class CountsGrabs:
+        def __init__(self, *args):
+            self._cap = real(*args)
+
+        def grab(self):
+            grabs.append(self._cap.grab())
+            return grabs[-1]
+
+        def __getattr__(self, name):
+            return getattr(self._cap, name)
+
+    monkeypatch.setattr(video_utils.cv2, "VideoCapture", CountsGrabs)
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert [round(_mean(frame) / 8) for frame in frames] == [0] + [29] * 10
+    assert grabs.count(False) < 10_000
 
 
 def test_tiles_follow_frame_times_put_back_in_order():
@@ -515,8 +614,8 @@ def test_one_unreadable_frame_refuses_the_whole_strip(tmp_path, monkeypatch, cap
 
     monkeypatch.setattr(video_utils.cv2, "VideoCapture", OneBadFrame)
     assert VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES) == []
-    # Tiles up to 1 s in are sought from the start; the one at 1.2 s is not.
-    assert "could not read the frame at 1200 ms" in caplog.text
+    # The last tile, at 3 s, is read first, and is not sought from the start.
+    assert "could not read the frame at 3000 ms" in caplog.text
 
 
 class _LikeAGeneratedClip:
