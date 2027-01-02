@@ -10,6 +10,7 @@ not apply), and until it succeeds nothing has been given up.
 """
 
 import contextlib
+import gc
 import json
 import os
 import sqlite3
@@ -17,6 +18,7 @@ import tempfile
 from pathlib import Path
 import threading
 import time
+import weakref
 
 import pytest
 from PIL import Image
@@ -197,6 +199,29 @@ class TestSwitching:
             assert active.uuid == second_library.uuid
             assert server.vault.image_root == second_library.path
         finally:
+            server.library_switch.switch_to(original.uuid)
+
+    def test_a_retired_vault_from_the_frozen_startup_heap_is_collected(
+        self, server, second_library
+    ):
+        """``Server.run`` freezes the start-up heap, the open vault with it. A
+        switch retires that vault, whose reference cycles (and, on Metal, the
+        CPU query encoders its engine still holds) only a collection frees."""
+        original = server.library_registry.active_library()
+        gc.collect()
+        gc.freeze()
+        try:
+            retired = weakref.ref(server.vault)
+            server.library_switch.switch_to(second_library.uuid)
+            # Threads the retired vault started can hold it for a moment after
+            # the switch returns.
+            deadline = time.monotonic() + 10
+            while retired() is not None and time.monotonic() < deadline:
+                gc.collect()
+                time.sleep(0.05)
+            assert retired() is None, "the retired vault stayed in the frozen heap"
+        finally:
+            gc.unfreeze()
             server.library_switch.switch_to(original.uuid)
 
     def test_switching_to_the_active_library_is_a_no_op(self, server):
@@ -1776,6 +1801,32 @@ class TestDowngradingToTheLastRelease:
         assert server.vault is not before
         assert server.vault.db.is_open
         assert server.auth.vault_db is server.vault.db
+
+    def test_a_failed_downgrade_lets_the_frozen_startup_vault_be_collected(
+        self, server, monkeypatch
+    ):
+        """A failed downgrade reopens the library in a new vault; the one it
+        closed may be in the heap ``Server.run`` froze."""
+
+        def broken(vault_path):
+            raise RuntimeError("injected downgrade failure")
+
+        monkeypatch.setattr(
+            "pixlstash.services.library_switch_service.downgrade_vault_file", broken
+        )
+        gc.collect()
+        gc.freeze()
+        try:
+            retired = weakref.ref(server.vault)
+            with pytest.raises(LibrarySwitchError, match="open again"):
+                server.library_switch.downgrade_active_library()
+            deadline = time.monotonic() + 10
+            while retired() is not None and time.monotonic() < deadline:
+                gc.collect()
+                time.sleep(0.05)
+            assert retired() is None, "the retired vault stayed in the frozen heap"
+        finally:
+            gc.unfreeze()
 
     def test_an_earlier_backup_is_never_overwritten(self, tmp_path, monkeypatch):
         vault_path = str(tmp_path / VAULT_FILENAME)

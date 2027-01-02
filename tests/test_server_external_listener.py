@@ -9,6 +9,7 @@ it serves when the remote access port is held.
 """
 
 import asyncio
+import gc
 import json
 import logging
 import os
@@ -33,6 +34,14 @@ from pixlstash.server import Server
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def frozen(monkeypatch):
+    """Record ``Server.run``'s freezes instead of freezing the test process."""
+    calls = []
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append(True))
+    return calls
 
 
 def _write_config(tmp_path, **overrides):
@@ -844,6 +853,37 @@ def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, cap
     with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
         _run_desktop_listeners(monkeypatch)
     assert "PIXLSTASH_DESKTOP_SHELL_FD='three'" in caplog.text
+
+
+def test_run_freezes_the_startup_heap_before_serving(monkeypatch, tmp_path, frozen):
+    """Full collections skip what start-up built: it is frozen before serving."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
+    monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
+    frozen_when_serving = []
+
+    class _Listener:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self):
+            frozen_when_serving.append(len(frozen))
+
+    monkeypatch.setattr(uvicorn, "Server", _Listener)
+    monkeypatch.setattr(uvicorn, "Config", lambda *a, **k: None)
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={},
+        _server_config_path=str(tmp_path / "server-config.json"),
+        vault=None,
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_hub=lambda: None,
+    )
+
+    Server.run(server)
+
+    assert frozen_when_serving == [1]
 
 
 def test_a_process_started_after_the_backend_is_not_taken_for_the_shell(

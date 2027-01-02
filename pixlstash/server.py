@@ -1529,6 +1529,12 @@ class Server(
         self._shutdown_on_lifespan = True
         version = self._get_version()
         host, port = listen_address(self._server_config)
+        # What start-up built lives as long as the process, apart from the
+        # vault, which a library switch, an import's promotion or a downgrade
+        # retires and so unfreezes first. Frozen, it is left out of every later
+        # full collection, each of which would otherwise walk all of it while
+        # holding the GIL.
+        gc.freeze()
         # Desktop shell: the window reaches the backend over an ephemeral
         # loopback HTTP port, and remote access (if enabled) is a *second*,
         # independent listener. This needs two bound sockets in one process,
