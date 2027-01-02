@@ -79,6 +79,7 @@ import {
   getSkinDetail,
   patchSkinSet,
 } from "../../api/skinDetail.js";
+import { useSubmitGuard } from "../../composables/useSubmitGuard.js";
 import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { errorMessage } from "../../utils/apiError.js";
 import {
@@ -243,7 +244,7 @@ function openNewSet(p) {
   newSet.open = true;
 }
 
-async function saveAsNewSet(body) {
+async function submitNewSet(body) {
   const p = newSet.person;
   if (!p) return;
   try {
@@ -272,6 +273,10 @@ async function saveAsNewSet(body) {
     });
   }
 }
+
+// One set per save (#647): the dialog stays open while the set is made, so a
+// second click or Enter would make a second set.
+const { run: saveAsNewSet } = useSubmitGuard(submitNewSet);
 
 </script>
 

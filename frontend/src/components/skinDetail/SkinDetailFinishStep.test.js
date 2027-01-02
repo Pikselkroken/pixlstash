@@ -83,4 +83,19 @@ describe("SkinDetailFinishStep", () => {
       layers: [{ layer_id: 8, strength: 0.4 }],
     });
   });
+
+  it("a second click on Create set while the first is saving makes one set", async () => {
+    let answer;
+    skinApi.createSkinSet.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = await mountWithADraft();
+    const dialog = wrapper.findComponent(SkinDetailSetDialog);
+    await dialog.get('[data-testid="skin-set-name"] input').setValue("New");
+    const create = dialog.get('[data-testid="skin-set-save"]');
+    await create.trigger("click");
+    await create.trigger("click");
+    answer({ id: 5, name: "New", colour: 1, layers: [] });
+    await settle();
+    expect(skinApi.createSkinSet).toHaveBeenCalledTimes(1);
+    expect(wrapper.findComponent(SkinDetailSetDialog).exists()).toBe(false);
+  });
 });
