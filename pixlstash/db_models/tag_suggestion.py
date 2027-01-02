@@ -105,8 +105,8 @@ class TagSuggestion(LibraryScoped, table=True):
     # captured here first, so undo can RESTORE that tuple (re-exposing the
     # original decision for a normal reversal) instead of silently erasing it.
     # NULL for rows that were never re-parented over a decision. prior_review_id
-    # is a plain id (not an FK): it is a historical pointer used only to restore
-    # review_id on undo, and reviews are archived rather than deleted.
+    # is a plain id (not an FK) used only to restore review_id on undo. Deleting
+    # that review does not clear it, so undo checks that the review still exists.
     prior_review_id: Optional[int] = Field(default=None)
     prior_status: Optional[str] = Field(default=None)
     prior_reviewed_at: Optional[datetime] = Field(default=None)

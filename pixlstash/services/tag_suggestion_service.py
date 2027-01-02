@@ -27,6 +27,7 @@ from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.tag import TAG_SOURCE_HUMAN, is_tag_sentinel
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
+from pixlstash.db_models.review import Review
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
@@ -437,15 +438,17 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
     forward review wrote, so reopening is fully symmetric (no orphan POS/NEG left behind).
     SKIPPED wrote nothing anywhere, so it matches no branch and just re-pends.
 
-    F9b: a PENDING/SKIPPED row that was re-parented over a prior decision
+    F9b: a PENDING row that was re-parented over a prior decision
     (``include_reviewed`` reopened a decided row into a new review) carries that
     decision in ``prior_*``. Reversing such a row makes no label change here;
     instead it peels the re-parent back - restoring the row to its prior
     review/status/reviewed_at, re-exposing the original decision for a normal
     reversal, then clearing ``prior_*``. The prior decision's own label write is
     left standing until that re-exposed row is itself reversed. (A row decided
-    anew in the new review reverses that decision first and re-pends, leaving
-    ``prior_*`` intact for a second reopen to peel.)
+    anew or skipped in the new review takes that back first and re-pends there,
+    leaving ``prior_*`` intact for a second reopen to peel.) When the prior
+    review was deleted since, the row gets no review, like every other decision
+    of a deleted review.
     """
     tag_value = suggestion.tag
     if suggestion.control_state is not None:
@@ -511,13 +514,17 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
     elif suggestion.status == "DISMISSED":
         # Dismiss recorded a NEG (add) / POS (remove) on the suspect; clear it.
         clear_human_label(session, suggestion.picture_id, tag_value)
-    elif suggestion.prior_status is not None:
-        # F9b: an undecided (PENDING/SKIPPED) row re-parented over a prior
-        # decision. No label change was made in THIS review, so peel the
-        # re-parent back - restore the captured prior tuple (review/status/
-        # reviewed_at), re-exposing the original decision for a normal reversal,
-        # then clear prior_*. The prior decision's label write is untouched.
-        suggestion.review_id = suggestion.prior_review_id
+    elif suggestion.status == "PENDING" and suggestion.prior_status is not None:
+        # F9b: an undecided row re-parented over a prior decision. No label
+        # change was made in THIS review, so peel the re-parent back - restore
+        # the captured prior tuple (review/status/reviewed_at), re-exposing the
+        # original decision for a normal reversal, then clear prior_*. The prior
+        # decision's label write is untouched. prior_review_id is no foreign
+        # key, so it can still name a review that was deleted since.
+        prior_id = suggestion.prior_review_id
+        if prior_id is not None and session.get(Review, prior_id) is None:
+            prior_id = None
+        suggestion.review_id = prior_id
         suggestion.status = suggestion.prior_status
         suggestion.reviewed_at = suggestion.prior_reviewed_at
         suggestion.prior_review_id = None

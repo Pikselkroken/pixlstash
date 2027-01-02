@@ -1078,6 +1078,55 @@ def test_undo_survives_reparent_and_restores_prior_decision(client, server):
     assert src2 != "human" or state2 == "UNKNOWN"
 
 
+def _rejudge_a_dismissed_card(client, server):
+    """Dismiss a card, archive its review, and surface the card in a new review.
+
+    Returns:
+        The ids ``(earlier review, new review, suggestion)``.
+    """
+    _make_pair(client, server)
+    earlier = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    sid = client.get(f"{API}/reviews/{earlier}/suggestions").json()[0]["id"]
+    assert client.post(f"/tag_suggestions/{sid}/dismiss").status_code == 200
+    assert client.post(f"{API}/reviews/{earlier}/archive").status_code == 200
+    new = client.post(
+        f"{API}/reviews", json={"tag": TAG, "include_reviewed": True}
+    ).json()["id"]
+    return earlier, new, sid
+
+
+@pytest.mark.parametrize("earlier_review_deleted", [False, True])
+def test_undo_of_a_skip_keeps_the_card_in_its_review(
+    client, server, earlier_review_deleted
+):
+    """Only the skip is undone, not the earlier decision's move into this review."""
+    earlier, new, sid = _rejudge_a_dismissed_card(client, server)
+    if earlier_review_deleted:
+        assert client.delete(f"{API}/reviews/{earlier}").status_code == 200
+    assert client.post(f"/tag_suggestions/{sid}/skip").status_code == 200
+    assert client.get(f"{API}/reviews/{new}/suggestions").json() == []
+
+    assert client.post(f"/tag_suggestions/{sid}/reopen").status_code == 200
+
+    cards = client.get(f"{API}/reviews/{new}/suggestions").json()
+    assert [card["id"] for card in cards] == [sid]
+    # The earlier decision is still there for a second undo.
+    assert _get_suggestion(server, sid).prior_status == "DISMISSED"
+
+
+def test_undo_restores_a_decision_whose_review_was_deleted(client, server):
+    """The decision comes back without a review, as deleting a review leaves it."""
+    _earlier, _new, sid = _rejudge_a_dismissed_card(client, server)
+    resp = client.delete(f"{API}/reviews", params={"status": "ARCHIVED"})
+    assert resp.json() == {"deleted": 1}
+
+    assert client.post(f"/tag_suggestions/{sid}/reopen").status_code == 200
+
+    row = _get_suggestion(server, sid)
+    assert (row.review_id, row.status) == (None, "DISMISSED")
+    assert row.reviewed_at is not None
+
+
 def test_soft_deleted_suspect_absent_from_queue_and_unacceptable(client, server):
     # F2: a soft-deleted picture's card must not be listed, and accept must
     # refuse (not silently) to write a Tag onto it.
