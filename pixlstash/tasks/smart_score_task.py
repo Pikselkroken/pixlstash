@@ -10,6 +10,7 @@ from pixlstash.db_models import (
     Picture,
     Quality,
 )
+from pixlstash.db_models.quality import SMART_SCORE_METRICS
 from pixlstash.scoring.smart_score import (
     _load_builtin_anchors,
     _BUILTIN_MIN_GOOD,
@@ -150,17 +151,16 @@ class SmartScoreTask(BaseTask):
         """Fetch anchors, candidates, and the scorer config for smart score computation.
 
         Returns ``(good_anchors, bad_anchors, candidates, scorer_config,
-        anomaly_signature)``. Mirrors
+        before_signature)``. Mirrors
         :func:`pixlstash.scoring.smart_score.fetch_smart_score_data` and shares
         :func:`pixlstash.scoring.smart_score.attach_anomaly_inputs`, so the background task
         and the on-demand sort score identically.
 
-        The ``anomaly_signature`` (``{picture_id: signature}`` from
-        :func:`~pixlstash.utils.service.smart_score_invalidation.anomaly_state_signature`)
-        is captured in the *same* read transaction as the scorer inputs, so it pins the
-        exact anomaly state the scores are computed from. :meth:`_persist_scores`
-        re-snapshots and compares against it, dropping any write whose inputs a concurrent
-        tag edit moved in between - see that method.
+        The ``before_signature`` (see :meth:`_input_signature`) is read *before* the scorer
+        inputs. Each SELECT sees the newest commit, so an input that moves during these reads
+        must still differ from it. :meth:`_persist_scores` re-snapshots and compares against
+        it, dropping any write whose inputs a concurrent write moved in between - see that
+        method.
 
         Args:
             session: Active DB session.
@@ -170,6 +170,8 @@ class SmartScoreTask(BaseTask):
             owner_penalised_tags: The owner's ``{tag: weight}`` table, resolved from the
                 hub by the caller - ``session`` is a vault one and holds no identity.
         """
+        before_signature = SmartScoreTask._input_signature(session, candidate_ids)
+
         good_stmt, bad_stmt = smart_score_anchor_selects(
             Picture.image_embedding, Picture.score
         )
@@ -233,20 +235,41 @@ class SmartScoreTask(BaseTask):
         if len(bad) < _BUILTIN_MIN_BAD:
             bad = list(bad) + builtin_bad
 
-        before_signature = SmartScoreTask._input_signature(session, candidate_ids)
-
         return good, bad, candidates, scorer_config, before_signature
 
     @staticmethod
     def _input_signature(session: Session, picture_ids: list) -> dict:
-        """``{picture_id: (anomaly signature, main face megapixels)}`` for the CAS.
+        """``{picture_id: (anomaly signature, main face megapixels, embedding hash
+        and metrics)}`` for the CAS.
 
-        The two scorer inputs another writer can move mid-batch: a tag edit, and face
-        extraction or a face edit (the face sets the resolution term).
+        The scorer inputs another writer can move mid-batch: a tag edit, face
+        extraction or a face edit (the face sets the resolution term), and the
+        embedding, text score and quality tasks, which a new picture goes
+        through at the same time as this one.
         """
         anomaly = anomaly_state_signature(session, picture_ids)
         faces = fetch_main_face_mpx(session, picture_ids)
-        return {pid: (anomaly.get(pid), faces.get(pid)) for pid in picture_ids}
+        metrics = {
+            pid: (hash(embedding), *values)
+            for pid, embedding, *values in session.exec(
+                select(
+                    Picture.id,
+                    Picture.image_embedding,
+                    Picture.aesthetic_score,
+                    Picture.text_score,
+                    # Not the row's id: the same metrics stored again get a
+                    # new row.
+                    Quality.picture_id,
+                    *(getattr(Quality, name) for name in SMART_SCORE_METRICS),
+                )
+                .outerjoin(Quality, Quality.picture_id == Picture.id)
+                .where(Picture.id.in_(picture_ids))
+            )
+        }
+        return {
+            pid: (anomaly.get(pid), faces.get(pid), metrics.get(pid))
+            for pid in picture_ids
+        }
 
     @staticmethod
     def _persist_scores(session: Session, id_to_score: dict, before: dict) -> list[int]:
@@ -268,8 +291,7 @@ class SmartScoreTask(BaseTask):
         Args:
             session: Active DB session.
             id_to_score: ``{picture_id: score}`` computed from the *before* inputs.
-            before: Anomaly signature map captured in the read transaction that loaded
-                the scorer inputs.
+            before: Signature map read before the scorer inputs were loaded.
 
         Returns:
             The picture ids whose score was actually written this transaction, in input
@@ -329,7 +351,7 @@ class SmartScoreTask(BaseTask):
         session.commit()
         if skipped:
             logger.info(
-                "SmartScoreTask: persisted %d score(s); skipped %d whose anomaly state "
+                "SmartScoreTask: persisted %d score(s); skipped %d whose inputs "
                 "changed during scoring (left NULL for recompute).",
                 len(to_write),
                 skipped,

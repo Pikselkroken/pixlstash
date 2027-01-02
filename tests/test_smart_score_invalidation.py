@@ -56,7 +56,7 @@ from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_all_anomaly_scores,
     invalidate_for_penalised_tag_change,
 )
-from tests.utils import upload_pictures_and_wait
+from tests.utils import keep_hand_set_smart_scores, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -74,13 +74,7 @@ def _setup():
     with open(server_config_path, "w") as f:
         f.write(json.dumps({"port": 0}))
     server = Server(server_config_path)
-    # A face write clears a stored smart score (the resolution term reads the
-    # face), and these tests seed scores by hand while uploads are still being
-    # processed. Nothing here needs faces, so face extraction finds no engine and
-    # never runs (the finder stays registered: the import route requires it).
-    server.vault._planner_work_finders[TaskType.FACE_EXTRACTION]._engine_getter = (
-        lambda: None
-    )
+    keep_hand_set_smart_scores(server)
     client = TestClient(server.api)
     resp = client.post(
         "/login", json={"username": "testuser", "password": "testpassword"}

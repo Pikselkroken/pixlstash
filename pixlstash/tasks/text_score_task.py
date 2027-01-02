@@ -97,7 +97,10 @@ class TextScoreTask(BaseTask):
             pic = session.get(Picture, picture_id)
             if pic is None:
                 continue
-            pic.text_score = score
+            if pic.text_score != score:
+                # Any smart score was made without this value; the finder redoes it.
+                pic.text_score = score
+                pic.smart_score = None
             session.add(pic)
             changed.append((Picture, picture_id, "text_score", score))
         session.commit()

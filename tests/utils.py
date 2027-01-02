@@ -30,6 +30,7 @@ from pixlstash.db_models.project import Project
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import FaceLandmarks
+from pixlstash.tasks import TaskType
 
 API_PREFIX = "/api/v1"
 
@@ -392,6 +393,26 @@ def quiesce_background_work(server, timeout_s=60.0):
     raise AssertionError(
         f"background work did not settle within {timeout_s:.0f}s; "
         f"still running: {active}"
+    )
+
+
+def keep_hand_set_smart_scores(server):
+    """Switch off the background writes that clear a smart score.
+
+    A new picture gets its faces, quality metrics, text score and embedding from
+    background tasks. The scorer reads them all, so each clears a stored smart
+    score when it arrives. A score that a test sets by hand was made without them
+    and would be cleared too, at a moment the test does not control. Call this
+    before the first upload: a task that is already queued still runs.
+
+    The face finder stays registered but finds no engine, because the import
+    route refuses a picture without it.
+    """
+    server.vault._planner_work_finders[TaskType.FACE_EXTRACTION]._engine_getter = (
+        lambda: None
+    )
+    server.vault._work_planner.detach_finders(
+        [TaskType.QUALITY, TaskType.TEXT_SCORE, TaskType.IMAGE_EMBEDDING]
     )
 
 

@@ -16,7 +16,7 @@ from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import TaskType
 from pixlstash.vault import Vault
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
-from tests.utils import upload_pictures_and_wait
+from tests.utils import keep_hand_set_smart_scores, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -381,6 +381,7 @@ def test_patch_user_config_penalised_tags_wakes_workers_without_error():
 def test_smart_score_stats_refresh_after_picture_change_event():
     temp_dir, client, server = _setup()
     try:
+        keep_hand_set_smart_scores(server)
         pic_id = _upload_picture(client, "Bad1.png")
 
         def set_smart_score(session, picture_id: int, value):

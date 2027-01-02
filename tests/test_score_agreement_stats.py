@@ -29,7 +29,7 @@ from pixlstash.utils.service.picture_stats import (
     _weighted_spearman,
     clear_stats_cache,
 )
-from tests.utils import upload_pictures_and_wait
+from tests.utils import keep_hand_set_smart_scores, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -162,6 +162,7 @@ def _setup():
     with open(server_config_path, "w") as f:
         f.write(json.dumps({"port": 8000}))
     server = Server(server_config_path)
+    keep_hand_set_smart_scores(server)
     client = TestClient(server.api)
     resp = client.post(
         "/login", json={"username": "testuser", "password": "testpassword"}

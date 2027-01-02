@@ -942,11 +942,16 @@ class ImageEmbeddingTask(BaseTask):
         for pid, emb_bytes, score, phash in updates:
             pic = session.get(Picture, pid)
             if pic:
+                scored_with = (pic.image_embedding, pic.aesthetic_score)
                 pic.image_embedding = emb_bytes
                 # Scored against the embedding just replaced; re-queue it.
                 pic.prompt_match = None
                 if score is not None:
                     pic.aesthetic_score = score
+                # A picture whose aesthetic score failed is embedded again; the
+                # same embedding leaves its smart score alone.
+                if (pic.image_embedding, pic.aesthetic_score) != scored_with:
+                    pic.smart_score = None
                 pic.perceptual_hash = phash
                 updated_ids.append(pid)
         session.commit()

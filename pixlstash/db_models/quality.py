@@ -13,6 +13,18 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+# The columns the smart score reads (contrast and brightness only through
+# `calculate_quality_score`). A stored score is out of date when one changes.
+SMART_SCORE_METRICS = (
+    "sharpness",
+    "edge_density",
+    "contrast",
+    "brightness",
+    "noise_level",
+    "colorfulness",
+    "luminance_entropy",
+)
+
 
 class Quality(LibraryScoped, table=True):
     id: int = Field(default=None, primary_key=True)
