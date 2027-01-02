@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
+from pixlstash.db_models.picture_likeness import PictureLikenessQueue
 from pixlstash.utils.likeness.likeness_utils import LikenessUtils, BulkCandidateArrays
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.pixl_logging import get_logger
@@ -13,6 +13,20 @@ logger = get_logger(__name__)
 
 class LikenessTask(BaseTask):
     """Task that processes one likeness queue scoring cycle."""
+
+    # A picture likeness can compare: embedding, parameters and phash all set.
+    READY_CANDIDATE = (
+        Picture.image_embedding.is_not(None),
+        Picture.likeness_parameters.is_not(None),
+        Picture.perceptual_hash.is_not(None),
+    )
+    # A queued picture that is ready. EXISTS and not a join: SQLite walks a join
+    # from the picture side, so an empty queue would still read every picture.
+    READY_QUEUED = (
+        select(Picture.id)
+        .where(Picture.id == PictureLikenessQueue.picture_id, *READY_CANDIDATE)
+        .exists()
+    )
 
     @property
     def priority(self) -> TaskPriority:
@@ -81,8 +95,14 @@ class LikenessTask(BaseTask):
 
     @staticmethod
     def count_queue(session: Session) -> int:
+        """Queued pictures ``LikenessUtils.get_next_work_batch`` can take: a
+        queued picture still missing an embedding, parameters or a perceptual
+        hash is not work yet, and may never be (one the embedding task could
+        not decode is queued with neither an embedding nor a hash)."""
         result = session.exec(
-            select(func.count()).select_from(PictureLikenessQueue)
+            select(func.count())
+            .select_from(PictureLikenessQueue)
+            .where(LikenessTask.READY_QUEUED)
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -93,17 +113,8 @@ class LikenessTask(BaseTask):
         result = session.exec(
             select(func.count())
             .select_from(Picture)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.likeness_parameters.is_not(None))
-            .where(Picture.perceptual_hash.is_not(None))
+            .where(*LikenessTask.READY_CANDIDATE)
         ).one()
-        if isinstance(result, (tuple, list)):
-            return result[0]
-        return result or 0
-
-    @staticmethod
-    def count_total_pairs(session: Session) -> int:
-        result = session.exec(select(func.count()).select_from(PictureLikeness)).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
