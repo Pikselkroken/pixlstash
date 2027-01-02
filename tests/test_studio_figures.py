@@ -420,6 +420,143 @@ def test_the_head_is_the_person_s_own_face_in_a_group_picture(monkeypatch, tmp_p
         swap.head_picture(path, near=[[384.0, 384.0, 512.0, 512.0]])
 
 
+def _measured(**changes) -> swap.FaceMeasure:
+    """A calm, clear face looking at the camera, with *changes*."""
+    calm = dict(
+        det_score=0.8, height=400.0, gap=0.0, turn=0.0, eyes=0.3, sharpness=300.0
+    )
+    return swap.FaceMeasure(**{**calm, **changes})
+
+
+def test_the_calmest_clear_reference_face_wins():
+    calm, laugh = _measured(), _measured(gap=0.11)
+    assert swap.calmest({"laugh": laugh, "calm": calm}, 0.0) == "calm"
+    # A turn like the drawn head's wins; the turn is signed.
+    left, right = _measured(turn=-40.0), _measured(turn=40.0)
+    assert swap.calmest({"left": left, "right": right}, 35.0) == "right"
+    assert swap.calmest({"right": right, "left": left}, -35.0) == "left"
+    # Open eyes, size and sharpness decide between faces alike in both.
+    for worse in ({"eyes": 0.15}, {"height": 100.0}, {"sharpness": 5.0}):
+        faces = {"worse": _measured(**worse), "calm": calm}
+        assert swap.calmest(faces, 0.0) == "calm", worse
+
+
+def test_an_unclear_reference_face_is_never_the_calmest():
+    unsure, small = _measured(det_score=0.59), _measured(height=95.0)
+    laugh = _measured(gap=0.11, turn=60.0, det_score=0.6, height=96.0)
+    faces = {"unsure": unsure, "small": small, "laugh": laugh}
+    assert swap.calmest(faces, 0.0) == "laugh"
+    del faces["laugh"]
+    assert swap.calmest(faces, 0.0) is None
+
+
+def test_the_calmness_is_the_research_s_score():
+    assert swap.calmness(_measured(height=512.0, sharpness=1000.0), 0.0) == (
+        pytest.approx(1.0)
+    )
+    # Each at its first step down: 1/e of the mouth and turn shares, half the eyes.
+    face = _measured(gap=0.03, turn=-10.0, eyes=0.225, height=256.0, sharpness=10**1.5)
+    assert swap.calmness(face, 10.0) == pytest.approx(
+        0.7 / np.e + 0.075 + 0.0375 + 0.0375
+    )
+    # Lips measured as crossed are closed, not better than closed.
+    assert swap.calmness(_measured(gap=-0.05), 0.0) == swap.calmness(_measured(), 0.0)
+
+
+def test_a_reference_face_is_measured_from_its_landmarks(monkeypatch, tmp_path):
+    points = np.zeros((68, 3))
+    for first in (36, 42):  # each eye 20 px wide and 5 px open
+        points[first : first + 6, :2] = [
+            (0, 0), (5, -2.5), (15, -2.5), (20, 0), (15, 2.5), (5, 2.5)
+        ]  # fmt: skip
+    points[[61, 62, 63], 1] = 150
+    points[[67, 66, 65], 1] = 170
+    own = SimpleNamespace(
+        # Past the picture's right edge, as the detector gives a cut-off face.
+        bbox=np.array([300.0, 100.0, 500.0, 300.0]),
+        det_score=0.7,
+        landmark_3d_68=points,
+        pose=np.array([5.0, -30.0, 2.0]),  # pitch, turn, roll
+    )
+    other = SimpleNamespace(bbox=np.array([0.0, 0.0, 290.0, 290.0]))
+    app = SimpleNamespace(get=lambda _: [other, own])
+    monkeypatch.setattr(swap, "face_app", lambda: app)
+    path = tmp_path / "ann.png"
+    Image.new("RGB", (400, 400), (200, 200, 200)).save(path)
+
+    face = swap.measure(path, near=[[300.0, 100.0, 500.0, 300.0]])
+    assert (face.det_score, face.height, face.turn) == (0.7, 200.0, -30.0)
+    assert face.gap == pytest.approx(0.1)
+    assert face.eyes == pytest.approx(0.25)
+    # A plain picture has no detail: the black past its edge is not counted.
+    assert face.sharpness == 0.0
+    noise = np.random.default_rng(0).integers(0, 255, (400, 400), np.uint8)
+    Image.fromarray(noise).convert("RGB").save(path)
+    assert swap.measure(path, near=[[300.0, 100.0, 500.0, 300.0]]).sharpness > 1000
+    with pytest.raises(ValueError):
+        swap.measure(path, near=[[0.0, 350.0, 50.0, 400.0]])
+
+
+def test_only_the_person_s_readable_reference_faces_are_measured(monkeypatch):
+    good, faceless, broken = "good.png", "faceless.png", "broken.png"
+    boxes = {path: [[1, 2, 3, 4]] for path in (good, faceless, broken)}
+    seen = []
+
+    def measure(path, *, near):
+        seen.append((path, near))
+        if path == faceless:
+            raise ValueError("No face found")
+        if path == broken:
+            raise OSError("cannot identify image file")
+        return _measured()
+
+    monkeypatch.setattr(swap, "measure", measure)
+    member = shoot.CastPlan(
+        "Ann", ["unboxed.png", faceless, broken, good], [0, 0, 1, 1], face_boxes=boxes
+    )
+    assert shoot._face_measures(member) == {good: _measured()}
+    # With no stored box, the biggest face could be a bystander's.
+    assert seen == list(zip((faceless, broken, good), [[[1, 2, 3, 4]]] * 3))
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_a_head_turned_away_keeps_the_face_the_render_drew(monkeypatch, side):
+    """The turn is read off the drawn head, then decides whether it is edited."""
+    pose = np.zeros(3)
+    drawn = SimpleNamespace(bbox=np.array([100.0, 100.0, 200.0, 200.0]), pose=pose)
+    monkeypatch.setattr(
+        swap, "face_app", lambda: SimpleNamespace(get=lambda _: [drawn])
+    )
+    monkeypatch.setitem(shoot._jobs, "job", {"notes": []})
+    ann = shoot.CastPlan("Ann", ["a"], [0, 0, 1, 1])
+
+    def reference(turn):
+        pose[1] = turn
+        _box, seen = swap.face_in(Image.new("RGB", (640, 480)), [0.3, 0.2, 0.6, 0.9])
+        return shoot._edit_reference("job", ann, seen, "a", {"a": _measured()})
+
+    assert reference(side * 60.0) == "a"
+    assert shoot.job("job")["notes"] == []
+    assert reference(side * 80.0) is None
+    assert shoot.job("job")["notes"] == [
+        "Ann's head is turned away from the camera, so they kept the face the "
+        "render drew."
+    ]
+
+
+def test_the_face_edit_is_given_the_calmest_reference_or_the_first():
+    ann = shoot.CastPlan("Ann", ["first", "calm"], [0, 0, 1, 1])
+
+    def reference(turn, first, calm):
+        measures = {"first": first, "calm": calm}
+        return shoot._edit_reference("job", ann, turn, "first", measures)
+
+    assert reference(0.0, _measured(gap=0.11), _measured()) == "calm"
+    # None is clear: the first picture with a face, as the render's head is.
+    unclear = _measured(height=50.0, gap=0.11), _measured(det_score=0.5)
+    assert reference(0.0, *unclear) == "first"
+
+
 def test_a_picture_whose_exif_does_not_parse_is_framed_and_its_head_cut(
     monkeypatch, tmp_path
 ):

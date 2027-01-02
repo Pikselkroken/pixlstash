@@ -16218,14 +16218,19 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   placed in a box); Qwen-Image 2.1's face edit per person, no LoRA, the
   face found by InsightFace in the top of the person's figure box rather than
   the research's YOLO box, pasted through a soft oval that stops at the brows
-  when the outfit names headwear (`swap`); the location's own fine-texture
+  when the outfit names headwear (`swap`), its reference the calmest of the
+  person's own reference pictures (`swap.calmest`: a clear face scored on a
+  closed mouth, a turn like the drawn head's, open eyes, size and sharpness,
+  from InsightFace's 68 landmarks; the render's head picture when none is
+  clear), and a head turned more than 75 degrees from the camera left as drawn,
+  with a note; the location's own fine-texture
   spectrum as grain at 0.87, the face ovals left out (`grain`; over the
   whole picture until the real room is put back, where the research grains
   the people only). When the layout's camera replaces Depth Pro's, its
   metric depth is dropped for that shoot, so the floor check and the
   furniture-in-front rule do not run. Not built
-  yet: the check that the render kept the room, putting the real room back
-  around the people, and choosing the calmest reference face. Both
+  yet: putting the real room back
+  around the people. Both
   graphs are submitted straight to ComfyUI and waited on, as `prompt_llm`
   does, with `PreviewImage` outputs, so only the finished picture is imported
   (`_import_output_images`) and filed as a still take; a scene deleted

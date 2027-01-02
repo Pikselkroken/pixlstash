@@ -13,13 +13,12 @@ The chain (the research's write-up of ideas 117 to 282):
 5. Render with the *Qwen-Image 2.1 3D Figures Scene* workflow, each person's
    head and outfit pictures and the props' pictures as its references.
 6. Give each person their own face (*Qwen-Image 2.1 Face Edit*) and paste it
-   back.
+   back. It comes from the calmest of their reference pictures, and a head
+   turned away from the camera keeps the face the render drew.
 7. Add the location's own fine texture (``grain``), the faces left out.
 8. Import the finished picture and file it as one of the scene's takes.
 
-Not here yet from the write-up: the check that the render kept the room (and
-the redraw on the next seed), putting the real room back around the people,
-and picking the calmest reference face.
+Not here yet from the write-up: putting the real room back around the people.
 
 The graphs are submitted straight to the owner's ComfyUI and waited on, as
 ``prompt_llm`` does, so the in-between pictures (the raw render, the swap
@@ -444,6 +443,7 @@ def _shoot(
     # seconds, not after the room and the figures.
     _update(job_id, step="Finding each person's face")
     faces = [_face_reference(m) for m in plan.cast]
+    measures = [_face_measures(m) for m in plan.cast]
 
     _update(job_id, step="Reading the room")
     frame = frame_of(plan.location_path, plan.aspect)
@@ -575,16 +575,20 @@ def _shoot(
         edits = []
         for i, (m, person) in enumerate(zip(plan.cast, people)):
             _update(job_id, step=f"Giving {m.name} their face")
-            face = swap.face_in(render, swap.figure_det(guide.boxes[i]))
-            if face is None:
+            found = swap.face_in(render, swap.figure_det(guide.boxes[i]))
+            if found is None:
                 _note(
                     job_id,
                     f"No face was found for {m.name} in the render, so their face was not redrawn.",
                 )
                 continue
+            face, turn = found
+            source = _edit_reference(job_id, m, turn, faces[i], measures[i])
+            if source is None:
+                continue
             crop = swap.crop_box(face, *size)
             ref = swap.head_picture(
-                faces[i], swap.REF_SIDE, near=m.face_boxes.get(faces[i])
+                source, swap.REF_SIDE, near=m.face_boxes.get(source)
             )
             graph = graphs.face_graph(
                 face_base,
@@ -680,6 +684,43 @@ def _face_reference(member: CastPlan) -> Path:
         f"No face was found in any of {member.name}'s reference pictures. "
         "Give them a reference picture with a clear face."
     )
+
+
+def _face_measures(member: CastPlan) -> dict[Path, swap.FaceMeasure]:
+    """The person's face in each of their reference pictures, measured. A
+    picture with no face of theirs, or one that cannot be read, is left out, as
+    is one with no stored box of theirs: its biggest face can be someone else's."""
+    measures = {}
+    for path in member.reference_paths:
+        if path not in member.face_boxes:
+            continue
+        try:
+            measures[path] = swap.measure(path, near=member.face_boxes[path])
+        except (ValueError, OSError) as exc:
+            logger.warning(
+                "Reference picture %s is not a choice for the face edit: %s", path, exc
+            )
+    return measures
+
+
+def _edit_reference(
+    job_id: str,
+    member: CastPlan,
+    turn: float,
+    first: Path,
+    measures: dict[Path, swap.FaceMeasure],
+) -> Path | None:
+    """The reference picture for the edit of a head drawn at *turn* degrees:
+    the calmest, or *first* when none is clear. None, with a note, for a head
+    turned away, which keeps the face the render drew."""
+    if abs(turn) > swap.MAX_TURN:
+        _note(
+            job_id,
+            f"{member.name}'s head is turned away from the camera, so they kept "
+            "the face the render drew.",
+        )
+        return None
+    return swap.calmest(measures, turn) or first
 
 
 def _file_take(server, scene_id: int, data: bytes) -> int:
