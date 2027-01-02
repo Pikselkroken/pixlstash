@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel import select
 
-from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models import Character, Picture, PictureSet, Project, Tag
 from pixlstash.services.library_settings_service import (
     get_caption_sync,
     set_caption_sync,
@@ -555,6 +555,45 @@ def test_local_import_mode_imports_as_managed_pictures_and_assigns(owner_env):
         stored = f"local-import-library/{relative}"
         thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, stored)
         assert os.path.isfile(thumb), f"{relative} should have a thumbnail at {thumb}"
+
+
+@pytest.mark.parametrize("kind", ["project", "person", "set", "tag"])
+def test_the_top_folder_gives_its_own_name(owner_env, kind):
+    """The top folder's `relative_path` is "", which names nothing."""
+    server = owner_env["server"]
+    owner = owner_env["owner"]
+    name = f"Top folder {kind}"
+    root = os.path.join(server.vault.image_root, name)
+    _make_tree(root, {"": ["a.jpg"], "raw": ["b.jpg"]})
+
+    started = owner.post(_READ, json={"path": root})
+    read_task_id = started.json()["task_id"]
+    read = _drain_read(owner, read_task_id)
+    assert read["result"]["root"]["name"] == name
+
+    commit_started = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "mode": "local_import",
+            "assignments": [{"relative_path": "", "kind": kind}],
+        },
+    )
+    assert commit_started.status_code == 200, commit_started.text
+    body = _drain_commit(owner, commit_started.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "completed", body
+
+    column = {
+        "project": Project.name,
+        "person": Character.name,
+        "set": PictureSet.name,
+        "tag": Tag.tag,
+    }[kind]
+    names = server.vault.db.run_immediate_read_task(
+        lambda session: set(session.exec(select(column)).all())
+    )
+    assert name in names
+    assert "" not in names
 
 
 def test_local_import_reads_the_confirmed_caption_files(owner_env):

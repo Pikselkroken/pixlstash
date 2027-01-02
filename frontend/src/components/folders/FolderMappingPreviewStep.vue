@@ -17,6 +17,7 @@ import { errorDetail } from "../../utils/apiError";
 import { FACET_KINDS, kindStyle } from "../../utils/folderMappingKinds";
 import AppButton from "../widgets/AppButton.vue";
 import AppSelect from "../widgets/AppSelect.vue";
+import { basename } from "../../stores/useModelFoldersStore";
 
 const props = defineProps({
   path: { type: String, required: true },
@@ -143,12 +144,18 @@ const captionFilesAsTags = computed(() => captionFiles("tags"));
 const captionFilesAsDescriptions = computed(() => captionFiles("description"));
 const captionFilesIgnored = computed(() => captionFiles("ignore"));
 
+// The top folder's `relative_path` is "", so its name comes from the read, or
+// from the path when a resumed commit has lost the read.
+const rootName = computed(
+  () => props.readResult?.root?.name || basename(props.path),
+);
+
 const grouped = computed(() => {
   const byKind = new Map(FACET_KINDS.map((k) => [k.value, new Map()]));
   for (const assignment of props.assignments) {
     const bucket = byKind.get(assignment.kind);
     if (!bucket) continue;
-    const name = assignment.relative_path.split("/").pop();
+    const name = assignment.relative_path.split("/").pop() || rootName.value;
     if (!bucket.has(name)) bucket.set(name, assignment);
   }
   return byKind;
