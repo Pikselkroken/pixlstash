@@ -7649,6 +7649,13 @@ and updates `file_path` on the existing row instead.
   put two deleters on the same rows — the hourly sweep pairs renames from the
   journal alone, so a rename the scan had deliberately deferred was purged before
   the next scan could follow it. Exactly one of the two may delete a root row.
+- **An import copies a picture under a temporary name.** It writes the bytes to
+  `.pixlstash-import-<hex>.part` in the destination folder and gives the file the
+  picture's name when the copy is complete, so a stopped import leaves no
+  half-written picture for the scan to index. The scan removes such a copy when
+  nothing has written to it for `_PARTIAL_PICTURE_S`. It leaves
+  `.pixlstash-<hex>.part` alone: a file moved out of a reference folder can have
+  that name, and it may be the only copy.
 - **A followed move carries its thumbnail bitmap.** Thumbnails are keyed
   `sha256(file_path)` (`ImageUtils.get_thumbnail_path`), so the file is renamed
   alongside the picture rather than abandoned: nothing sweeps

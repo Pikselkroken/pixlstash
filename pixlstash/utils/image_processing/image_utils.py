@@ -217,6 +217,11 @@ class _OpenedFile:
 class ImageUtils:
     """Utility methods for image loading, thumbnails, metadata, and picture creation."""
 
+    #: A picture's name in its folder while ``_create_picture`` still writes its
+    #: bytes. Nothing else uses it, so a file with such a name that has not been
+    #: written to for a while is what an import cut short left behind.
+    PARTIAL_PICTURE_NAME = re.compile(r"^\.pixlstash-import-[0-9a-f]{32}\.part$")
+
     @staticmethod
     def _coerce_metadata_value(value):
         """Coerce a raw metadata value to a JSON-serialisable Python type."""
@@ -1756,34 +1761,54 @@ class ImageUtils:
             and not os.path.islink(move_from)
             and model_mover.same_device(move_from, os.path.dirname(full_path))
         )
-        # "x" claims the name: a file already there, even one written a moment
-        # ago by an import given the same name, is neither overwritten nor
-        # taken as this picture's. A moved file then replaces only the claim,
-        # with os.replace: shutil.move copies over an existing file on Windows.
-        claim = open(full_path, "xb")
-        try:
-            with claim as f:
-                if not move:
+        # The bytes are written under a name no scan reads, and take the
+        # picture's name once they are complete: a copy cut short by the app's
+        # end would otherwise be indexed as a broken picture. In the same
+        # folder, because a rename cannot leave it for one on another mount.
+        complete = move_from
+        if not move:
+            complete = os.path.join(
+                os.path.dirname(full_path),
+                f".pixlstash-import-{uuid.uuid4().hex}.part",
+            )
+            try:
+                with open(complete, "xb") as f:
                     source.seek(0)
                     # The watcher of the library folder takes every write as an
                     # event, so the default pieces of 64 KiB slow a large copy.
                     shutil.copyfileobj(source, f, 1024 * 1024)
-            if move:
+            except BaseException:
+                model_mover.discard_partial(complete)
+                raise
+        try:
+            # "x" claims the name: a file already there, even one written a
+            # moment ago by an import given the same name, is neither
+            # overwritten nor taken as this picture's. The picture then
+            # replaces only the claim, with os.replace: shutil.move copies over
+            # an existing file on Windows.
+            open(full_path, "xb").close()
+            try:
                 # Windows refuses to rename a file that is still open: Python
                 # opens files without FILE_SHARE_DELETE.
-                source.close()
-                replace_file(move_from, full_path)
+                if move:
+                    source.close()
+                replace_file(complete, full_path)
+            except BaseException:
+                # An empty claim would stay in the library as a picture with
+                # no row.
+                try:
+                    os.remove(full_path)
+                except OSError as rm_err:
+                    logger.warning(
+                        "Could not remove the claimed name %s after a failed "
+                        "import: %s",
+                        full_path,
+                        rm_err,
+                    )
+                raise
         except BaseException:
-            # An empty or half-written claim would stay in the library as a
-            # picture with no row.
-            try:
-                os.remove(full_path)
-            except OSError as rm_err:
-                logger.warning(
-                    "Could not remove the claimed name %s after a failed import: %s",
-                    full_path,
-                    rm_err,
-                )
+            if not move:
+                model_mover.discard_partial(complete)
             raise
         if move:
             # Fresh, like a written file: the library root scan leaves a

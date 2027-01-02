@@ -78,6 +78,7 @@ from pixlstash.services.layout_move_service import (
     pictures_at_renders,
     prune_move_journal,
 )
+from pixlstash.services.model_mover import discard_partial
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
@@ -115,6 +116,8 @@ _ROOT_INTERNAL_DIRS = ROOT_INTERNAL_DIRS
 # owner drops in is picked up once it has settled, on the next scan. A rename
 # keeps the mtime, so a moved file is followed at once.
 _ROOT_SETTLE_S = 60.0
+# A partly written import not written to for this long was cut short.
+_PARTIAL_PICTURE_S = 24 * 3600.0
 
 
 # Stands in for the watcher's 0.0 in ``last_scanned`` while the scan it woke runs:
@@ -131,6 +134,18 @@ def _last_write(path: str) -> float:
     """
     stat = os.stat(path)
     return stat.st_ctime if stat.st_mtime > time.time() else stat.st_mtime
+
+
+def _discard_if_cut_short(partial: str) -> None:
+    """Remove *partial*, a picture's unfinished copy, if nobody writes it now."""
+    try:
+        if _last_write(partial) > time.time() - _PARTIAL_PICTURE_S:
+            return
+    except OSError as exc:
+        logger.debug("Scan: could not stat the partial copy %s: %s", partial, exc)
+        return
+    logger.info("Scan: removing %s, left by an import that was cut short.", partial)
+    discard_partial(partial)
 
 
 def _is_supported_file(file_path: str) -> bool:
@@ -506,6 +521,8 @@ class ReferenceFolderScanTask(BaseTask):
                 unscanned_roots.append(root)
                 continue
             for file_name in files:
+                if ImageUtils.PARTIAL_PICTURE_NAME.match(file_name):
+                    _discard_if_cut_short(os.path.join(root, file_name))
                 if is_hidden_entry(file_name) or file_name.endswith(_thumb_suffix):
                     continue
                 full_path = os.path.join(root, file_name)

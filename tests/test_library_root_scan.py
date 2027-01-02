@@ -727,6 +727,27 @@ def test_a_freshly_written_file_is_left_to_its_writer(server):
     assert [p.file_path for p in _managed(server, "fresh/")] == ["fresh/f.png"]
 
 
+def test_a_copy_an_import_never_finished_is_removed(server):
+    """An import writes a picture under a name of its own until it is complete.
+    Wrong if the scan takes one still being written, or the similar name that
+    keeps the only copy of a file left by an interrupted folder change."""
+    folder = os.path.join(server.vault.image_root, "partial")
+    now = time.time()
+    ages = {
+        f".pixlstash-import-{'a' * 32}.part": 48 * 3600,
+        f".pixlstash-import-{'b' * 32}.part": 3600,
+        f".pixlstash-{'c' * 32}.part": 48 * 3600,
+    }
+    for name, age in ages.items():
+        path = _make_image(os.path.join(folder, name), (9, 9, 9))
+        os.utime(path, (now - age, now - age))
+
+    _run_root_scan(server)
+
+    assert sorted(os.listdir(folder)) == sorted(list(ages)[1:])
+    assert _managed(server, "partial/") == []
+
+
 def test_a_file_dated_in_the_future_is_indexed(server, monkeypatch):
     """A camera with a wrong clock dates its files ahead. Wrong if the scan
     waits for that date instead of for the copy to settle."""
