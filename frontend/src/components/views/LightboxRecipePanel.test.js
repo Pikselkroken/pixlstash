@@ -373,6 +373,13 @@ describe("LightboxRecipePanel", () => {
     );
   });
 
+  // A screen reader read the box as a bare "edit text": the field takes the
+  // box's own title as its name, so it says which graph it holds.
+  it("names the graph box by its title", async () => {
+    const box = await openGraph(render());
+    expect(box.find("textarea").attributes("aria-label")).toBe("Workflow JSON");
+  });
+
   it("reads the graph on mount when the section was left open", async () => {
     openSection("recipe.json");
     const wrapper = render();

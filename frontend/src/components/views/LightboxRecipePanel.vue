@@ -293,7 +293,7 @@
              asked for, because the file is only read then. -->
         <FoldSection
           name="recipe.json"
-          :label="graph?.isApiFormat ? 'API workflow JSON' : 'Workflow JSON'"
+          :label="workflowTitle"
           :default-open="false"
           class="recipe-json"
           @update:open="onWorkflowOpen"
@@ -331,6 +331,7 @@
             v-else
             class="recipe-textarea"
             readonly
+            :aria-label="workflowTitle"
             :value="workflowJson"
           ></textarea>
         </FoldSection>
@@ -1194,6 +1195,10 @@ async function readWorkflow() {
 
 const workflowJson = computed(() =>
   JSON.stringify(graph.value?.workflow, null, 2),
+);
+// The section's title, and the name of the read-only field inside it.
+const workflowTitle = computed(() =>
+  graph.value?.isApiFormat ? "API workflow JSON" : "Workflow JSON",
 );
 
 async function copyWorkflow() {

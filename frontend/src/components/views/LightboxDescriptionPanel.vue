@@ -302,6 +302,7 @@
             <textarea
               ref="descriptionEditorRef"
               v-model="descriptionDraft"
+              aria-label="Description"
               :readonly="!isEditingDescription || readOnly"
               :placeholder="
                 image && descriptionState === 'loading'
