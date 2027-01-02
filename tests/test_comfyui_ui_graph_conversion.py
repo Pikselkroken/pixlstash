@@ -2094,6 +2094,46 @@ def test_a_layout_is_kept_until_the_graph_says_something_else():
     assert "Note" in [node["type"] for node in changed["nodes"]]
 
 
+def test_grown_sockets_are_written_where_the_editor_saves_them():
+    """ComfyUI's editor loses a wire it reads from another place or next to a
+    socket for the group."""
+    images = ["COMFY_AUTOGROW_V3", {"template": {"names": ["image_1", "image_2"]}}]
+    option = {
+        "key": "Big",
+        "inputs": {"required": {"prompt": ["STRING", {}], "images": images}},
+    }
+    info = {
+        "Load": {"input": {}, "output": ["IMAGE"]},
+        "Edit": {
+            "input": {
+                "required": {
+                    "model": ["COMFY_DYNAMICCOMBO_V3", {"options": [option]}],
+                    "images": images,
+                    "mask": ["MASK", {}],
+                }
+            },
+            "output": [],
+        },
+    }
+    grown = ["model.images.image_1", "model.images.image_2", "images.image_2"]
+    graph = {
+        "1": {"class_type": "Load", "inputs": {}},
+        "2": {
+            "class_type": "Edit",
+            "inputs": {
+                "model": "Big",
+                "model.prompt": "a",
+                "mask": ["1", 0],
+                **{name: ["1", 0] for name in grown},
+            },
+        },
+    }
+    document, why = editor_graph(graph, info)
+    assert why is None
+    node = next(n for n in document["nodes"] if n["type"] == "Edit")
+    assert [socket["name"] for socket in node["inputs"]] == [*grown, "mask"]
+
+
 def test_a_wire_from_an_output_the_node_lacks_is_refused():
     graph = {
         "1": {"class_type": "Text", "inputs": {}},
