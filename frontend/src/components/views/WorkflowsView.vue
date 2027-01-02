@@ -1722,7 +1722,8 @@ function runSelected() {
 
 /** The menus' *Open in ComfyUI*, which the bar gates. */
 function openSelectedInComfyui(original) {
-  openWorkflowInComfyui(store.runnableCard?.id, original);
+  const card = store.runnableCard;
+  openWorkflowInComfyui(card?.id, original, card?.name);
 }
 
 /**

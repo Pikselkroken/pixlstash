@@ -4889,7 +4889,7 @@ function run() {
 function openInComfyui(original = false) {
   const target = runTarget.value;
   if (!target || comfyuiLacksNode.value || comfyuiDown.value) return;
-  openWorkflowInComfyui(target.id, original);
+  openWorkflowInComfyui(target.id, original, target.name);
 }
 
 const filterStore = useFilterStore();

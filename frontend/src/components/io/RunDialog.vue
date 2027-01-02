@@ -1725,7 +1725,7 @@
         data-testid="rund-open-cloud"
         tooltip="Opens the workflow on Comfy Cloud, without these settings. What you save there comes back here"
         :disabled="!activeKey || !formRead || busy || Boolean(saving)"
-        @click="openWorkflowInComfyui(activeKey)"
+        @click="openWorkflowInComfyui(activeKey, false, card?.name)"
       >
         <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
         Open on Comfy Cloud
