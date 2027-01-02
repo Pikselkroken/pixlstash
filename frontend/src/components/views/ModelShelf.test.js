@@ -1387,6 +1387,29 @@ describe("keyboard", () => {
     expect(stops.filter((t) => t === "-1")).toHaveLength(2);
     expect(wrapper.find(".shelf").attributes("tabindex")).toBe("-1");
   });
+
+  it.each([{ key: "ContextMenu" }, { key: "F10", shiftKey: true }])(
+    "opens the menu on the focused row, as a right-click does ($key)",
+    async (press) => {
+      // The arrows move the cursor without selecting, so the menu used to act
+      // on whichever other row was still selected.
+      const wrapper = await mountShelf([
+        adapter({ id: 1 }),
+        adapter({ id: 2 }),
+        adapter({ id: 3 }),
+      ]);
+      const store = useModelShelfStore();
+      const rows = wrapper.findAll(".shelf-row");
+      await rows[0].trigger("click");
+      await rows[1].trigger("keydown", press);
+      expect([...store.selectedIds]).toEqual([2]);
+
+      // On a row that is part of a selection, the whole selection stays.
+      await rows[2].trigger("click", { ctrlKey: true });
+      await rows[1].trigger("keydown", press);
+      expect([...store.selectedIds].sort()).toEqual([2, 3]);
+    },
+  );
 });
 
 describe("the shelf's own accessible name", () => {
@@ -3917,6 +3940,17 @@ describe("acting inside a run", () => {
     );
     expect(ticks.element.parentElement.classList).toContain("shelf-row-mark");
     expect(ticks.element.parentElement.querySelector(".mmark")).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("opens the keyboard's menu on the focused file, not on the run", async () => {
+    const wrapper = await openRun();
+    const store = useModelShelfStore();
+    await wrapper
+      .findAll(".shelf-row--member")
+      .at(-1)
+      .trigger("keydown", { key: "ContextMenu" });
+    expect([...store.selectedIds]).toEqual([2]);
     wrapper.unmount();
   });
 
