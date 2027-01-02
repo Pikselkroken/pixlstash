@@ -2915,6 +2915,8 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
 _COLUMNS_ADDED_AFTER_0156 = {
+    ("character", "reference_cluster_set_id"),
+    ("character", "reference_set_link_id"),
     ("picture", "vanished_at"),
     ("reference_folder", "mount_points"),
     ("user", "stack_cover_order"),
@@ -3829,6 +3831,52 @@ def test_0178_hands_back_a_never_scanned_picture_whose_columns_are_empty():
             "prompted.png": (None, "[]"),
             "photo.jpg": ("v2", "[]"),
         }
+
+
+@pytest.mark.parametrize(
+    "stamped, missing",
+    [
+        (
+            "0177_rebuild_16_bit_grey_picture_data",
+            {
+                "character": ["reference_set_link_id", "reference_cluster_set_id"],
+                "face": ["frame_ms"],
+            },
+        ),
+        (
+            "0179_add_face_frame_ms",
+            {"character": ["reference_set_link_id", "reference_cluster_set_id"]},
+        ),
+        ("0178_add_character_reference_cluster_set", {"face": ["frame_ms"]}),
+    ],
+)
+def test_0180_upgrades_a_library_from_either_line(stamped, missing):
+    """Main and develop each went on from 0176. A library stamped on one line
+    gets the columns of the other."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for table, columns in missing.items():
+                for column in columns:
+                    conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for table, columns in missing.items():
+                present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+                assert set(columns) <= present
+            versions = conn.execute("SELECT version_num FROM alembic_version")
+            assert versions.fetchall() == [
+                ("0180_merge_reference_sets_and_face_frame_time",)
+            ]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():

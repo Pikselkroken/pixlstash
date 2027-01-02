@@ -1,18 +1,18 @@
 <script setup>
 // Links one ComfyUI connection to this library with its own key (#2194):
 // `POST /comfyui/connections/{id}/link` mints a token for the PixlStash nodes
-// only and writes it, with PixlStash's URL, into that ComfyUI's settings. A
-// ComfyUI on this computer is linked the moment the dialog opens; one on
-// another computer first asks "Link <name>?" with the exposure notice. It
-// renders the reply's four steps; a step that failed or needs the person
-// carries its fix inline.
+// only and writes it, with PixlStash's URL, into that ComfyUI's settings. The
+// link starts the moment the dialog opens. It renders the reply's four steps;
+// a step that failed or needs the person carries its fix inline. A ComfyUI
+// that is not on this computer fails at `reach` with the server's reason.
 //
 // When the nodes are missing and the reply says `can_install_pack`, the nodes
 // step offers to install the copy PixlStash ships, then probes that ComfyUI
 // until it is back with them loaded and links again by itself.
 //
-// When the reply says other computers can reach this ComfyUI (`exposure`), a
-// notice under the steps says what that lets them do and how to stop it.
+// When the reply says ComfyUI answers on the network (`exposure` is
+// "listening"), a notice under the steps says what that lets other computers
+// do and how to stop it.
 //
 // Once linked, and with more than one library, a switch under the steps sets
 // whether the key works in this library or in every one.
@@ -55,16 +55,12 @@ const STATE_ICON = {
   not_run: "mdi-circle-outline",
 };
 
-const REMOTE_REASONS = ["remote_access_off", "https_off"];
-
 const POLL_EVERY_MS = 2000;
 const POLL_FOR_MS = 120000;
 
 const pending = ref(false);
 const reply = ref(null);
 const requestError = ref("");
-const restarting = ref(false);
-const restartError = ref("");
 // The install's progress, or null when no install is under way. `phase` is
 // `installing`, `waiting` (for ComfyUI to come back with the nodes),
 // `timeout` or `failed`.
@@ -74,17 +70,6 @@ const showManual = ref(false);
 // `install` so the automatic re-link after the install does not wipe the list.
 const replaced = ref([]);
 
-// "Link <name>?" before anything is asked of a ComfyUI on another computer.
-const confirming = ref(false);
-const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
-const offThisComputer = computed(() => {
-  try {
-    const hostname = new URL(props.connection?.url).hostname.toLowerCase();
-    return !LOOPBACK_HOSTS.includes(hostname);
-  } catch {
-    return false;
-  }
-});
 const name = computed(() => props.connection?.name || "ComfyUI");
 
 const linked = computed(() => reply.value?.linked === true);
@@ -145,21 +130,12 @@ const rows = computed(() =>
   }),
 );
 
-// Read per instance, not at module load, so the bridge is looked up where the
-// dialog actually runs.
-const desktop =
-  window.pixlstashDesktop?.getServerSettings &&
-  window.pixlstashDesktop?.setServerSettings
-    ? window.pixlstashDesktop
-    : null;
-
 async function link() {
   stopPolling();
   install.value = null;
   showManual.value = false;
   pending.value = true;
   requestError.value = "";
-  restartError.value = "";
   try {
     reply.value = await linkComfyuiConnection(props.connection.id);
   } catch (e) {
@@ -235,26 +211,6 @@ async function installPack() {
   }
 }
 
-// The same bridge call Settings › Server's Apply makes: it rewrites the
-// server config and restarts the backend, which reloads this page. The port is
-// kept as it is; only remote access and HTTPS change.
-async function turnOnRemoteHttps() {
-  restarting.value = true;
-  restartError.value = "";
-  try {
-    const current = await desktop.getServerSettings();
-    await desktop.setServerSettings({
-      enabled: true,
-      port: current.port,
-      ssl: true,
-    });
-  } catch (e) {
-    restartError.value = e?.message || String(e);
-  } finally {
-    restarting.value = false;
-  }
-}
-
 watch(
   () => props.open,
   (isOpen) => {
@@ -265,35 +221,17 @@ watch(
     reply.value = null;
     requestError.value = "";
     replaced.value = [];
-    confirming.value = offThisComputer.value;
-    if (!confirming.value) link();
+    link();
   },
   { immediate: true },
 );
-
-function confirmLink() {
-  confirming.value = false;
-  link();
-}
 
 onBeforeUnmount(stopPolling);
 </script>
 
 <template>
-  <AppDialog
-    :open="open"
-    :title="confirming ? `Link ${name}?` : `Link ${name}`"
-    @close="emit('close')"
-  >
-    <div v-if="confirming" class="cl-confirm" data-testid="comfyui-link-confirm">
-      <p class="cl-fix__text">
-        {{ name }} gets its own key, which works only from its address. Every
-        other connection keeps its own.
-      </p>
-      <ComfyuiExposureNotice exposure="other_computer" />
-    </div>
+  <AppDialog :open="open" :title="`Link ${name}`" @close="emit('close')">
     <ol
-      v-else
       class="cl-steps"
       role="status"
       :aria-busy="pending ? 'true' : 'false'"
@@ -374,35 +312,7 @@ onBeforeUnmount(stopPolling);
               >
               is needed. {{ PIXLSTASH_PACK_INSTALL }}
             </p>
-            <template v-else-if="REMOTE_REASONS.includes(row.reason)">
-              <p v-if="!desktop" class="cl-fix__text">
-                Turn on remote access with HTTPS in PixlStash's server
-                settings, then try again.
-              </p>
-              <p v-else-if="restarting" class="cl-fix__text">
-                PixlStash restarts with remote access on. Press Try again once
-                it is back.
-              </p>
-            </template>
-            <p
-              v-else-if="row.reason === 'password_missing'"
-              class="cl-fix__text"
-            >
-              Set an owner password under Account first.
-            </p>
-            <p v-if="restartError" class="cl-error" role="alert">
-              {{ restartError }}
-            </p>
             <div class="cl-fix__actions">
-              <AppButton
-                v-if="REMOTE_REASONS.includes(row.reason) && desktop"
-                variant="primary"
-                :loading="restarting"
-                data-testid="comfyui-link-remote-https"
-                @click="turnOnRemoteHttps"
-              >
-                Turn on remote access with HTTPS
-              </AppButton>
               <AppButton
                 v-if="row.reason === 'pack_missing' && canInstall"
                 variant="primary"
@@ -425,10 +335,10 @@ onBeforeUnmount(stopPolling);
               </AppButton>
               <AppButton
                 v-if="
+                  row.reason !== 'other_computer' &&
                   !(row.reason === 'pack_missing' && canInstall && !showManual)
                 "
                 variant="secondary"
-                :disabled="restarting"
                 data-testid="comfyui-link-retry"
                 @click="link"
               >
@@ -477,24 +387,8 @@ onBeforeUnmount(stopPolling);
     </div>
 
     <template #footer>
-      <template v-if="confirming">
-        <AppButton
-          variant="secondary"
-          data-testid="comfyui-link-close"
-          @click="emit('close')"
-        >
-          Cancel
-        </AppButton>
-        <AppButton
-          variant="primary"
-          data-testid="comfyui-link-confirm-link"
-          @click="confirmLink"
-        >
-          Link
-        </AppButton>
-      </template>
       <AppButton
-        v-else-if="linked"
+        v-if="linked"
         variant="primary"
         data-testid="comfyui-link-done"
         @click="emit('close')"
@@ -575,12 +469,6 @@ onBeforeUnmount(stopPolling);
 .cl-step--not_run .cl-step__name {
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-weight: var(--weight-regular);
-}
-
-.cl-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
 }
 
 .cl-libraries,

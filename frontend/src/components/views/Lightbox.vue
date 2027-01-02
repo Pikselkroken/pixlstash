@@ -607,20 +607,6 @@
               </template>
               <template v-if="lightboxReady && !paintActive">
                 <div
-                  v-if="
-                    boxesAll && !faceBboxes.length && !detectionBboxes.length
-                  "
-                  class="face-bbox-empty"
-                >
-                  No faces or objects found
-                </div>
-                <div
-                  v-else-if="showDetections && !detectionBboxes.length"
-                  class="face-bbox-empty"
-                >
-                  No objects found
-                </div>
-                <div
                   v-for="(face, idx) in faceBboxes"
                   v-show="
                     boxesAll ||
@@ -831,6 +817,40 @@
               </div>
             </div>
           </div>
+
+          <!-- No boxes to draw. Outside the transformed media, so the note
+               and its button keep their size and place at every zoom. -->
+          <template v-if="lightboxReady && !paintActive && !compareShown">
+            <div
+              v-if="boxesAll && !faceBboxes.length && !detectionBboxes.length"
+              class="face-bbox-empty"
+            >
+              No faces or objects found
+            </div>
+            <div
+              v-else-if="showDetections && !detectionBboxes.length"
+              class="face-bbox-empty"
+              @dblclick.stop
+            >
+              <template v-if="segmentStartedIds.has(String(image?.id))">
+                Object detection started
+              </template>
+              <template v-else>
+                No objects found
+                <AppButton
+                  v-if="canSegment"
+                  class="lightbox-segment-btn"
+                  size="sm"
+                  on-dark
+                  icon-left="shape-outline"
+                  tooltip="Detect objects and store bounding boxes"
+                  @click.stop="emit('segment', image)"
+                >
+                  Segment
+                </AppButton>
+              </template>
+            </div>
+          </template>
 
           <!-- A skin detail preview being drawn (Edit tab). Styled with the
                preview, in SkinDetailSection. -->
@@ -2637,6 +2657,8 @@ const emit = defineEmits([
   "edit-more-options",
   // Delete / Backspace on the picture on screen (#2346).
   "delete-picture",
+  // The empty Segmentation boxes note's Segment: the grid owns the dialog.
+  "segment",
 ]);
 
 const descriptionPanelRef = ref(null);
@@ -5521,6 +5543,19 @@ function nameFacesFromSkinDetail() {
 const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
+// Detection reads still images only, and the server refuses a deleted one.
+const canSegment = computed(
+  () =>
+    !isReadOnly.value &&
+    !props.inScrapheap &&
+    !!image.value &&
+    !isSupportedVideoFile(getLightboxFormat(image.value)),
+);
+// Pictures a Segment run was started on. The note says "started", not
+// "running": a run that fails sends no signal to take an id out again.
+const segmentStartedIds = ref(new Set());
+// Reopening offers Segment again, also after a run that failed.
+watch(open, () => segmentStartedIds.value.clear());
 
 /** The labels the object detector found, folded for matching against tags. */
 const detectionLabels = computed(
@@ -8720,7 +8755,18 @@ onPictureSignal(smartScoreUpdate, "any", fetchLightboxMetadata);
 // completing in one Vue flush coalesce to the later payload, which can omit the
 // open card. fetchDetections is requestId-deduped and drops a response for a card
 // that is no longer displayed, so a redundant fetch is one cheap call, not a race.
-onPictureSignal(detectionUpdate, "any", fetchDetections);
+let detectionsRead = null;
+onPictureSignal(detectionUpdate, "any", (id) => {
+  detectionsRead = fetchDetections(id);
+});
+
+/** A Segment run answered for these pictures: the note stops saying "started". */
+async function segmentationFinished(ids) {
+  // Boxes first, so the note does not say "No objects found" in between.
+  await nextTick();
+  await detectionsRead;
+  for (const id of ids) segmentStartedIds.value.delete(String(id));
+}
 
 // OCR finished (or was cleared for a re-read) for some pictures. Unlike the
 // detection signal this one is gated on the open picture: a text read is one
@@ -9279,9 +9325,11 @@ defineExpose({
   // Stacks opened here: a delete of one of their members takes just that one.
   expandedStackIds: () => new Set(lightboxExpandedStackIds.value),
   // A Segment run started: press the toggle so its boxes show when they land.
-  showSegmentation: () => {
+  showSegmentation: (ids = []) => {
     showDetections.value = true;
+    for (const id of ids) segmentStartedIds.value.add(String(id));
   },
+  segmentationFinished,
   restoreRating,
   forgetFilmstripThumbs,
 });

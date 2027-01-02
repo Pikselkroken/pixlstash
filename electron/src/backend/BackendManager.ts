@@ -784,9 +784,12 @@ export class BackendManager {
    * torch/onnx packages, which are overridden per accelerator) and the version
    * map the post-install prune compares against. One capture serves both, so the
    * pins and the prune can never disagree about what the bundle holds.
+   *
+   * `-s` leaves out the packages in the user's own folder: they are not bundled,
+   * and pinning them could make the GPU packages impossible to install.
    */
   private async bundledFreeze(): Promise<{ constraints: string; versions: Map<string, string> }> {
-    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-m', 'pip', 'freeze']);
+    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-s', '-m', 'pip', 'freeze']);
     const versions = parseFreezeVersions(frozen);
     if (versions.size === 0) {
       // Every bundled env has dependencies; an empty freeze means we did not read

@@ -252,7 +252,7 @@ watch(
 <template>
   <SettingsSection
     title="ComfyUI"
-    desc="Run workflows from PixlStash and save ComfyUI's pictures straight into your library. Automatic setup works for a ComfyUI on this computer or your local network."
+    desc="Run workflows from PixlStash and save ComfyUI's pictures straight into your library. ComfyUI must run on this computer. Open PixlStash from your other devices with remote access."
     :first="first"
   >
     <template v-if="state === 'table'" #action>

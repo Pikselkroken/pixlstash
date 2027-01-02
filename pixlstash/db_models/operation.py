@@ -44,6 +44,9 @@ TARGET_PICTURE = "picture"
 # targets no picture: its before/after payload is the tag -> group map it moved,
 # and a post-restore hook writes that map back. ``target_ids`` is empty.
 TARGET_TAG_GROUP = "tag_group"
+# A person's reference pick (``services/reference_pick.py``): the payload is the
+# link and the picked rows, restored by its hook. ``target_ids`` is empty.
+TARGET_CHARACTER = "character"
 
 
 class Operation(LibraryScoped, table=True):
