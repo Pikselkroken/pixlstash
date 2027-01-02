@@ -725,11 +725,38 @@ class LibrarySwitchService:
                 f'"{library.name}" is a library, not an unfinished import; '
                 "discarding it would delete something the owner kept."
             )
+        landed = self.switch_to_scratch_library(leaving=library)
+        self._remove_unfinished_import(library)
+        return landed
+
+    def give_back_unopened_imports(self, path: str) -> None:
+        """Undo the unfinished imports that keep *path* from being added.
+
+        Only those that are not the open library: nobody can finish or discard
+        them any more (``LibraryRegistry.unopened_imports``). Without this, the
+        folder could not be added again until the next start cleared them up.
+
+        Raises:
+            LibrarySwitchError: A switch is running, and it may be the one that
+                opens this import. Nothing is deleted.
+        """
+        registry = self._server.library_registry
+        if not registry.unopened_imports(path):
+            return
+        if not self._lock.acquire(blocking=False):
+            raise LibrarySwitchError(_BUSY_MESSAGE)
+        try:
+            # Read again: a switch may have opened one before the lock was ours.
+            for library in registry.unopened_imports(path):
+                self._remove_unfinished_import(library)
+        finally:
+            self._lock.release()
+
+    def _remove_unfinished_import(self, library: Library) -> None:
+        """Delete what an import that is not open made, and its registration."""
         folder = resolve_path(library.path)
         temporary = os.path.join(folder, library.vault_filename)
-
         owned = owns_pending_import_folder(library)
-        landed = self.switch_to_scratch_library(leaving=library)
         # Only now: the vault is closed and nothing is serving out of it.
         if owned:
             # Before the database goes: it is what makes the folder ours.
@@ -765,7 +792,6 @@ class LibrarySwitchService:
             folder,
             os.path.basename(temporary),
         )
-        return landed
 
     def switch_to_scratch_library(
         self, *, leaving: Optional[Library] = None

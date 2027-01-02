@@ -492,9 +492,11 @@ def create_router(server) -> APIRouter:
         """
         suggested = os.path.basename(folder) or folder
         registry = server.library_registry
+        # Adding the folder gives these back first, so they do not cover it.
+        unopened = {library.id for library in registry.unopened_imports(folder)}
 
         for library in registry.list_libraries():
-            if library.path == folder:
+            if library.path == folder and library.id not in unopened:
                 # Counted here too: the desktop's first-run setup makes a
                 # vault in whatever folder was chosen, so an attached library
                 # can sit on top of pictures nothing has indexed yet. The
@@ -512,7 +514,11 @@ def create_router(server) -> APIRouter:
                     library=_to_response(library, include_path),
                 )
 
-        overlaps = registry.overlapping(folder)
+        overlaps = [
+            library
+            for library in registry.overlapping(folder)
+            if library.id not in unopened
+        ]
         if overlaps:
             # A library that CONTAINS this folder is named first when there is
             # one. `overlapping` returns registry order (active first, then
@@ -682,6 +688,11 @@ def create_router(server) -> APIRouter:
 
         if not os.path.isdir(folder):
             raise HTTPException(status_code=404, detail=f"{folder} is not a folder.")
+
+        try:
+            server.library_switch.give_back_unopened_imports(folder)
+        except LibrarySwitchError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         verdict = _inspect(folder, include_path=False, count=False)
         if not verdict.can_add:

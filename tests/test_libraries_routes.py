@@ -1247,6 +1247,132 @@ class TestAdding:
         assert response.status_code == 422
 
 
+class TestAddingOverAnImportNobodyCanFinish:
+    """A first import is finished or given back while it is the open library.
+
+    One that is not open is in no list and on no screen, so it must not keep
+    its folder from being added.
+    """
+
+    @pytest.fixture(autouse=True)
+    def back_to_the_library_it_was(self, server, added_libraries):
+        """Runs before ``added_libraries`` deletes the row that may be open."""
+        original = server.library_registry.active_library()
+        yield
+        if server.library_registry.active_library().uuid != original.uuid:
+            server.library_switch.switch_to(original.uuid)
+
+    @pytest.fixture
+    def picture_folder(self, tmp_path):
+        folder = tmp_path / "parent" / f"trip-{tmp_path.name}"
+        _write_picture(folder / "beach" / "sand.jpg")
+        return folder
+
+    @pytest.mark.parametrize("opened_first", [False, True])
+    def test_the_folder_can_be_added_again(
+        self, server, added_libraries, picture_folder, opened_first
+    ):
+        """Its switch was refused, or another window switched away from it."""
+        client = _owner(server)
+        original = server.library_registry.active_library()
+        picture = (picture_folder / "beach" / "sand.jpg").read_bytes()
+        first = added_libraries(_add(client, picture_folder))
+        if opened_first:
+            server.library_switch.switch_to(first["uuid"])
+            server.library_switch.switch_to(original.uuid)
+        else:
+            with server.library_switch._lock:
+                refused = client.post(
+                    f"{API}/libraries/active", json={"uuid": first["uuid"]}
+                )
+            assert refused.status_code == 409, refused.text
+        (picture_folder / ".pixlstash-thumbnails").mkdir(exist_ok=True)
+
+        verdict = _inspect(client, picture_folder)
+        again = added_libraries(_add(client, picture_folder))
+
+        assert (verdict["verdict"], verdict["can_add"]) == ("pictures", True)
+        assert verdict["picture_count"] == 1
+        assert again["name"] == first["name"]
+        assert server.library_registry.by_uuid(first["uuid"]) is None
+        assert server.library_registry.by_uuid(again["uuid"]).pending_import_at
+        assert not (picture_folder / ".pixlstash-thumbnails").exists()
+        assert (picture_folder / "beach" / "sand.jpg").read_bytes() == picture
+        assert server.library_registry.active_library().uuid == original.uuid
+
+    @pytest.mark.parametrize("nearby", ["..", "beach"])
+    def test_a_folder_around_or_inside_it_can_be_added(
+        self, server, added_libraries, picture_folder, nearby
+    ):
+        client = _owner(server)
+        first = added_libraries(_add(client, picture_folder))
+        folder = (picture_folder / nearby).resolve()
+
+        verdict = _inspect(client, folder)
+        added_libraries(_add(client, folder, f"{nearby} {picture_folder.name}"))
+
+        assert (verdict["verdict"], verdict["can_add"]) == ("pictures", True)
+        assert server.library_registry.by_uuid(first["uuid"]) is None
+        assert not (picture_folder / TEMP_VAULT_FILENAME).exists()
+
+    def test_the_import_that_is_open_keeps_its_folder(
+        self, server, added_libraries, picture_folder
+    ):
+        client = _owner(server)
+        library = added_libraries(_add(client, picture_folder))
+        server.library_switch.switch_to(library["uuid"])
+
+        verdict = _inspect(client, picture_folder)
+        refused = client.post(f"{API}/libraries", json={"path": str(picture_folder)})
+
+        assert (verdict["verdict"], verdict["can_add"]) == ("attached", False)
+        assert refused.status_code == 409, refused.text
+        assert server.library_registry.active_library().uuid == library["uuid"]
+        assert (picture_folder / TEMP_VAULT_FILENAME).is_file()
+
+    def test_an_import_into_another_folder_is_left_alone(
+        self, server, added_libraries, picture_folder, tmp_path
+    ):
+        client = _owner(server)
+        library = added_libraries(_add(client, picture_folder))
+
+        added_libraries(_add(client, tmp_path / f"other-{tmp_path.name}"))
+
+        assert server.library_registry.by_uuid(library["uuid"]) is not None
+        assert (picture_folder / TEMP_VAULT_FILENAME).is_file()
+
+    def test_nothing_is_given_back_while_a_switch_runs(
+        self, server, added_libraries, picture_folder
+    ):
+        """That switch may be the one opening this import."""
+        client = _owner(server)
+        library = added_libraries(_add(client, picture_folder))
+
+        with server.library_switch._lock:
+            refused = client.post(
+                f"{API}/libraries", json={"path": str(picture_folder)}
+            )
+
+        assert refused.status_code == 409, refused.text
+        assert server.library_registry.by_uuid(library["uuid"]) is not None
+        assert (picture_folder / TEMP_VAULT_FILENAME).is_file()
+
+    def test_a_finished_import_that_kept_its_mark_is_a_library(
+        self, server, added_libraries, picture_folder
+    ):
+        """Its database has its final name; only the mark was not cleared."""
+        client = _owner(server)
+        library = added_libraries(_add(client, picture_folder))
+        os.rename(picture_folder / TEMP_VAULT_FILENAME, picture_folder / VAULT_FILENAME)
+
+        refused = client.post(f"{API}/libraries", json={"path": str(picture_folder)})
+
+        assert _inspect(client, picture_folder)["verdict"] == "attached"
+        assert refused.status_code == 409, refused.text
+        assert server.library_registry.by_uuid(library["uuid"]) is not None
+        assert (picture_folder / VAULT_FILENAME).is_file()
+
+
 class TestRenaming:
     def test_a_rename_changes_the_label_and_nothing_on_disk(
         self, server, added_libraries, tmp_path

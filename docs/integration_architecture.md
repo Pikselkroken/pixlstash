@@ -1901,6 +1901,12 @@ a client cannot skip the rule by not asking. It requires the folder to exist
 (`404` otherwise) and creates no directory: the picker makes one with `POST
 /filesystem/folders`, which it already used.
 
+An unfinished first import that is not the open library does not count as
+covering a folder. It is in no list, so nobody could finish it or discard it.
+`POST /libraries` on its folder, or on one around or inside it, discards it
+first: its database and thumbnails are deleted and the pictures stay. While a
+library switch runs the answer is `409` and nothing is deleted.
+
 Both path-taking routes answer `400` for a relative path or one resolving into a
 blocklisted system directory (resolved **then** checked, so a symlink cannot
 smuggle one past), and `403` for a path outside `filesystem_roots` when that is
