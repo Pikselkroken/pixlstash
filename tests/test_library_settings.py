@@ -13,6 +13,7 @@ outside: one flat config object, two databases behind it.
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 import pytest
@@ -23,6 +24,10 @@ from pixlstash.db_models import User
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.server import Server
 from pixlstash.services import library_settings_service
+from pixlstash.utils.service.user_settings_utils import (
+    SIDEBAR_WIDTH_MAX,
+    SIDEBAR_WIDTH_MIN,
+)
 from tests.utils import reset_owner_auth
 
 API = "/api/v1"
@@ -566,3 +571,45 @@ class TestReducedMotion:
         response = client.patch(url, json={"reduced_motion": value})
         assert response.status_code == 400, response.text
         assert client.get(url).json()["reduced_motion"] is False
+
+
+class TestSidebarWidth:
+    """The width the sidebar's edge drags to is the width that comes back."""
+
+    @pytest.fixture(autouse=True)
+    def default_width(self, server):
+        yield
+        _owner(server).patch(f"{API}/users/me/config", json={"sidebar_width": 240})
+
+    def test_the_server_keeps_the_range_the_drag_handle_allows(self):
+        source = (
+            Path(__file__).resolve().parent.parent
+            / "frontend"
+            / "src"
+            / "composables"
+            / "useSidebarWidth.js"
+        ).read_text(encoding="utf-8")
+        for name, bound in (
+            ("SIDEBAR_WIDTH_MIN", SIDEBAR_WIDTH_MIN),
+            ("SIDEBAR_WIDTH_MAX", SIDEBAR_WIDTH_MAX),
+        ):
+            match = re.search(rf"export const {name} = (\d+);", source)
+            assert match, f"{name} is no longer a number in useSidebarWidth.js"
+            assert bound == int(match.group(1)), name
+
+    # 140 to 149 is the narrow sidebar, the one that drops the row counts.
+    @pytest.mark.parametrize("width", [140, 149, 200, 300])
+    def test_a_dragged_width_comes_back_after_a_reload(self, server, width):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(url, json={"sidebar_width": width})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        assert client.get(url).json()["sidebar_width"] == width
+
+    @pytest.mark.parametrize(("sent", "kept"), [(80, 140), (900, 300)])
+    def test_a_width_outside_the_range_is_clamped(self, server, sent, kept):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        client.patch(url, json={"sidebar_width": sent})
+        assert client.get(url).json()["sidebar_width"] == kept
