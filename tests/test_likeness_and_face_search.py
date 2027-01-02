@@ -2188,6 +2188,41 @@ def test_a_stale_reference_cluster_gives_no_reference(pack_env):
         assert client.put(cluster, json={"picture_ids": []}).status_code == 200
 
 
+@pytest.mark.parametrize("damaged", [b"", _unit(_E1)[:-1]], ids=["empty", "cut"])
+def test_person_search_leaves_out_a_face_with_a_damaged_embedding(pack_env, damaged):
+    """One face whose stored embedding is empty or cut short takes its own
+    picture out of a person search. The search still answers with the others."""
+    client, server, ids, person = pack_env
+
+    def store(blob):
+        def _store(session):
+            face = session.exec(
+                select(Face).where(Face.picture_id == ids["same"])
+            ).one()
+            face.features = blob
+            session.add(face)
+            session.commit()
+
+        server.vault.db.run_task(_store)
+
+    def found():
+        r = client.post(
+            f"{API_PREFIX}/pictures/face-search",
+            params={"source_character_id": person, "top_n": 500, "threshold": 0.5},
+        )
+        assert r.status_code == 200, r.text
+        rows = {row["picture_id"]: round(row["likeness"], 1) for row in r.json()}
+        return rows.get(ids["ref_active"]), rows.get(ids["same"])
+
+    assert found() == (1.0, 1.0)
+    store(damaged)
+    try:
+        assert found() == (1.0, None)
+    finally:
+        # pack_env is shared by the module.
+        store(_unit(_E1))
+
+
 def test_set_sort_keeps_pictures_whose_faces_are_of_another_pack(pack_env):
     """A set whose faces are all of another pack than the person's references
     still lists its pictures, at 0.0, as the grid sort scores them."""
