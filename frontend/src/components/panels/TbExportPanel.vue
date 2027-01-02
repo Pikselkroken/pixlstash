@@ -161,13 +161,20 @@
       >
         Export
       </AppButton>
+      <!-- `aria-disabled`, not `disabled`: a guest must still be able to reach
+           the reason. The server refuses this export to every link. -->
       <AppButton
         class="tb-export-folder-btn"
         icon-left="folder-download-outline"
         block
         data-guide="export.export-to-folder"
-        tooltip="Write straight into a folder on this machine, then open it - no ZIP or download step"
-        @click="folderBrowserOpen = true"
+        :aria-disabled="isReadOnly ? 'true' : undefined"
+        :tooltip="
+          isReadOnly
+            ? 'Exporting to a folder is only available in your own library'
+            : 'Write straight into a folder on this machine, then open it - no ZIP or download step'
+        "
+        @click="openFolderBrowser"
       >
         Export to Folder…
       </AppButton>
@@ -242,6 +249,11 @@ const tbExportUseOriginalFileNamesModel = computed({
 function onExport() {
   exportStore.exportMenuOpen = false;
   emit("confirm-export");
+}
+
+function openFolderBrowser() {
+  if (isReadOnly.value) return;
+  folderBrowserOpen.value = true;
 }
 
 function onFolderSelected(path) {

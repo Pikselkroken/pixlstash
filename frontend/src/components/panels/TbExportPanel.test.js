@@ -15,6 +15,7 @@ import FolderBrowser from "../editors/FolderBrowser.vue";
 import { browseFilesystem } from "../../api/folders";
 import { useExportStore } from "../../stores/useExportStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { sessionContext } from "../../utils/apiClient";
 
 function mountPanel() {
   return mount(TbExportPanel, {
@@ -45,13 +46,16 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.innerHTML = "";
+  sessionContext.value = null;
 });
 
 describe("TbExportPanel export-to-folder (#291)", () => {
   it("opens the folder picker without emitting confirm-export", async () => {
     const wrapper = mountPanel();
+    const button = wrapper.get(".tb-export-folder-btn");
 
-    await wrapper.get(".tb-export-folder-btn").trigger("click");
+    expect(button.attributes("aria-disabled")).toBeUndefined();
+    await button.trigger("click");
     await flushPromises();
 
     expect(wrapper.findComponent(FolderBrowser).props("open")).toBe(true);
@@ -92,6 +96,35 @@ describe("TbExportPanel export-to-folder (#291)", () => {
     expect(wrapper.emitted("confirm-export")).toHaveLength(1);
     expect(wrapper.emitted("confirm-export-folder")).toBeUndefined();
 
+    wrapper.unmount();
+  });
+
+  // The server refuses this export to every token, so a guest met a folder
+  // window with only an error in it.
+  it("is switched off for a guest, and says why", async () => {
+    sessionContext.value = { scope: "READ" };
+    const wrapper = mountPanel();
+    const button = wrapper.getComponent(".tb-export-folder-btn");
+
+    expect(button.attributes("aria-disabled")).toBe("true");
+    expect(button.props("tooltip")).toBe(
+      "Exporting to a folder is only available in your own library",
+    );
+    await button.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.findComponent(FolderBrowser).props("open")).toBe(false);
+    expect(browseFilesystem).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("a guest can still export a ZIP", async () => {
+    sessionContext.value = { scope: "READ" };
+    const wrapper = mountPanel();
+
+    await wrapper.get(".app-btn--primary").trigger("click");
+
+    expect(wrapper.emitted("confirm-export")).toHaveLength(1);
     wrapper.unmount();
   });
 });
