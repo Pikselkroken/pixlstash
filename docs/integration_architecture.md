@@ -2979,6 +2979,8 @@ The client used to paper over this with a per-request `?cb=<Date.now()>`, which 
 
 Note the contrast with `/pictures/thumbnails/{id}.webp`, which is *content-addressed* (`?v=WxH-<file digest>` changes when the bitmap is regenerated, and differs for a new picture given a deleted one's id) and may therefore be cached for a while: `private, max-age=3600, must-revalidate`. Stable-URL generated images get `no-cache`; version-tokened ones get a max-age.
 
+**A person's portrait never comes from a deleted picture.** The crop can be cut from a picture other than the best one (a picture in the reference set, or the next one when the best has no usable face). So the cache file records that picture as `cropped_picture_id`, and the crop is only served while the picture is out of the Scrapheap and still has a face of that person. Otherwise a new crop is made.
+
 ### Watermarking
 
 The decision to watermark is made server-side per request based on `User.embed_watermark` and the token's scope. The frontend does **not** need to know whether a given URL will be watermarked, but it must regenerate URLs (cache-bust) when watermark settings change.

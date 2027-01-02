@@ -1632,6 +1632,22 @@ def create_router(server) -> APIRouter:
                     ),
                 }
 
+            def still_shows_them(session: Session, picture_id: int | None) -> bool:
+                """Whether that picture has a face of theirs and is not deleted."""
+                return (
+                    session.exec(
+                        select(Face.id)
+                        .join(Picture, Picture.id == Face.picture_id)
+                        .where(
+                            Face.picture_id == picture_id,
+                            Face.character_id == id,
+                            Picture.deleted.is_(False),
+                        )
+                        .limit(1)
+                    ).first()
+                    is not None
+                )
+
             best_picture = server.vault.db.run_immediate_read_task(
                 fetch_best_picture_id, character_id=id
             )
@@ -1653,6 +1669,9 @@ def create_router(server) -> APIRouter:
                         and (
                             scope_allowed is None
                             or meta.get("cropped_picture_id") in scope_allowed
+                        )
+                        and server.vault.db.run_immediate_read_task(
+                            still_shows_them, meta.get("cropped_picture_id")
                         )
                     ):
                         return conditional_file_response(
@@ -1697,7 +1716,7 @@ def create_router(server) -> APIRouter:
                 )
                 if ref_set:
                     session.refresh(ref_set)
-                    members = list(ref_set.members)
+                    members = [pic for pic in ref_set.members if not pic.deleted]
                     return ref_set, members
                 return None, []
 
