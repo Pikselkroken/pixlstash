@@ -609,7 +609,7 @@ These do, or may do, Metal work on a thread other than the GPU worker:
 - **Allocator and device calls.** The worker-progress poll reads
   `torch.mps.driver_allocated_memory()` on a request thread, and
   `torch.mps.set_per_process_memory_fraction` runs when `max_vram_gb` changes
-  (from `PATCH /users/me/config`, on the event loop) and when an engine is
+  (from `PATCH /users/me/config`, on a request thread) and when an engine is
   built (on whichever thread builds it). Neither uses a command buffer, and
   both are believed harmless; that was not verified.
 

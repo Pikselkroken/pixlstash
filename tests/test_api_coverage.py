@@ -1,12 +1,15 @@
 """Tests for authentication, config, picture listing, tags, and score API."""
 
+import asyncio
 import gc
 import json
 import logging
 import os
 import tempfile
+import threading
 from types import SimpleNamespace
 
+import httpx
 from fastapi.testclient import TestClient
 
 from pixlstash.db_models import Picture
@@ -15,6 +18,7 @@ from pixlstash.server import Server
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import TaskType
 from pixlstash.vault import Vault
+from pixlstash.utils.service import user_settings_utils
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from tests.utils import upload_pictures_and_wait
 
@@ -47,6 +51,26 @@ def _upload_picture(client, filename="Bad1.png"):
     results = result.get("results") or []
     assert results, "No pictures imported"
     return results[0]["picture_id"]
+
+
+def _patch_twice_on_one_loop(server, client, path, first, second, first_held):
+    """PATCH *path* with *first*, then with *second* once *first_held* is set
+    (or the first has finished), both on one event loop as the server's own
+    loop serves them. ``TestClient`` gives each request a loop of its own."""
+
+    async def scenario():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.api),
+            base_url="http://testserver/api/v1",
+            cookies={"session_id": client.cookies.get("session_id")},
+        ) as loop_client:
+            earlier = asyncio.ensure_future(loop_client.patch(path, json=first))
+            while not first_held.is_set() and not earlier.done():  # noqa: ASYNC110 - set from a thread
+                await asyncio.sleep(0.01)
+            later = await loop_client.patch(path, json=second)
+            return await earlier, later
+
+    return asyncio.run(scenario())
 
 
 def test_logout_clears_session():
@@ -372,6 +396,61 @@ def test_patch_user_config_penalised_tags_wakes_workers_without_error():
         assert isinstance(penalised, dict)
         assert penalised.get("artifact") == 3
         assert penalised.get("blurry") == 3
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_settings_patches_run_off_the_loop_and_apply_in_the_order_they_saved(
+    monkeypatch,
+):
+    """The first PATCH is held between saving its value and applying it, and
+    the second is sent meanwhile: the running value ends at the later one."""
+    temp_dir, client, server = _setup()
+    try:
+        loop_thread = threading.get_ident()
+        saves_on_loop, applied = [], []
+        first_saved, later_applied = threading.Event(), threading.Event()
+        real_run_task = server.hub_engine.run_task
+        real_set_cap = server.vault.set_max_vram_usage_gb
+
+        def spy_run_task(func, *args, **kwargs):
+            result = real_run_task(func, *args, **kwargs)
+            if getattr(func, "__name__", "") == "update_user":
+                saves_on_loop.append(threading.get_ident() == loop_thread)
+                if not first_saved.is_set():
+                    first_saved.set()
+                    # Bounded: in turn, the later PATCH waits for this one.
+                    later_applied.wait(1.0)
+            return result
+
+        def spy_set_cap(max_vram_gb):
+            applied.append(max_vram_gb)
+            real_set_cap(max_vram_gb)
+            if max_vram_gb == 8:
+                later_applied.set()
+
+        monkeypatch.setattr(server.hub_engine, "run_task", spy_run_task)
+        monkeypatch.setattr(server.vault, "set_max_vram_usage_gb", spy_set_cap)
+        # A cap above the card is refused, so the size of this machine's card
+        # must not decide whether the test runs.
+        monkeypatch.setattr(user_settings_utils, "max_vram_budget_gb", lambda: 24.0)
+
+        earlier, later = _patch_twice_on_one_loop(
+            server,
+            client,
+            "/users/me/config",
+            {"max_vram_gb": 2},
+            {"max_vram_gb": 8},
+            first_saved,
+        )
+
+        assert earlier.status_code == 200, earlier.text
+        assert later.status_code == 200, later.text
+        assert saves_on_loop == [False, False], "a save ran on the event loop"
+        assert applied == [2, 8], "the running cap ended at the earlier PATCH's"
+        assert client.get("/users/me/config").json()["max_vram_gb"] == 8
     finally:
         server.close()
         temp_dir.cleanup()
@@ -718,6 +797,55 @@ def test_patch_picture_score():
         resp = client.get(f"/pictures/{pic_id}/metadata")
         assert resp.status_code == 200
         assert resp.json()["score"] == 7
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_picture_patches_run_off_the_loop_and_compare_with_the_last_write(
+    monkeypatch,
+):
+    """The first PATCH is held between reading the picture and writing its
+    score, and the second, which sets the score the picture started with, is
+    sent meanwhile: the picture ends at the later score."""
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+        assert client.patch(f"/pictures/{pic_id}", json={"score": 3}).status_code == 200
+        loop_thread = threading.get_ident()
+        reads_on_loop = []
+        first_read, later_read = threading.Event(), threading.Event()
+        real_run_task = server.vault.db.run_task
+
+        def spy_run_task(func, *args, **kwargs):
+            result = real_run_task(func, *args, **kwargs)
+            qualname = getattr(func, "__qualname__", "")
+            if "patch_picture.<locals>._read_picture" in qualname:
+                reads_on_loop.append(threading.get_ident() == loop_thread)
+                if not first_read.is_set():
+                    first_read.set()
+                    # Bounded: in turn, the later PATCH waits for this one.
+                    later_read.wait(1.0)
+                else:
+                    later_read.set()
+            return result
+
+        monkeypatch.setattr(server.vault.db, "run_task", spy_run_task)
+
+        earlier, later = _patch_twice_on_one_loop(
+            server,
+            client,
+            f"/pictures/{pic_id}",
+            {"score": 5},
+            {"score": 3},
+            first_read,
+        )
+
+        assert earlier.status_code == 200, earlier.text
+        assert later.status_code == 200, later.text
+        assert reads_on_loop == [False, False], "a lookup ran on the event loop"
+        assert client.get(f"/pictures/{pic_id}/metadata").json()["score"] == 3
     finally:
         server.close()
         temp_dir.cleanup()

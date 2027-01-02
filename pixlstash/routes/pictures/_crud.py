@@ -1,5 +1,6 @@
 import base64
 import os
+import threading
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
@@ -17,6 +18,7 @@ from sqlalchemy import (
     update,
 )
 from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 from typing import Optional
 
 from pixlstash.db_models import (
@@ -1358,6 +1360,8 @@ def register_routes(router, server):
             return payload
         return {field: safe_model_dict(getattr(pic, field))}
 
+    patch_picture_lock = threading.Lock()
+
     @router.patch(
         "/pictures/{id}",
         summary="Patch picture fields",
@@ -1394,6 +1398,20 @@ def register_routes(router, server):
                 json_body = await request.json()
             except (ValueError, RecursionError):
                 json_body = None
+
+        def finish_in_turn():
+            with patch_picture_lock:
+                return _finish_patch_picture(id, request, params, json_body)
+
+        return await run_in_threadpool(finish_in_turn)
+
+    def _finish_patch_picture(id: str, request: Request, params: dict, json_body):
+        """The rest of ``patch_picture``, on a worker thread.
+
+        It writes only the fields that differ from the row it read, so it runs
+        under ``patch_picture_lock``: another PATCH writing between that read
+        and this write would be lost.
+        """
 
         def _read_picture() -> Picture:
             try:

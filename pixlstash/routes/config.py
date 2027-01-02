@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response as FastAPIResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from sqlmodel import Session, col, select
+from starlette.concurrency import run_in_threadpool
 
 from PIL import Image
 
@@ -675,6 +676,8 @@ def create_router(server) -> APIRouter:
                 base_url,
             )
 
+    patch_me_config_lock = threading.Lock()
+
     @router.patch(
         "/users/me/config",
         summary="Update current user config",
@@ -748,6 +751,43 @@ def create_router(server) -> APIRouter:
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        def finish_in_turn():
+            with patch_me_config_lock:
+                return _finish_patch_me_config(
+                    request,
+                    user_id,
+                    patch_data,
+                    auto_exclusive,
+                    tag_shortcuts,
+                    font_size,
+                    patches_random_seed,
+                    random_seed,
+                    reduced_motion,
+                    start_time,
+                )
+
+        return await run_in_threadpool(finish_in_turn)
+
+    def _finish_patch_me_config(
+        request: Request,
+        user_id: int,
+        patch_data: dict,
+        auto_exclusive,
+        tag_shortcuts,
+        font_size,
+        patches_random_seed: bool,
+        random_seed,
+        reduced_motion,
+        start_time: float,
+    ):
+        """The rest of ``patch_me_config``, on a worker thread.
+
+        It saves the patch to the hub, then applies it to the vault and compares
+        stored values before writing them, so it runs under
+        ``patch_me_config_lock``: two PATCHes interleaved there could leave the
+        running settings at the earlier one's values.
+        """
 
         def _refuse_orphaning_a_link(user, value) -> None:
             """A linked current connection keeps its address (#2194).
