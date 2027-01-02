@@ -36,6 +36,7 @@ from pixlstash.utils.reference_folder_validator import validate_reference_folder
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocationError,
     checked_read_connection,
+    create_private_file,
 )
 
 logger = get_logger(__name__)
@@ -142,6 +143,22 @@ def remove_library_made_entries(library: Library) -> None:
             shutil.rmtree(path)
         except OSError as exc:
             logger.warning("Could not remove %s: %s", path, exc)
+
+
+def _remove_unregistered_vault(vault_path: str) -> None:
+    """Delete the database of a library that could not be created."""
+    for suffix in ("-wal", "-shm", "-journal", ""):
+        try:
+            os.remove(vault_path + suffix)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning(
+                "Could not remove %s after its library could not be created: %s. "
+                "The folder cannot be added until it is deleted.",
+                vault_path + suffix,
+                exc,
+            )
 
 
 # Every registry read selects the same columns, in the order
@@ -826,14 +843,15 @@ class LibraryRegistry:
                     "to register it."
                 )
             # Either an import running right now - a second process, the CLI - or
-            # one that died without its row, which the startup sweep clears. Refuse
-            # rather than open it: this registry cannot tell the two apart, and the
-            # live one is holding that file.
+            # one killed before its row was written. Refuse rather than open it:
+            # this registry cannot tell the two apart, and the live one is holding
+            # that file.
+            in_use = LibraryExistsError(
+                f"{resolved} is already being imported, or holds a {filename} "
+                "left by an import that did not finish."
+            )
             if os.path.exists(vault_path):
-                raise LibraryExistsError(
-                    f"{resolved} is already being imported, or holds a {filename} "
-                    "left by an import that did not finish."
-                )
+                raise in_use
 
             # Before anything is written. `_register` would refuse the name at the
             # end anyway, but by then the vault exists, and a refused `create` that
@@ -864,14 +882,32 @@ class LibraryRegistry:
             # it. Sanctioned by CLAUDE.md's startup-time exception.
             from pixlstash.database import VaultDatabase
 
-            logger.info("Initialising a new vault at %s", vault_path)
-            vault = VaultDatabase(vault_path)
+            # Claimed before it is built, so that a failure below removes only a
+            # file this call made, never one another process made meanwhile.
             try:
+                os.close(create_private_file(vault_path))
+            except FileExistsError as exc:
+                raise in_use from exc
+
+            logger.info("Initialising a new vault at %s", vault_path)
+            vault = None
+            try:
+                vault = VaultDatabase(vault_path)
                 registered = self._register(
                     resolved, cleaned, pending_import=pending_import, kept=kept
                 )
-            finally:
-                vault.close()
+            except BaseException:
+                if vault is not None:
+                    vault.close()
+                # Without a row that names this database nothing else would clear
+                # it, and left behind it refuses every later try to add the
+                # folder. With one, only a step after the save failed: the
+                # library exists, and this is its database.
+                row = self._find_by_path(resolved)
+                if row is None or not row.attached:
+                    _remove_unregistered_vault(vault_path)
+                raise
+            vault.close()
             return registered
 
     def finish_pending_import(self, name_or_id: str | int) -> Library:
