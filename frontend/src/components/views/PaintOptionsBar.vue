@@ -47,7 +47,8 @@
         @click="paint.setCropBox(framing.box)"
       >
         <v-icon size="16">{{ framing.icon }}</v-icon>
-        {{ framing.label }}
+        <span class="paint-options-chip-label">{{ framing.label }}</span>
+        <Tooltip :text="framing.label" activator="parent" :describe="false" />
       </button>
       <span class="paint-options-hint">or drag a frame</span>
       <template v-if="paint.cropBox.value">
@@ -79,6 +80,7 @@ import {
 } from "../../composables/usePaintSelection";
 import AppButton from "../widgets/AppButton.vue";
 import Segmented from "../widgets/Segmented.vue";
+import Tooltip from "../widgets/Tooltip.vue";
 
 const props = defineProps({
   /** The `usePaintSelection` state. */
@@ -122,7 +124,7 @@ function sameBox(box) {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  max-width: calc(100% - 2 * var(--space-9));
+  max-width: calc(100% - 2 * var(--space-5));
   padding: var(--space-2);
   background: rgb(var(--v-theme-dark-surface));
   color: rgb(var(--v-theme-on-dark-surface));
@@ -146,10 +148,23 @@ function sameBox(box) {
   color: var(--active-bar);
 }
 
+/* The hints give way before the bar's buttons do, the closing one first, and
+   the framings' labels last. The factors lie far apart because every item
+   shrinks at once: a label that lost a fraction of a pixel to a hint would
+   already end in an ellipsis. A margin, not padding: a hint with no room left
+   would show a cut letter in it. */
 .paint-options-hint {
-  padding: 0 var(--space-3) 0 var(--space-2);
+  flex-shrink: 100000;
+  min-width: 0;
+  margin: 0 var(--space-3) 0 var(--space-2);
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.paint-options-hint:last-child {
+  flex-shrink: 10000000000;
 }
 
 .paint-options-range {
@@ -173,15 +188,27 @@ function sameBox(box) {
   color: rgb(var(--v-theme-on-dark-surface));
 }
 
+/* Down to its icon at the least, so Cancel and the save button stay in the bar. */
 .paint-options-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: calc(16px + 2 * var(--space-3));
   height: var(--control-h-sm);
   padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.paint-options-chip .v-icon {
+  flex: none;
+}
+
+.paint-options-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .paint-options-chip:hover {
