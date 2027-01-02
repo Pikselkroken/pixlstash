@@ -1204,8 +1204,10 @@ onBeforeUnmount(endDrag);
   color: var(--active-text);
 }
 
+/* A long query wraps rather than running out of its box. */
 .mrsh-empty {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }

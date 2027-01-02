@@ -75,7 +75,9 @@
             <span class="stf-token-kind">{{
               copiedKey === token.key ? "copied" : token.label
             }}</span>
-            <span class="stf-token-tag">{{ token.value }}</span>
+            <span class="stf-token-tag" :title="token.value">{{
+              token.value
+            }}</span>
           </button>
           <span v-else class="stf-token-body stf-token-body--static">
             <span class="stf-token-kind">{{ token.label }}</span>
@@ -85,7 +87,9 @@
               :style="{ '--swatch': token.swatch.fill }"
               aria-hidden="true"
             ></span>
-            <span class="stf-token-tag">{{ token.value }}</span>
+            <span class="stf-token-tag" :title="token.value">{{
+              token.value
+            }}</span>
           </span>
           <button
             type="button"
@@ -958,10 +962,14 @@ defineExpose({ focus });
   border-color: rgb(var(--v-theme-primary));
   color: rgb(var(--v-theme-toolbar-text));
 }
+/* A long tag is cut short so its × stays in the field: the token leaves room
+   for the search glyph and the sticky clear, each no wider than a small
+   control and its gap. The tag's hover text keeps all of it. */
 .stf-token {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
+  max-width: calc(100% - 2 * (var(--control-h-sm) + var(--space-2)));
   height: var(--control-h-sm);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
@@ -991,6 +999,7 @@ defineExpose({ focus });
   cursor: pointer;
 }
 .stf-token-body {
+  min-width: 0;
   padding-left: var(--space-3);
   border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 }
@@ -1001,6 +1010,7 @@ defineExpose({ focus });
   background: var(--hover-wash);
 }
 .stf-token-x {
+  flex-shrink: 0;
   padding: 0 var(--space-2);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   opacity: 0.55;
@@ -1012,6 +1022,10 @@ defineExpose({ focus });
 .stf-token-kind {
   color: rgba(var(--v-theme-on-panel), var(--opacity-text-secondary));
   font-size: var(--text-xs);
+}
+.stf-token-tag {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .stf-input {
   flex: 1 0 120px;

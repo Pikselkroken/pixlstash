@@ -351,6 +351,19 @@ describe("SearchTokenField", () => {
     expect(copy).not.toHaveBeenCalled();
   });
 
+  it("a long tag token shows all of its tag on hover and names it on the ×", async () => {
+    // The token is cut short to keep its × in the field (the stylesheet
+    // half is in LongUserTextStaysInBox.test.js), so the words live here.
+    const long = "a".repeat(200);
+    await mountField();
+    useFilterStore().tagFilter = [long];
+    await flushPromises();
+    expect(wrapper.find(".stf-token-tag").attributes("title")).toBe(long);
+    expect(wrapper.find(".stf-token-x").attributes("aria-label")).toBe(
+      `Remove has ${long}`,
+    );
+  });
+
   it("an empty field lists recent searches; a click runs one, Tab leaves", async () => {
     const search = useSearchStore();
     search.addToSearchHistory("red hair");
