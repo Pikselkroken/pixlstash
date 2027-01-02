@@ -1128,17 +1128,12 @@ class ImageUtils:
         return None
 
     @staticmethod
-    def load_image_or_video(file_path, handle: Optional[BinaryIO] = None):
-        """Load an image or video (first frame) and return an RGB numpy array.
-
-        With *handle*, the file the caller opened is read, and *file_path* only
-        names it in the log.
-        """
+    def load_image_or_video(file_path):
+        """Load an image or video (first frame) and return an RGB numpy array."""
         try:
-            if handle is None:
-                require_regular_file(file_path)
+            require_regular_file(file_path)
             try:
-                with Image.open(handle or file_path) as img:
+                with Image.open(file_path) as img:
                     img = exif_transposed(img)
                     return np.array(opaque_rgb(img, source=file_path))
             except Image.DecompressionBombError:
@@ -1147,7 +1142,7 @@ class ImageUtils:
                 logger.debug(
                     "PIL failed to load image %s; trying video: %s", file_path, exc
                 )
-            frame = VideoUtils.read_first_video_frame_bgr(file_path, handle)
+            frame = VideoUtils.read_first_video_frame_bgr(file_path)
             if frame is not None:
                 return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             raise ValueError("Could not read image or first frame from video.")
@@ -1361,20 +1356,31 @@ class ImageUtils:
         return ImageUtils._encode_thumbnail(sheet)
 
     @staticmethod
-    def generate_thumbnail_bytes(
-        img,
-        face_bboxes: Optional[list] = None,
-    ) -> Optional[bytes]:
-        """Return only the encoded whole-frame AR bitmap bytes.
+    def render_file_thumbnail(
+        file_path: str, handle: BinaryIO, face_bboxes: Optional[list] = None
+    ) -> Optional[tuple]:
+        """Render the thumbnail of the open image or video *handle*.
 
-        Thin wrapper over :meth:`render_thumbnail` that discards the dimensions
-        and square-crop metadata. Accepts a PIL Image or a numpy (OpenCV BGR)
-        array.
+        An image is given to :meth:`render_thumbnail` before it is loaded, as on
+        import, so a large JPEG is decoded at a reduced size. *file_path* only
+        names the file. Returns what :meth:`render_thumbnail` returns.
         """
-        rendered = ImageUtils.render_thumbnail(img, face_bboxes=face_bboxes)
-        if rendered is None:
+        try:
+            with Image.open(handle) as img:
+                rendered = ImageUtils.render_thumbnail(img, face_bboxes=face_bboxes)
+            if rendered is not None:
+                return rendered
+        except Image.DecompressionBombError as exc:
+            logger.error("No thumbnail rendered for %s: %s", file_path, exc)
             return None
-        return rendered[0]
+        except Exception as exc:
+            logger.debug("PIL failed to open %s; trying video: %s", file_path, exc)
+        # A video's first frame, or what OpenCV reads of a cut-off JPEG.
+        frame = VideoUtils.read_first_video_frame_bgr(file_path, handle)
+        if frame is None:
+            logger.error("Could not read an image or a video frame from %s", file_path)
+            return None
+        return ImageUtils.render_thumbnail(frame, face_bboxes=face_bboxes)
 
     @staticmethod
     def _calculate_sha256_digest(

@@ -2436,7 +2436,8 @@ def test_opencv_reads_every_accepted_format_from_an_open_file(tmp_path):
     cut = tmp_path / "cut.jpg"
     cut.write_bytes(whole.getvalue()[: len(whole.getvalue()) // 2])
     with open(cut, "rb") as handle:
-        assert ImageUtils.load_image_or_video(str(cut), handle).shape == noise.shape
+        frame = VideoUtils.read_first_video_frame_bgr(str(cut), handle)
+        assert frame.shape == noise.shape
 
 
 def test_a_failed_waveform_is_cached_until_the_original_changes(

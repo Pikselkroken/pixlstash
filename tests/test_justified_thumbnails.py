@@ -9,6 +9,7 @@ the per-switch regeneration machinery.
 
 import os
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -277,6 +278,35 @@ def test_task_square_crop_follows_faces(tmp_path):
     columns = task._resolve_columns(pic)
     centred = round((columns["thumbnail_width"] - columns["square_crop_side"]) / 2.0)
     assert columns["square_crop_x"] > centred
+
+
+def test_task_rebuilds_the_bitmap_that_import_made(tmp_path):
+    """Import decodes a large JPEG at a reduced size; so does the task."""
+    source = tmp_path / "big.jpg"
+    Image.effect_noise((3200, 2400), 80).convert("RGB").save(source)
+    with Image.open(source) as unloaded:
+        imported = ImageUtils.render_thumbnail(unloaded)[0]
+    pic = SimpleNamespace(id=4, file_path="big.jpg", width=3200, height=2400, faces=[])
+
+    ThumbnailGenerationTask(
+        _FakeDB(str(tmp_path)), [pic], _in_root(tmp_path)
+    )._resolve_columns(pic)
+
+    thumb = ImageUtils.get_thumbnail_path(str(tmp_path), "big.jpg")
+    assert Path(thumb).read_bytes() == imported
+
+
+def test_task_still_reads_what_there_is_of_a_cut_off_jpeg(tmp_path):
+    """Pillow refuses the file; OpenCV reads the part that is there."""
+    source = tmp_path / "cut.jpg"
+    Image.effect_noise((1600, 1200), 80).convert("RGB").save(source)
+    source.write_bytes(source.read_bytes()[: source.stat().st_size // 2])
+    pic = SimpleNamespace(id=5, file_path="cut.jpg", width=1600, height=1200, faces=[])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
+
+    columns = task._resolve_columns(pic)
+
+    assert (columns["thumbnail_width"], columns["thumbnail_height"]) == (512, 384)
 
 
 def test_task_returns_none_for_missing_source(tmp_path):

@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
-from PIL import Image
 from fastapi import (
     Body,
     HTTPException,
@@ -332,21 +331,15 @@ def register_routes(router, server):
             def build_thumbnail_blocking() -> tuple[str, bytes | None, str | None]:
                 try:
                     with open_picture_for(vault, request, file_path) as source:
-                        img = ImageUtils.load_image_or_video(file_path, source)
+                        rendered = ImageUtils.render_file_thumbnail(file_path, source)
                 except OSError as exc:
                     logger.warning(
                         "Could not open the source of an on-demand thumbnail: %s", exc
                     )
                     return "missing-source", None, None
-                if img is None:
-                    return "load-failed", None, None
-
-                if not isinstance(img, Image.Image):
-                    img = Image.fromarray(img)
-
-                thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(img)
-                if not thumbnail_bytes:
-                    return "encode-failed", None, None
+                if rendered is None:
+                    return "render-failed", None, None
+                thumbnail_bytes = rendered[0]
 
                 saved_thumb_path = ImageUtils.write_thumbnail_bytes(
                     vault.image_root, file_path, thumbnail_bytes
@@ -403,14 +396,9 @@ def register_routes(router, server):
                     "Missing source file for on-demand thumbnail: %s",
                     file_path,
                 )
-            elif status == "load-failed":
+            elif status == "render-failed":
                 logger.warning(
-                    "Failed to load image for on-demand thumbnail: %s",
-                    file_path,
-                )
-            elif status == "encode-failed":
-                logger.warning(
-                    "Failed to encode on-demand thumbnail: %s",
+                    "Failed to render on-demand thumbnail: %s",
                     file_path,
                 )
 
