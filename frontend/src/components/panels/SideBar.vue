@@ -3537,7 +3537,7 @@ async function fillFromFolder(row, kind, entity) {
         { key: "sidebar-folder-fill" },
       );
     } else if (outcome?.noFace) {
-      noticeStore.success(
+      noticeStore.warning(
         `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}${waiting}.`,
         { key: "sidebar-folder-fill" },
       );
@@ -4717,12 +4717,14 @@ async function onCharacterDrop(characterId, event) {
     const outcome = faceAssignmentOutcome(
       await addCharacterFaces(characterId, imageIds),
     );
-    if (outcome.noFace || outcome.pending) {
+    if (outcome.noFace || outcome.pending || !outcome.total) {
       const name =
         characters.value.find((c) => Number(c.id) === Number(characterId))
           ?.name ?? "this person";
       showNotice(assignmentMessage(outcome, name), characterId, "character");
     }
+    // The pictures are gone from the library, so the counts here are old.
+    if (!outcome.total) await fetchSidebarData();
     // A picture with no face was not assigned: nothing to refresh for it, and
     // the Unassigned view must keep its tile.
     if (!outcome.joined) return;

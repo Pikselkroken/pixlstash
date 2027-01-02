@@ -409,6 +409,30 @@ describe("a ghost window seen from the Scrapheap view", () => {
     const shown = wrapper.vm.allGridImages.map((picture) => picture.id);
     expect(shown.slice(0, 3)).toEqual([1, 2, 3]);
   });
+
+  it("keeps the tiles when the window closes under an open picture", async () => {
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    await prepareGrid();
+    const operationStore = useOperationStore();
+    vi.useFakeTimers();
+    try {
+      void wrapper.vm.openLightbox({ id: 1 });
+      expect(wrapper.vm.isLightboxOpen()).toBe(true);
+      operationStore.markGhosted([1, 2]);
+      operationStore.markGhosted([3]);
+      await wrapper.vm.$nextTick();
+      // The grid waits a second under an open picture before it takes the set.
+      expect(operationStore.collapsingPictureIds).toEqual([1, 2]);
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+
+    expect(operationStore.collapsingPictureIds).toEqual([]);
+    const shown = wrapper.vm.allGridImages.map((picture) => picture.id);
+    expect(shown.slice(0, 3)).toEqual([1, 2, 3]);
+  });
 });
 
 describe("removing a selection from the open set", () => {

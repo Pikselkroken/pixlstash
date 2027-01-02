@@ -4168,12 +4168,12 @@ async function handleCreatePersonSaved(savedCharacter) {
     const n = pending.ids.length;
     const unit = pending.mode === "faces" ? "face" : "picture";
     const waiting = outcome?.pending ? `; ${waitingNote(outcome)}` : "";
-    if (outcome?.noFace && !outcome.joined) {
+    if (outcome && !outcome.joined) {
       noticeStore.warning(`Created ${name}. ${noFaceNote(outcome)}.`, {
         key: "create-person-assign",
       });
     } else if (outcome?.noFace) {
-      noticeStore.success(
+      noticeStore.warning(
         `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}${waiting}.`,
         { key: "create-person-assign" },
       );

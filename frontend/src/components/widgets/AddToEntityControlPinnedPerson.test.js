@@ -186,6 +186,15 @@ describe("assigning pictures to a person", () => {
     wrapper.unmount();
   });
 
+  it("says the pictures are gone when the answer lists none", async () => {
+    const wrapper = await assignToWren({});
+    expect(wrapper.find(".ate-status").text()).toBe(
+      "These pictures are no longer in the library",
+    );
+    expect(wrapper.emitted("added")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("counts the pictures that joined when some had no face", async () => {
     const wrapper = await assignToWren({
       face_ids: [5],

@@ -827,6 +827,7 @@ describe("a person made from a folder says what was assigned (F1)", () => {
     expect(notice.text).toBe(
       "Created 2024 with 1 of 2 pictures from “2024”; 1 has no face.",
     );
+    expect(notice.level).toBe("warning");
   });
 
   it("counts a picture still waiting for face detection as assigned", async () => {

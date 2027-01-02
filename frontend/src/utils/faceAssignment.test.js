@@ -53,4 +53,11 @@ describe("faceAssignment", () => {
       "No face found in this picture",
     );
   });
+
+  // The route leaves out a picture that is no longer in the library.
+  it("says the pictures are gone when the answer lists none", () => {
+    expect(assignmentMessage(faceAssignmentOutcome({}), "Wren")).toBe(
+      "These pictures are no longer in the library",
+    );
+  });
 });

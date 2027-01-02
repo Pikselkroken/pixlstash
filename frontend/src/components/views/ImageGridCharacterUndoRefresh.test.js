@@ -516,7 +516,7 @@ describe("a person created from selected pictures says what was assigned", () =>
       pending_picture_ids: [],
       no_face_picture_ids: [102],
     });
-    expect(notice?.level).toBe("success");
+    expect(notice?.level).toBe("warning");
     expect(notice?.text).toBe(
       "Created Wren, assigned 1 of 2 pictures; 1 has no face.",
     );
@@ -532,6 +532,15 @@ describe("a person created from selected pictures says what was assigned", () =>
     expect(notice?.level).toBe("success");
     expect(notice?.text).toBe(
       "Created Wren, assigned 2 pictures; 1 picture waits for face detection.",
+    );
+    wrapper.unmount();
+  });
+
+  it("warns when the pictures are no longer in the library", async () => {
+    const { wrapper, notice } = await createPersonFrom({});
+    expect(notice?.level).toBe("warning");
+    expect(notice?.text).toBe(
+      "Created Wren. These pictures are no longer in the library.",
     );
     wrapper.unmount();
   });

@@ -428,6 +428,22 @@ describe("a picture drag dropped on a person row", () => {
     wrapper.unmount();
   });
 
+  it("says the pictures are gone and reads the counts again", async () => {
+    apiPost.mockResolvedValue({ data: assignAnswer() });
+    const wrapper = await mountSidebar({ attachTo: document.body });
+    const row = rowByTitle(wrapper, `${ADA.name} (`);
+    apiGet.mockClear();
+
+    await fire(row, "drop", transfer(PICTURES));
+
+    expect(wrapper.emitted("images-assigned-to-character")).toBeUndefined();
+    expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
+      "These pictures are no longer in the library",
+    );
+    expect(apiGet.mock.calls.map(([url]) => String(url))).toContain("/characters");
+    wrapper.unmount();
+  });
+
   it("counts pictures still waiting for face detection as assigned", async () => {
     apiPost.mockResolvedValue({ data: assignAnswer({ pending: [101, 102] }) });
     const wrapper = await mountSidebar({ attachTo: document.body });
