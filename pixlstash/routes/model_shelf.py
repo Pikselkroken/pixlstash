@@ -2065,7 +2065,7 @@ def _cover_strip(covers) -> list[WorkflowSetCover]:
                 cover.thumbnail_width,
                 cover.thumbnail_height,
                 cover.orientation,
-                file_path=cover.file_path,
+                imported_at=cover.imported_at,
             ),
         )
         for cover in covers

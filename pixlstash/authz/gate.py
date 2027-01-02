@@ -69,6 +69,7 @@ from pixlstash.authz.membership import (
     SET_FILTER_QUERY_PARAMS,
     SIMILARITY_SOURCE_QUERY_PARAMS,
     enforce_character_scope,
+    enforce_folder_filter_allowed,
     enforce_picture_scope,
     enforce_project_filter_scope,
     enforce_project_scope,
@@ -532,6 +533,7 @@ class AuthzGate:
             await run_in_threadpool(
                 self._enforce_character_query_params, request, route_policy
             )
+        enforce_folder_filter_allowed(request)
 
         policy = route_policy.policy
         if policy in (AccessPolicy.PUBLIC, AccessPolicy.ANY_TOKEN):

@@ -39,7 +39,10 @@ that name other objects (``source_picture_id``, ``pending_character_id``,
 ``thumbnail_picture_id`` on ``Character``). Every payload carrying one answers
 ``null`` to a resource-scoped token unless the object it names is in scope
 (``PICTURE_CROSS_OBJECT_FIELDS`` and ``CHARACTER_CROSS_OBJECT_FIELDS``, applied by
-``narrow_cross_object_ids``). The column namespace itself is unchanged:
+``narrow_cross_object_ids``). Columns that hold a path on the server's disk are
+in the same map, because a folder can be named after such an object: a scoped
+token reads a picture's file name and no folder. The column namespace itself is
+unchanged:
 ``Picture.metadata_fields()`` is also the default ``select_fields`` of
 ``Picture.find`` and feeds the scoring and export paths, and ``Character`` has
 no ``metadata_fields()`` pin yet, so that pin is still the open part of §16.6
@@ -90,10 +93,21 @@ CHARACTER_EXTRA_SERVABLE_FIELDS = frozenset({"thumbnail"})
 #: ``utils/service/filter_helpers.py``); ``None`` is a kind no scoped token can
 #: see, so the id is always withheld from one (#719, §16.6). The owner and
 #: unscoped tokens read the real value.
+#:
+#: The next four are paths on the server's disk rather than ids. A folder can be
+#: named after another project, a person or the owner, so a scoped token reads
+#: only the file name of the picture (``"file_name"``) and none of the others.
+#: ``metadata_hash`` is a digest over the import folder and these ids, among
+#: other columns, so it would confirm a guess about them.
 PICTURE_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
     "source_picture_id": "picture",
     "pending_character_id": "character",
     "reference_folder_id": None,
+    "file_path": "file_name",
+    "import_source_folder": None,
+    "tags_file": None,
+    "description_file": None,
+    "metadata_hash": None,
 }
 CHARACTER_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
     "reference_picture_set_id": "set",

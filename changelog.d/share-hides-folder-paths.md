@@ -1,0 +1,1 @@
+- Fixed: a share link no longer shows the folders a picture is stored in. It shows only the file name.

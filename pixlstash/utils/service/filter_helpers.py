@@ -1,5 +1,6 @@
 """Shared filter helpers for picture query construction."""
 
+import ntpath
 from typing import Iterable, Mapping
 
 from fastapi import HTTPException
@@ -678,7 +679,8 @@ def narrow_cross_object_ids(
         payloads: Serialised rows, mutated in place.
         fields: Payload key -> the kind of object it names (``"picture"``,
             ``"set"``, ``"character"``), or ``None`` for a kind no scoped token
-            can see. ``PICTURE_CROSS_OBJECT_FIELDS`` and
+            can see. ``"file_name"`` marks a path of which the token reads only
+            the last part. ``PICTURE_CROSS_OBJECT_FIELDS`` and
             ``CHARACTER_CROSS_OBJECT_FIELDS`` in ``utils/field_allowlist.py``.
             The value is an id, or a nested object whose ``id`` is checked and
             which is withheld whole.
@@ -693,6 +695,10 @@ def narrow_cross_object_ids(
                 continue
             if kind is None:
                 row[field] = None
+                continue
+            if kind == "file_name":
+                # ntpath splits at both separators, whichever system wrote the path.
+                row[field] = ntpath.basename(value)
                 continue
             if kind not in visible:
                 visible[kind] = _SCOPE_VISIBLE_IDS[kind](server, request)

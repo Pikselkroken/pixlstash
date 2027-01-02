@@ -21,6 +21,7 @@ import io
 import json
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -114,26 +115,44 @@ def test_a_reused_picture_id_gets_a_thumbnail_url_of_its_own():
 
     A new picture the size of the deleted one would otherwise get its exact
     ``?v=``, and the browser, holding that URL for up to an hour, paints the
-    deleted picture's bitmap in its place. The file tells the two apart.
+    deleted picture's bitmap in its place. The import time tells the two apart.
     """
-    gone = ImageUtils.thumbnail_cache_version(
-        384, 577, None, file_path="Unassigned/test-gone.png"
-    )
-    new = ImageUtils.thumbnail_cache_version(
-        384, 577, None, file_path="Unassigned/test-new.png"
-    )
+    then = datetime(2026, 5, 1, 9, 30, tzinfo=timezone.utc)
+    later = then + timedelta(seconds=1)
+    gone = ImageUtils.thumbnail_cache_version(384, 577, None, imported_at=then)
+    new = ImageUtils.thumbnail_cache_version(384, 577, None, imported_at=later)
     assert gone != new
     assert gone.startswith("384x577-")
     # Stable for one picture, so the browser cache still works.
-    assert gone == ImageUtils.thumbnail_cache_version(
-        384, 577, None, file_path="Unassigned/test-gone.png"
-    )
+    assert gone == ImageUtils.thumbnail_cache_version(384, 577, None, imported_at=then)
     # Before processing too: an unprocessed reuse must not share "0".
     assert ImageUtils.thumbnail_cache_version(
-        None, None, file_path="Unassigned/test-gone.png"
-    ) != ImageUtils.thumbnail_cache_version(
-        None, None, file_path="Unassigned/test-new.png"
-    )
+        None, None, imported_at=then
+    ) != ImageUtils.thumbnail_cache_version(None, None, imported_at=later)
+    # And when one of the two is still being imported, on either side.
+    pending = ImageUtils.thumbnail_cache_version(384, 577, None, imported_at=None)
+    assert pending == "384x577"
+    assert pending not in (gone, new)
+
+
+def test_one_import_time_gives_one_thumbnail_url_however_it_is_spelled():
+    """An ORM row, a Core row and a grid dict must not disagree about the URL."""
+    moment = datetime(2026, 5, 1, 9, 30, 0, 120000, tzinfo=timezone.utc)
+    spellings = [
+        moment,
+        moment.replace(tzinfo=None),
+        moment.astimezone(timezone(timedelta(hours=5, minutes=30))),
+        "2026-05-01T09:30:00.120000+00:00",
+        "2026-05-01T09:30:00.12Z",
+        "2026-05-01 09:30:00.120000",
+        "2026-05-01T04:30:00.120-05:00",
+    ]
+    versions = {
+        ImageUtils.thumbnail_cache_version(384, 577, None, imported_at=spelling)
+        for spelling in spellings
+    }
+    assert len(versions) == 1, versions
+    assert versions.pop().startswith("384x577-")
 
 
 def test_no_etag_when_the_file_cannot_be_stated(tmp_path, caplog):

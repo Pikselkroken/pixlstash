@@ -785,7 +785,7 @@ def test_a_180_rotate_changes_the_thumbnail_cache_version(client, server):
         session.add(picture)
         session.commit()
         return ImageUtils.thumbnail_cache_version(
-            320, 240, picture.orientation, file_path=None
+            320, 240, picture.orientation, imported_at=None
         )
 
     before = server.vault.db.run_task(_version)
