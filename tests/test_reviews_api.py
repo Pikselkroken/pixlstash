@@ -403,6 +403,138 @@ def test_refresh_diff_inserts_and_never_resurrects_decided_rows(client, server):
     assert len(all_rows) == 2
 
 
+def _add_bystander(client, server, axis=0, tagged=False):
+    """A third picture, only loosely similar (0.3) to the pair on ``axis``.
+
+    Too far off to be anyone's twin, but its vote tips which half of the pair
+    scores higher on the next scan. Returns its id.
+    """
+    pic_id = _upload_named(client)
+    vec = _axis_vec(axis, 0.3)
+    vec[100 + axis] = (1 - 0.3**2) ** 0.5
+    _set_embedding(server, pic_id, vec)
+    if tagged:
+        _seed_tag(server, pic_id)
+    return pic_id
+
+
+def _pending_pairs(client, rid):
+    """The review's open cards as ``(suspect, twin)`` tuples."""
+    rows = client.get(f"{API}/reviews/{rid}/suggestions").json()
+    return {(r["picture_id"], r["twin_picture_id"]) for r in rows}
+
+
+def test_refresh_does_not_ask_a_moved_tag_back(client, server):
+    # "Right only" moves the tag to the twin. The next scan then flags the twin
+    # as the odd one out, and the answer sits on the other picture's row.
+    left, right = _dhash_pair(client, server)
+    _add_bystander(client, server)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]
+    assert (card["picture_id"], card["twin_picture_id"]) == (left, right)
+    assert card["kind"] == "pair"
+    assert client.post(f"/tag_suggestions/{card['id']}/swap").status_code == 200
+
+    refreshed = client.post(f"{API}/reviews/{rid}/refresh").json()
+    assert refreshed["new_count"] == 0
+    assert not {left, right} & {pic for pic, _ in _pending_pairs(client, rid)}
+
+    # Undo reopens the one card, and a refresh does not add its mirror image.
+    assert client.post(f"/tag_suggestions/{card['id']}/reopen").status_code == 200
+    assert client.post(f"{API}/reviews/{rid}/refresh").json()["new_count"] == 0
+    assert (left, right) in _pending_pairs(client, rid)
+
+
+def test_new_review_does_not_ask_a_moved_tag_back(client, server):
+    # The same pair, decided in a review that is closed by now.
+    left, right = _dhash_pair(client, server)
+    _add_bystander(client, server)
+    first = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{first}/suggestions").json()[0]
+    assert client.post(f"/tag_suggestions/{card['id']}/swap").status_code == 200
+    assert client.post(f"{API}/reviews/{first}/archive").status_code == 200
+
+    second = client.post(f"{API}/reviews", json={"tag": TAG}).json()
+    assert second["stats"]["prev_reviewed"] == 1
+    suspects = {pic for pic, _ in _pending_pairs(client, second["id"])}
+    assert not {left, right} & suspects
+
+
+def test_refresh_does_not_ask_a_kept_pair_from_the_other_side(client, server):
+    # A binary card left as it was: the two still disagree, and a new import
+    # makes the twin the stronger suspect of the two.
+    kept, twin = _make_pair(client, server)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]
+    assert (card["picture_id"], card["twin_picture_id"]) == (kept, twin)
+    assert card["kind"] == "binary"
+    assert client.post(f"/tag_suggestions/{card['id']}/dismiss").status_code == 200
+
+    _add_bystander(client, server, tagged=True)
+    assert client.post(f"{API}/reviews/{rid}/refresh").json()["new_count"] == 0
+    assert _pending_pairs(client, rid) == set()
+
+
+def test_a_decided_pair_does_not_come_back_as_a_single_question(client, server):
+    # The kept picture has enough tagged neighbours by now, so only its twin is
+    # flagged. The rest of the page is still filled from the vote.
+    kept, twin = _make_pair(client, server)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]
+    assert (card["picture_id"], card["twin_picture_id"]) == (kept, twin)
+    assert client.post(f"/tag_suggestions/{card['id']}/dismiss").status_code == 200
+
+    vec = _axis_vec(0, 0.95)
+    vec[101] = (1 - 0.95**2) ** 0.5
+    for _ in range(2):
+        neighbour = _upload_named(client)
+        _set_embedding(server, neighbour, vec)
+        _set_phash(server, neighbour, 0x5555_5555_5555_5555)
+        _seed_tag(server, neighbour)
+    never_asked = _add_bystander(client, server)
+
+    client.post(f"{API}/reviews/{rid}/refresh")
+    assert _pending_pairs(client, rid) == {(never_asked, None)}
+
+
+def test_refresh_asks_about_a_new_version_but_not_the_decided_ones(client, server):
+    # "Neither" clears the tag from both versions. A third, tagged version then
+    # arrives: it is a new question, the two decided pictures are not.
+    first, second = _dhash_pair(client, server)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]
+    assert (card["picture_id"], card["twin_picture_id"]) == (first, second)
+    assert client.post(f"/tag_suggestions/{card['id']}/accept").status_code == 200
+
+    third = _upload_named(client)
+    _set_embedding(server, third, _axis_vec(0))
+    _set_phash(server, third, 0xFFFF_FFFF_FFFF_FFFF ^ 0xC)
+    _seed_tag(server, third)
+
+    assert client.post(f"{API}/reviews/{rid}/refresh").json()["new_count"] == 1
+    assert {pic for pic, _ in _pending_pairs(client, rid)} == {third}
+
+
+def test_a_decided_picture_does_not_hide_its_new_neighbour(client, server):
+    # The decided picture still disagrees with the newcomer and outscores it, so
+    # keeping only the best half of that pair would leave the newcomer unasked.
+    decided, twin = _make_pair(client, server)
+    vec = _axis_vec(0, 0.95)
+    vec[100] = (1 - 0.95**2) ** 0.5
+    _set_embedding(server, twin, vec)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]
+    assert (card["picture_id"], card["twin_picture_id"]) == (decided, twin)
+    assert client.post(f"/tag_suggestions/{card['id']}/dismiss").status_code == 200
+
+    newcomer = _upload_named(client)
+    _set_embedding(server, newcomer, _axis_vec(0))
+    _set_phash(server, newcomer, 0x5555_5555_5555_5555)
+
+    client.post(f"{API}/reviews/{rid}/refresh")
+    assert (newcomer, decided) in _pending_pairs(client, rid)
+
+
 def test_refresh_recomputes_prev_reviewed_receipt(client, server):
     # Regression: a refresh must recompute prev_reviewed, not freeze the
     # create-time count. Suspects decided in an earlier (foreign) review only

@@ -30,8 +30,7 @@ from pixlstash.services.set_lock_service import (
     locked_picture_id_subquery,
     locked_sets_for_pictures,
 )
-from pixlstash.services.tag_scan_service import DEFAULT_MAX_TWIN_HAMMING
-from pixlstash.utils.near_neighbor import hamming_distance
+from pixlstash.services.tag_scan_service import derive_kind
 from pixlstash.utils.service.filter_helpers import (
     fetch_tag_review_scope_picture_ids,
 )
@@ -924,42 +923,6 @@ def clear_reviews(vault: "Vault", status: str) -> int:
         return len(reviews)
 
     return vault.db.run_task(_delete)
-
-
-def derive_kind(
-    suspect: tuple[int | None, str | None] | None,
-    twin: tuple[int | None, str | None] | None,
-    *,
-    max_twin_hamming: int = DEFAULT_MAX_TWIN_HAMMING,
-) -> str:
-    """``"pair"`` when suspect and twin are versions of one shot, else ``"binary"``.
-
-    Versions of one shot = same :class:`PictureStack` (equal non-null
-    ``stack_id``) or dhash Hamming distance within ``max_twin_hamming`` bits.
-    Derived at read time (not stored) so legacy and re-parented rows are
-    classified uniformly; each argument is ``(stack_id, perceptual_hash)``.
-    """
-    if suspect is None or twin is None:
-        return "binary"
-    s_stack, s_hash = suspect
-    t_stack, t_hash = twin
-    if s_stack is not None and s_stack == t_stack:
-        return "pair"
-    if s_hash and t_hash:
-        try:
-            if hamming_distance(int(s_hash, 16), int(t_hash, 16)) <= max_twin_hamming:
-                return "pair"
-        except (ValueError, TypeError) as exc:
-            # A malformed/non-hex perceptual hash can't be compared; fall back to
-            # "binary" instead of silently swallowing it (no-silent-pass rule).
-            logger.debug(
-                "derive_kind: unparseable perceptual hash (suspect=%r, twin=%r): "
-                "%s; classifying pair as binary",
-                s_hash,
-                t_hash,
-                exc,
-            )
-    return "binary"
 
 
 def list_review_suggestions(
