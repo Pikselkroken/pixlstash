@@ -1251,9 +1251,6 @@ def create_router(server) -> APIRouter:
     )
     def delete_character(id: int, request: Request):
         origin_client_id = getattr(request.state, "origin_client_id", None)
-        # What has been deleted so far, so the links go even if a later step
-        # raises: the person is committed before the reference set is touched.
-        deleted: dict[str, list[int]] = {"character": [], "picture_set": []}
         try:
 
             def clear_character_and_nullify_faces(session: Session, character_id: int):
@@ -1291,13 +1288,13 @@ def create_router(server) -> APIRouter:
                 # Deleting a person never deletes a set: its child sets move to
                 # the top level with their pictures (#2124).
                 lift_children(session, character_id=character_id)
-                session.commit()
+                # Committed only at the end: a delete that fails leaves the person
+                # and the reference set as they were.
                 session.delete(character)
-                session.commit()
-                deleted["character"].append(character_id)
 
                 if reference_set_id is None:
-                    return
+                    session.commit()
+                    return None
 
                 members = session.exec(
                     select(PictureSetMember).where(
@@ -1312,17 +1309,15 @@ def create_router(server) -> APIRouter:
                     lift_children(session, set_id=reference_set_id)
                     session.delete(reference_set)
                 session.commit()
-                deleted["picture_set"].append(reference_set_id)
+                return reference_set_id
 
-            try:
-                server.vault.db.run_task(
-                    clear_character_and_nullify_faces,
-                    id,
-                    priority=DBPriority.IMMEDIATE,
-                )
-            finally:
-                for resource_type, ids in deleted.items():
-                    server.vault.revoke_share_links(resource_type, ids)
+            reference_set_id = server.vault.db.run_task(
+                clear_character_and_nullify_faces,
+                id,
+                priority=DBPriority.IMMEDIATE,
+            )
+            server.vault.revoke_share_links("character", [id])
+            server.vault.revoke_share_links("picture_set", [reference_set_id])
             # The person's skin-detail rows went with the cascade; their map files go with the folder.
             remove_character_maps(server.vault.image_root, id)
             server.vault.notify(
@@ -2103,23 +2098,21 @@ def create_router(server) -> APIRouter:
                 }
                 character = Character(**fields)
                 session.add(character)
-                session.commit()
-                session.refresh(character)
+                # One commit for all of it: a person whose project is gone, or
+                # whose reference set cannot be saved, is not created at all.
+                session.flush()
                 if target_project_ids:
                     set_character_projects(session, character, target_project_ids)
-                    session.commit()
-                    session.refresh(character)
-                logger.debug("Created character with ID: {}".format(character.id))
                 reference_set = PictureSet(
                     name="reference_pictures", description=str(character.name)
                 )
                 session.add(reference_set)
-                session.commit()
-                session.refresh(reference_set)
+                session.flush()
                 character.reference_picture_set_id = reference_set.id
                 session.add(character)
                 session.commit()
                 session.refresh(character)
+                logger.debug("Created character with ID: {}".format(character.id))
                 created = character.model_dump(exclude_unset=False)
                 created["project_ids"] = character_project_ids(
                     session, int(character.id)
