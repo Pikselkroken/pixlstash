@@ -242,7 +242,24 @@ body {
   /* No full-length strip - the centred tab is the only indicator. This stays an
      invisible hit area so hovering the edge still reveals the sidebar. */
   background: transparent;
+  border: 0;
+  padding: 0;
   cursor: pointer;
+}
+.sidebar-hover-trigger:focus-visible {
+  /* The strip is invisible, so the ring goes on the tab people see. */
+  outline: none;
+  box-shadow: none;
+}
+.sidebar-hover-trigger:focus-visible .sidebar-hover-trigger-tab {
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: var(--focus-offset);
+  box-shadow: var(--focus-glow);
+}
+/* Focused only to put the keyboard inside it; the next Tab rings a control. */
+.sidebar-shell:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 .sidebar-hover-trigger-tab {
   display: flex;

@@ -64,7 +64,7 @@ import { useAppEntityActions } from "./composables/useAppEntityActions";
 import { useSearchBarSync } from "./composables/useSearchBarSync";
 import { libraryDocumentTitle } from "./utils/libraryChrome";
 import { markEnd, markStart } from "./utils/perfMarks";
-import { LIGHTBOX_HOST_ID } from "./utils/dom";
+import { isEditableElement, LIGHTBOX_HOST_ID } from "./utils/dom";
 import { takeFullRestoreFailure } from "./utils/fullRestoreTransition";
 import { isLightboxStep } from "./utils/lightboxRoute";
 
@@ -226,6 +226,7 @@ const theme = useTheme();
 // --- Component & DOM refs ---
 const gridContainer = ref(null);
 const sidebarRef = ref(null);
+const sidebarShellRef = ref(null);
 const mainAreaRef = ref(null);
 const gridWrapperRef = ref(null);
 const statsSidebarRef = ref(null);
@@ -946,6 +947,46 @@ watch(
   },
 );
 
+// ── The auto-hide sidebar and the keyboard ────────────────────────────────
+
+/** The handle or the toolbar's menu button, whichever this view shows. */
+const SIDEBAR_OPENERS = ".sidebar-hover-trigger, .tb-mobile-nav";
+
+// Opening it from the keyboard moves focus into it, and closing it gives focus
+// back. Only a focus the keyboard put there: after a mouse click the browser
+// lets go of it, so the next key belongs to the grid.
+watch(
+  () => sidebarStore.sidebarVisible,
+  async (visible) => {
+    const from = document.activeElement;
+    const inPlay = visible
+      ? from?.matches(SIDEBAR_OPENERS)
+      : sidebarShellRef.value?.contains(from);
+    if (!inPlay || !from.matches(":focus-visible")) return;
+    await nextTick();
+    const target = visible
+      ? sidebarShellRef.value
+      : document.querySelector(SIDEBAR_OPENERS);
+    target?.focus({ preventScroll: true });
+  },
+);
+
+function onSidebarHandleEnter(event) {
+  // A tap also reports an enter, just before its click. Opening on it would put
+  // the scrim under the finger, and that click would close the sidebar again.
+  if (event.pointerType !== "touch") sidebarStore.revealSidebar();
+}
+
+function onSidebarMouseLeave() {
+  // Not while a name or a search is being typed in it: the sidebar would take
+  // the field along, and the rest of the word would run as grid shortcuts.
+  const active = document.activeElement;
+  if (isEditableElement(active) && sidebarShellRef.value?.contains(active)) {
+    return;
+  }
+  if (sidebarStore.sidebarOverlay) sidebarStore.hideAutoSidebar();
+}
+
 /** What the closed rail would describe: the rail's own head, or `N pictures`. */
 const statsEdgeTabLabel = computed(() => {
   const count = selectionStore.selectedImageIds.length;
@@ -1176,23 +1217,27 @@ defineExpose({
         :inert="librarySwitchOverlayOpen"
         :aria-hidden="librarySwitchOverlayOpen ? 'true' : undefined"
       >
-        <!-- Auto-hide (unpinned): a thin strip at the left edge reveals the
-             sidebar overlay on hover (or tap, on touch). -->
-        <div
+        <!-- Auto-hide (unpinned) or a narrow window: a handle at the left edge
+             reveals the sidebar on hover, tap or Enter. A narrow window's
+             picture grid has the toolbar's menu button instead. -->
+        <button
           v-if="
             sidebarStore.sidebarOverlay &&
             !sidebarStore.sidebarVisible &&
-            !sidebarStore.sidebarForcedHidden
+            !(sidebarStore.sidebarForcedHidden && isGridView)
           "
+          type="button"
           class="sidebar-hover-trigger"
-          @mouseenter="sidebarStore.revealSidebar()"
+          aria-label="Show sidebar"
+          aria-expanded="false"
+          @pointerenter="onSidebarHandleEnter"
           @click="sidebarStore.revealSidebar()"
         >
           <Tooltip text="Show sidebar" activator="parent" location="end" />
           <span class="sidebar-hover-trigger-tab">
             <v-icon size="18">mdi-chevron-right</v-icon>
           </span>
-        </div>
+        </button>
         <!-- Click-outside scrim for the auto-hide sidebar. Purely a dimming
              surface and a tap target, so it is hidden from assistive tech; the
              keyboard/AT equivalent of clicking it is Escape (handleGlobalKeydown).
@@ -1207,15 +1252,18 @@ defineExpose({
             @click="sidebarStore.hideAutoSidebar()"
           ></div>
         </Transition>
+        <!-- Closed, the overlay stays mounted off screen, so it is inert: Tab
+             must not walk through controls nobody can see. -->
         <div
+          ref="sidebarShellRef"
           class="sidebar-shell"
           :class="{
             open: sidebarStore.sidebarVisible,
             'sidebar-overlay': sidebarStore.sidebarOverlay,
           }"
-          @mouseleave="
-            sidebarStore.sidebarOverlay && sidebarStore.hideAutoSidebar()
-          "
+          :inert="!sidebarStore.sidebarVisible"
+          tabindex="-1"
+          @mouseleave="onSidebarMouseLeave"
         >
           <!-- The Workflows (#2165) and Models (#2168) workspaces bring their
                own sidebars. The library's SideBar stays mounted but not drawn:
