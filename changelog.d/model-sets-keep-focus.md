@@ -1,0 +1,1 @@
+- **Models** — The keyboard keeps its place in the model sets after you take a model out of a set, or delete or hide a set. Before, the next key did nothing.

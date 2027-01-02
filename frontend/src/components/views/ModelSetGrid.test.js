@@ -2161,6 +2161,72 @@ describe("hand-made sets (#1520)", () => {
     expect(removeWorkflowSetMembers).toHaveBeenCalledWith(10, [SET_VAE.sha256]);
   });
 
+  // The row under the cursor goes with the write. Focus left on <body> would
+  // send the next key nowhere.
+  it("keeps the keyboard in the grid when a key takes the focused row away", async () => {
+    const answerSets = (handMade) =>
+      fetchWorkflowSets.mockImplementation(async () => ({
+        combinations: [combination("a", [OTHER_CKPT], { pictures: 20 })],
+        no_set: [],
+        hand_made: handMade,
+        set_checks: [],
+        hidden_sets: [...hiddenOnServer],
+      }));
+    const { wrapper, store } = await mountGrid({
+      rows: [
+        row(1, "realvisXL_v5", "checkpoint"),
+        row(4, "juggernautXL_v9", "checkpoint"),
+      ],
+      support: [row(2, "sdxl_vae", "vae")],
+      combinations: [combination("a", [OTHER_CKPT], { pictures: 20 })],
+      handMade: [handSet(10, [SET_CKPT, SET_VAE])],
+      attach: true,
+    });
+    const grid = wrapper.find('[role="treegrid"]');
+    const press = async (key) => {
+      await grid.trigger("keydown", { key });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await wrapper.vm.$nextTick();
+    };
+    const focused = () => document.activeElement;
+
+    // A model taken out of a set.
+    store.toggleSet("hand:10");
+    await wrapper.vm.$nextTick();
+    for (let i = 0; i < 3; i += 1) await press("ArrowDown");
+    expect(focused().getAttribute("aria-label")).toContain("sdxl vae");
+    removeWorkflowSetMembers.mockImplementation(async () => {
+      answerSets([handSet(10, [SET_CKPT])]);
+      return {
+        set: handSet(10, [SET_CKPT]),
+        removed: [{ sha256: SET_VAE.sha256, slot: "vae", label: "sdxl_vae" }],
+      };
+    });
+    await press("Backspace");
+    expect(focused().dataset.key).toBe("add:vae");
+
+    // A set deleted: the next card takes its place.
+    store.toggleSet("hand:10");
+    await wrapper.vm.$nextTick();
+    await press("ArrowLeft");
+    await press("ArrowRight");
+    expect(focused().dataset.key).toBe("hand:10");
+    deleteWorkflowSet.mockImplementation(async () => {
+      answerSets([]);
+      return { deleted: handSet(10, [SET_CKPT]) };
+    });
+    await press("Delete");
+    expect(deleteWorkflowSet).toHaveBeenCalledWith(10);
+    expect(focused().closest('[role="row"]')?.textContent).toContain(
+      "juggernautXL",
+    );
+
+    // A set from pictures hidden: only the New tile is left.
+    await press("Delete");
+    expect([...hiddenOnServer]).toHaveLength(1);
+    expect(focused().dataset.key).toBe("new");
+  });
+
   it("enters the tray at its first tile on Down from the header bar", async () => {
     removeWorkflowSetMembers.mockResolvedValue({
       set: handSet(10, [SET_VAE]),

@@ -1257,7 +1257,7 @@ function deleteSets(entry) {
   if (entry?.hand && !store.selectedSetIds.has(entry.setId)) {
     selectSetEntry(entry);
   }
-  return store.deleteHandMadeSets(store.selectedSets);
+  return keepFocus(entry?.id, () => store.deleteHandMadeSets(store.selectedSets));
 }
 
 function onSlotClick({ member, event }) {
@@ -1288,7 +1288,7 @@ function groupOf(entry) {
 /** Hide one set, derived or hand-made. Never a file. */
 function hideCard(entry) {
   const group = groupOf(entry);
-  if (group) store.hideSets([group]);
+  if (group) keepFocus(entry.id, () => store.hideSets([group]));
 }
 
 function unhideCard(entry) {
@@ -1298,9 +1298,11 @@ function unhideCard(entry) {
 
 /** Remove from set - the tile's ✕, and the member menu's verb. */
 function removeMember(member) {
-  if (openHand.value) {
-    store.removeFromHandMadeSet(openHand.value.set, [member.sha256]);
-  }
+  const set = openHand.value?.set;
+  if (!set) return;
+  keepFocus(`slot:m:${member.sha256}`, () =>
+    store.removeFromHandMadeSet(set, [member.sha256]),
+  );
 }
 
 // The chooser: one popup for a slot's ＋ and both Fill buttons.
@@ -1629,6 +1631,26 @@ function settleCursor(key) {
   if (flatRows.value.some((entry) => entry.id === cursorId.value)) return;
   const first = flatRows.value.findIndex((entry) => entry.kind === "slot");
   if (first >= 0) moveCursor(first);
+}
+
+/**
+ * Run a write that takes a row off the grid, then put the cursor on the row now
+ * in its place. Only when focus went with the row: a reader who has moved on
+ * since the press is left alone.
+ */
+async function keepFocus(id, write) {
+  const at = flatRows.value.findIndex((entry) => entry.id === id);
+  const result = await write();
+  await nextTick();
+  if (
+    at >= 0 &&
+    document.activeElement === document.body &&
+    !flatRows.value.some((entry) => entry.id === id)
+  ) {
+    const last = flatRows.value.length - 1;
+    moveCursor(firstStop(Math.min(at, last), -1) ?? firstStop(0, 1));
+  }
+  return result;
 }
 
 /** The strip's Add all - or one ghost's Add, which lands the cursor on its tile. */
