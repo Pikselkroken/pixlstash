@@ -563,6 +563,20 @@ describe("Lightbox zoom - the readout and the announcer", () => {
     expect(zoomLabel(wrapper)).toBe("25%");
   });
 
+  it("a picture 1 px on a side still gets the readout and the wheel", async () => {
+    const wrapper = await openLightbox();
+    // 1x2000 on the 800x600 stage: fit is 600/2000 = 30%.
+    await measure(wrapper, { natural: { w: 1, h: 2000 } });
+    expect(zoomLabel(wrapper)).toBe("30%");
+    await wheelCanvas(wrapper, -100);
+    expect(zoomLabel(wrapper)).toBe(
+      `${Math.round(0.3 * Math.exp(0.2) * 100)}%`,
+    );
+    // A 1x1 picture is measured too, so its button is not left blank.
+    await measure(wrapper, { natural: { w: 1, h: 1 } });
+    expect(zoomLabel(wrapper)).toMatch(/^\d+%$/);
+  });
+
   it("reserves the label width so the toolbar never jumps", async () => {
     const wrapper = await openMeasured();
     // The width contract is CSS (min-width: 5ch, tabular-nums), pinned here
