@@ -30,6 +30,7 @@ from PIL import Image
 from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import (
+    TAG_PENDING_SENTINEL,
     Picture,
     PictureMove,
     PictureSet,
@@ -46,6 +47,7 @@ from pixlstash.routes.reference_folders import (
 from pixlstash.routes import reference_folders as reference_folders_routes
 from pixlstash.routes.pictures import _crud as crud_routes
 from pixlstash.server import Server
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.services.scrapheap_service import (
     scrapheap_vanished_pictures_in_session,
@@ -1108,6 +1110,36 @@ def test_scan_does_not_create_empty_sidecars(server, tmp_path):
 
     assert not os.path.isfile(os.path.splitext(img)[0] + "_tags.txt")
     assert not os.path.isfile(os.path.splitext(img)[0] + "_description.txt")
+
+
+def test_a_scan_stopped_before_the_tags_are_saved_reads_them_next_time(
+    server, tmp_path, monkeypatch
+):
+    """A picture is never stored without its tags: the next scan would take its
+    caption file as read, and the tagger only looks for the waiting marker."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    captioned = _make_image(folder_dir, "cat.png")
+    _write(os.path.splitext(captioned)[0] + "_tags.txt", "cat, whiskers")
+    plain = _make_image(folder_dir, "dog.png", color=(200, 30, 20))
+
+    def stopped(*_args):
+        raise RuntimeError("stopped before the tags were saved")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CaptionReadPlan, "tag_rows", stopped)
+        with pytest.raises(RuntimeError, match="stopped before"):
+            _run_scan(server, folder_id, folder_dir)
+
+    _run_scan(server, folder_id, folder_dir)
+
+    ids = dict(
+        server.vault.db.run_task(
+            lambda s: s.exec(select(Picture.file_path, Picture.id)).all()
+        )
+    )
+    assert _tag_sources(server, ids[captioned]) == {"cat": "human", "whiskers": "human"}
+    assert _tag_sources(server, ids[plain]) == {TAG_PENDING_SENTINEL: None}
 
 
 def test_write_back_updates_tags_sidecar_only(server, tmp_path):
