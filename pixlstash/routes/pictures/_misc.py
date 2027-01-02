@@ -63,6 +63,7 @@ from pixlstash.utils.service.filter_helpers import (
 )
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
+    base_character_first,
     inbox_character_id,
     is_truthy_flag,
     json_id,
@@ -1301,7 +1302,10 @@ def register_routes(router, server):
             _cid = numeric_id(_v)
             if _cid:
                 character_id_list.append(_cid)
-        character_id_list = sorted(set(character_id_list))
+        character_id_list = base_character_first(
+            sorted(set(character_id_list)),
+            request.query_params.get("base_character_id"),
+        )
         character_mode_raw = request.query_params.get("character_mode", "union")
         character_mode = (character_mode_raw or "union").strip().lower()
         if character_mode not in {"union", "intersection", "difference", "xor"}:

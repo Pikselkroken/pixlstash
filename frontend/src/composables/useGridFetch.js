@@ -214,6 +214,11 @@ export function useGridFetch(
         selectedCharacterIds.length > 1
           ? (selectionStore.characterMultiMode ?? "union")
           : null,
+      characterDifferenceBaseId:
+        selectedCharacterIds.length > 1 &&
+        selectionStore.characterMultiMode === "difference"
+          ? (selectionStore.characterDifferenceBaseId ?? null)
+          : null,
       selectedSet: selectionStore.selectedSet ?? null,
       selectedSetIds,
       isSetOverlapView: selectedSetIds.length > 1,
@@ -364,6 +369,15 @@ export function useGridFetch(
         "character_mode",
         selectionStore.characterMultiMode ?? "union",
       );
+      if (
+        selectionStore.characterMultiMode === "difference" &&
+        selectionStore.characterDifferenceBaseId != null
+      ) {
+        params.append(
+          "base_character_id",
+          String(selectionStore.characterDifferenceBaseId),
+        );
+      }
       if (projectStore.projectViewMode === "project") {
         // Derive effective project_id from per-character data; if all chars share
         // the same project use it, if they span multiple projects skip the filter.
@@ -1128,6 +1142,15 @@ export function useGridFetch(
           }
         } else if (_charIds.length > 1) {
           for (const id of _charIds) _charP.append("character_ids", String(id));
+          if (
+            selectionStore.characterMultiMode === "difference" &&
+            selectionStore.characterDifferenceBaseId != null
+          ) {
+            _charP.set(
+              "base_character_id",
+              String(selectionStore.characterDifferenceBaseId),
+            );
+          }
           _charP.set(
             "character_mode",
             selectionStore.characterMultiMode ?? "union",

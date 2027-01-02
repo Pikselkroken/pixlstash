@@ -1525,6 +1525,16 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
                 ],
                 [in_person],
             ),
+            # Unless the grid's Base select named another one.
+            "people, difference from a chosen person": (
+                [
+                    ("character_ids", lookout),
+                    ("character_ids", char_id),
+                    ("character_mode", "difference"),
+                    ("base_character_id", lookout),
+                ],
+                [scored],
+            ),
         }
         for name, (view, expected) in views.items():
             params = [("query", "lighthouse")] + view

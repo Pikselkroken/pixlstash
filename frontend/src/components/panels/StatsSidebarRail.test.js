@@ -396,6 +396,22 @@ describe("the view's stats", () => {
   const tiles = (wrapper) =>
     wrapper.findAll(".stats-tile").map((t) => t.text());
 
+  it("start a difference of people from the person the grid starts from", async () => {
+    const selection = useSelectionStore();
+    selection.selectedCharacter = 7;
+    selection.selectedCharacterIds = [7, 9];
+    selection.setCharacterMultiMode("difference");
+    selection.setCharacterDifferenceBaseId(9);
+    mountRail();
+    await flush();
+    selection.setCharacterMultiMode("xor");
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "character_ids=7&character_ids=9&character_mode=difference&base_character_id=9",
+      "character_ids=7&character_ids=9&character_mode=xor",
+    ]);
+  });
+
   it("are read only while the rail is open, once for the view it opens on", async () => {
     const sidebar = useSidebarStore();
     sidebar.statsOpen = false;

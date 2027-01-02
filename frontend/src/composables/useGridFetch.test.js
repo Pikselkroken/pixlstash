@@ -1060,6 +1060,57 @@ describe("useGridFetch debounced refetch (#3417)", () => {
   });
 });
 
+describe("useGridFetch: a difference of people", () => {
+  function multiPersonHarness(mode) {
+    const harness = makeHarness({
+      extraRefs: {
+        normalizedSelectedCharacterIds: ref([7, 9]),
+        isMultiCharacterView: ref(true),
+      },
+    });
+    const selection = useSelectionStore();
+    selection.selectedCharacter = 7;
+    selection.setCharacterMultiMode(mode);
+    selection.setCharacterDifferenceBaseId(9);
+    return harness;
+  }
+
+  /** `base_character_id` on every request that says which pictures are shown. */
+  async function basesSent({ grid }) {
+    getPictureCount.mockClear();
+    streamPictures.mockClear();
+    getPictureCount.mockResolvedValue({ count: 1 });
+    streamPictures.mockResolvedValue({ pictures: [{ id: 11 }] });
+    await grid.fetchAllGridImages({ force: true });
+    const queries = [
+      grid.buildPictureIdsQueryParams(),
+      ...getPictureCount.mock.calls.map(([qs]) => qs),
+      ...streamPictures.mock.calls.map(([qs]) => qs),
+    ].map((qs) => new URLSearchParams(qs));
+    expect(queries).toHaveLength(3);
+    for (const query of queries) {
+      expect(query.getAll("character_ids")).toEqual(["7", "9"]);
+    }
+    return queries.map((query) => query.get("base_character_id"));
+  }
+
+  it("starts from the chosen person in the count, the stream and the ids", async () => {
+    expect(await basesSent(multiPersonHarness("difference"))).toEqual([
+      "9",
+      "9",
+      "9",
+    ]);
+  });
+
+  it("names no such person in another mode", async () => {
+    expect(await basesSent(multiPersonHarness("xor"))).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+});
+
 describe("useGridFetch: a refetch that keeps the place on a large library (#3417)", () => {
   // Above the old 20,000-card limit, where a stack's refetch blanked the grid.
   const TOTAL = 30_000;

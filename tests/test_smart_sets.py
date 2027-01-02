@@ -697,6 +697,91 @@ def test_a_character_ids_value_that_is_no_person_id_is_ignored(
         assert answers[0] == answers[1], path
 
 
+def test_a_difference_of_people_starts_from_the_person_the_request_names(
+    env, caplog, monkeypatch
+):
+    """The grid's Base select. The listing, a search, the stats and a smart
+    set's rule each take it, and start from the lowest id without one."""
+    server, client = env
+    tag = f"smart-base-{uuid.uuid4().hex}"
+    first, second = sorted(
+        client.post("/characters", json={"name": f"{name} {tag}"}).json()["character"][
+            "id"
+        ]
+        for name in ("First", "Second")
+    )
+    of_first, of_both, of_second = _pictures(server, tag, [5, 5, 5])
+
+    def add_faces(session):
+        for index, (picture_id, person) in enumerate(
+            [
+                (of_first, first),
+                (of_both, first),
+                (of_both, second),
+                (of_second, second),
+            ]
+        ):
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=index,
+                    character_id=person,
+                    bbox=[0, 0, 32, 32],
+                )
+            )
+        session.add(Tag(picture_id=of_second, tag=f"{tag}-second"))
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+    # No text encoder, so the search needs no model.
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda _q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda _q: None)
+
+    people = {
+        "tag": tag,
+        "character_ids": [str(first), str(second)],
+        "character_mode": "difference",
+    }
+    ours = {of_first, of_both, of_second}
+    for base, expected in (
+        (None, of_first),
+        (str(first), of_first),
+        (str(second), of_second),
+        # Not one of the two people, and not a person id at all.
+        (str(second + 1000), of_first),
+        ("nobody", of_first),
+        ("٣", of_first),
+    ):
+        params = people if base is None else {**people, "base_character_id": base}
+        listed = client.get("/pictures", params={**params, "fields": "id"})
+        assert listed.status_code == 200, (base, listed.text)
+        assert [row["id"] for row in listed.json()] == [expected], base
+        found = client.get("/pictures/search", params={**params, "query": tag})
+        assert found.status_code == 200, (base, found.text)
+        assert {row["id"] for row in found.json()} & ours == {expected}, base
+
+    # One picture each way, so its own tag says which one was counted.
+    for base, counted in ((first, set()), (second, {f"{tag}-second"})):
+        r = client.get(
+            "/pictures/stats", params={**people, "base_character_id": str(base)}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == 1, base
+        assert {row["tag"] for row in r.json()["top_tags"]} - {tag} == counted, base
+
+    query = (
+        f"tag={tag}&character_ids={first}&character_ids={second}"
+        "&character_mode=difference"
+    )
+    chosen = _smart(client, f"Based {tag}", f"{query}&base_character_id={second}")
+    unchosen = _smart(client, f"Plain {tag}", query)
+    for set_id in (chosen, unchosen):
+        _refresh(server, caplog, set_id)
+    assert _members(client, chosen) == {of_second}
+    assert _members(client, unchosen) == {of_first}
+
+
 @pytest.mark.parametrize("person", [pytest.param(str(2**63), id="past-64-bits"), "٣"])
 def test_the_stats_refuse_a_person_id_that_is_no_number(env, person):
     """The stats refuse "nobody" already. The first is past what a database

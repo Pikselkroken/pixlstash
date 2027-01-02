@@ -64,7 +64,7 @@ function parseMultiMode(ids, modeRaw) {
   return ids.length > 1 && modeRaw ? String(modeRaw) : null;
 }
 
-// `?base=<setId>`: the subtrahend of a set difference. Same rule as the mode.
+// `?base=<id>`: the set or person a difference starts from. Same rule as the mode.
 function parseBaseId(ids, baseRaw) {
   if (ids.length <= 1 || !baseRaw) return null;
   const baseId = Number(baseRaw);
@@ -195,6 +195,7 @@ function baseView(name) {
     selectedCharacter: ALL_PICTURES_ID,
     selectedCharacterIds: [],
     characterMultiMode: null,
+    characterDifferenceBaseId: null,
     selectedSet: null,
     selectedSetIds: [],
     setMultiMode: null,
@@ -254,6 +255,7 @@ export function parseRouteView(route) {
     view.selectedCharacter = charId;
     view.selectedCharacterIds = ids;
     view.characterMultiMode = parseMultiMode(ids, query.mode);
+    view.characterDifferenceBaseId = parseBaseId(ids, query.base);
     if (name === "project-character") {
       view.projectViewMode = "project";
       view.selectedProjectId = parseProjectId(params.projectId);
@@ -462,6 +464,9 @@ function applyView(view, selectionStore, projectStore, filterStore) {
   }
   if (view.characterMultiMode) {
     selectionStore.characterMultiMode = view.characterMultiMode;
+  }
+  if (view.characterDifferenceBaseId != null) {
+    selectionStore.characterDifferenceBaseId = view.characterDifferenceBaseId;
   }
 
   if (selectionStore.selectedSet !== view.selectedSet) {

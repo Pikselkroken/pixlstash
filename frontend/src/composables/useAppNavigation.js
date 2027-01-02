@@ -157,6 +157,12 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     if (ids.length <= 1) {
       selectionStore.setCharacterMultiMode("union");
     }
+    if (
+      ids.length <= 1 ||
+      !ids.includes(selectionStore.characterDifferenceBaseId)
+    ) {
+      selectionStore.setCharacterDifferenceBaseId(null);
+    }
     if (charId !== ALL_PICTURES_ID) {
       filterStore.noCharacterFilter = false;
       filterStore.noSetFilter = false;
@@ -372,6 +378,12 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
         if (sel.selectedCharacterIds.length > 1) {
           query.ids = sel.selectedCharacterIds.join(",");
           query.mode = sel.characterMultiMode || "union";
+          if (
+            sel.characterMultiMode === "difference" &&
+            sel.characterDifferenceBaseId != null
+          ) {
+            query.base = String(sel.characterDifferenceBaseId);
+          }
         }
         pushAppRoute({
           name: "project-character",
@@ -430,6 +442,12 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     if (sel.selectedCharacterIds.length > 1) {
       query.ids = sel.selectedCharacterIds.join(",");
       query.mode = sel.characterMultiMode || "union";
+      if (
+        sel.characterMultiMode === "difference" &&
+        sel.characterDifferenceBaseId != null
+      ) {
+        query.base = String(sel.characterDifferenceBaseId);
+      }
     }
     pushAppRoute({
       name: "character",

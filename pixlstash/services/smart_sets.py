@@ -65,6 +65,7 @@ RULE_KEYS = frozenset(
         "unassigned_by",
         "character_ids",
         "character_mode",
+        "base_character_id",
         "set_id",
         "set_ids",
         "set_mode",

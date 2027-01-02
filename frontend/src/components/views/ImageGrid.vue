@@ -357,28 +357,25 @@
         <option value="difference">Difference</option>
         <option value="xor">Unique (XOR)</option>
       </select>
-      <template
-        v-if="
-          !isMultiCharacterView && selectionStore.setMultiMode === 'difference'
-        "
-      >
+      <template v-if="differenceBase">
         <span class="multi-select-toolbar__separator">|</span>
-        <label class="multi-select-toolbar__base-label">Base:</label>
+        <label
+          class="multi-select-toolbar__base-label"
+          for="multi-select-toolbar-base"
+          >Base:</label
+        >
         <select
+          id="multi-select-toolbar-base"
           class="multi-select-toolbar__base"
-          :value="
-            selectionStore.setDifferenceBaseId ?? normalizedSelectedSetIds[0]
-          "
-          @change="
-            (e) => selectionStore.setSetDifferenceBaseId(Number(e.target.value))
-          "
+          :value="differenceBase.id"
+          @change="(e) => differenceBase.choose(Number(e.target.value))"
         >
           <option
-            v-for="sid in normalizedSelectedSetIds"
-            :key="sid"
-            :value="sid"
+            v-for="option in differenceBase.options"
+            :key="option.id"
+            :value="option.id"
           >
-            {{ selectionStore.selectedSetNames[sid] || `Set ${sid}` }}
+            {{ option.name }}
           </option>
         </select>
       </template>
@@ -1719,6 +1716,36 @@ const normalizedSelectedCharacterIds = computed(() => {
 const isMultiCharacterView = computed(
   () => normalizedSelectedCharacterIds.value.length > 1,
 );
+
+// What the toolbar's *Base* select shows for a difference of several people or
+// sets: the one the others are taken away from. Null in every other mode.
+// Without a choice, or with one from an earlier selection, the server starts
+// from the first of these ids, and so does this.
+const differenceBase = computed(() => {
+  const people = isMultiCharacterView.value;
+  const mode = people
+    ? selectionStore.characterMultiMode
+    : selectionStore.setMultiMode;
+  if (mode !== "difference") return null;
+  const ids = people
+    ? normalizedSelectedCharacterIds.value
+    : normalizedSelectedSetIds.value;
+  const chosen = people
+    ? selectionStore.characterDifferenceBaseId
+    : selectionStore.setDifferenceBaseId;
+  const nameOf = people
+    ? (id) =>
+        useEntityListsStore().characters.find((c) => Number(c.id) === id)
+          ?.name || `Person ${id}`
+    : (id) => selectionStore.selectedSetNames[id] || `Set ${id}`;
+  return {
+    id: ids.includes(chosen) ? chosen : ids[0],
+    options: ids.map((id) => ({ id, name: nameOf(id) })),
+    choose: people
+      ? selectionStore.setCharacterDifferenceBaseId
+      : selectionStore.setSetDifferenceBaseId,
+  };
+});
 
 // True when project membership is part of the grid query, i.e. when the view is
 // scoped to a project (or to the "unassigned project" pseudo-view). This mirrors
@@ -8304,8 +8331,9 @@ function _resetGridState({ keepSelection = false } = {}) {
 // Random sort's seed.
 const SORT_ONLY_WATCH_INDICES = [10, 11, 12, 15];
 // Its sources that say which place the grid is on: the person, the sets, the
-// folder, the project and the people of a multi-person view.
-const VIEW_WATCH_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14];
+// folder, the project, and the people of a multi-person view with the one their
+// difference starts from.
+const VIEW_WATCH_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 20];
 // Its sources for which search is on: the text, then the searches that stand
 // in for the view (#4271).
 const SEARCH_WATCH_INDICES = [9, 16, 17, 18, 19];
@@ -8443,6 +8471,11 @@ function folderFacetKey() {
     : "";
 }
 
+/** The person a difference of several people starts from, or null. */
+function personDifferenceBaseId() {
+  return isMultiCharacterView.value ? (differenceBase.value?.id ?? null) : null;
+}
+
 /** The place the grid is on, by value: what `VIEW_WATCH_INDICES` watches. */
 function currentViewKey() {
   return JSON.stringify([
@@ -8456,6 +8489,7 @@ function currentViewKey() {
     projectStore.projectViewMode,
     projectStore.selectedProjectId,
     (selectionStore.selectedCharacterIds || []).join(","),
+    personDifferenceBaseId(),
   ]);
 }
 
@@ -8519,6 +8553,7 @@ watch(
     () => searchStore.faceSearchFaceId,
     () => searchStore.suggestPerson?.id ?? null,
     () => searchStore.suggestSet?.id ?? null,
+    personDifferenceBaseId,
   ],
   (next, prev) => {
     // Only the search changed, and a load for exactly this state has already

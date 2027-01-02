@@ -505,6 +505,15 @@ function buildQueryParams() {
       "character_mode",
       selectionStore.characterMultiMode || "union",
     );
+    if (
+      selectionStore.characterMultiMode === "difference" &&
+      selectionStore.characterDifferenceBaseId != null
+    ) {
+      params.append(
+        "base_character_id",
+        String(selectionStore.characterDifferenceBaseId),
+      );
+    }
     if (projectStore.projectViewMode === "project") {
       params.append(
         "project_id",

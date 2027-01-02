@@ -8,11 +8,11 @@
 // ids 403), but over-blocking is its own regression, so the selection is
 // dropped through the same `onSessionReset` chokepoint as the caches.
 //
-// The three sessionStorage-backed values (`characterMultiMode`, `setMultiMode`,
-// `setDifferenceBaseId`) are view preferences that survive a reload by design.
-// Only `setDifferenceBaseId` names a server object, so it alone is cleared -
-// through its own setter, so the stored copy goes with it rather than being
-// left behind to reappear on the next reload.
+// The four sessionStorage-backed values (`characterMultiMode`, `setMultiMode`,
+// `characterDifferenceBaseId`, `setDifferenceBaseId`) are view preferences that
+// survive a reload by design. Only the two base ids name a server object, so
+// they alone are cleared - through their own setters, so the stored copy goes
+// with them rather than being left behind to reappear on the next reload.
 
 import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
@@ -69,6 +69,9 @@ export const useSelectionStore = defineStore("selection", () => {
   const characterMultiMode = ref(
     loadMultiMode("pixlstash:characterMultiMode", "union"),
   );
+  const characterDifferenceBaseId = ref(
+    loadBaseId("pixlstash:characterDifferenceBaseId"),
+  );
   const setMultiMode = ref(
     loadMultiMode("pixlstash:setMultiMode", "intersection"),
   );
@@ -87,6 +90,11 @@ export const useSelectionStore = defineStore("selection", () => {
   function setCharacterMultiMode(val) {
     characterMultiMode.value = val;
     saveMultiMode("pixlstash:characterMultiMode", val);
+  }
+
+  function setCharacterDifferenceBaseId(val) {
+    characterDifferenceBaseId.value = val;
+    saveBaseId("pixlstash:characterDifferenceBaseId", val);
   }
 
   function setSetMultiMode(val) {
@@ -110,6 +118,7 @@ export const useSelectionStore = defineStore("selection", () => {
     selectedImageIds.value = [];
     lastSelectedCharacterLabel.value = "All Pictures";
     lastSelectedSetLabel.value = "Picture Set";
+    setCharacterDifferenceBaseId(null);
     setSetDifferenceBaseId(null);
   }
 
@@ -125,12 +134,14 @@ export const useSelectionStore = defineStore("selection", () => {
     selectedFolderFilter,
     selectedImageIds,
     characterMultiMode,
+    characterDifferenceBaseId,
     setMultiMode,
     setDifferenceBaseId,
     lastSelectedCharacterLabel,
     lastSelectedSetLabel,
     isAllPicturesActive,
     setCharacterMultiMode,
+    setCharacterDifferenceBaseId,
     setSetMultiMode,
     setSetDifferenceBaseId,
     reset,
