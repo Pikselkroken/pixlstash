@@ -20,6 +20,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.watermark import request_requires_metadata_strip
 
@@ -749,6 +750,48 @@ def attach_picture_set_ids(server, request, payloads: Iterable[dict]) -> None:
     membership = server.vault.db.run_immediate_read_task(read_memberships)
     for row in rows:
         row["set_ids"] = sorted(membership.get(int(row["id"]), []))
+
+
+def attach_thumbnail_versions(server, payloads: list[dict]) -> None:
+    """Add ``thumbnail_version`` to grid rows in place.
+
+    It is the ``?v=`` token ``POST /pictures/thumbnails`` puts in each
+    picture's thumbnail URL, so the grid can load a tile from its final URL
+    before that answers. Read here rather than from the row's own columns:
+    grid rows do not select the thumbnail's dimensions, and a ``grid_lite``
+    row drops ``file_path``. One query covers a whole page of rows.
+
+    Args:
+        server: The server instance, used to run the read.
+        payloads: Serialised picture rows, each with its ``id``, mutated in
+            place.
+    """
+    if not payloads:
+        return
+    picture_ids = {int(row["id"]) for row in payloads}
+
+    def read_versions(session: Session) -> dict[int, str]:
+        scope = scope_id_subquery(
+            session, picture_ids, name="_pixlstash_grid_thumbnail_versions"
+        )
+        return {
+            int(picture_id): ImageUtils.thumbnail_cache_version(
+                width, height, orientation, file_path=file_path
+            )
+            for picture_id, width, height, orientation, file_path in session.exec(
+                select(
+                    Picture.id,
+                    Picture.thumbnail_width,
+                    Picture.thumbnail_height,
+                    Picture.orientation,
+                    Picture.file_path,
+                ).where(Picture.id.in_(scope))
+            ).all()
+        }
+
+    versions = server.vault.db.run_immediate_read_task(read_versions)
+    for row in payloads:
+        row["thumbnail_version"] = versions.get(int(row["id"]))
 
 
 #: Picture columns read out of the file's generation data (#3143): what a share

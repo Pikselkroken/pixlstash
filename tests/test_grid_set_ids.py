@@ -4,6 +4,9 @@ The grid draws a coloured tab per set on each card, so ``fields=grid`` rows
 carry ``set_ids``. A resource-scoped token is never told a picture's other
 sets. One server for the module: each test seeds its own pictures and sets
 and asserts on their ids.
+
+The rows also carry ``thumbnail_version``, the token of the thumbnail URL the
+card loads.
 """
 
 import json
@@ -15,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, PictureSet, PictureSetMember
+from pixlstash.db_models import Picture, PictureSet, PictureSetMember, PictureStack
 from pixlstash.server import Server
 from pixlstash.utils.service.filter_helpers import attach_picture_set_ids
 
@@ -105,3 +108,57 @@ def test_the_owner_sees_every_set_and_a_scoped_token_none(env):
     scoped_rows = [{"id": both}, {"id": one}]
     attach_picture_set_ids(server, _scoped_request(second), scoped_rows)
     assert all("set_ids" not in row for row in scoped_rows)
+
+
+def test_grid_rows_carry_the_thumbnail_token_the_batch_answers(env):
+    """A grid row's ``thumbnail_version`` is the ``?v=`` of the URL
+    ``POST /pictures/thumbnails`` answers, so the grid can load each tile from
+    its final URL before that answers. ``grid_lite`` rows carry it too."""
+    server, client = env
+
+    def insert(session):
+        stack = PictureStack(name=None)
+        session.add(stack)
+        session.flush()
+        pictures = [
+            Picture(
+                file_path=f"thumbver_{i}.jpg",
+                format="JPG",
+                thumbnail_width=320,
+                thumbnail_height=240,
+                orientation=6,
+                stack_id=stack.id if i else None,
+                stack_position=i - 1 if i else None,
+            )
+            for i in range(3)
+        ]
+        for picture in pictures:
+            session.add(picture)
+        session.commit()
+        return stack.id, [p.id for p in pictures]
+
+    stack_id, (alone, first, second) = server.vault.db.run_task(
+        insert, priority=DBPriority.IMMEDIATE
+    )
+    answered = client.post(
+        "/pictures/thumbnails", json={"ids": [alone, first, second]}
+    ).json()
+    token = {
+        pid: answered[str(pid)]["thumbnail"].split("?v=")[1]
+        for pid in (alone, first, second)
+    }
+    assert len(set(token.values())) == 3
+
+    listed = {
+        r["id"]: r for r in client.get("/pictures", params={"fields": "grid"}).json()
+    }
+    batch = client.get("/pictures/stream", params={"fields": "grid", "grid_lite": True})
+    streamed = {r["id"]: r for r in batch.json()["pictures"]}
+    stacked = client.get(f"/stacks/{stack_id}/pictures").json()
+
+    assert listed[alone]["thumbnail_version"] == token[alone]
+    assert streamed[alone]["thumbnail_version"] == token[alone]
+    assert {r["id"]: r["thumbnail_version"] for r in stacked} == {
+        first: token[first],
+        second: token[second],
+    }

@@ -43,6 +43,7 @@ from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.filter_helpers import (
     attach_picture_set_ids,
+    attach_thumbnail_versions,
     collect_set_filter_ids,
     fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
@@ -206,6 +207,14 @@ class GridPicture(BaseModel):
         description=(
             "Ids of the picture sets the picture is in, with fields=grid. "
             "Null for a resource-scoped token."
+        ),
+    )
+    thumbnail_version: str | None = Field(
+        None,
+        description=(
+            "With fields=grid, the thumbnail's cache version: the `?v=` of the "
+            "URL `POST /pictures/thumbnails` returns, so "
+            "`/pictures/thumbnails/{id}.webp?v={thumbnail_version}` is that URL."
         ),
     )
     # Not in the grid projection: returned only to a caller that names them in
@@ -2068,6 +2077,7 @@ def register_routes(router, server):
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
         if fields == "grid":
             attach_picture_set_ids(server, request, pictures)
+            attach_thumbnail_versions(server, pictures)
         return pictures
 
     @router.get(
@@ -2190,6 +2200,7 @@ def register_routes(router, server):
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
         if fields == "grid":
             attach_picture_set_ids(server, request, pictures)
+            attach_thumbnail_versions(server, pictures)
         sql_count = int(stream_state.get("sql_count", 0))
         oneshot = bool(stream_state.get("oneshot", False))
         # `done` is decided purely on the pre-post-filter SQL row count. This

@@ -241,6 +241,28 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
+  it("pre-fills the server's own URL when the row carries its version", async () => {
+    // A `fields=grid` row carries `thumbnail_version`, the token the POST
+    // answers with, so the tile loads once, from the URL it keeps.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    seedCard(wrapper, { thumbnail_version: "1600x1200" });
+
+    holdThumbnailPost = true;
+    const batch = wrapper.vm.fetchThumbnailsBatch(0, 1);
+
+    expect(thumbnailOf(wrapper)).toBe(
+      "/api/v1/pictures/thumbnails/7.webp?v=1600x1200&st=tok",
+    );
+
+    heldThumbnailPost();
+    await batch;
+    expect(thumbnailOf(wrapper)).toBe(
+      "/api/v1/pictures/thumbnails/7.webp?v=1600x1200&st=tok",
+    );
+    wrapper.unmount();
+  });
+
   it("keeps the placeholder when the server has no thumbnail yet", async () => {
     // A picture still being processed reports no URL. Blanking the tile it just
     // painted would be a regression in the other direction, and the missing-

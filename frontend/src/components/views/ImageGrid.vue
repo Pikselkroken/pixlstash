@@ -1488,6 +1488,7 @@ import {
   cancelExport,
   downloadExport,
   listPicturesByIds,
+  pictureThumbnailUrl,
   rotatePictures,
 } from "../../api/pictures";
 import {
@@ -9177,20 +9178,27 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       square_crop_y: img?.square_crop_y,
       square_crop_side: img?.square_crop_side,
     }));
-    // Synchronously pre-fill thumbnail URLs from imported_at so <img> elements
-    // render immediately without waiting for the POST round trip. This is a
-    // placeholder with a placeholder's lifetime: the POST below replaces it
-    // with the server's own URL the moment that answers, because only the
-    // server's `?v=` token moves when a bitmap is regenerated. The POST also
-    // enriches face overlays and penalised-tag hints.
+    // Synchronously pre-fill thumbnail URLs so <img> elements render
+    // immediately without waiting for the POST round trip. A `fields=grid`
+    // row's `thumbnail_version` is the POST's own `?v=` token, so its URL is
+    // the final one and the tile is downloaded once. A row without it (a text
+    // search result) gets a placeholder keyed on imported_at, with a
+    // placeholder's lifetime: the POST below replaces it with the server's own
+    // URL the moment that answers, because only the server's `?v=` token moves
+    // when a bitmap is regenerated. The POST also enriches face overlays and
+    // penalised-tag hints.
     for (let i = 0; i < gridImages.length; i++) {
       const gridImg = gridImages[i];
-      if (!gridImg.thumbnail && gridImg.id && gridImg.imported_at) {
-        const v = Math.floor(new Date(gridImg.imported_at).getTime() / 1000);
-        const rawUrl = `/pictures/thumbnails/${gridImg.id}.webp?v=${v}`;
-        gridImg.thumbnail = appendShareToken(
-          rawUrl.startsWith("http") ? rawUrl : `${props.backendUrl}${rawUrl}`,
-        );
+      if (
+        !gridImg.thumbnail &&
+        gridImg.id &&
+        (gridImg.thumbnail_version ?? gridImg.imported_at)
+      ) {
+        gridImg.thumbnail = pictureThumbnailUrl(gridImg.id, {
+          version:
+            gridImg.thumbnail_version ??
+            Math.floor(new Date(gridImg.imported_at).getTime() / 1000),
+        });
         allGridImages.value[start + i] = {
           ...allGridImages.value[start + i],
           thumbnail: gridImg.thumbnail,
