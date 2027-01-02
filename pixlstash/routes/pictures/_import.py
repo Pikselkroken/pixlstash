@@ -858,7 +858,13 @@ def register_routes(router, server):
                             session.refresh(pic)
                         return new_pictures
 
-                    new_pictures = vault.db.run_task(import_task)
+                    try:
+                        new_pictures = vault.db.run_task(import_task)
+                    except BaseException:
+                        import_dedup_service.remove_unsaved_copies(
+                            vault.db, new_pictures
+                        )
+                        raise
                     logger.debug(
                         f"Queuing likeness calculation for {len(new_pictures)} new pictures."
                     )

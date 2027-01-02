@@ -106,7 +106,7 @@ def _wait_for_stage(client, staging_id, target=("completed", "failed"), timeout_
     raise AssertionError(f"Staging {staging_id} did not reach {target}: {last}")
 
 
-def _staging_import(client, files):
+def _staging_import(client, files, target=("completed",)):
     """Run the streaming-staging import over ``files`` and return its status."""
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
         "staging_id"
@@ -118,7 +118,7 @@ def _staging_import(client, files):
     assert r.status_code == 200, r.text
     r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
     assert r.status_code == 200, r.text
-    return _wait_for_stage(client, staging_id, target=("completed",))
+    return _wait_for_stage(client, staging_id, target=target)
 
 
 def _wait_for_import_task(client, task_id, timeout_s=30):
@@ -1279,6 +1279,134 @@ def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
     assert status["imported_count"] == 5, status
     assert batch_sizes == [2, 2, 1], batch_sizes
     assert len(_picture_ids(srv)) == 5
+
+
+# ---------------------------------------------------------------------------
+# A failed save leaves no file in the library
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["staging", "one_shot"])
+def test_a_failed_save_removes_the_files_it_wrote(owner_server, monkeypatch, path):
+    """The import writes each new file before saving its row. When the save
+    fails the files go too, or the library scan indexes them as pictures; a
+    file the scan indexed first is the scan's picture and stays."""
+    srv, client = owner_server
+    writer = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, writer)
+    written: list[str] = []
+    scanned: list[int] = []
+
+    def write_and_index_the_first(*args, **kwargs):
+        picture = real(*args, **kwargs)
+        written.append(picture.file_path)
+        if len(written) == 1:
+
+            def index(session):
+                row = Picture(
+                    file_path=picture.file_path,
+                    pixel_sha=picture.pixel_sha,
+                    size_bytes=picture.size_bytes,
+                )
+                session.add(row)
+                session.commit()
+                return row.id
+
+            scanned.append(srv.vault.db.run_task(index))
+        return picture
+
+    real_insert = import_dedup_service.insert_or_adopt_in_session
+
+    def insert_then_fail(session, pictures):
+        real_insert(session, pictures)
+        raise RuntimeError("test-insert-failure")
+
+    monkeypatch.setattr(ImageUtils, writer, staticmethod(write_and_index_the_first))
+    monkeypatch.setattr(
+        import_dedup_service, "insert_or_adopt_in_session", insert_then_fail
+    )
+
+    files = [("a.png", _png_bytes((1, 2, 3))), ("b.png", _png_bytes((4, 5, 6)))]
+    if path == "staging":
+        status = _staging_import(client, files, target=("completed", "failed"))
+        assert status["stage"] == "failed", status
+    else:
+        status = _one_shot_import(client, files)
+        assert status["status"] == "failed", status
+
+    assert _picture_ids(srv) == scanned
+    root = srv.vault.image_root
+    on_disk = {
+        file_path: (
+            os.path.exists(ImageUtils.resolve_picture_path(root, file_path)),
+            os.path.exists(ImageUtils.get_thumbnail_path(root, file_path)),
+        )
+        for file_path in written
+    }
+    assert on_disk == {written[0]: (True, True), written[1]: (False, False)}
+
+
+def test_a_comfy_output_that_cannot_be_stored_leaves_the_others_in(
+    owner_server, monkeypatch
+):
+    """An output that cannot be stored is left out of the run's import; the
+    outputs around it still become pictures, so no file the import wrote is
+    left in the library without a row."""
+    srv, _client = owner_server
+    real = ImageUtils.create_picture_from_bytes
+    written: list[str] = []
+
+    def record(*args, **kwargs):
+        picture = real(*args, **kwargs)
+        written.append(picture.file_path)
+        return picture
+
+    monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", staticmethod(record))
+
+    new_ids, duplicate_ids = _import_comfyui_outputs(
+        srv,
+        [
+            (_png_bytes((7, 8, 9)), ".png"),
+            (b"not a picture", ".png"),
+            (_png_bytes((10, 11, 12)), ".png"),
+        ],
+    )
+
+    assert duplicate_ids == []
+    assert len(written) == 2
+    saved = srv.vault.db.run_immediate_read_task(
+        lambda session: [session.get(Picture, pid).file_path for pid in new_ids]
+    )
+    assert sorted(saved) == sorted(written)
+
+
+def test_a_comfy_run_with_no_output_that_can_be_stored_fails_with_the_first_error(
+    owner_server, monkeypatch
+):
+    """With nothing left to show, the run must not end as a good one."""
+    srv, _client = owner_server
+    real = ImageUtils.create_picture_from_bytes
+    errors: list[ValueError] = []
+
+    def record(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        except ValueError as exc:
+            errors.append(exc)
+            raise
+
+    monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", staticmethod(record))
+
+    with pytest.raises(ValueError) as failed:
+        _import_comfyui_outputs(
+            srv, [(b"not a picture", ".png"), (b"nor is this", ".png")]
+        )
+
+    assert len(errors) == 2
+    assert failed.value is errors[0]
+    assert _picture_ids(srv) == []
 
 
 # ---------------------------------------------------------------------------
