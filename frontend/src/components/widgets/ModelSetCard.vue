@@ -597,8 +597,11 @@ const accessibleName = computed(() => {
   position: static;
 }
 
+/* A coloured word on a chip that is dark in both themes: the dark-surface hue
+   on the deepened scrim (visual-language.md §7), 4.75:1 over a white photo. */
 .msc__badge--warn {
-  color: rgb(var(--v-theme-surface-warning));
+  background: var(--scrim-photo-strong);
+  color: rgb(var(--v-theme-dark-surface-warning));
 }
 
 .msc__badge--end {
