@@ -1,0 +1,1 @@
+- After "Organise later", the folder wizard now stays closed when PixlStash starts again. "Finish organising…" in the sidebar still opens it.

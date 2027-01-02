@@ -28,7 +28,8 @@ import { onSessionReset } from "../utils/apiClient";
  * re-saves the entry without `autoCommit` the moment that commit has started,
  * so a deferred or interrupted commit resumes as a plain "Finish organising…"
  * and never commits twice. `mode` defaults to `"reference"` when absent, for
- * entries saved before this field existed.
+ * entries saved before this field existed. `deferred` is the owner's
+ * "Organise later": the row offers the entry, and nothing opens it by itself.
  *
  * The wizard's open state lives here too (`wizardOpen`, `wizardResume`), so
  * the one mounted instance (in SideBar) can be opened from Settings, the empty
@@ -84,7 +85,7 @@ export const useFolderMappingStore = defineStore("folderMapping", () => {
     wizardOpen.value = false;
   }
 
-  /** @param {{taskId: string, path: string, label?: string, mode?: "reference"|"local_import", autoCommit?: boolean, assignments?: Array, captions?: Array|null, pictureCount?: number}} entry */
+  /** @param {{taskId: string, path: string, label?: string, mode?: "reference"|"local_import", autoCommit?: boolean, assignments?: Array, captions?: Array|null, pictureCount?: number, commitTaskId?: string, deferred?: boolean}} entry */
   function save(entry) {
     pending.value = entry;
     try {

@@ -1214,7 +1214,10 @@ the accepted `assignments`, the caption answers (`captions`) and
 reload `SideBar` auto-opens the wizard on that entry, straight into the preview
 step, which commits on mount (`commitOnMount`) and immediately re-saves the
 entry without `autoCommit`, so a deferred or interrupted commit resumes as a
-plain "Finish organising…" and never commits twice. Cancel or the header close
+plain "Finish organising…" and never commits twice. `Organise later` is saved
+on the entry as `deferred: true`: the row still offers it, but the auto-open
+skips it on every later load, also once a restarted server has forgotten the
+commit. The next commit clears it. Cancel or the header close
 anywhere before the build cancels a running read, clears the entry and leaves
 nothing behind; a resumed entry is left alone, as its read is real.
 

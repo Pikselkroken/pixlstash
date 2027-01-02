@@ -874,19 +874,47 @@ describe("a folder still waiting on the question", () => {
       status: "deferred",
       stage: "done",
     });
-    const wrapper = mountWizard({
-      resume: {
-        taskId: "task-1",
-        path: PATH,
-        mode: "local_import",
-        autoCommit: true,
-        assignments: ASSIGNMENTS,
-      },
-    });
+    const resume = {
+      taskId: "task-1",
+      path: PATH,
+      mode: "local_import",
+      autoCommit: true,
+      assignments: ASSIGNMENTS,
+    };
+    useFolderMappingStore().save(resume);
+    const wrapper = mountWizard({ resume });
     await settle();
 
     expect(discardLibrary).not.toHaveBeenCalled();
     expect(wrapper.emitted("close")).toHaveLength(1);
+    // Saved with the entry: the server forgets the answer when it restarts.
+    expect(useFolderMappingStore().pending.deferred).toBe(true);
+  });
+
+  it("forgets Organise later once the same entry is committed again", async () => {
+    // Otherwise a reload during that commit would leave the wizard shut.
+    const saved = {
+      taskId: "read-1",
+      commitTaskId: "commit-1",
+      path: PATH,
+      label: "",
+      mode: "local_import",
+      deferred: true,
+    };
+    useFolderMappingStore().save(saved);
+    const wrapper = mountWizard({ resume: { ...saved, result: READ_RESULT } });
+    await settle();
+
+    await wrapper.find(".tree-stub .emit-next").trigger("click");
+    await settle();
+    wrapper
+      .findComponent(FolderMappingPreviewStep)
+      .vm.$emit("commit-started", "commit-2");
+    await settle();
+
+    const pending = useFolderMappingStore().pending;
+    expect(pending.commitTaskId).toBe("commit-2");
+    expect(pending.deferred).toBeFalsy();
   });
 
   it("leaves a real library alone when the dialog is closed", async () => {

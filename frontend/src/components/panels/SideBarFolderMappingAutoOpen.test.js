@@ -238,7 +238,37 @@ describe("a pending local_import entry", () => {
     await wrapper.find(".sidebar-mapping-resume-row").trigger("click");
     await flushPromises();
     expect(wizard.props("open")).toBe(true);
-    expect(wizard.props("resume")).toEqual(saved);
+    expect(wizard.props("resume")).toEqual({ ...saved, deferred: true });
+
+    wrapper.unmount();
+  });
+
+  it("remembers that answer after a restart, when the server no longer does", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ ...entry, commitTaskId: "commit-1" }),
+    );
+    let answer = () => Promise.resolve({ data: { status: "deferred" } });
+    apiGet.mockImplementation((url) =>
+      String(url).includes("commit/status")
+        ? answer()
+        : Promise.resolve(respond()),
+    );
+    activeLibraryAt(entry.path);
+    (await mountSidebar()).unmount();
+
+    // The next start: a new page on the same saved entry, and a server that
+    // answers 404 because it keeps its commits in memory.
+    setActivePinia(createPinia());
+    activeLibraryAt(entry.path);
+    answer = () => Promise.reject(new Error("Task not found"));
+    const wrapper = await mountSidebar();
+
+    const wizard = wrapper.findComponent(FolderMappingWizard);
+    expect(wizard.props("open")).toBe(false);
+    await wrapper.find(".sidebar-mapping-resume-row").trigger("click");
+    await flushPromises();
+    expect(wizard.props("open")).toBe(true);
 
     wrapper.unmount();
   });

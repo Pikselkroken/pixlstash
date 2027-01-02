@@ -894,7 +894,6 @@ let autoOpenedPendingMapping = false;
 // commit task id -> in-flight Promise<status?>; see `pendingEntryIsLive`.
 // Above the watch, which runs immediately.
 const commitChecks = new Map();
-let deferredCommitId = "";
 watch(
   () => pendingForThisLibrary.value,
   async (entry) => {
@@ -903,9 +902,9 @@ watch(
     // "Finish organising…" row renders from the same entry.
     if (!(await pendingEntryIsLive(entry))) return;
     if (autoOpenedPendingMapping || entry.mode !== "local_import") return;
-    // "Organise later" was the answer, and finishing the library reloaded the
-    // page onto it. The row still offers it.
-    if (entry.commitTaskId && entry.commitTaskId === deferredCommitId) return;
+    // "Organise later" was the answer. The row still offers it. Read from the
+    // store, since the check above may only just have saved it.
+    if (mappingStore.pending?.deferred) return;
     autoOpenedPendingMapping = true;
     openFolderMappingWizard(entry);
   },
@@ -959,7 +958,8 @@ async function openPendingMapping() {
  */
 async function pendingEntryIsLive(entry) {
   const id = entry.commitTaskId;
-  if (!id) return true;
+  // A deferred commit is over too, and a restarted server has forgotten it.
+  if (!id || entry.deferred) return true;
   if (!commitChecks.has(id)) {
     commitChecks.set(
       id,
@@ -981,7 +981,10 @@ async function pendingEntryIsLive(entry) {
   // Only a finished commit is final. One still running (or unreachable) may
   // finish later in this session, so the next opener asks again.
   if (status !== "completed") {
-    if (status === "deferred") deferredCommitId = id;
+    const pending = mappingStore.pending;
+    if (status === "deferred" && pending?.commitTaskId === id) {
+      mappingStore.save({ ...pending, deferred: true });
+    }
     commitChecks.delete(id);
     return true;
   }

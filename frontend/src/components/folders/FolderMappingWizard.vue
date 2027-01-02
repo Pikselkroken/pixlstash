@@ -260,7 +260,7 @@ function onCommitStarted(commitTaskId) {
   // `completed` and clear the entry, whichever path saved it; the sidebar asks
   // the server instead (SideBar.vue, the auto-open).
   if (!entry.autoCommit) {
-    mappingStore.save({ ...entry, commitTaskId });
+    mappingStore.save({ ...entry, commitTaskId, deferred: undefined });
     return;
   }
   mappingStore.save({
@@ -332,6 +332,14 @@ function close() {
   emit("close");
 }
 
+function onDeferred() {
+  // Kept with the entry, or the sidebar would open the wizard again by itself
+  // once a restarted server no longer knows the answer.
+  const entry = mappingStore.pending;
+  if (entry) mappingStore.save({ ...entry, deferred: true });
+  emit("close");
+}
+
 function onCommitted(result) {
   mappingStore.clear();
   emit("committed", result);
@@ -391,7 +399,7 @@ function onCommitted(result) {
       @update:captions="captions = $event"
       @commit-started="onCommitStarted"
       @cancel="close"
-      @deferred="emit('close')"
+      @deferred="onDeferred"
       @committed="onCommitted"
       @update:committing="committing = $event"
     />
