@@ -606,48 +606,60 @@ def _import_output_images(
     ]
 
     new_pictures = []
-    for orig_idx, (img_bytes, ext), fingerprint in new_entries:
-        sha, _size, _full = fingerprint
-        out_dir = output_dirs[orig_idx] if output_dirs else None
-        ref_id = reference_folder_ids[orig_idx] if reference_folder_ids else None
-        source_stem = source_file_names[orig_idx] if source_file_names else None
-        create = functools.partial(
-            ImageUtils.create_picture_from_bytes,
-            image_root_path=server.vault.image_root,
-            image_bytes=img_bytes,
-            pixel_sha=sha,
-            output_dir=out_dir,
-            reference_folder_id=ref_id,
-            # Placement on write (v1.11 Phase 4b). `None` whenever
-            # ``out_dir`` is set - an edit written beside its original in a
-            # reference folder is already where the owner put it. Otherwise
-            # the unfiled folder, and the memberships this service copies
-            # from the source picture file it one debounce later.
-            subfolder=resolve_placement(server.vault.db, out_dir),
-        )
-        if out_dir and source_stem:
-            new_pictures.append(_create_edit_picture(out_dir, source_stem, ext, create))
-        else:
-            new_pictures.append(create(picture_uuid=f"{uuid.uuid4()}{ext}"))
-        import_dedup_service.stamp_full_sha(
-            new_pictures[-1], fingerprint, server.vault.image_root
-        )
+    try:
+        for orig_idx, (img_bytes, ext), fingerprint in new_entries:
+            sha, _size, _full = fingerprint
+            out_dir = output_dirs[orig_idx] if output_dirs else None
+            ref_id = reference_folder_ids[orig_idx] if reference_folder_ids else None
+            source_stem = source_file_names[orig_idx] if source_file_names else None
+            create = functools.partial(
+                ImageUtils.create_picture_from_bytes,
+                image_root_path=server.vault.image_root,
+                image_bytes=img_bytes,
+                pixel_sha=sha,
+                output_dir=out_dir,
+                reference_folder_id=ref_id,
+                # Placement on write (v1.11 Phase 4b). `None` whenever
+                # ``out_dir`` is set - an edit written beside its original in a
+                # reference folder is already where the owner put it. Otherwise
+                # the unfiled folder, and the memberships this service copies
+                # from the source picture file it one debounce later.
+                subfolder=resolve_placement(server.vault.db, out_dir),
+            )
+            if out_dir and source_stem:
+                new_pictures.append(
+                    _create_edit_picture(out_dir, source_stem, ext, create)
+                )
+            else:
+                new_pictures.append(create(picture_uuid=f"{uuid.uuid4()}{ext}"))
+            import_dedup_service.stamp_full_sha(
+                new_pictures[-1], fingerprint, server.vault.image_root
+            )
 
-    def persist(session: Session):
-        if not new_pictures:
-            return []
-        # An edit a reference folder's scan indexed after it was written
-        # keeps the scan's row.
-        fresh = import_dedup_service.insert_or_adopt_in_session(session, new_pictures)
-        for pic in fresh:
-            session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id))
-        session.commit()
-        for pic in fresh:
-            session.refresh(pic)
-        return new_pictures
+        def persist(session: Session):
+            if not new_pictures:
+                return []
+            # An edit a reference folder's scan indexed after it was written
+            # keeps the scan's row.
+            fresh = import_dedup_service.insert_or_adopt_in_session(
+                session, new_pictures
+            )
+            for pic in fresh:
+                session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id))
+            session.commit()
+            for pic in fresh:
+                session.refresh(pic)
+            return new_pictures
+
+        if new_pictures:
+            new_pictures = server.vault.db.run_task(persist)
+    except BaseException:
+        # A written file left without its row is added by the next scan as a
+        # picture without this run's source, sets or stack.
+        import_dedup_service.remove_unsaved_copies(server.vault.db, new_pictures)
+        raise
 
     if new_pictures:
-        new_pictures = server.vault.db.run_task(persist)
 
         def mark_imported(session: Session, ids: list[int]):
             now = datetime.now(timezone.utc)

@@ -1783,6 +1783,7 @@ def _import_comfyui_outputs(
     subfolder = resolve_placement(server.vault.db, output_dir)
 
     new_picture_map = {}
+    first_failure: Exception | None = None
     for (img_bytes, ext), fingerprint in zip(image_entries, fingerprints):
         if fingerprint in existing_map or fingerprint in new_picture_map:
             continue
@@ -1796,15 +1797,29 @@ def _import_comfyui_outputs(
             reference_folder_id=reference_folder_id,
             subfolder=subfolder,
         )
-        if output_dir and source_file_stem:
-            new_picture_map[fingerprint] = _create_edit_picture(
-                output_dir, source_file_stem, ext, create
+        try:
+            if output_dir and source_file_stem:
+                picture = _create_edit_picture(
+                    output_dir, source_file_stem, ext, create
+                )
+            else:
+                picture = create(picture_uuid=f"{uuid.uuid4()}{ext}")
+        except (OSError, ValueError) as exc:
+            # The writer leaves no file behind when it raises, and the outputs
+            # already written still need the rows saved below.
+            logger.warning(
+                "Leaving out a ComfyUI output that could not be imported: %s", exc
             )
-        else:
-            new_picture_map[fingerprint] = create(picture_uuid=f"{uuid.uuid4()}{ext}")
+            if first_failure is None:
+                first_failure = exc
+            continue
+        new_picture_map[fingerprint] = picture
         import_dedup_service.stamp_full_sha(
-            new_picture_map[fingerprint], fingerprint, server.vault.image_root
+            picture, fingerprint, server.vault.image_root
         )
+    if first_failure is not None and not new_picture_map and not existing_map:
+        # No output is left for the run to show: it fails with the first error.
+        raise first_failure
     new_pictures = list(new_picture_map.values())
 
     def import_task(session):
@@ -1822,7 +1837,11 @@ def _import_comfyui_outputs(
         return new_pictures
 
     if new_pictures:
-        new_pictures = server.vault.db.run_task(import_task)
+        try:
+            new_pictures = server.vault.db.run_task(import_task)
+        except BaseException:
+            import_dedup_service.remove_unsaved_copies(server.vault.db, new_pictures)
+            raise
 
         def mark_imported(session, ids: list[int]):
             if not ids:

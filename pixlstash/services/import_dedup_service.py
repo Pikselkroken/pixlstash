@@ -514,6 +514,68 @@ def save_full_shas(db, learned: LearnedShas) -> None:
         )
 
 
+def remove_unsaved_copies(db, unsaved: list[Picture]) -> None:
+    """Remove the library files and thumbnails of *unsaved*, pictures not saved.
+
+    An import slower than the library scan's settle window can have a copy
+    indexed by that scan before the import fails. That copy is the scan's
+    picture now, and a retry finds it by its hash, so it stays. A file that
+    will not go is logged, so the error that stopped the import is the one
+    raised.
+    """
+    if not unsaved:
+        return
+
+    def indexed_paths(session: Session, paths: list[str]) -> set[str]:
+        found: set[str] = set()
+        for chunk in chunked(paths):
+            found.update(
+                session.exec(
+                    select(Picture.file_path).where(Picture.file_path.in_(chunk))
+                ).all()
+            )
+        return found
+
+    try:
+        indexed = db.run_immediate_read_task(
+            indexed_paths, [pic.file_path for pic in unsaved]
+        )
+    except Exception as exc:
+        logger.error(
+            "Keeping the %d library files written for pictures that were not "
+            "saved: could not read which of them the library scan has indexed, "
+            "and it will index the others: %s",
+            len(unsaved),
+            exc,
+        )
+        return
+    for pic in unsaved:
+        copy = ImageUtils.resolve_picture_path(db.image_root, pic.file_path)
+        if pic.file_path in indexed:
+            logger.warning(
+                "Keeping %s, written for %s: the library scan indexed it before "
+                "its import failed",
+                copy,
+                pic.original_file_name,
+            )
+            continue
+        logger.warning(
+            "Removing %s, written for %s: its picture was not saved",
+            copy,
+            pic.original_file_name,
+        )
+        try:
+            os.remove(copy)
+        except OSError as exc:
+            logger.error(
+                "Could not remove %s, written for a picture that was not saved; "
+                "the library scan will index it: %s",
+                copy,
+                exc,
+            )
+        ImageUtils.remove_thumbnail(db.image_root, pic.file_path)
+
+
 def _candidate_full_sha(
     match: ShaMatch, image_root: str, learned: Optional[LearnedShas]
 ) -> Optional[str]:
