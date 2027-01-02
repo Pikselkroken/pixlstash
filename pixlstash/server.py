@@ -219,6 +219,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
+from pixlstash.utils.system_utils import sweep_temp_leftovers
 from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
@@ -784,6 +785,9 @@ class Server(
         # Before the library opens, so no capture or restore of this process can
         # be using its scratch (utils/snapshot_compression.py).
         sweep_snapshot_scratch(self._hub_bootstrap.library.path)
+        # Exports are known only in memory, so a killed server leaves its ZIPs
+        # behind (utils/system_utils.py).
+        sweep_temp_leftovers()
         _log_stage("hub bootstrap (open/migrate hub.db)")
         # The three roots PixlStash's models live in, declared rather than
         # scanned. Off in the test suite: they are machine-global, so a Server

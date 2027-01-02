@@ -35,6 +35,7 @@ import sys
 import stat
 import tarfile
 import tempfile
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -532,7 +533,7 @@ def create_backup(
         vault_guard.close()
         raise
     hub_source, hub_guard = _open_validated_hub_source(hub_path)
-    scratch = tempfile.mkdtemp(prefix="pixlstash_backup_")
+    scratch = tempfile.mkdtemp(prefix=f"pixlstash_backup_{uuid.uuid4()}_")
     file_count = 0
     byte_size = 0
     picture_count = 0

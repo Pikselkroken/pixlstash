@@ -39,6 +39,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -542,7 +543,7 @@ def _peek(archive: str) -> tuple[dict, str, str]:
     Raises:
         RestoreError: The archive is unreadable or is not a PixlStash backup.
     """
-    peek_dir = tempfile.mkdtemp(prefix="pixlstash-restore-peek-")
+    peek_dir = tempfile.mkdtemp(prefix=f"pixlstash-restore-peek-{uuid.uuid4()}_")
     wanted = {_MANIFEST_NAME, _HUB_NAME}
     found: set[str] = set()
     try:
