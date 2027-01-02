@@ -2085,7 +2085,10 @@ def test_running_out_of_memory_steps_to_more_offloading(
 def test_previews_that_do_not_fit_step_to_the_next_profile(hub, repo_dir, watched):
     """#2411: measured after the run was queued, q8's previews do not fit
     beside training. The next profile is probed before they are put off, and
-    the run draws its previews while training on it."""
+    the run draws its previews while training on it. That profile encodes the
+    captions once, and this checkout still drops a share of them."""
+    with open(os.path.join(repo_dir, "version.py"), "w", encoding="utf-8") as fh:
+        fh.write('VERSION = "0.14.6"\n')
     service = _make_service(
         hub,
         repo_dir,
@@ -2108,6 +2111,10 @@ def test_previews_that_do_not_fit_step_to_the_next_profile(hub, repo_dir, watche
     settled = json.loads(row.resolved_profile)
     assert (settled["profile"], settled["previews_deferred"]) == ("q8_cached", False)
     assert "train.disable_sampling" not in settled["values"]
+    assert settled["values"]["datasets[*].caption_dropout_rate"] == {
+        "value": 0.05,
+        "source": "subject",
+    }
 
 
 @pytest.mark.parametrize("measured_before_queueing", [False, True])

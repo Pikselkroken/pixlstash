@@ -11,7 +11,10 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from pixlstash.training_plugins.ai_toolkit import install as install
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 
 
 def _checkout(root, *, toolkit: bool = True, version: str | None = None) -> str:
@@ -144,6 +147,19 @@ def test_version_is_read_by_regex_and_never_executed(tmp_path):
 def test_a_checkout_without_version_py_has_no_version(tmp_path):
     repo = _checkout(tmp_path / "kit")
     assert install.read_version(repo) is None
+
+
+@pytest.mark.parametrize(
+    "version, drops",
+    [(None, False), ("0.12.11", False), ("0.12.13", True), ("0.14.6", True)],
+)
+def test_cached_captions_are_dropped_from_the_version_that_can(
+    tmp_path, version, drops
+):
+    """0.12.11 names checkouts from both sides of the change, so it counts as
+    one that cannot."""
+    repo = _checkout(tmp_path / "kit", version=version)
+    assert AiToolkitPlugin.drops_cached_captions({"repo_path": repo}) is drops
 
 
 # ---------------------------------------------------------------------------

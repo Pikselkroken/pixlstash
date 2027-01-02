@@ -575,6 +575,7 @@ def resolve(
     preservation: dict | None = None,
     lookup: Callable[[dict], tuple[str, dict | None]] | None = None,
     profile: str | None = None,
+    drops_cached_captions: bool = False,
 ) -> dict:
     """Every value a run of *preset* uses on this machine, and where it came from.
 
@@ -606,6 +607,9 @@ def resolve(
             (and never asks for a probe).
         profile: Consider this hardware profile alone, whatever the fit
             choice: the worker re-resolves with the profile a probe settled on.
+        drops_cached_captions: Whether the trainer still drops captions it has
+            encoded once (:meth:`TrainerBackend.drops_cached_captions`). When it
+            does not, such a run's caption dropout is 0.
 
     Returns:
         ``{"preset", "subject", "effort", "fit", "picture_count", "profile",
@@ -848,10 +852,13 @@ def resolve(
     for key, value in profile["settings"].items():
         if key not in pins:
             values[key] = {"value": value, "source": "gpu"}
-    # ai-toolkit drops no captions it has encoded once, so say what will run.
+    # A trainer that drops no captions it has encoded once: say what will run.
     dropout = "datasets[*].caption_dropout_rate"
-    if values.get("train.cache_text_embeddings", {}).get("value") and (
-        dropout in values and dropout not in pins
+    if (
+        not drops_cached_captions
+        and values.get("train.cache_text_embeddings", {}).get("value")
+        and dropout in values
+        and dropout not in pins
     ):
         values[dropout] = {"value": 0.0, "source": "gpu"}
     # Previews are admitted apart: a run whose training fits but whose

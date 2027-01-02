@@ -524,7 +524,7 @@ def test_a_pinned_memory_setting_picks_a_profile_that_has_it():
 
 
 def test_captions_encoded_once_report_no_caption_dropout():
-    """ai-toolkit drops no caption it has cached, so the record says 0."""
+    """A trainer that drops no caption it has cached makes the record say 0."""
     cached = _resolve(vram_mb=_16GB)["values"]
     assert cached["datasets[*].caption_dropout_rate"] == {
         "value": 0.0,
@@ -535,6 +535,21 @@ def test_captions_encoded_once_report_no_caption_dropout():
         "value": 0.05,
         "source": "subject",
     }
+
+
+def test_captions_encoded_once_keep_their_dropout_where_the_trainer_does():
+    """The recipe's share stays, so no Previews route changes what is learned."""
+    cached = _resolve(vram_mb=_16GB, drops_cached_captions=True)
+    assert cached["profile"] == "q8_cached"
+    assert cached["values"]["datasets[*].caption_dropout_rate"] == {
+        "value": 0.05,
+        "source": "subject",
+    }
+    out = _choice(
+        lookup=_sized_lookup({"q8": _FAST, "q8_cached": _SLOW}),
+        drops_cached_captions=True,
+    )
+    assert (out["trains_same"], out["differs"]) == (True, [])
 
 
 def test_pins_refuse_locked_and_unknown_keys_by_name():

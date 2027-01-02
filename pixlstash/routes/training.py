@@ -1462,6 +1462,15 @@ def create_router(server) -> APIRouter:
             cfg = server.vault.training_config(trainer.name)
         return trainer.offer_refusal(preset, cfg)
 
+    def _drops_cached_captions(preset: dict) -> bool:
+        """Whether *preset*'s trainer, as set up, drops captions it encoded once."""
+        try:
+            trainer = registry.get(registry.name_of(preset))
+        except registry.TrainerNotInstalled as exc:
+            logger.info("No trainer to ask about %s: %s", preset["id"], exc)
+            return False
+        return trainer.drops_cached_captions(server.vault.training_config(trainer.name))
+
     def _preset_items(configs: dict | None = None) -> list[dict]:
         return [
             {
@@ -2189,6 +2198,7 @@ def create_router(server) -> APIRouter:
                     prompts=prompts,
                     preservation=sample_prompts.preservation(written),
                     lookup=_lookup(preset, _measured(preset)),
+                    drops_cached_captions=_drops_cached_captions(preset),
                 )
             except presets.NoProfileFits as exc:
                 raise HTTPException(
@@ -3663,6 +3673,7 @@ def create_router(server) -> APIRouter:
             for p in presets.list_presets()
         ]
         choices["lookup"] = _lookup(preset, _measured(preset))
+        choices["drops_cached_captions"] = _drops_cached_captions(preset)
         keys = set()
 
         def closest(exc, pins=None):

@@ -71,6 +71,11 @@ class VastAiToolkitPlugin(AiToolkitPlugin):
         return None
 
     @classmethod
+    def drops_cached_captions(cls, cfg: dict) -> bool:
+        """True: the image a rented machine runs (``vast_ai.IMAGE``) does."""
+        return True
+
+    @classmethod
     def run_folders(cls, cfg, work_dir, job_uuid, ensure_source_folder):
         """The run lands in the shelf's ``source`` folder, as a local one does;
         with none, ``ai-toolkit-output`` beside the work dirs is registered."""

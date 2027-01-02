@@ -222,6 +222,14 @@ class TrainerBackend(ABC):
         """The trainer's release version, or None when it has none."""
         return None
 
+    @classmethod
+    def drops_cached_captions(cls, cfg: dict) -> bool:
+        """Whether caption dropout still works on captions encoded only once.
+
+        False makes the resolver report the dropout of such a run as 0.
+        """
+        return False
+
     # ------------------------------------------------------------------
     # Reconstruction without an instance
     # ------------------------------------------------------------------

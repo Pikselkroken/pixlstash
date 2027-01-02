@@ -28,6 +28,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services import huggingface, vast_ai
 from pixlstash.training import presets
 from pixlstash.training.config_render import TunableOverrideError
+from pixlstash.training_plugins.vast_ai.plugin import VastAiToolkitPlugin
 
 logger = get_logger(__name__)
 
@@ -392,6 +393,7 @@ def quote_run(
                     pins=pins,
                     prompts=prompts,
                     preservation=preservation,
+                    drops_cached_captions=VastAiToolkitPlugin.drops_cached_captions({}),
                 )
             except presets.NoProfileFits as exc:
                 logger.debug("Offer card %s MB does not fit: %s", room[0], exc)

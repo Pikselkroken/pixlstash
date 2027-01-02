@@ -8,7 +8,7 @@ import stat
 import pytest
 
 from pixlstash.services import huggingface, training_computers, vast_ai
-from pixlstash.training import rented_quote
+from pixlstash.training import presets, rented_quote
 
 
 @pytest.fixture(autouse=True)
@@ -604,6 +604,45 @@ def test_a_rented_card_is_sized_to_the_memory_a_run_can_use():
     usable = rented_quote.usable_vram_mb(23034)
     assert usable < 22800  # Krea 2's whole-card profile no longer fits it
     assert usable > 20400  # its low-VRAM one still does
+
+
+def test_a_rented_run_keeps_its_caption_dropout_on_a_small_card(monkeypatch):
+    """The rented ai-toolkit drops captions it encoded once, so nothing says 0."""
+    offer = {
+        "id": 1,
+        "gpu_name": "RTX 4080",
+        "gpu_ram": 16376,
+        "cpu_ram": 64000,
+        "dph_total": 0.3,
+        "reliability": 0.995,
+        "inet_down": 800,
+        "inet_up": 400,
+        "inet_down_cost": 0.001,
+        "inet_up_cost": 0.001,
+        "storage_cost": 0.1,
+        "duration": 30 * 86400,
+        "place": "Germany",
+        "country": "DE",
+    }
+    monkeypatch.setattr(huggingface, "gated", lambda repo: False)
+    monkeypatch.setattr(vast_ai, "search_offers", lambda *a, **k: [offer])
+    preset = presets.get_preset("zimage-turbo")
+    answer, resolution = rented_quote.quote_run(
+        None,
+        "test-key",
+        _gated_terms(),
+        preset,
+        subject="person",
+        effort="standard",
+        picture_count=24,
+        pins={},
+    )
+    assert resolution is not None, answer
+    assert resolution["values"]["train.cache_text_embeddings"]["value"] is True
+    assert resolution["values"]["datasets[*].caption_dropout_rate"] == {
+        "value": 0.05,
+        "source": "subject",
+    }
 
 
 def test_a_rent_answered_without_a_real_id_is_refused(monkeypatch):

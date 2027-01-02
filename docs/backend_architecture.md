@@ -14032,6 +14032,7 @@ depends on an instance being at hand (a re-attached run, a route).
 | `from_owner_config(cfg)` | `cls()` | ai-toolkit raises `ValueError` when it is not configured |
 | `version_stamp(cfg)` | None | stored in `ai_toolkit_commit`; measurements are tied to it |
 | `version(cfg)` | None | the recipe's minimum-version gate |
+| `drops_cached_captions(cfg)` | False | a run that encodes captions once reports caption dropout as 0; ai-toolkit: True from 0.12.13, and on a rented machine |
 | `run_folders(cfg, work_dir, uuid, ensure_source_folder)` | run under `<work_dir>/output`, dataset in `<work_dir>/dataset` | ai-toolkit: the shelf's `source` folder and `<repo>/datasets/` (§25.15) |
 | `offer_refusal(preset, cfg)` | None (offered) | the reason `/training/jobs` 422s and `offered` is false |
 | `peaks_folder(work_dir)` | None | memory from polls only, no "unhooked" warning |
@@ -14234,9 +14235,10 @@ and steps are never lowered to make a run fit: when nothing fits,
 `NoProfileFits` names the short budget (`vram`, `ram`, or `profile` when no
 profile with evidence covers the size, rank, batch or pinned settings), and the
 route answers 422 with `{message, budget, need_mb, free_mb}`. A profile that
-encodes captions once reports caption dropout as 0 from `gpu`, because
-ai-toolkit drops no caption it has cached. A set with no pictures is refused at
-enqueue.
+encodes captions once keeps the recipe's caption dropout on a trainer that still
+drops cached captions (`drops_cached_captions`: ai-toolkit 0.12.13 or newer). On
+any other it reports 0 from `gpu`, because that trainer ignores the value. A set
+with no pictures is refused at enqueue.
 
 The room is `ResourceArbiter.training_room(device)`, on the card PixlStash
 uses: the card less the safety margin and what other apps hold. PixlStash's own
@@ -14647,8 +14649,8 @@ alone for `after`, whose previews are drawn once training has let go of the card
 `free_mb`, `tight` (under `TIGHT_MB` free) and `basis`: a 768² peak not measured here
 is `estimated`, the measured training peak plus what a full-size preview adds scaled
 by pixel count, timed at the full-size preview speed. `differs` lists the non-placement
-values a route changes (captions encoded once leave none out), so the dialog says
-whether the LoRA trains the same.
+values a route changes (on an ai-toolkit before 0.12.13, captions encoded once leave
+none out), so the dialog says whether the LoRA trains the same.
 
 **The probe.** Once its lease is granted, a run resolved with measurements is
 resolved again on its profile at launch, against the checkout and card it now

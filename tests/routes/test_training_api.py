@@ -2631,6 +2631,44 @@ def test_create_job_resolves_a_16gb_card_and_refuses_a_small_one():
         _teardown(temp_dir, server)
 
 
+def test_a_run_drops_captions_encoded_once_where_the_checkout_can():
+    """The plan and the job keep the recipe's caption dropout on a checkout
+    that drops encoded captions, and say 0 on one that does not."""
+    temp_dir, owner, server, read_token = _setup(checkout=False)
+    key = "datasets[*].caption_dropout_rate"
+    try:
+        char_id = _make_character(owner)
+        server.vault.training_room = lambda: dict(_ROOM_16GB)
+        for version, expected in (
+            ("0.14.6", {"value": 0.05, "source": "subject"}),
+            ("0.12.11", {"value": 0.0, "source": "gpu"}),
+        ):
+            repo = _fake_checkout(os.path.join(temp_dir.name, version), version=version)
+            _save_checkout(owner, repo, _venv_python(repo))
+            r = owner.post(
+                "/training/resolve", json={"subject": "person", "picture_count": 24}
+            )
+            assert r.status_code == 200, r.text
+            plan = r.json()
+            assert plan["resolution"]["profile"] == "q8_cached"
+            assert plan["resolution"]["values"][key] == expected, version
+            assert plan["derived"][key] == expected, version
+
+            r = owner.post(
+                "/training/jobs",
+                json={"character_id": char_id, "name": "x", "trigger_word": "tw"},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["resolved_profile"]["values"][key] == expected, version
+            overrides = server.vault.training_service.enqueue_calls[-1][
+                "config_overrides"
+            ]
+            dataset = overrides["config"]["process"][0]["datasets"][0]
+            assert dataset["caption_dropout_rate"] == expected["value"], version
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_create_job_refuses_a_set_with_no_pictures():
     temp_dir, owner, server, read_token = _setup()
     try:

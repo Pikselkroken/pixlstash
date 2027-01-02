@@ -575,6 +575,16 @@ class AiToolkitPlugin(TrainerBackend):
         return install.read_version(repo_path) if repo_path else None
 
     @classmethod
+    def drops_cached_captions(cls, cfg: dict) -> bool:
+        """True from ai-toolkit 0.12.13 on, the first version sure to do it.
+
+        Checkouts from both sides of that change call themselves 0.12.11, and
+        there was no 0.12.12.
+        """
+        version = presets.version_tuple(cls.version(cfg))
+        return version is not None and version >= (0, 12, 13)
+
+    @classmethod
     def run_folders(
         cls,
         cfg: dict,
