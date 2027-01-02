@@ -5,7 +5,7 @@
   width: 100%;
   height: 100%;
   background: var(--active-wash);
-  z-index: var(--z-raised);
+  z-index: var(--z-floating);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -23,7 +23,8 @@
 
 .drag-overlay-message {
   padding: 6px 14px;
-  background: rgba(var(--v-theme-shadow), 0.35);
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
   border-radius: var(--radius-lg);
 }
 
