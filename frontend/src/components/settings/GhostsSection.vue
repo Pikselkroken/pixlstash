@@ -113,7 +113,7 @@ const retentionOptions = [
 const RETENTION_SUBS = {
   off: "From now on, none: a permanently deleted picture cannot be made again. Ghosts already kept stay until purged.",
   covered:
-    "Only while you still have pictures with the same workflow and prompt. Deleting the last one clears the ghosts.",
+    "Only while you have a picture with the same workflow and prompt. Ghosts already kept without one stay until purged.",
   on: "Every permanently deleted picture, until you purge them.",
 };
 

@@ -89,6 +89,23 @@ describe("FolderMappingPreviewStep", () => {
     expect(stopFolderStructureCommit).toHaveBeenCalledWith("commit-7", "defer");
   });
 
+  it.each([
+    [true, "Abort gives the folder back", "stay in the library"],
+    [false, "stay in the library", "gives the folder back"],
+  ])(
+    "says what Abort keeps (first import: %s)",
+    async (firstImport, said, unsaid) => {
+      startFolderStructureCommit.mockResolvedValue({ task_id: "commit-8" });
+
+      const wrapper = mountStep({ mode: "local_import", firstImport });
+      await flushPromises();
+
+      const note = wrapper.find(".preview-step__actions-note").text();
+      expect(note).toContain(said);
+      expect(note).not.toContain(unsaid);
+    },
+  );
+
   it("still commits with no assignments when nothing is running", async () => {
     // "Organise later" before the import means something else entirely, and the
     // guard above must not disable it.

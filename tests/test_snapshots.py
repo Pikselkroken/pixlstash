@@ -916,6 +916,23 @@ def test_gfs_retention_prunes_oldest_opportunistic(server):
     assert cps[1].id not in surviving_ids
 
 
+def test_settings_states_the_retention_the_service_applies():
+    """Settings › Snapshots names every limit, so nobody counts on a pruned one."""
+    section = (
+        Path(__file__).resolve().parents[1]
+        / "frontend/src/components/settings/SnapshotsSection.vue"
+    ).read_text(encoding="utf-8")
+    notes = section.split('<p class="snapshot-notes">')[1].split("</p>")[0]
+    shown = " ".join(notes.split())
+
+    assert (
+        f"Keeps {snapshot_service.GFS_KEEP_DAILY} daily, "
+        f"{snapshot_service.GFS_KEEP_WEEKLY} weekly, "
+        f"{snapshot_service.GFS_KEEP_MONTHLY} monthly and the "
+        f"{snapshot_service.GFS_KEEP_OPPORTUNISTIC} newest opportunistic ones"
+    ) in shown
+
+
 def test_gfs_retention_does_not_prune_manual(server):
     """MANUAL snapshots are user-curated and must never be auto-pruned, even
     when many of them exist."""

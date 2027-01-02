@@ -374,8 +374,8 @@ function handleRestore(cp) {
 
     <!-- ── Retention info ────────────────────────────────────────────────── -->
     <p class="snapshot-notes">
-      Keeps 7 daily, 4 weekly and 12 monthly; manual and opportunistic ones
-      until deleted. Metadata only, on the same disk as the library:
+      Keeps 7 daily, 4 weekly, 12 monthly and the 5 newest opportunistic ones;
+      manual ones until deleted. Metadata only, on the same disk as the library:
       <strong>not a backup.</strong> Export your vault for that.
     </p>
   </div>

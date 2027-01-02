@@ -889,6 +889,31 @@ describe("a folder still waiting on the question", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
+  it.each([
+    ["pending-uuid", "gives the folder back"],
+    ["", "stay in the library"],
+  ])("says what Abort keeps (importing: '%s')", async (uuid, said) => {
+    // Aborting only undoes the import that makes the library.
+    pending(uuid);
+    startFolderStructureCommit.mockResolvedValue({ task_id: "commit-1" });
+    getFolderStructureCommitStatus.mockResolvedValue({
+      status: "running",
+      stage: "indexing",
+    });
+    const wrapper = mountWizard({
+      resume: {
+        taskId: "task-1",
+        path: PATH,
+        mode: "local_import",
+        autoCommit: true,
+        assignments: ASSIGNMENTS,
+      },
+    });
+    await settle();
+
+    expect(wrapper.find(".preview-step__actions-note").text()).toContain(said);
+  });
+
   it("leaves a real library alone when the dialog is closed", async () => {
     const libraries = useLibrariesStore();
     libraries.importingUuid = "";
