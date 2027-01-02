@@ -1066,6 +1066,32 @@ describe("a location's pictures", () => {
     expect(router.currentRoute.value.query.open).toBe("location:30");
   });
 
+  it("steps with Right, but not behind the pill's open menu", async () => {
+    const overview = structuredClone(OVERVIEW);
+    overview.locations.push({ ...overview.locations[0], id: 35, name: "Pier" });
+    api.getStudioOverview.mockResolvedValue(overview);
+    await mountAt("/studio?section=locations&open=location:30");
+    // The count button, as Vuetify leaves it: focus stays on it.
+    const count = document.createElement("button");
+    count.setAttribute("aria-haspopup", "menu");
+    document.body.appendChild(count);
+    try {
+      for (const [expanded, open] of [
+        ["true", "location:30"],
+        ["false", "location:35"],
+      ]) {
+        count.setAttribute("aria-expanded", expanded);
+        count.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+        );
+        await flushPromises();
+        expect(router.currentRoute.value.query.open).toBe(open);
+      }
+    } finally {
+      count.remove();
+    }
+  });
+
   it("ranges from the picture clicked last, as the photo grid does", async () => {
     const wrapper = await mountAt("/studio?section=locations&open=location:30");
     await pic(wrapper, 31).trigger("click");

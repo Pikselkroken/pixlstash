@@ -390,7 +390,7 @@ import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { errorMessage } from "../../utils/apiError";
-import { onMenuKeydown } from "../../utils/menuKeyboard";
+import { menuOwnsKey, onMenuKeydown } from "../../utils/menuKeyboard";
 import { addOutfitToWardrobe, renameCard, withDraws } from "../../utils/studioCardActions";
 import {
   ITEM_ANGLES,
@@ -774,6 +774,8 @@ function onKey(event) {
   if (event.defaultPrevented || event.target?.closest?.("input, textarea, [role=dialog]")) return;
   // With the menu open its keys are its own: no stepping or deleting under it.
   if (menu.value && event.key !== "Escape") return;
+  // So are those of the selection pill's menu.
+  if (menuOwnsKey(event)) return;
   if ((event.key === "Delete" || event.key === "Backspace") && selected.value.length) deleteSelected();
   else if (event.key === "F2") {
     event.preventDefault();

@@ -290,6 +290,37 @@ describe("the app's shortcuts behind a dialog or menu", () => {
     expect(store.undo).not.toHaveBeenCalled();
   });
 
+  it("leaves Home and End to an open menu's trigger and to a bare menu", () => {
+    // Enter or a click opens a menu and leaves focus on its trigger. A menu
+    // teleported by hand sits in no overlay.
+    const page = document.createElement("div");
+    page.innerHTML =
+      '<button type="button" class="open" aria-haspopup="menu" aria-expanded="true">Sort</button>' +
+      '<button type="button" class="shut" aria-haspopup="menu" aria-expanded="false">View</button>' +
+      '<div class="ctx-menu" role="menu"><button type="button" class="row">Item</button></div>';
+    document.body.appendChild(page);
+    try {
+      for (const selector of [".open", ".row"]) {
+        for (const key of ["Home", "End"]) {
+          const event = pressOn(page.querySelector(selector), key);
+          expect(event.defaultPrevented, `${key} on ${selector}`).toBe(false);
+        }
+      }
+      expect(grid.onGlobalKeyPress).not.toHaveBeenCalled();
+      // A closed trigger is a plain button to these keys, and PageDown is no
+      // menu's key.
+      pressOn(page.querySelector(".shut"), "End");
+      pressOn(page.querySelector(".open"), "PageDown");
+    } finally {
+      page.remove();
+    }
+
+    expect(grid.onGlobalKeyPress.mock.calls.map(([key]) => key)).toEqual([
+      "End",
+      "PageDown",
+    ]);
+  });
+
   it("leaves keys to an open modal dialog", () => {
     openOverlay("v-dialog", { scrim: true });
     const presses = ["Home", "End", "PageUp", "PageDown", "f", "?"].map((key) =>
