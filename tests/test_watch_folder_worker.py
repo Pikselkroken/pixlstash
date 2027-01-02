@@ -1582,6 +1582,62 @@ def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
     ]
 
 
+def test_a_watched_file_restores_its_binned_picture_only_if_it_came_in_after(
+    tmp_path, monkeypatch
+):
+    """Uploads and staged imports restore a binned picture whose file comes in
+    again. Wrong if a file copied into a watch folder after its picture was
+    binned leaves the picture in the Scrapheap or adds a second one; or if a
+    file kept in the folder since its import brings back a picture binned after
+    that, as a new finder offers every kept file again on each start."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    for name, colour in (("kept.png", (200, 0, 0)), ("back.png", (0, 200, 0))):
+        Image.new("RGB", (8, 8), color=colour).save(watch / name)
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+
+        def scan_with_a_new_finder():
+            finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+                server.vault.db, vault=server.vault
+            )
+            monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+            finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows).run()
+
+        def bin_pictures(session, binned_at):
+            ids = {}
+            for picture in Picture.find(session):
+                picture.deleted = True
+                picture.deleted_at = binned_at[picture.original_file_name]
+                ids[picture.original_file_name] = picture.id
+            session.commit()
+            return ids
+
+        scan_with_a_new_finder()
+        now = datetime.now(timezone.utc)
+        # A file's times come from a coarser clock than datetime.now, so a file
+        # copied in straight after a bin stamped now could read as older.
+        ids = server.vault.db.run_task(
+            bin_pictures, {"kept.png": now, "back.png": now - timedelta(minutes=1)}
+        )
+        away = tmp_path / "back.png"
+        (watch / "back.png").rename(away)
+        hour_ago = time.time() - 3600
+        os.utime(away, (hour_ago, hour_ago))
+        # copy2 keeps the hour-old mtime, as most copy tools do.
+        shutil.copy2(away, watch / "back.png")
+        scan_with_a_new_finder()
+        pictures = server.vault.db.run_task(
+            lambda session: Picture.find(session, include_deleted=True)
+        )
+
+    assert sorted((pic.id, pic.deleted) for pic in pictures) == sorted(
+        [(ids["kept.png"], True), (ids["back.png"], False)]
+    )
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
 def test_a_junction_in_a_watch_folder_to_a_folder_outside_it_is_not_imported(
     tmp_path, monkeypatch

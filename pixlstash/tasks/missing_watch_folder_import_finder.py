@@ -345,6 +345,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             total_candidates=total_candidates,
             last_checked_updates=last_checked_updates,
             finder=self,
+            vault=self._vault,
         )
 
     def discard_seen_paths(self, file_paths: list[str]) -> None:

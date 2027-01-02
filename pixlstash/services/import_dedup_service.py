@@ -56,6 +56,7 @@ stored value is written but never trusted (:func:`_candidate_full_sha`).
 
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Iterable, Optional
 
 from sqlalchemy import delete, update
@@ -98,6 +99,7 @@ class ShaMatch:
         size_bytes: The byte-size co-key both sides share.
         file_path: The matching picture's vault-relative path, when it has one.
         deleted: True when the match is soft-deleted (in the Scrapheap).
+        deleted_at: When a soft-deleted match went to the Scrapheap, if stamped.
         full_sha: The stored full-file SHA-256, or ``None`` when not yet known.
         full_sha_stat: The :func:`stat_signature` ``full_sha`` was taken under.
     """
@@ -109,6 +111,7 @@ class ShaMatch:
     deleted: bool
     full_sha: Optional[str] = None
     full_sha_stat: Optional[str] = None
+    deleted_at: Optional[datetime] = None
 
 
 ContentKey = tuple[str, int]
@@ -178,6 +181,7 @@ def load_match_candidates_in_session(
             Picture.deleted,
             Picture.full_sha,
             Picture.full_sha_stat,
+            Picture.deleted_at,
         ).where(Picture.pixel_sha.in_(chunk))
         if not include_deleted:
             query = query.where(Picture.deleted.is_(False))
@@ -190,6 +194,7 @@ def load_match_candidates_in_session(
             deleted,
             full_sha,
             full_sha_stat,
+            deleted_at,
         ) in rows:
             if row_id is None or not pixel_sha or size_bytes is None:
                 continue
@@ -204,6 +209,7 @@ def load_match_candidates_in_session(
                 deleted=bool(deleted),
                 full_sha=full_sha,
                 full_sha_stat=full_sha_stat,
+                deleted_at=deleted_at,
             )
             candidates.setdefault(key, []).append(match)
     return candidates
