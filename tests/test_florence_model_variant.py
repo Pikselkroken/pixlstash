@@ -4,6 +4,7 @@
 These tests never load a model: they exercise the variant plumbing only -
 the service's variant switch, the VRAM figure the gate charges, the plugin
 parameter schema, and the engine property that reads the user's setting.
+One test pins that the engine also applies the "Max new tokens" setting.
 """
 
 from types import SimpleNamespace
@@ -276,6 +277,83 @@ class TestEngineReadsTheSetting:
         return InferenceEngine.florence_model_variant.fget(
             SimpleNamespace(_tagger_settings=settings)
         )
+
+    @staticmethod
+    def _engine(service: Florence2Service, params: dict) -> InferenceEngine:
+        """A real engine that never loads the model."""
+        return InferenceEngine(
+            "cpu",
+            None,
+            None,
+            None,
+            None,
+            service,
+            vram_budget=None,
+            lifecycle=SimpleNamespace(ensure_captioning_ready=lambda _service: None),
+            tagger_settings={"plugins": {"florence2": {"params": params}}},
+        )
+
+    def test_captioning_applies_the_configured_max_new_tokens(self):
+        service = _service()
+        engine = self._engine(service, {"max_new_tokens": 200})
+
+        engine.ensure_captioning_ready()
+
+        assert service._max_tokens == 200
+
+        # The settings panel saves a cleared number box as "".
+        engine._tagger_settings["plugins"]["florence2"]["params"]["max_new_tokens"] = ""
+        engine.ensure_captioning_ready()
+
+        assert service._max_tokens == 120
+
+    def test_captioning_uses_the_default_when_max_new_tokens_is_not_in_the_settings(
+        self,
+    ):
+        """As the model variant beside it does."""
+        service = _service()
+        service.set_max_tokens(200)
+        engine = self._engine(service, {})
+
+        engine.ensure_captioning_ready()
+
+        assert service._max_tokens == 120
+
+    def test_captioning_uses_the_default_for_a_max_new_tokens_that_is_not_a_number(
+        self,
+    ):
+        """The settings API stores a plugin parameter without checking its type."""
+        service = _service()
+        engine = self._engine(service, {"max_new_tokens": "many"})
+
+        engine.ensure_captioning_ready()
+
+        assert service._max_tokens == 120
+
+    @pytest.mark.parametrize(
+        "settings",
+        [{}, {"plugins": {}}, {"plugins": {"florence2": {"params": None}}}],
+    )
+    def test_captioning_works_when_the_settings_have_no_entry_for_florence(
+        self, settings
+    ):
+        """As the model variant beside it does."""
+        service = _service()
+        engine = self._engine(service, {})
+        engine._tagger_settings = settings
+
+        engine.ensure_captioning_ready()
+
+        assert service._max_tokens == 120
+
+    def test_captioning_uses_the_default_for_a_max_new_tokens_below_one(self):
+        """generate() refuses a cap below one, so every caption would fail."""
+        service = _service()
+        engine = self._engine(service, {"max_new_tokens": -5})
+
+        engine.ensure_captioning_ready()
+
+        assert service._max_tokens == 120
 
     def test_reads_the_configured_variant(self):
         settings = {"plugins": {"florence2": {"params": {"model_variant": "large-ft"}}}}

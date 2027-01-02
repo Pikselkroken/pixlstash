@@ -187,6 +187,7 @@ class Florence2Service:
         _base_vram_mb: Model footprint in MB for the active variant.
         _batch_size: Active batch size for GPU inference.
         _max_tokens: Maximum new tokens per generated caption.
+        _fast_captions: Holds ``_max_tokens`` at 40 or below.
         _last_fallback_reason: Description of the last GPU-to-CPU fallback.
         _last_fallback_at: Unix timestamp of the last GPU-to-CPU fallback.
     """
@@ -225,7 +226,8 @@ class Florence2Service:
         self._batch_size = (
             FLORENCE_BATCH_SIZE_CPU if device == "cpu" else FLORENCE_BATCH_SIZE_GPU
         )
-        self._max_tokens = 40 if fast_captions else 120
+        self._fast_captions = fast_captions
+        self.set_max_tokens(120)
         self._last_fallback_reason: Optional[str] = None
         self._last_fallback_at: Optional[float] = None
 
@@ -292,6 +294,14 @@ class Florence2Service:
             self._processor = None
             self._model_device = None
             self._dtype = None
+
+    def set_max_tokens(self, max_tokens: int) -> None:
+        """Set the cap on new tokens per caption, at most 40 under ``fast_captions``.
+
+        Args:
+            max_tokens: The "Max new tokens" setting.
+        """
+        self._max_tokens = min(max_tokens, 40) if self._fast_captions else max_tokens
 
     def is_loaded(self) -> bool:
         """Return True if the model and processor are both loaded."""
