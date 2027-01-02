@@ -8,7 +8,8 @@
 // Three paths, and the third is the one that is easy to get wrong: a desktop
 // launch where the question was never asked in the shell (an older shell, or an
 // upgrade) must hand the window BACK to the startup screen rather than fall
-// through to the dialog.
+// through to the dialog. The dialog is for a browser, and for a parked answer
+// that could not be saved.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
@@ -24,7 +25,7 @@ vi.mock("../utils/apiClient", () => ({
   onSessionReset: () => () => {},
 }));
 
-import { getUserConfig } from "../api/config";
+import { getUserConfig, patchUserConfig } from "../api/config";
 import { useAppConfig } from "./useAppConfig";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
 
@@ -68,6 +69,34 @@ describe("the desktop privacy handoff", () => {
     );
     expect(onTelemetryConsentRequired).not.toHaveBeenCalled();
     expect(askStartupQuestion).not.toHaveBeenCalled();
+  });
+
+  it("asks in-app when the parked answer could not be saved", async () => {
+    // The shell gave the answer away, and nothing else in this session asks:
+    // the Guide's welcome waits for an answer too.
+    const failure = new Error("503");
+    patchUserConfig.mockRejectedValueOnce(failure);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const askStartupQuestion = vi.fn(async () => true);
+    window.pixlstashDesktop = {
+      takePendingTelemetry: vi.fn(async () => ({
+        check_for_updates: true,
+        telemetry_consent_prompted: true,
+      })),
+      askStartupQuestion,
+    };
+    const onTelemetryConsentRequired = vi.fn();
+
+    const { fetchConfig } = useAppConfig({ onTelemetryConsentRequired });
+    await fetchConfig();
+
+    expect(onTelemetryConsentRequired).toHaveBeenCalledWith({
+      isUpgrade: false,
+    });
+    expect(askStartupQuestion).not.toHaveBeenCalled();
+    expect(useUserPrefsStore().telemetryConsentPrompted).toBe(false);
+    expect(logged).toHaveBeenCalledWith(expect.any(String), failure);
+    logged.mockRestore();
   });
 
   it("hands the question back to the startup screen when nothing was parked", async () => {

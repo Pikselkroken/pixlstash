@@ -628,7 +628,7 @@ never asked — hands the window back with
 that is already on screen; the shell shows that one step, parks the answer, and
 returns to the app. The in-app `TelemetryConsentDialog` remains the browser's
 path, and the desktop's last resort if the shell is too old to answer either
-call.
+call, or if the parked answer could not be saved.
 
 **Never to an import folder.** Import folders copy files in, and they are added
 only in Settings › Libraries & imports, so nothing on this path can contradict the

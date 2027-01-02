@@ -335,11 +335,15 @@ export function useAppConfig({
       if (!userPrefsStore.telemetryConsentPrompted) {
         // On desktop the question is asked by the startup screen, before the
         // app loads, and the answer waits for us here. Applying it is what
-        // stops the dialog asking a second time; only a desktop launch that
-        // somehow has no parked answer falls through to asking in-app.
+        // stops the dialog asking a second time. A desktop launch falls through
+        // to asking in-app only when it somehow has no parked answer, or when
+        // that answer could not be saved (`saveTelemetry` logs why): the shell
+        // handed it over once and no longer has it.
         const parked = await takeParkedTelemetryAnswer();
-        if (parked) await userPrefsStore.saveTelemetry(parked);
-        else if (!(await askStartupScreenInstead()))
+        const settled = parked
+          ? await userPrefsStore.saveTelemetry(parked)
+          : await askStartupScreenInstead();
+        if (!settled)
           await onTelemetryConsentRequired?.({
             isUpgrade: userPrefsStore.checkForUpdates !== null,
           });
