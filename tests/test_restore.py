@@ -44,7 +44,7 @@ from pixlstash.db_models.picture_likeness import (
 )
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_stack import PictureStack
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import TAG_SOURCE_HUMAN, Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
@@ -2194,6 +2194,90 @@ def test_restore_gives_a_video_face_its_frame_back(server, tmp_path):
     compress_snapshot(plain, archive)
 
     assert _restored() == [(0, None), (10, None)]
+
+
+def test_restore_resource_picture_copies_every_column_of_its_dependents(server):
+    """A restored picture's faces, tags and memberships keep every column.
+
+    ``_upsert_rows`` rebuilds these rows by naming each column, so a column
+    added to one of the models comes back empty until it is named there. The
+    first assertion makes such a column fail here until it has a value below.
+    """
+    # The database assigns the key and fills in the library; neither is copied.
+    not_copied = {"id", "library_id"}
+    _create_file(server, "every_column.jpg")
+    pic = _add_picture(server, filename="every_column.jpg")
+
+    def _setup(session):
+        character = Character(name="every_column")
+        picture_set = PictureSet(name="every_column")
+        project = Project(name="every_column")
+        session.add_all([character, picture_set, project])
+        session.commit()
+        # Values other than each column's default, so a column the restore
+        # leaves out cannot come back equal by chance.
+        values = {
+            Face: {
+                "picture_id": pic.id,
+                "frame_index": 2,
+                "frame_ms": 1700.0,
+                "face_index": 1,
+                "character_id": character.id,
+                "bbox": [1, 2, 3, 4],
+                "detail_bbox": [5, 6, 7, 8],
+                "features": b"\x01\x02",
+                "model_pack": "auraface",
+            },
+            Tag: {
+                "picture_id": pic.id,
+                "tag": "every_column",
+                "source": TAG_SOURCE_HUMAN,
+            },
+            PictureSetMember: {
+                "set_id": picture_set.id,
+                "picture_id": pic.id,
+                "smart_auto": True,
+            },
+            PictureProjectMember: {"project_id": project.id, "picture_id": pic.id},
+        }
+        for model, columns in values.items():
+            session.add(model(**columns))
+        session.commit()
+        return {model: set(columns) for model, columns in values.items()}
+
+    given = server.vault.db.run_task(_setup)
+    for model, columns in given.items():
+        assert columns == {c.name for c in model.__table__.columns} - not_copied, (
+            f"give every {model.__name__} column a value here, and name it in "
+            "_upsert_rows"
+        )
+
+    def _rows(session):
+        return {
+            model.__tablename__: [
+                {k: v for k, v in row._mapping.items() if k != "id"}
+                for row in session.exec(
+                    text(
+                        f"SELECT * FROM {model.__tablename__} WHERE picture_id = :pid"
+                    ).bindparams(pid=pic.id)
+                )
+            ]
+            for model in given
+        }
+
+    snapshot_rows = server.vault.db.run_immediate_read_task(_rows)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _drop_dependents(session):
+        for model in given:
+            session.execute(delete(model).where(model.picture_id == pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_drop_dependents)
+
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    assert not report.errors, f"restore_resource errors: {report.errors}"
+    assert server.vault.db.run_immediate_read_task(_rows) == snapshot_rows
 
 
 # ---------------------------------------------------------------------------
