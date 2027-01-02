@@ -216,16 +216,6 @@ class CaptionReadPlan:
     description_suffixes: Optional[list[str]]
     tagger_adds_to_captions: bool
 
-    @property
-    def reads_tags(self) -> bool:
-        """Whether any tags file is read."""
-        return self.tags_suffixes != []
-
-    @property
-    def reads_descriptions(self) -> bool:
-        """Whether any description file is read."""
-        return self.description_suffixes != []
-
     def tags_to_write(self, caption_tags: Optional[list[str]]) -> list[str]:
         """The tag rows a newly imported picture starts with.
 

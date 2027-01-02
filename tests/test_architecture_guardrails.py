@@ -495,6 +495,10 @@ _LABEL_SINK_EXEMPT = {
         "compute an embedding; no persistent label change"
     ),
     # --- New-picture ingest: a not-yet-imported picture cannot be in a locked set ---
+    ("pixlstash/tasks/picture_import_task.py", "_insert_batch"): (
+        "description from the uploaded caption file, set on new pictures before "
+        "their rows exist"
+    ),
     ("pixlstash/routes/pictures/_library_move.py", "_copy_into"): (
         "score and description carried onto the copy of a picture that is being "
         "created in ANOTHER library (new pic there); the source's own lock is "
