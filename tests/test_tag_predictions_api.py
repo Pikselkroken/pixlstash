@@ -12,6 +12,8 @@ from sqlmodel import select
 
 from pixlstash.db_models import Operation, Picture, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.tasks import TaskType
@@ -509,6 +511,107 @@ def test_a_saved_tag_list_keeps_the_source_of_the_tags_it_keeps(ledger):
 
     names = _tag_names(client, pic_id)
     assert "rt-new" in names and "rt-kept" not in names
+
+
+def test_a_tag_added_to_a_selection_is_the_persons_on_every_picture(ledger):
+    """Also where the tagger gave it first, so a retag keeps it there as well."""
+    client, server, _live, _scrapped = ledger
+    lacking = _upload_named(client, "TaggerTest.png")
+    tagged = _upload_named(client, "TaggerTest2.png")
+    older = _upload_named(client, "TaggerTest6.png")
+    frozen = _upload_named(client, "TaggerTest3.png")
+
+    def seed(session):
+        session.add(Tag(picture_id=tagged, tag="rt-bulk", source="model"))
+        session.add(Tag(picture_id=tagged, tag="rt-other", source="model"))
+        session.add(Tag(picture_id=older, tag="rt-bulk", source=None))
+        session.add(Tag(picture_id=frozen, tag="rt-bulk", source="model"))
+        session.add(Tag(picture_id=tagged, tag="rt-not-frozen", source="model"))
+        locked = PictureSet(name="rt-frozen", locked=True)
+        session.add(locked)
+        session.flush()
+        session.add(PictureSetMember(set_id=locked.id, picture_id=frozen))
+        session.commit()
+        return locked.id
+
+    set_id = server.vault.db.run_task(seed)
+    ids = [lacking, tagged, older, frozen]
+
+    def sources():
+        return [_tag_sources(server, pid).get("rt-bulk") for pid in ids]
+
+    def add(tag="rt-bulk", picture_ids=ids):
+        resp = client.post(
+            "/pictures/tags/bulk_add", json={"picture_ids": picture_ids, "tag": tag}
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    try:
+        assert add()["picture_ids"] == [lacking]
+        assert sources() == ["human", "human", "human", "model"]
+        assert _tag_sources(server, tagged)["rt-other"] == "model"
+        last = client.get("/operations?limit=1").json()[0]
+        assert last["summary"] == "Added tag 'rt-bulk' to 1 picture"
+
+        # Undo gives the tagger its tags back; the next add takes them again.
+        assert client.post("/operations/undo").status_code == 200
+        assert sources() == [None, "model", None, "model"]
+        add()
+
+        # Only a frozen picture lacks this one, so nobody sees a change to undo.
+        before = client.get("/operations?limit=1").json()
+        answer = add("rt-not-frozen", [tagged, frozen])
+        assert (answer["count"], answer["skipped_locked"]) == (0, [frozen])
+        assert _tag_sources(server, tagged)["rt-not-frozen"] == "human"
+        assert client.get("/operations?limit=1").json() == before
+
+        _reset_tags(client, tagged)
+        assert "rt-bulk" in _tag_names(client, tagged)
+        assert "rt-other" not in _tag_names(client, tagged)
+    finally:
+
+        def unlock(session):
+            session.delete(session.get(PictureSet, set_id))
+            session.commit()
+
+        server.vault.db.run_task(unlock)
+
+
+@pytest.mark.parametrize("bulk", [True, False], ids=["selection", "one-picture"])
+def test_adding_a_tag_every_picture_has_makes_it_the_persons(ledger, bulk):
+    """Nothing visible changes, so there is no undo step for it."""
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest.png")
+    tag = f"rt-had-{bulk}"
+
+    def seed(session):
+        session.add(Tag(picture_id=pic_id, tag=tag, source="model"))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    before = client.get("/operations?limit=1").json()
+    if bulk:
+        body = {"picture_ids": [pic_id], "tag": tag}
+        resp = client.post("/pictures/tags/bulk_add", json=body)
+        assert resp.json()["count"] == 0
+    else:
+        resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": tag})
+    assert resp.status_code == 200, resp.text
+
+    assert _tag_sources(server, pic_id)[tag] == "human"
+    assert client.get("/operations?limit=1").json() == before
+
+
+def test_the_mark_of_a_waiting_picture_never_becomes_a_persons_tag(ledger):
+    """A retag replaces the mark, so a kept one would stop the next retag."""
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest.png")
+    _reset_tags(client, pic_id)
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": TAG_PENDING_SENTINEL})
+    assert resp.status_code == 200, resp.text
+    assert _tag_sources(server, pic_id)[TAG_PENDING_SENTINEL] is None
+    _reset_tags(client, pic_id)
 
 
 def test_undoing_a_confirm_gives_the_tag_back_to_the_tagger(ledger):

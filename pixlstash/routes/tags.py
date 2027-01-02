@@ -35,8 +35,9 @@ from pixlstash.services import operation_log_service
 from pixlstash.services.set_lock_service import enforce_pictures_not_locked
 from pixlstash.services.bulk_tag_remove_service import (
     add_tag_in_session,
+    claim_tag_in_session,
     pictures_carrying,
-    pictures_lacking,
+    pictures_an_add_changes,
     remove_tag_in_session,
     summarise_tags,
 )
@@ -344,6 +345,13 @@ def create_router(server) -> APIRouter:
                         "change_kind": "updated",
                     },
                 )
+            elif existing.source != TAG_SOURCE_HUMAN and not is_tag_sentinel(tag):
+
+                def claim(session: Session):
+                    claim_tag_in_session(session, [pic_id], tag)
+                    session.commit()
+
+                server.vault.db.run_task(claim)
 
             fresh_tags = _sync_sidecar(server, pic_id, [tag])
 
@@ -652,6 +660,8 @@ def create_router(server) -> APIRouter:
             "Adds one tag to every listed picture that lacks it, as the "
             "single-picture add does: the pending-retag sentinel goes, and a "
             "human POS is recorded where the tag is in the tagger's label space. "
+            "Where the tagger gave the tag already, it counts as added by a "
+            "person from then on, so a retag keeps it. "
             "One undo step. Pictures in a locked set are skipped and listed. No "
             "cap on the number of ids."
         ),
@@ -673,7 +683,8 @@ def create_router(server) -> APIRouter:
             return {"status": "success", "count": 0}
 
         def summary(_before: dict, after: dict) -> Optional[str]:
-            n = len(after)
+            # A picture where the tag only became the person's gained nothing.
+            n = sum(operation_log_service.FACET_TAGS in d for d in after.values())
             if not n:
                 return None
             return f"Added tag '{tag}' to {n} picture{'' if n == 1 else 's'}"
@@ -693,10 +704,9 @@ def create_router(server) -> APIRouter:
                     server.vault,
                     add,
                     op_type="pictures.tags.bulk_add",
-                    # Snapshot only the pictures that lack the tag, which are
-                    # the only ones the add can change.
+                    # Snapshot only the pictures the add can change.
                     picture_ids=[],
-                    resolve_picture_ids=lambda session: pictures_lacking(
+                    resolve_picture_ids=lambda session: pictures_an_add_changes(
                         session, picture_ids, tag
                     ),
                     summary=summary,

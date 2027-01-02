@@ -138,6 +138,59 @@ def pictures_lacking(
     )
 
 
+def _not_the_persons(
+    session: Session, picture_ids: Iterable[int], tag: str
+) -> list[int]:
+    """The unlocked pictures whose *tag* the tagger gave, or whose origin is unknown."""
+    scope = scope_id_subquery(session, picture_ids, name="_pixlstash_bulk_tag_ids")
+    carrying = session.exec(
+        select(Tag.picture_id).where(
+            Tag.picture_id.in_(scope),
+            Tag.tag == tag,
+            Tag.source.is_(None) | (Tag.source != TAG_SOURCE_HUMAN),
+        )
+    ).all()
+    return sorted(
+        {int(pid) for pid in carrying} - locked_picture_ids(session, carrying)
+    )
+
+
+def pictures_an_add_changes(
+    session: Session, picture_ids: Iterable[int], tag: str
+) -> list[int]:
+    """The ids one undo step of adding *tag* covers.
+
+    The pictures that lack the tag, and the ones where it stops being the
+    tagger's. None when no picture gains the tag (each has it already, or sits
+    in a locked set): nothing a person can see changes then, so there is no
+    step to undo.
+    """
+    lacking = pictures_lacking(session, picture_ids, tag)
+    if not set(lacking) - locked_picture_ids(session, lacking):
+        return []
+    return sorted({*lacking, *_not_the_persons(session, picture_ids, tag)})
+
+
+def claim_tag_in_session(
+    session: Session, picture_ids: Iterable[int], tag: str
+) -> None:
+    """Make *tag* the person's wherever the tagger gave it. No commit.
+
+    Someone who adds a tag wants the picture to keep it. A retag removes the
+    tagger's own tags, so the row must say a person added it, as confirming a
+    prediction does. Pictures a locked set freezes are left alone.
+    """
+    claimed = _not_the_persons(session, picture_ids, tag)
+    if not claimed:
+        return
+    scope = scope_id_subquery(session, claimed, name="_pixlstash_bulk_tag_ids")
+    session.exec(
+        update(Tag)
+        .where(Tag.picture_id.in_(scope), Tag.tag == tag)
+        .values(source=TAG_SOURCE_HUMAN)
+    )
+
+
 def add_tag_in_session(
     session: Session,
     picture_ids: Iterable[int],
@@ -153,10 +206,12 @@ def add_tag_in_session(
     tag is in the tagger's label space (``record_human_label_if_relevant``).
     Pictures a locked set freezes are left alone and reported.
 
+    Where the tagger gave the tag already, it becomes the person's
+    (``claim_tag_in_session``), so a retag keeps it on the whole selection.
+
     Args:
         session: Active DB session; the caller commits.
-        picture_ids: The selection. Pictures that carry the tag, and ids with
-            no picture, are not touched.
+        picture_ids: The selection. Ids with no picture are not touched.
         tag: The exact tag value to add.
         registry: The vault's interactive rescore registry, for an
             interactive edit (see ``invalidate_on_anomaly_change``).
@@ -166,6 +221,7 @@ def add_tag_in_session(
         ``(touched, skipped_locked)``: the ids that gained the tag, and the ids
         that lack it but sit in a locked set, both sorted.
     """
+    claim_tag_in_session(session, picture_ids, tag)
     lacking = pictures_lacking(session, picture_ids, tag)
     if not lacking:
         return [], []
