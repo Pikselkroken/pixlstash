@@ -829,12 +829,15 @@ async function loadSavedRecipes() {
   try {
     const rows = await listSavedRecipes(key);
     // The key may have moved on while the read was out - the filmstrip steps
-    // through pictures faster than a round trip.
-    if (key === props.recipe?.workflowId) savedRecipes.value = rows;
+    // through pictures faster than a round trip. Not asked of the recipe on
+    // screen: that is empty between two pictures, and `loadedKey` would then
+    // keep this workflow from being read again.
+    if (key === loadedKey.value) savedRecipes.value = rows;
   } catch (err) {
     // A banner that cannot be drawn is not a failure of the tab: the reading
     // above it is what the reader came for, so this is logged and dropped.
     console.warn("Could not read your saved recipes for this picture:", err);
+    if (key !== loadedKey.value) return;
     savedRecipes.value = [];
     loadedKey.value = "";
   }
