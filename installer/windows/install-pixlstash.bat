@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 
 set "APP_DIR=%~1"
 if "%APP_DIR%"=="" (
@@ -39,13 +39,13 @@ if exist "%VENV_DIR%\" (
         echo Existing virtual environment does not run Python 3.11+; recreating it.
         rmdir /s /q "%VENV_DIR%"
         if exist "%VENV_DIR%\" (
-            echo Error: Could not remove %VENV_DIR%. Close PixlStash and try again.
+            echo Error: Could not remove "%VENV_DIR%". Close PixlStash and try again.
             exit /b 1
         )
     )
 )
 if not exist "%VENV_DIR%\" (
-    echo Creating virtual environment in %VENV_DIR%
+    echo Creating virtual environment in "%VENV_DIR%"
     %PYTHON_CMD% -m venv "%VENV_DIR%"
     if errorlevel 1 (
         echo Error: Failed to create virtual environment.
@@ -55,7 +55,7 @@ if not exist "%VENV_DIR%\" (
 
 set "PIP_EXE=%VENV_DIR%\Scripts\pip.exe"
 if not exist "%PIP_EXE%" (
-    echo Error: pip not found in virtual environment: %PIP_EXE%
+    echo Error: pip not found in virtual environment: "%PIP_EXE%"
     exit /b 1
 )
 
@@ -67,11 +67,11 @@ for /f "delims=" %%F in ('dir /b /o-d "%WHEEL_DIR%\pixlstash-*.whl" 2^>nul') do 
 )
 
 if not defined WHEEL_FILE (
-    echo Error: No pixlstash wheel found in %WHEEL_DIR%
+    echo Error: No pixlstash wheel found in "%WHEEL_DIR%"
     exit /b 1
 )
 
-echo Installing wheel: %WHEEL_DIR%\%WHEEL_FILE%
+echo Installing wheel: "%WHEEL_DIR%\%WHEEL_FILE%"
 "%VENV_DIR%\Scripts\python.exe" -m pip install --upgrade pip setuptools wheel
 if errorlevel 1 exit /b 1
 
