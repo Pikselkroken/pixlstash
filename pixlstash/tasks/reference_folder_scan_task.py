@@ -1763,12 +1763,14 @@ class ReferenceFolderScanTask(BaseTask):
 
         Only a 1:1 match on ``(pixel_sha, size_bytes)`` counts as a move, and
         only when no unchanged file in the folder shares that key either.
-        Scrapheap rows are never the *source* of a move (a hidden soft-deleted
-        row would otherwise swallow an unrelated new file of the same content)
-        but do count as unchanged files blocking one, since their file is still
-        on disk.  A present file whose ``pixel_sha`` has not been backfilled yet
-        blocks every candidate of its own size, since it could be a copy of any
-        of them.
+        Rows the owner put in the Scrapheap are never the *source* of a move (a
+        hidden soft-deleted row would otherwise swallow an unrelated new file of
+        the same content) but do count as unchanged files blocking one, since
+        their file is still on disk.  A row in the Scrapheap because its file
+        vanished can be the source, unless a live picture sharing the key lost
+        its file in this scan: then that picture moved.  A present file whose
+        ``pixel_sha`` has not been backfilled yet blocks every candidate of its
+        own size, since it could be a copy of any of them.
         Identical pixels at several paths are genuine copies, and the rows
         behind them can differ in tags, sets and scores - pairing them by guess
         would move one picture's work onto another picture's file, which is the
@@ -1813,7 +1815,8 @@ class ReferenceFolderScanTask(BaseTask):
         # The exception is a row a sweep moved to the Scrapheap because its
         # file vanished (``is_vanished``). Its file is away by definition, and
         # the same bytes arriving is that file coming back, so it may be a
-        # move's source; ``apply_moves`` takes it out of the Scrapheap.
+        # move's source; ``apply_moves`` takes it out of the Scrapheap. A live
+        # picture with the same key goes before it, see below.
         gone_by_key: dict[tuple[str, int | None], list[str]] = {}
         for path in removed_paths:
             picture = existing_by_path[path]
@@ -1899,6 +1902,12 @@ class ReferenceFolderScanTask(BaseTask):
                     self._folder_path,
                 )
                 continue
+            # A row already in the Scrapheap lost its file before this scan, so
+            # a picture whose file went away now is the one that moved. Counting
+            # both would refuse every later move of a picture whose copy the
+            # owner deleted, for as long as the copy waits in the Scrapheap.
+            live = [path for path in old_paths if not existing_by_path[path].deleted]
+            old_paths = live or old_paths
             stable = stable_counts.get(key, 0)
             if len(old_paths) == 1 and len(candidates) == 1 and stable == 0:
                 moved[old_paths[0]] = candidates[0]

@@ -7478,6 +7478,11 @@ and updates `file_path` on the existing row instead.
 - **Confirmation stops at the size.** Import de-dup follows a candidate match
   with a full-byte hash of *both* sides; here one side is a file that no longer
   exists, so the stored columns are all there is to compare.
+- **A live picture goes before one already in the Scrapheap.** A row whose file
+  vanished stays in the Scrapheap with its key until retention empties it. When
+  a live picture with the same key loses its file in this scan, that picture is
+  the one that moved. So a copy the owner deleted earlier does not make a later
+  rename ambiguous.
 - **A file saved over after indexing is hashed again when the watcher reports
   it.** An edited file keeps its path, so the scan has no other reason to read
   it, and its next move would pair with nothing and cost the row.
