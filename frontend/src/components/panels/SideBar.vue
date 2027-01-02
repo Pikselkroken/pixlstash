@@ -1925,6 +1925,41 @@ function currentScopeContext() {
     : { mode: "global", projectId: null };
 }
 
+// The Folders branch each person of the last mix was picked in: a mix is shown
+// in the whole library, so the scope no longer says it.
+let pickedIn = new Map();
+
+/**
+ * The scope for a Ctrl-click that leaves `ids` picked, `added` the one it added
+ * if it did. Library's rows are all in the scope in view, so it stays. Folders
+ * shows every project: people from one branch stay in that project, and people
+ * from several open the whole library, the only scope that holds them all.
+ */
+function severalPeopleContext(ids, added) {
+  const mix = pickedIn;
+  pickedIn = new Map();
+  if (!scopeOverride) return currentScopeContext();
+  const inView =
+    projectViewMode.value === "project"
+      ? (selectedProjectId.value ?? null)
+      : undefined;
+  // Back, a link or a plain click can have put other people in view since.
+  const picked = selectedCharacterIdSet.value;
+  const isMix =
+    picked.size === mix.size && [...picked].every((id) => mix.has(id));
+  const branches = new Map(
+    ids.map((id) => {
+      if (id === added) return [id, scopeOverride.projectId];
+      return [id, inView === undefined && isMix ? mix.get(id) : inView];
+    }),
+  );
+  const [branch, ...others] = new Set(branches.values());
+  if (others.length) pickedIn = branches;
+  return branch === undefined || others.length
+    ? { mode: "global", projectId: null }
+    : { mode: "project", projectId: branch };
+}
+
 function selectCharacter(id, label = null, event = null) {
   clearCountNew(id);
   const isSpecial =
@@ -1935,9 +1970,6 @@ function selectCharacter(id, label = null, event = null) {
 
   if (!isMultiToggle) {
     const numId = Number(id);
-    const singleChar = isSpecial
-      ? null
-      : characters.value.find((c) => c.id === numId);
     // Compute the full project context so App.vue can apply everything
     // atomically without relying on any pre-existing store state.
     let projectContext;
@@ -1962,7 +1994,6 @@ function selectCharacter(id, label = null, event = null) {
       id,
       label,
       ids: isSpecial ? [] : [numId],
-      projectIds: singleChar ? { [numId]: singleChar.project_id ?? null } : {},
       projectContext,
     });
     return;
@@ -1974,23 +2005,15 @@ function selectCharacter(id, label = null, event = null) {
 
   if (currentIds.size === 0) {
     // Nothing selected yet - treat as plain click
-    const singleChar0 = characters.value.find((c) => c.id === numericId);
-    const charProjectId0 = singleChar0?.project_id ?? null;
-    emit("select-set", null);
-    emit("select-character", {
-      id,
-      label,
-      ids: [numericId],
-      projectIds: singleChar0 ? { [numericId]: charProjectId0 } : {},
-      projectContext: currentScopeContext(),
-    });
+    selectCharacter(id, label);
     return;
   }
 
-  if (currentIds.has(numericId)) {
-    currentIds.delete(numericId);
-  } else {
+  const added = !currentIds.has(numericId);
+  if (added) {
     currentIds.add(numericId);
+  } else {
+    currentIds.delete(numericId);
   }
 
   const nextIds = Array.from(currentIds).sort((a, b) => a - b);
@@ -1999,23 +2022,17 @@ function selectCharacter(id, label = null, event = null) {
       id: ALL_PICTURES_ID,
       label: null,
       ids: [],
-      projectIds: {},
     });
     return;
   }
 
   // Keep the primary view unchanged on ctrl-click
   const primaryId = selectionStore.selectedCharacter ?? nextIds[0];
-  const multiProjectIds = {};
-  for (const cid of nextIds) {
-    const c = characters.value.find((ch) => ch.id === cid);
-    multiProjectIds[cid] = c?.project_id ?? null;
-  }
   emit("select-character", {
     id: primaryId,
     label: null,
     ids: nextIds,
-    projectIds: multiProjectIds,
+    projectContext: severalPeopleContext(nextIds, added ? numericId : null),
   });
 }
 
@@ -2029,15 +2046,12 @@ function selectSet(setId, label = null, event = null) {
 
   const isMultiToggle = Boolean(event?.ctrlKey || event?.metaKey);
   if (!isMultiToggle) {
-    const singleSet = pictureSets.value.find((s) => s.id === numericSetId);
-    const setProjectId = singleSet?.project_id ?? null;
     // Opens inside the current scope, as a person does (see selectCharacter).
     emit("select-set", {
       id: numericSetId,
       label,
       ids: [numericSetId],
       names: { [numericSetId]: label || String(numericSetId) },
-      projectIds: { [numericSetId]: setProjectId },
       projectContext: currentScopeContext(),
     });
     return;
@@ -2056,20 +2070,16 @@ function selectSet(setId, label = null, event = null) {
   }
   const primarySet = pictureSets.value.find((pset) => pset.id === ids[0]);
   const setNames = {};
-  const setProjectIds = {};
   for (const sid of ids) {
     const found = pictureSets.value.find((p) => p.id === sid);
-    if (found) {
-      setNames[sid] = found.name;
-      setProjectIds[sid] = found.project_id ?? null;
-    }
+    if (found) setNames[sid] = found.name;
   }
   emit("select-set", {
     id: ids[0],
     label: primarySet?.name || label,
     ids,
     names: setNames,
-    projectIds: setProjectIds,
+    projectContext: currentScopeContext(),
   });
 }
 
@@ -2119,7 +2129,6 @@ function leaveDeletedView() {
     id: ALL_PICTURES_ID,
     label: null,
     ids: [],
-    projectIds: {},
     projectContext: currentScopeContext(),
   });
 }

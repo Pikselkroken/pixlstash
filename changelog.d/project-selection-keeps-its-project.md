@@ -1,0 +1,1 @@
+- Fixed: Several people or sets picked with Ctrl-click inside a project now show the pictures of that project, also after a reload. Before, someone who is in more than one project could switch the grid to another project or to the whole library, and a reload could empty it.

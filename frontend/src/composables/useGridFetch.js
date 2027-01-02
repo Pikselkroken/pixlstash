@@ -333,28 +333,16 @@ export function useGridFetch(
             String(selectionStore.setDifferenceBaseId),
           );
         }
-        if (projectStore.projectViewMode === "project") {
-          // Derive effective project_id from per-set data; skip when sets span multiple projects.
-          const pidSet = new Set(
-            normalizedSelectedSetIds.value.map(
-              (id) => projectStore.setProjectIds?.[id] ?? null,
-            ),
-          );
-          if (pidSet.size === 1) {
-            const pid = [...pidSet][0];
-            params.append("project_id", pid != null ? pid : "UNASSIGNED");
-          }
-        }
       } else if (primarySelectedSetId.value != null) {
         params.append("set_id", String(primarySelectedSetId.value));
-        if (projectStore.projectViewMode === "project") {
-          params.append(
-            "project_id",
-            projectStore.selectedProjectId != null
-              ? projectStore.selectedProjectId
-              : "UNASSIGNED",
-          );
-        }
+      }
+      if (projectStore.projectViewMode === "project") {
+        params.append(
+          "project_id",
+          projectStore.selectedProjectId != null
+            ? projectStore.selectedProjectId
+            : "UNASSIGNED",
+        );
       }
     } else if (isMultiCharacterView.value) {
       for (const charId of normalizedSelectedCharacterIds.value) {
@@ -365,17 +353,12 @@ export function useGridFetch(
         selectionStore.characterMultiMode ?? "union",
       );
       if (projectStore.projectViewMode === "project") {
-        // Derive effective project_id from per-character data; if all chars share
-        // the same project use it, if they span multiple projects skip the filter.
-        const pidSet = new Set(
-          normalizedSelectedCharacterIds.value.map(
-            (id) => projectStore.characterProjectIds?.[id] ?? null,
-          ),
+        params.append(
+          "project_id",
+          projectStore.selectedProjectId != null
+            ? projectStore.selectedProjectId
+            : "UNASSIGNED",
         );
-        if (pidSet.size === 1) {
-          const pid = [...pidSet][0];
-          params.append("project_id", pid != null ? pid : "UNASSIGNED");
-        }
       }
     } else if (
       selectionStore.selectedCharacter !== undefined &&
@@ -1101,30 +1084,16 @@ export function useGridFetch(
                 String(selectionStore.setDifferenceBaseId),
               );
             }
-            if (projectStore.projectViewMode === "project") {
-              const _pidSet = new Set(
-                normalizedSelectedSetIds.value.map(
-                  (id) => projectStore.setProjectIds?.[id] ?? null,
-                ),
-              );
-              if (_pidSet.size === 1) {
-                const _pid = [..._pidSet][0];
-                _charP.set(
-                  "project_id",
-                  _pid != null ? String(_pid) : "UNASSIGNED",
-                );
-              }
-            }
           } else if (primarySelectedSetId.value != null) {
             _charP.set("set_id", String(primarySelectedSetId.value));
-            if (projectStore.projectViewMode === "project") {
-              _charP.set(
-                "project_id",
-                projectStore.selectedProjectId != null
-                  ? String(projectStore.selectedProjectId)
-                  : "UNASSIGNED",
-              );
-            }
+          }
+          if (projectStore.projectViewMode === "project") {
+            _charP.set(
+              "project_id",
+              projectStore.selectedProjectId != null
+                ? String(projectStore.selectedProjectId)
+                : "UNASSIGNED",
+            );
           }
         } else if (_charIds.length > 1) {
           for (const id of _charIds) _charP.append("character_ids", String(id));
@@ -1132,20 +1101,13 @@ export function useGridFetch(
             "character_mode",
             selectionStore.characterMultiMode ?? "union",
           );
-          // Only apply project filter when all selected characters share the same project.
           if (projectStore.projectViewMode === "project") {
-            const _pidSet = new Set(
-              _charIds.map(
-                (id) => projectStore.characterProjectIds?.[id] ?? null,
-              ),
+            _charP.set(
+              "project_id",
+              projectStore.selectedProjectId != null
+                ? String(projectStore.selectedProjectId)
+                : "UNASSIGNED",
             );
-            if (_pidSet.size === 1) {
-              const _pid = [..._pidSet][0];
-              _charP.set(
-                "project_id",
-                _pid != null ? String(_pid) : "UNASSIGNED",
-              );
-            }
           }
         } else if (_selChar === String(SCRAPHEAP_PICTURES_ID)) {
           _charP.set("only_deleted", "true");

@@ -411,16 +411,11 @@ const STORES = [
     name: "useProjectStore",
     use: useProjectStore,
     seed: (s) => {
-      s.characterProjectIds = { 1: 9 };
-      s.setProjectIds = { 2: 9 };
       s.selectedProjectId = 9;
       s.projectViewMode = "project";
     },
     isEmpty: (s) =>
-      Object.keys(s.characterProjectIds).length === 0 &&
-      Object.keys(s.setProjectIds).length === 0 &&
-      s.selectedProjectId === null &&
-      s.projectViewMode === "global",
+      s.selectedProjectId === null && s.projectViewMode === "global",
   },
   {
     name: "useSelectionStore",

@@ -5,6 +5,7 @@ import { useSortStore } from "../stores/useSortStore.js";
 import { useFilterStore } from "../stores/useFilterStore.js";
 import { useSelectionStore } from "../stores/useSelectionStore.js";
 import { useInboxStore } from "../stores/useInboxStore.js";
+import { useProjectStore } from "../stores/useProjectStore.js";
 import { useDedupStore } from "../stores/useDedupStore.js";
 import { useGridFetch } from "./useGridFetch.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
@@ -328,6 +329,46 @@ describe("useGridFetch streaming path", () => {
     expect(streamPictures.mock.calls[0][0]).toContain(cluster);
     expect(grid.buildPictureIdsQueryParams()).toContain(cluster);
     expect(grid.buildFilterCountBaseQuery()).not.toContain("face_cluster");
+  });
+
+  it.each([
+    [
+      "people",
+      {
+        normalizedSelectedCharacterIds: ref([5, 6]),
+        isMultiCharacterView: ref(true),
+      },
+    ],
+    [
+      "sets",
+      {
+        normalizedSelectedSetIds: ref([5, 6]),
+        hasSetSelection: ref(true),
+        isSetOverlapView: ref(true),
+      },
+    ],
+  ])("narrows several %s to the project in view, on every request", async (_what, extraRefs) => {
+    getPictureCount.mockResolvedValue({ count: 1 });
+    streamPictures.mockResolvedValue({ pictures: [{ id: 17 }] });
+    const { grid } = makeHarness({ extraRefs });
+    const project = useProjectStore();
+    project.projectViewMode = "project";
+    for (const [id, sent] of [
+      [2, "2"],
+      [null, "UNASSIGNED"],
+    ]) {
+      project.selectedProjectId = id;
+      getPictureCount.mockClear();
+      streamPictures.mockClear();
+      await grid.fetchAllGridImages({ force: true });
+      for (const query of [
+        getPictureCount.mock.calls[0][0],
+        streamPictures.mock.calls[0][0],
+        grid.buildPictureIdsQueryParams(),
+      ]) {
+        expect(new URLSearchParams(query).get("project_id")).toBe(sent);
+      }
+    }
   });
 
   it("trims trailing placeholders when the stream yields fewer rows than the count", async () => {
