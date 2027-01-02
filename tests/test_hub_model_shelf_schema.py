@@ -33,6 +33,7 @@ from pixlstash.hub.schema import (
     _V2_MODEL,
     _V2_MODEL_FILE,
     _backfill_base_model_canonical,
+    _reidentify_declared_names,
     _reidentify_filename_guesses,
     apply_migrations,
     read_schema_version,
@@ -1807,3 +1808,89 @@ class TestDatasetSnapshotStore:
             training_runs.delete_run(store, "lib-a", live, only_finished=True) is None
         )
         assert _snapshot_rows(store) == (1, 1)
+
+
+class TestDeclaredNamesReadAgain:
+    """Data step 28: declared names the matcher now reads differently."""
+
+    ROWS = {
+        # (stored base model, canonical, source) -> what step 28 leaves.
+        "other_version": (
+            ("qwen_image_2", "Qwen-Image", "declared_fuzzy"),
+            (None, None),
+        ),
+        # Read from `modelspec.architecture`, which no column keeps.
+        "no_stored_name": ((None, "Wan 2.2", "declared_fuzzy"), (None, None)),
+        "typo": (
+            ("ilustrius", "Illustrious XL", "declared_fuzzy"),
+            ("Illustrious XL", "declared_fuzzy"),
+        ),
+        "now_exact": (
+            ("wan_2.2_14b", "Wan 2.2", "declared_fuzzy"),
+            ("Wan 2.2", "declared"),
+        ),
+        # A new file with this declared name gets no answer from its filename.
+        "filename_other_version": (
+            ("hunyuan-image-2.1", "HunyuanImage 3.0", "filename"),
+            (None, None),
+        ),
+        "filename_guess_other_version": (
+            ("hunyuan-image-2.1", "HunyuanImage 3.0", "filename_fuzzy"),
+            (None, None),
+        ),
+        "filename": (
+            ("my own merge", "SDXL 1.0", "filename"),
+            ("SDXL 1.0", "filename"),
+        ),
+        "filename_alone": ((None, "SDXL 1.0", "filename"), ("SDXL 1.0", "filename")),
+        "civitai_label": (
+            ("Wan Video 2.2 I2V-A14B", None, "civitai"),
+            ("Wan 2.2", "civitai"),
+        ),
+        "civitai_unknown": (("Qwen 2", None, "civitai"), (None, "civitai")),
+        # A person's answer stays, "none of these" included.
+        "person_none": (("flux2", None, "user"), (None, "user")),
+        "person": (("qwen_image_2", "Qwen-Image", "user"), ("Qwen-Image", "user")),
+        "declared": (("sdxl", "SDXL 1.0", "declared"), ("SDXL 1.0", "declared")),
+    }
+
+    def _fill(self, hub):
+        for name, ((base_model, canonical, source), _) in self.ROWS.items():
+            add_model(
+                hub,
+                sha256=name,
+                filename=name,
+                base_model=base_model,
+                base_model_canonical=canonical,
+                base_model_source=source,
+            )
+        return {name: expected for name, (_, expected) in self.ROWS.items()}
+
+    def test_it_changes_only_near_misses_and_unread_civitai_labels(self, hub):
+        apply_migrations(hub)
+        expected = self._fill(hub)
+
+        assert _reidentify_declared_names(hub) == 6
+        assert TestBaseModelCanonicalBackfill._identified(hub) == expected
+        assert _reidentify_declared_names(hub) == 0
+
+    def test_apply_migrations_runs_it_on_a_data_v27_hub(self, hub):
+        apply_migrations(hub)
+        expected = self._fill(hub)
+        wan27 = "Wan_Video_2.7_style.safetensors"
+        add_model(
+            hub,
+            sha256="wan27",
+            filename=wan27,
+            base_model_canonical="Wan 2.2",
+            base_model_source="filename",
+        )
+        hub.execute("PRAGMA user_version = 27")
+        hub.commit()
+
+        apply_migrations(hub)
+
+        assert TestBaseModelCanonicalBackfill._identified(hub) == {
+            **expected,
+            wan27: ("Wan 2.7", "filename"),
+        }
