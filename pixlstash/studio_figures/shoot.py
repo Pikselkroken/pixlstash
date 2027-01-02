@@ -517,6 +517,7 @@ def _shoot(
             outfit=m.outfit,
             looks=m.looks,
             outfit_pictured=path is not None,
+            doing=m.doing,
         )
         for m, path in zip(plan.cast, outfit_paths)
     ]
