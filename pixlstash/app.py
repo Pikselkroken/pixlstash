@@ -680,6 +680,14 @@ def _configure_logging(server_config: dict) -> None:
     setup_logging(log_file=log_file, log_level=log_level)
 
 
+def _report_startup_checks(exc: StartupCheckError) -> int:
+    """Print what stopped the start and return the exit code."""
+    print("Startup checks failed. Please resolve the following issues:")
+    for failure in exc.failures:
+        print(f"- {failure}")
+    return 1
+
+
 def main():
     _boot_t0 = time.perf_counter()
     force_utf8_streams()
@@ -689,7 +697,13 @@ def main():
     # config: the identity is classed as a new install only while there is
     # none. Server.__init__ calls it again, which is then a no-op.
     ensure_install_identity(args.server_config)
-    ran_bootstrap = _bootstrap_server_config(args.server_config, force=args.bootstrap)
+    try:
+        ran_bootstrap = _bootstrap_server_config(
+            args.server_config, force=args.bootstrap
+        )
+        server_config = Server.init_server_config(args.server_config)
+    except StartupCheckError as exc:
+        return _report_startup_checks(exc)
     Server.DEFAULT_CLEANUP_MISSING_PICTURES = bool(args.cleanup_missing_pictures)
 
     path_map: dict[str, str] = {}
@@ -700,7 +714,6 @@ def main():
             return 1
         path_map[parts[0]] = parts[1]
 
-    server_config = Server.init_server_config(args.server_config)
     _prepare_startup_permissions(args.server_config, server_config)
 
     _configure_logging(server_config)
@@ -727,10 +740,7 @@ def main():
             os.environ[VAULT_RECREATE_ENV] = "1"
             server = build_server()
     except StartupCheckError as exc:
-        print("Startup checks failed. Please resolve the following issues:")
-        for failure in exc.failures:
-            print(f"- {failure}")
-        return 1
+        return _report_startup_checks(exc)
     except (HubPermissionError, TrustedSQLiteLocationError) as exc:
         # Suspicious cases (foreign owner, symlink/junction, replaced file) are
         # deliberately not offered to chmod, but they still deserve a concise

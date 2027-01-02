@@ -55,9 +55,12 @@ def _settings(started) -> dict:
     return json.loads(started.stderr)
 
 
-def test_a_first_start_that_cannot_write_its_settings_is_made_good_by_the_next(start):
+def test_a_first_start_that_cannot_write_its_settings_is_made_good_by_the_next(
+    start, tmp_path
+):
     """No file may grow in the first start, which is what a full disk does."""
     assert start("ulimit -f 0").returncode != 0
+    assert not (tmp_path / "config" / "server-config.json").exists()
 
     assert _settings(start())["port"] == 9537
 

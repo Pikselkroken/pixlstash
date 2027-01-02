@@ -30,7 +30,8 @@ chmod 700 "$CONFIG_DIR" || echo "warning: could not chmod 700 $CONFIG_DIR - Pixl
 # Write a default config on first run with Docker-appropriate settings
 # (host 0.0.0.0 so the server is reachable from outside the container).
 # If the config already exists it is left untouched so user edits survive restarts.
-# An empty one holds no edits: it is what a first run on a full disk leaves behind.
+# An empty one holds no edits: older images left one behind when the first run hit
+# a full disk.
 if [ ! -s "$CONFIG_PATH" ]; then
     echo "Creating default server config at $CONFIG_PATH"
     # Before the config exists, or the anonymous install ID is classed as an
@@ -41,7 +42,9 @@ if [ ! -s "$CONFIG_PATH" ]; then
     DEFAULT_IMAGE_ROOT="$(dirname "$CONFIG_PATH")/images"
     IMAGE_ROOT="${PIXLSTASH_IMAGE_ROOT:-$DEFAULT_IMAGE_ROOT}"
     mkdir -p -m 700 "$IMAGE_ROOT"
-    cat > "$CONFIG_PATH" <<EOF
+    # Written beside it and moved into place, so a start that is cut short never
+    # leaves a part of the file under its real name.
+    cat > "$CONFIG_PATH.tmp" <<EOF
 {
   "host": "$HOST",
   "port": $PORT,
@@ -58,6 +61,7 @@ if [ ! -s "$CONFIG_PATH" ]; then
   "watch_folders": []
 }
 EOF
+    mv "$CONFIG_PATH.tmp" "$CONFIG_PATH"
 fi
 
 exec python -m pixlstash.app --server-config "$CONFIG_PATH" "$@"
