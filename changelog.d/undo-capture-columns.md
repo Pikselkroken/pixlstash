@@ -1,0 +1,1 @@
+- Rating many pictures at once is faster.
