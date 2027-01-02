@@ -56,6 +56,39 @@ const VERSION_CHECK_SECURITY_KEY = "pixlstash:lastSecurityLevel";
 const VERSION_CHECK_DISMISSED_KEY = "pixlstash:dismissedUpdateVersion";
 const VERSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
+// A request from the page carries the address PixlStash is opened at, in
+// `Origin` and `Referer`. For a self-hosted server that can be a personal
+// domain name, and PRIVACY.md promises that only the version and install type
+// are sent. `referrerPolicy` does not cover `Origin`. A worker made from a
+// `data:` URL has no origin of its own, so the browser sends `Origin: null` and
+// no `Referer`.
+const REQUEST_WORKER_URL = `data:text/javascript,${encodeURIComponent(`
+onmessage = ({ data: url }) =>
+  fetch(url)
+    .then((r) => r.json())
+    .then(
+      (body) => postMessage({ body }),
+      (e) => postMessage({ error: String(e) }),
+    );
+`)}`;
+
+/** GET `url` as JSON without telling the other server where this page lives. */
+function fetchJsonWithoutOrigin(url) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(REQUEST_WORKER_URL);
+    worker.onmessage = ({ data }) => {
+      worker.terminate();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.body);
+    };
+    worker.onerror = (e) => {
+      worker.terminate();
+      reject(new Error(e.message || "the request worker did not start"));
+    };
+    worker.postMessage(url);
+  });
+}
+
 export function useVersionCheck(installType, checkForUpdates, enabled = true) {
   const latestVersion = ref(null);
   const latestVersionUrl = ref(null);
@@ -117,8 +150,7 @@ export function useVersionCheck(installType, checkForUpdates, enabled = true) {
     // changes host or port lands on an empty throttle and checks once more --
     // see the port derivation in electron/src/backend/ServerProcess.ts.
     localStorage.setItem(VERSION_CHECK_STORAGE_KEY, String(Date.now()));
-    fetch(url)
-      .then((r) => r.json())
+    fetchJsonWithoutOrigin(url)
       .then((data) => {
         localStorage.setItem(VERSION_CHECK_SECURITY_KEY, data?.security ?? "");
         const remote = data?.version;

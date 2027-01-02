@@ -55,3 +55,36 @@ test('telemetry consent preview stays compact while choices are explored', async
     expect(restore.ok()).toBe(true)
   }
 })
+
+test('the update check does not tell the website where this server is', async ({
+  apiContext,
+  page,
+}) => {
+  const optIn = await apiContext.patch('/api/v1/users/me/config', {
+    data: { ...OPTED_OUT, check_for_updates: true },
+  })
+  expect(optIn.ok()).toBe(true)
+
+  try {
+    // Takes precedence over the fixture's block, and never reaches the website.
+    const sent = []
+    await page.route('https://pixlstash.dev/latest-version/**', async (route) => {
+      sent.push(await route.request().allHeaders())
+      await route.fulfill({
+        headers: { 'access-control-allow-origin': '*' },
+        json: { version: '999.0.0', security: null },
+      })
+    })
+
+    await page.goto('/')
+    await expect(page.locator('.titlebar-update')).toContainText('v999.0.0')
+    expect(sent).toHaveLength(1)
+    expect(sent[0].origin).toBe('null')
+    expect(sent[0].referer).toBeUndefined()
+  } finally {
+    const restore = await apiContext.patch('/api/v1/users/me/config', {
+      data: OPTED_OUT,
+    })
+    expect(restore.ok()).toBe(true)
+  }
+})

@@ -46,7 +46,8 @@ two pieces of information, both in the request URL:
 As with any request to any website, the receiving server and its content-delivery
 network (Cloudflare) also see ordinary request information such as your IP address,
 the time of the request, and your app/browser user-agent. **No part of your
-library, no login, and no personal identifier is included.**
+library, no login, and no personal identifier is included.** The address you open
+PixlStash at is not sent either.
 
 We use this information to:
 
