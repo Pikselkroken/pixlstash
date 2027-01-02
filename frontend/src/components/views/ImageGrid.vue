@@ -7763,16 +7763,28 @@ const {
 
 // The lightbox flips its own copy at once; a refused change puts it back there
 // as well as on the tiles, even after the reader has moved to another picture.
-async function applyLightboxFavourite(img, on) {
-  if (!(await setFavourite([img.id], on))) {
-    lightboxRef.value?.restoreRating(img.id, "favourite", on, !on);
-  }
+function putBackInLightbox(img, field, refusedValue) {
+  return (now) =>
+    lightboxRef.value?.restoreRating(
+      img.id,
+      field,
+      refusedValue,
+      now.get(String(img.id)),
+    );
 }
 
-async function applyLightboxScore(img, score, previous) {
-  if (!(await applyScore(img, score))) {
-    lightboxRef.value?.restoreRating(img.id, "score", score, previous);
-  }
+function applyLightboxFavourite(img, on) {
+  return setFavourite([img.id], on, {
+    previous: !on,
+    onRefused: putBackInLightbox(img, "favourite", on),
+  });
+}
+
+function applyLightboxScore(img, score, previous) {
+  return applyScore(img, score, {
+    previous,
+    onRefused: putBackInLightbox(img, "score", score),
+  });
 }
 
 // ============================================================

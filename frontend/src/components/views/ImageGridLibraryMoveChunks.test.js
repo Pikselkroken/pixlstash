@@ -696,3 +696,49 @@ describe("rapid lightbox deletes", () => {
     expect(apiDelete).not.toHaveBeenCalled();
   });
 });
+
+describe("a heart or rating the server refuses in the lightbox", () => {
+  const restoreRating = vi.fn();
+  const Lightbox = {
+    emits: ["apply-favourite", "apply-score"],
+    render: () => null,
+    methods: { restoreRating },
+  };
+  let answers;
+
+  beforeEach(async () => {
+    restoreRating.mockClear();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await prepareGrid({ Lightbox });
+    answers = [];
+    apiPost.mockReset().mockImplementation(
+      () => new Promise((resolve, reject) => answers.push({ resolve, reject })),
+    );
+  });
+
+  const change = (...args) => wrapper.findComponent(Lightbox).vm.$emit(...args);
+  const refuse = async (n) => {
+    answers[n].reject(new Error("Library is busy"));
+    await flushPromises();
+  };
+
+  it("goes back to what the server holds, once no newer change waits", async () => {
+    change("apply-favourite", { id: 1 }, true);
+    change("apply-favourite", { id: 1 }, false);
+    change("apply-favourite", { id: 1 }, true);
+    await refuse(0);
+    expect(restoreRating).not.toHaveBeenCalled();
+    // The last change. The one in between was never sent.
+    await refuse(1);
+    expect(answers).toHaveLength(2);
+    expect(restoreRating.mock.calls).toEqual([[1, "favourite", true, false]]);
+  });
+
+  it("puts back the rating the lightbox had, not an unsaved one", async () => {
+    change("apply-score", { id: 1 }, 4, 2);
+    change("apply-score", { id: 1 }, 5, 4);
+    await refuse(0);
+    await refuse(1);
+    expect(restoreRating.mock.calls).toEqual([[1, "score", 5, 2]]);
+  });
+});

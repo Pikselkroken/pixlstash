@@ -873,30 +873,40 @@ export async function restoreImpossibleTags(pairs) {
  * @param {Object} [options]
  * @param {boolean} [options.onlyUnscored=false] - leave already-scored
  *   pictures alone.
+ * @param {string} [options.batchId] - groups the requests of one gesture into
+ *   one undo step.
  * @returns {Promise<Object>} the response body.
  */
 export async function applyScores(
   scores,
-  { onlyUnscored = false } = {},
+  { onlyUnscored = false, batchId } = {},
 ) {
   return unwrap(apiClient.post(`/pictures/apply-scores`, {
     scores,
     only_unscored: onlyUnscored,
-  }));
+  }, operationBatchHeaders(batchId)));
 }
 
 /**
  * Mark or unmark pictures as the owner's favourites.
  * @param {Array<number|string>} pictureIds
  * @param {boolean} favourite - true marks, false unmarks.
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - groups the requests of one gesture into
+ *   one undo step.
  * @returns {Promise<{updated_ids: number[]}>} the response body.
  */
-export async function setPicturesFavourite(pictureIds, favourite) {
+export async function setPicturesFavourite(
+  pictureIds,
+  favourite,
+  { batchId } = {},
+) {
   return unwrap(
-    apiClient.post(`/pictures/favourite`, {
-      picture_ids: pictureIds,
-      favourite,
-    }),
+    apiClient.post(
+      `/pictures/favourite`,
+      { picture_ids: pictureIds, favourite },
+      operationBatchHeaders(batchId),
+    ),
   );
 }
 

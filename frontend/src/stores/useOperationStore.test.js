@@ -726,6 +726,88 @@ describe("useOperationStore - undo and redo", () => {
     expect(store.canRedo).toBe(true);
   });
 
+  it.each([
+    ["undo", (store) => store.undo(), undoLastOperation],
+    ["undoTo", (store) => store.undoTo(10), undoOperation],
+    ["undoBatchById", (store) => store.undoBatchById("b"), undoBatch],
+  ])("%s waits for a rating that is still sent in parts", async (_, run, api) => {
+    const store = await primed([op({ id: 10, batch_id: "b" })]);
+    api.mockResolvedValue({ operations: [] });
+    let refuse;
+    store.holdUndoFor(new Promise((_, reject) => (refuse = reject)));
+    const undoing = run(store);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api).not.toHaveBeenCalled();
+
+    // The rating is refused in the end: the undo goes out all the same.
+    refuse(new Error("refused"));
+    await undoing;
+    expect(api).toHaveBeenCalledTimes(1);
+
+    await run(store);
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the rating it waited for, not the step before it", async () => {
+    const store = await primed([op({ id: 10, summary: "Added a tag" })]);
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    undoLastOperation.mockResolvedValue({ operations: [] });
+    const undoing = store.undo();
+    serve([op({ id: 11, summary: "Rated 3 pictures" }), op({ id: 10 })]);
+    rating.resolve();
+    await undoing;
+    expect(store.receipt).toMatchObject({ mode: "undone", operationId: 11 });
+  });
+
+  it("waits for a rating that started while it waited for another", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({ operations: [] });
+    const [first, meanwhile, last] = [deferred(), deferred(), deferred()];
+    store.holdUndoFor(first.promise);
+    const undoing = store.undo();
+    store.holdUndoFor(meanwhile.promise);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoLastOperation).not.toHaveBeenCalled();
+
+    // This one starts while the history is read again.
+    const history = deferred();
+    listOperations.mockReturnValueOnce(history.promise);
+    meanwhile.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    store.holdUndoFor(last.promise);
+    history.resolve([op({ id: 10 })]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoLastOperation).not.toHaveBeenCalled();
+
+    last.resolve();
+    await undoing;
+    expect(undoLastOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wait for a rating of the session before", async () => {
+    const store = await primed([op({ id: 10 })]);
+    store.holdUndoFor(new Promise(() => {}));
+    transitionSession();
+    await store.refresh();
+    undoLastOperation.mockResolvedValue({ operations: [] });
+    store.undo();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoLastOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no undo when the session ended while it waited", async () => {
+    const store = await primed([op({ id: 10 })]);
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    const undoing = store.undo();
+    transitionSession();
+    rating.resolve();
+    expect(await undoing).toBeNull();
+    expect(undoLastOperation).not.toHaveBeenCalled();
+  });
+
   it("refuses to undo when there is nothing to undo", async () => {
     const store = useOperationStore();
     serve([]);
@@ -910,6 +992,62 @@ describe("useOperationStore - undoTo walks the stack", () => {
     });
   });
 
+  // The server refuses a step while a newer one is not undone.
+  it("starts at the rating that was stored while it waited", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) => ({
+      operations: [op({ id })],
+    }));
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    const undoing = store.undoTo(12);
+    serve([op({ id: 14 }), op({ id: 13 }), op({ id: 12 })]);
+    rating.resolve();
+
+    expect(await undoing).toBe(3);
+    expect(undoOperation.mock.calls.map(([id]) => id)).toEqual([14, 13, 12]);
+    expect(store.receipt).toMatchObject({ mode: "undone", steps: 3 });
+  });
+
+  // An answer read before the last part was stored does not name its step.
+  it("starts at the newest rating when the history was already being read", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) => ({
+      operations: [op({ id })],
+    }));
+    const [early, late, rating] = [deferred(), deferred(), deferred()];
+    listOperations
+      .mockReturnValueOnce(early.promise)
+      .mockReturnValueOnce(early.promise)
+      .mockReturnValueOnce(late.promise)
+      .mockReturnValueOnce(late.promise);
+    store.holdUndoFor(rating.promise);
+    store.refresh();
+    const undoing = store.undoTo(12);
+    rating.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    early.resolve([op({ id: 13 }), op({ id: 12 })]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(undoOperation).not.toHaveBeenCalled();
+
+    late.resolve([op({ id: 14 }), op({ id: 13 }), op({ id: 12 })]);
+    expect(await undoing).toBe(3);
+    expect(undoOperation.mock.calls.map(([id]) => id)).toEqual([14, 13, 12]);
+  });
+
+  it("sends nothing when the step left the stack while it waited", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    const undoing = store.undoTo(12);
+    serve([op({ id: 14 })]);
+    rating.resolve();
+
+    expect(await undoing).toBe(0);
+    expect(undoOperation).not.toHaveBeenCalled();
+    expect(store.busy).toBe(false);
+  });
+
   it("ignores a step that is not on the stack", async () => {
     const store = await primed([op({ id: 13 })]);
     expect(await store.undoTo(999)).toBe(0);
@@ -1073,6 +1211,21 @@ describe("useOperationStore - another window changed the stack", () => {
     await store.undo();
     expect(undoLastOperation).toHaveBeenLastCalledWith(
       expect.objectContaining({ operationId: 11 }),
+    );
+  });
+
+  it("leaves a step that came while an undo waited for a rating", async () => {
+    const store = await primed([op({ id: 10 })]);
+    const rating = deferred();
+    store.holdUndoFor(rating.promise);
+    const undoing = store.undo();
+    serve([theirs({ id: 12 }), op({ id: 11 }), op({ id: 10 })]);
+    rating.resolve();
+
+    expect(await undoing).toBeNull();
+    expect(undoLastOperation).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.at(-1).text).toContain(
+      "The Undo button now shows it",
     );
   });
 

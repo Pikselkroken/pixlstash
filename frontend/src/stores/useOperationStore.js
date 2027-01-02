@@ -455,6 +455,25 @@ export const useOperationStore = defineStore("operation", () => {
   // mocks/transports that settle after abort.
   let sessionEpoch = 0;
   const activeRequests = new Set();
+  // Changes the app still sends, a large rating in parts for example. An undo
+  // waits for them: a part stored after it would leave half of the step.
+  const openSends = new Set();
+
+  /** @param {Promise<*>} sending - ends with the last answer. */
+  function holdUndoFor(sending) {
+    openSends.add(sending);
+    const end = () => openSends.delete(sending);
+    sending.then(end, end);
+  }
+
+  async function waitForSends() {
+    // Again, as another change can start meanwhile.
+    while (openSends.size) {
+      await Promise.allSettled(openSends);
+      // Without this the receipt would name the step before the one just sent.
+      await refresh({ narrate: false });
+    }
+  }
 
   function beginRequest() {
     const request = { epoch: sessionEpoch, controller: new AbortController() };
@@ -1127,7 +1146,7 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {boolean} [options.narrate=true] - raise a receipt when the refresh
    *   reveals a new operation from THIS client. Own undo/redo actions pass
    *   `false` and raise their own receipt, so the two never race.
-   * @returns {Promise<void>}
+   * @returns {Promise<void>} ends after a read that began after this call.
    */
   async function refresh({ narrate = true } = {}) {
     if (isReadOnly.value) return;
@@ -1465,10 +1484,7 @@ export const useOperationStore = defineStore("operation", () => {
       reportNothingToDo("undo");
       return null;
     }
-    let target =
-      operationId == null
-        ? nextUndo.value
-        : (operations.value.find((op) => op?.id === operationId) ?? null);
+    let target = null;
     busy.value = true;
     const request = beginRequest();
     const send = () =>
@@ -1477,6 +1493,24 @@ export const useOperationStore = defineStore("operation", () => {
         signal: request.controller.signal,
       });
     try {
+      if (openSends.size) {
+        const shownId = nextUndo.value?.id ?? 0;
+        await waitForSends();
+        if (!requestIsCurrent(request)) return null;
+        if (
+          operationId == null &&
+          nextUndoIsExternal.value &&
+          nextUndo.value.id > shownId
+        ) {
+          queuedUndos = 0;
+          reportNewerStep();
+          return null;
+        }
+      }
+      target =
+        operationId == null
+          ? nextUndo.value
+          : (operations.value.find((op) => op?.id === operationId) ?? null);
       const result = await send().catch(async (e) => {
         if (operationId != null || !(await ownStepCameAfter(e, target))) throw e;
         if (!requestIsCurrent(request)) throw e;
@@ -1594,37 +1628,44 @@ export const useOperationStore = defineStore("operation", () => {
    */
   async function undoTo(operationId) {
     if (isReadOnly.value || busy.value || operationId == null) return 0;
-    const stack = past.value;
-    const stopAt = stack.findIndex((op) => op?.id === operationId);
-    if (stopAt === -1) return 0;
-    const targets = stack.slice(0, stopAt + 1);
-    const oldest = targets[targets.length - 1];
-    const steps = targets.length;
-    const pending = targets
-      .map((op) => op?.id)
-      .filter((id) => id != null)
-      .sort((a, b) => b - a);
+    const stepsTo = () => {
+      const stopAt = past.value.findIndex((op) => op?.id === operationId);
+      return past.value.slice(0, stopAt + 1);
+    };
+    if (!stepsTo().length) return 0;
 
     busy.value = true;
     const request = beginRequest();
     let reverted = 0;
     const results = [];
-    // One POST per step: a 20-step walk on a slow link would otherwise look
-    // like the app froze, with the popover shut and both buttons greyed until
-    // a receipt appeared from nowhere. Say what is happening while it happens.
-    const progressKey = steps > 1 ? "operation-undo-progress" : null;
-    if (progressKey) {
-      try {
-        useNoticeStore().push({
-          level: "info",
-          text: `Undoing ${steps} steps…`,
-          key: progressKey,
-        });
-      } catch (e) {
-        console.warn("useOperationStore: could not report undo progress", e);
-      }
-    }
+    let progressKey = null;
     try {
+      if (openSends.size) await waitForSends();
+      if (!requestIsCurrent(request)) return reverted;
+      // Read after the wait: a change stored meanwhile is the newest step, and
+      // the server refuses a step while a newer one is not undone.
+      const targets = stepsTo();
+      const oldest = targets[targets.length - 1];
+      const steps = targets.length;
+      const pending = targets
+        .map((op) => op?.id)
+        .filter((id) => id != null)
+        .sort((a, b) => b - a);
+      // One POST per step: a 20-step walk on a slow link would otherwise look
+      // like the app froze, with the popover shut and both buttons greyed until
+      // a receipt appeared from nowhere. Say what is happening while it happens.
+      if (steps > 1) {
+        progressKey = "operation-undo-progress";
+        try {
+          useNoticeStore().push({
+            level: "info",
+            text: `Undoing ${steps} steps…`,
+            key: progressKey,
+          });
+        } catch (e) {
+          console.warn("useOperationStore: could not report undo progress", e);
+        }
+      }
       while (pending.length) {
         const id = pending.shift();
         const result = await undoOperation(id, {
@@ -1676,11 +1717,13 @@ export const useOperationStore = defineStore("operation", () => {
    */
   async function undoBatchById(batchId) {
     if (isReadOnly.value || busy.value || !batchId) return null;
-    const target =
-      operations.value.find((op) => op?.batch_id === batchId) ?? null;
     busy.value = true;
     const request = beginRequest();
     try {
+      if (openSends.size) await waitForSends();
+      if (!requestIsCurrent(request)) return null;
+      const target =
+        operations.value.find((op) => op?.batch_id === batchId) ?? null;
       const result = await undoBatch(batchId, {
         signal: request.controller.signal,
       });
@@ -1710,6 +1753,7 @@ export const useOperationStore = defineStore("operation", () => {
     sessionEpoch += 1;
     for (const request of activeRequests) request.controller.abort();
     activeRequests.clear();
+    openSends.clear();
     inFlight = false;
     queuedReads.forEach((resolve) => resolve());
     queuedReads = [];
@@ -1773,6 +1817,7 @@ export const useOperationStore = defineStore("operation", () => {
     // actions
     refresh,
     onPictureEvent,
+    holdUndoFor,
     undo,
     redo,
     undoTo,
