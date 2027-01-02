@@ -128,7 +128,7 @@ beforeEach(() => {
 });
 
 describe("Lightbox - the left-hand keys (#3898)", () => {
-  async function openWithTags(tags = ["portfolio", "retouch"]) {
+  async function openWithTags(tags = [["portfolio", "hero"], "retouch"]) {
     const wrapper = await openLightbox();
     useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: tags });
     useEntityListsStore().lastUsedSet = { id: 3, name: "Calendar 2027" };
@@ -161,8 +161,8 @@ describe("Lightbox - the left-hand keys (#3898)", () => {
     press("q");
     press("R");
     expect(switchTag.mock.calls).toEqual([
-      [7, "portfolio"],
-      [7, "retouch"],
+      [7, ["portfolio", "hero"]],
+      [7, ["retouch"]],
     ]);
     press("g");
     expect(addToLastSet).toHaveBeenCalledTimes(1);

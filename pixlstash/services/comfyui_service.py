@@ -869,6 +869,7 @@ def _upload_image_to_comfyui(
     picture inputs (#1457), once per distinct picture and only after every
     refusal has been decided.
     """
+    _refuse_another_computer(base_url)
     mime_type, _ = mimetypes.guess_type(file_path)
     if not mime_type:
         mime_type = "application/octet-stream"
@@ -935,6 +936,7 @@ def _submit_comfyui_prompt(
     workflow: dict,
     client_id: str | None = None,
 ) -> dict:
+    _refuse_another_computer(base_url)
     # Strip PixlStash-specific metadata keys before sending to ComfyUI.
     # ComfyUI iterates all top-level entries as nodes and will crash on any
     # non-dict value (e.g. the list stored in "pixlstash_output_nodes").
@@ -3049,6 +3051,85 @@ def normalize_comfyui_url(url: str) -> str:
     if parts.port == {"http": 80, "https": 443}[parts.scheme]:
         netloc = netloc.rsplit(":", 1)[0]
     return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}/"
+
+
+# Why a ComfyUI anywhere but this computer is refused (#5396).
+OTHER_COMPUTER = "other_computer"
+OTHER_COMPUTER_DETAIL = (
+    "PixlStash only works with a ComfyUI on this computer. ComfyUI has no "
+    "password, so one on another computer is open to everyone on your network. "
+    "Run PixlStash on the computer that runs ComfyUI, and open PixlStash from "
+    "your other devices with remote access."
+)
+DOCKER_HOST_NAME = "host.docker.internal"
+
+
+def comfyui_place(url: str) -> str | None:
+    """Where the ComfyUI at *url* is, from its host name alone (#5396).
+
+    ``"this_computer"`` for ``localhost`` or a loopback address,
+    ``"docker_host"`` for ``host.docker.internal`` when PixlStash runs in
+    Docker, else None: another computer, which PixlStash does not work with.
+    Nothing is resolved, so the answer does not change with the network.
+
+    Raises:
+        ValueError: *url* is not a plain http(s) address.
+    """
+    host = (urlsplit(normalize_comfyui_url(url)).hostname or "").lower()
+    host = host.rstrip(".")
+    if host == "localhost":
+        return "this_computer"
+    if host == DOCKER_HOST_NAME:
+        # pixlstash.server imports this module.
+        from pixlstash.server import Server
+
+        return "docker_host" if Server.running_in_docker() else None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    # Unwrapped by hand: Python before 3.13 reads ::ffff:127.0.0.1 as not loopback.
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return "this_computer" if address.is_loopback else None
+
+
+def on_another_computer(url: str | None) -> bool:
+    """Whether *url* is a ComfyUI PixlStash refuses: not Comfy Cloud, and not
+    on this computer. An address that does not read is refused too."""
+    if comfy_cloud.is_cloud(url or ""):
+        return False
+    try:
+        return comfyui_place(url or "") is None
+    except ValueError:
+        return True
+
+
+def require_this_computer(url: str) -> str:
+    """*url* normalised, when it is Comfy Cloud or on this computer.
+
+    Raises:
+        ValueError: *url* does not read, or names another computer.
+    """
+    base = normalize_comfyui_url(url)
+    if on_another_computer(base):
+        raise ValueError(OTHER_COMPUTER_DETAIL)
+    return base
+
+
+def _refuse_another_computer(base_url: str) -> None:
+    """A 409 before a picture or a prompt is sent to another computer."""
+    if on_another_computer(base_url):
+        try:
+            host = urlsplit(base_url).hostname
+        except ValueError:
+            host = "an address that does not read"
+        logger.warning(
+            "Refused to send work to ComfyUI at %s: %s",
+            host,
+            OTHER_COMPUTER_DETAIL,
+        )
+        raise HTTPException(status_code=409, detail=OTHER_COMPUTER_DETAIL)
 
 
 def comfyui_listens_on_network(argv) -> bool | None:

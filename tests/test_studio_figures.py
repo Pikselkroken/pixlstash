@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 from PIL import Image
 
+from pixlstash.skin_detail import colour, face_parser
 from pixlstash.services import comfyui_service, location_angles
 from pixlstash.studio_figures import extra, graphs, light, prompt, shoot, swap
 from tests.cmyk_vectors import (
@@ -44,8 +45,12 @@ def test_the_words_are_the_three_parts_and_the_fixed_glue():
     assert words["background"].startswith(prompt.BACKGROUND)
     # Each region's head is its own <Picture 2>.
     assert words["person1"].startswith("Ben is the person in <Picture 2>.")
-    assert prompt.face_edit_words(people[0]) == prompt.FACE_EDIT
-    assert prompt.face_edit_words(people[1]).endswith(prompt.NO_GLASSES)
+    # Ann's words name glasses; Ben's do not, so his picture decides, and one
+    # that could not be read does not count as one without glasses.
+    assert prompt.face_edit_words(people[0], False) == prompt.FACE_EDIT
+    assert prompt.face_edit_words(people[1], False).endswith(prompt.NO_GLASSES)
+    assert prompt.face_edit_words(people[1], True) == prompt.FACE_EDIT
+    assert prompt.face_edit_words(people[1], None) == prompt.FACE_EDIT
     assert prompt.clause("Ann", "") == ""
 
 
@@ -209,6 +214,28 @@ def test_the_face_edit_graph_fills_its_two_pictures_and_words_and_loads_no_lora(
     )
     assert g["enc"]["inputs"]["prompt"] == "W" and g["ks"]["inputs"]["seed"] == 3
     assert g["save"]["class_type"] == "PreviewImage"
+
+
+def test_a_picture_that_cannot_be_checked_for_glasses_leaves_a_note(monkeypatch):
+    monkeypatch.setitem(shoot._jobs, "job", {"notes": []})
+    head = Image.new("RGB", (8, 8))
+
+    def read(answer, looks=""):
+        monkeypatch.setattr(face_parser, "shows_glasses", answer)
+        return shoot._pictured_glasses("job", prompt.Person("Ann", looks=looks), head)
+
+    def offline(_head):
+        raise colour.HairFinderError("offline")
+
+    assert read(lambda _: True) is True
+    assert read(lambda _: False) is False
+    # Her own words settle it: the picture is not read, so there is no note.
+    assert read(offline, "a woman with glasses") is None
+    assert shoot.job("job")["notes"] == []
+    assert read(offline) is None
+    assert read(lambda _: None) is None
+    notes = shoot.job("job")["notes"]
+    assert len(notes) == 2 and all(n.startswith("Ann's picture") for n in notes)
 
 
 def test_the_swap_crop_stays_in_the_picture_and_the_mask_is_soft():

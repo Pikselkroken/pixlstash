@@ -568,7 +568,9 @@ def _shoot(
                 face_base,
                 crop=upload(swap.close_crop(render, crop), f"crop{i}"),
                 ref=upload(ref, f"ref{i}"),
-                words=prompt.face_edit_words(person),
+                words=prompt.face_edit_words(
+                    person, _pictured_glasses(job_id, person, ref)
+                ),
                 seed=plan.seed,
             )
             edited = _run_graph(comfyui_url, graph, f"face edit of {m.name}")
@@ -622,6 +624,31 @@ def pictures_kept(plan: Plan) -> tuple[list[Path | None], list[Path | None]]:
         kept.append(path if path is not None and room > 0 else None)
         room -= kept[-1] is not None
     return kept[: len(plan.cast)], kept[len(plan.cast) :]
+
+
+def _pictured_glasses(
+    job_id: str, person: prompt.Person, head: Image.Image
+) -> bool | None:
+    """Whether the head picture a person's face edit is given shows glasses.
+    None when their own words settle it, or, with a note, when the picture
+    could not be read."""
+    if prompt.wears_glasses(person):
+        return None
+    # Here, not at the top: it imports torch (see _shoot).
+    from pixlstash.skin_detail import colour, face_parser
+
+    try:
+        seen = face_parser.shows_glasses(head)
+    except colour.HairFinderError as exc:
+        logger.warning("Glasses not read in %s's head picture: %s", person.name, exc)
+        seen = None
+    if seen is None:
+        _note(
+            job_id,
+            f"{person.name}'s picture could not be checked for glasses, so look "
+            "at whether the shot has them right.",
+        )
+    return seen
 
 
 def check_feet(cast: list[CastPlan], height: int, horizon_row: float) -> None:
