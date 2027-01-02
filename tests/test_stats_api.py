@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import tempfile
+import threading
 import time
 
 from fastapi.testclient import TestClient
@@ -360,6 +361,94 @@ def test_a_result_computed_across_a_clear_is_not_cached(monkeypatch):
         for _ in range(2):
             assert get_cached_picture_stats(None, "a", "a") == {"for": "a"}
         assert computed == ["a", "a"]
+    finally:
+        clear_stats_cache()
+
+
+def _held_stats_reads(monkeypatch, count, outcome):
+    """Start ``count`` reads of one key whose first compute holds until released.
+
+    Returns the release event, the threads and what each read got. Every
+    compute is recorded in ``computed``; ``outcome(n)`` gives the nth compute's
+    result, or raises.
+    """
+    release = threading.Event()
+    computed = []
+
+    def compute(vault, params):
+        computed.append(params)
+        n = len(computed)
+        if n == 1:
+            release.wait(10)
+        return outcome(n)
+
+    def read():
+        try:
+            got.append(get_cached_picture_stats(None, "a", "a"))
+        except RuntimeError as exc:
+            got.append(exc)
+
+    monkeypatch.setattr(picture_stats_module, "compute_picture_stats", compute)
+    got = []
+    threads = [threading.Thread(target=read) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.3)  # every read reaches the cache while the first computes
+    return release, threads, got, computed
+
+
+def test_identical_concurrent_stats_reads_compute_once(monkeypatch):
+    """Reads of one key while it computes wait for that compute and share it."""
+    clear_stats_cache()
+    try:
+        release, threads, got, computed = _held_stats_reads(
+            monkeypatch, 4, lambda n: {"compute": n}
+        )
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        assert computed == ["a"]
+        assert got == [{"compute": 1}] * 4
+    finally:
+        clear_stats_cache()
+
+
+def test_a_failed_stats_compute_fails_every_read_sharing_it(monkeypatch):
+    """The waiting reads raise the compute's error, which is not cached."""
+
+    def outcome(n):
+        if n == 1:
+            raise RuntimeError("read failed")
+        return {"compute": n}
+
+    clear_stats_cache()
+    try:
+        release, threads, got, computed = _held_stats_reads(monkeypatch, 4, outcome)
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        assert len(got) == 4 and all(isinstance(e, RuntimeError) for e in got), got
+        assert get_cached_picture_stats(None, "a", "a") == {"compute": 2}
+    finally:
+        clear_stats_cache()
+
+
+def test_a_stats_read_after_a_clear_does_not_share_a_compute_begun_before(
+    monkeypatch,
+):
+    """A clear (a tag change) ends sharing with computes begun before it."""
+    clear_stats_cache()
+    try:
+        release, threads, got, computed = _held_stats_reads(
+            monkeypatch, 1, lambda n: {"compute": n}
+        )
+        clear_stats_cache()
+        assert get_cached_picture_stats(None, "a", "a") == {"compute": 2}
+        release.set()
+        threads[0].join(10)
+        assert got == [{"compute": 1}]
+        # The compute begun before the clear finished last but was not stored.
+        assert get_cached_picture_stats(None, "a", "a") == {"compute": 2}
     finally:
         clear_stats_cache()
 
