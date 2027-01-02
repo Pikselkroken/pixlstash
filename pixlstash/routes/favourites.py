@@ -2,8 +2,9 @@
 
 One mechanism for three surfaces. A favourite is a hub ``favourite`` row keyed
 by ``(kind, key)``: a model by sha256, a workflow by its card key, a set by the
-grid's set key. Nothing here resolves a key to a row: a key that names nothing
-today is kept, so a favourite comes back when its model returns. The client
+grid's set key. A key that names nothing today is kept, so a favourite comes
+back when its model returns. A workflow whose id was retired (its base model
+became known, say) is answered as the workflow that took its place. The client
 does the ranking (favourites lead inside each group); this module only stores
 the choice.
 
@@ -19,6 +20,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from pixlstash.hub.workflow_card_reads import workflow_id_successors
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -61,11 +63,20 @@ def list_favourites(hub) -> FavouritesResponse:
     out: dict[str, list[str]] = {"model": [], "workflow": [], "set": []}
     for row in hub.fetchall("SELECT kind, key FROM favourite ORDER BY kind, key"):
         out[row["kind"]].append(row["key"])
+    successors = workflow_id_successors(hub)
+    out["workflow"] = sorted({successors.get(key, key) for key in out["workflow"]})
     return FavouritesResponse(**out)
 
 
 def set_favourites(hub, kind: str, keys: list[str], favourite: bool) -> None:
     """Mark or unmark ``keys`` of one ``kind``. Idempotent both ways."""
+    if kind == "workflow":
+        successors = workflow_id_successors(hub)
+        keys = [successors.get(key, key) for key in keys]
+        if not favourite:
+            # A mark made under an id since retired is the same favourite.
+            live = set(keys)
+            keys += [old for old, heir in successors.items() if heir in live]
     keys = list(dict.fromkeys(keys))
     with hub.transaction() as conn:
         if favourite:
