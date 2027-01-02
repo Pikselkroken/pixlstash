@@ -7760,7 +7760,7 @@ raspberry mark and shows without a hover, but nothing is chosen: the olive
 cover is unchanged. A run that has ended keeps polling while
 `likeness.pending` is above 0, so scores land without a reload, and gives up
 once that count has stood still for 30 polls (a failed scoring is retried
-only after a restart).
+only after a restart or a Train Longer).
 
 **Export dataset** is the rail's *Trained on* section action once the run's
 payload names a `dataset_snapshot_id` (#2123): it fetches

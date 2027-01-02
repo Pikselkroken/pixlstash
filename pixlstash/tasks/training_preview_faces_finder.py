@@ -32,7 +32,8 @@ class TrainingPreviewFacesFinder(BaseTaskFinder):
     only those are looked at. A preview is handed out once it has not changed
     for ``SETTLE_SECONDS``, so one the trainer is still writing is left alone.
     A run that has ended with every preview embedded is not listed again until
-    a restart.
+    a restart, or until Train Longer continues it in the same row and folder
+    (a new ``continued_at``).
 
     Registered in ``vault.py`` with the hub finders: runs are hub rows.
     """
@@ -63,10 +64,12 @@ class TrainingPreviewFacesFinder(BaseTaskFinder):
         self._library_uuid = library_uuid
         self._training_root = os.path.join(image_root, "training")
         self._engine_getter = engine_getter
-        # Runs that ended with every preview embedded.
-        self._settled: set[str] = set()
-        # Runs a task is working on; ``on_task_complete`` may run on another thread.
-        self._claimed: set[str] = set()
+        # Runs that ended with every preview embedded: uuid -> the
+        # ``continued_at`` they ended at.
+        self._settled: dict[str, str | None] = {}
+        # Runs a task is working on, uuid -> ``continued_at``;
+        # ``on_task_complete`` may run on another thread.
+        self._claimed: dict[str, str | None] = {}
         self._lock = threading.Lock()
         self._seen = 0
         self._pending = 0
@@ -99,7 +102,10 @@ class TrainingPreviewFacesFinder(BaseTaskFinder):
         for run in runs:
             run = dict(run)
             with self._lock:
-                if run["uuid"] in self._settled or run["uuid"] in self._claimed:
+                if run["uuid"] in self._claimed or (
+                    run["uuid"] in self._settled
+                    and self._settled[run["uuid"]] == run["continued_at"]
+                ):
                     continue
             try:
                 handle = handle_for_run(self._training_root, run)
@@ -144,11 +150,11 @@ class TrainingPreviewFacesFinder(BaseTaskFinder):
             if not todo:
                 if ended and len(done) >= len(samples):
                     with self._lock:
-                        self._settled.add(run["uuid"])
+                        self._settled[run["uuid"]] = run["continued_at"]
                 continue
             if task is None:
                 with self._lock:
-                    self._claimed.add(run["uuid"])
+                    self._claimed[run["uuid"]] = run["continued_at"]
                 task = TrainingPreviewFacesTask(
                     engine, run["uuid"], handle.work_dir, todo[: self.BATCH_SIZE]
                 )
@@ -158,10 +164,10 @@ class TrainingPreviewFacesFinder(BaseTaskFinder):
     def on_task_complete(self, task, error) -> None:
         run_uuid = (getattr(task, "params", None) or {}).get("run_uuid")
         with self._lock:
-            self._claimed.discard(run_uuid)
+            continued_at = self._claimed.pop(run_uuid, None)
             if error is not None:
-                # Not retried every sweep; a restart tries it again.
-                self._settled.add(run_uuid)
+                # Not retried every sweep; a restart or Train Longer tries it again.
+                self._settled[run_uuid] = continued_at
         if error is not None:
             logger.warning(
                 "Looking for faces in the previews of training run %s failed, so "

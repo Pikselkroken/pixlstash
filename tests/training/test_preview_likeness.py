@@ -139,6 +139,7 @@ def _run(tmp_path, **fields):
         "character_id": 7,
         "status": "running",
         "completed_at": None,
+        "continued_at": None,
     }
     run.update(fields)
     handle = handle_for_run(str(tmp_path / "training"), run)
@@ -291,6 +292,48 @@ def test_the_task_writes_faces_and_an_ended_run_settles(tmp_path, monkeypatch):
 
     assert finder.find_task() is None
     assert run["uuid"] in finder._settled
+
+
+def test_train_longer_previews_of_a_settled_run_are_looked_at(tmp_path, monkeypatch):
+    run, handle = _run(tmp_path, status="completed", completed_at="2026-11-02")
+    _sample(handle, 500, 0)
+    monkeypatch.setattr(
+        FaceExtractionTask,
+        "get_or_init_insightface",
+        classmethod(lambda cls, engine, cpu_spillover=False: "app"),
+    )
+    monkeypatch.setattr(
+        FaceExtractionTask,
+        "detect_faces_in_images",
+        staticmethod(lambda app, images: [[SimpleNamespace(embedding=ME)]]),
+    )
+    finder = _finder(tmp_path, [run])
+    task = finder.find_task()
+    task._run_task()
+    finder.on_task_complete(task, None)
+    assert finder.find_task() is None
+
+    # Train Longer runs the same row and folder again, with a new continued_at.
+    run.update(status="running", completed_at=None, continued_at="2026-12-05T10:00:00")
+    new = _sample(handle, 1000, 0)
+    task = finder.find_task()
+    assert task is not None, "the continued run's new preview is never looked at"
+    assert [name for name, _ in task._previews] == [new]
+
+
+def test_a_run_whose_task_failed_is_tried_again_only_after_train_longer(tmp_path):
+    """A failed task is not handed out again every sweep. Train Longer gives
+    the run a new ``continued_at``, and its previews are looked at again."""
+    run, handle = _run(tmp_path, continued_at="2026-12-01T10:00:00")
+    preview = _sample(handle, 500, 0)
+    finder = _finder(tmp_path, [run])
+    finder.on_task_complete(finder.find_task(), RuntimeError("no memory left"))
+    assert finder.find_task() is None
+
+    run["continued_at"] = "2026-12-05T10:00:00"
+    task = finder.find_task()
+    assert task is not None, "the failed run is not tried again"
+    assert [name for name, _ in task._previews] == [preview]
 
 
 def test_a_preview_that_breaks_the_detector_spares_the_rest(tmp_path, monkeypatch):
