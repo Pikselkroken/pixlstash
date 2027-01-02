@@ -252,6 +252,24 @@ describe("summarizeOperation", () => {
     );
   });
 
+  it.each([
+    // A heart on three stack members also renumbers their six siblings.
+    ["Favourited 3 picture(s)", 9],
+    ["Moved 1 picture to the Scrapheap", 4],
+    ["Changed project membership (add) for 2 picture(s)", 6],
+    ["Stacked 5 duplicates", 7],
+  ])("states a count the sentence already names once: %s", (summary, n) => {
+    expect(summarizeOperation(op({ summary, target_count: n }))).toBe(summary);
+  });
+
+  it("still counts a sentence whose only number is in a quoted name", () => {
+    expect(
+      summarizeOperation(
+        op({ summary: "Added tag '3 pictures'", target_count: 4 }),
+      ),
+    ).toBe("Added tag '3 pictures' · 4");
+  });
+
   it("humanises the op type when the server recorded no summary", () => {
     expect(summarizeOperation(op({ summary: null, target_count: 1 }))).toBe(
       "Pictures tags add",

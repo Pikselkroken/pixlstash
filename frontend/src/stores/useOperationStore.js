@@ -254,6 +254,11 @@ export function iconForOpType(opType) {
  * truth for the wording; the target count is appended so one glance answers
  * "how much would this undo?" - the design's `Add tag "portrait" · 12` shape.
  *
+ * A sentence that already names its picture count gets no second one. The
+ * target ids also hold every stack sibling the change only renumbered, so
+ * "Favourited 3 picture(s)" would otherwise read "· 9" when a heart moved
+ * three covers.
+ *
  * Falls back to the dotted `op_type`, de-dotted, when a lane records a row
  * without a summary: an unlabelled step is still better than a blank row.
  *
@@ -266,7 +271,7 @@ export function summarizeOperation(operation) {
   const base = raw || humanizeOpType(operation.op_type);
   const count = Number(operation.target_count);
   // Grouped, like every other count in the product: "2,700", not "2700".
-  if (Number.isFinite(count) && count > 1) {
+  if (Number.isFinite(count) && count > 1 && !namesPictureCount(raw)) {
     return `${base} · ${count.toLocaleString()}`;
   }
   return base;
@@ -275,6 +280,13 @@ export function summarizeOperation(operation) {
 /** The picture count inside a server sentence, with the words joining it on. */
 const COUNT_IN_SUMMARY =
   /'[^']*'| \u00b7 [\d,]+ pictures? to the Scrapheap$|(?: (?:for|from|to|with))? [\d,]+ (?:picture\(s\)|pictures?|duplicates)(?=\s|$)/g;
+
+/** Does the server's sentence name a picture count outside a quoted name? */
+function namesPictureCount(summary) {
+  return [...summary.matchAll(COUNT_IN_SUMMARY)].some(
+    ([part]) => !part.startsWith("'"),
+  );
+}
 
 /**
  * The server's sentence without its picture count, for a receipt that shows
