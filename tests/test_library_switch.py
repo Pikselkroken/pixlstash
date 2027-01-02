@@ -1761,6 +1761,35 @@ class TestDowngradingToTheLastRelease:
         assert LAST_RELEASE_REVISION in ancestors
         assert LAST_RELEASE_REVISION not in script.get_heads()
 
+    def test_a_busy_library_refuses_a_downgrade_before_the_drain(
+        self, server, monkeypatch
+    ):
+        """The drain turns every request away, and could only end in this
+        refusal."""
+        coordinator = server.library_coordinator
+        drains = []
+
+        def refused_drain(timeout=30.0):
+            drains.append(timeout)
+            raise RuntimeError("Timed out waiting for active-library readers")
+
+        monkeypatch.setattr(coordinator, "begin_switch", refused_drain)
+        lease = coordinator.acquire_read()
+        coordinator.name_work(lease, "an export is still running")
+        before = server.vault
+        try:
+            with pytest.raises(LibrarySwitchError) as refused:
+                server.library_switch.downgrade_active_library()
+        finally:
+            coordinator.release_read(lease)
+
+        assert str(refused.value) == (
+            "This library is busy: an export is still running. Let it finish, or "
+            "stop it, then downgrade."
+        )
+        assert drains == []
+        assert server.vault is before
+
     def test_a_failed_downgrade_reopens_the_library(self, server, monkeypatch):
         def broken(vault_path):
             raise RuntimeError("injected downgrade failure")

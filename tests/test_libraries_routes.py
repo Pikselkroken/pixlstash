@@ -592,6 +592,73 @@ class TestSwitching:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)
 
+    @pytest.mark.parametrize("kind", ["zip", "folder"])
+    def test_a_running_export_refuses_a_switch_before_the_drain(
+        self, server, spare_library, monkeypatch, tmp_path, kind
+    ):
+        """An export keeps its request's lease until it ends. The drain would
+        turn every request away for 30 seconds and then refuse the switch."""
+        from pixlstash.utils.service.export_utils import ExportUtils
+
+        entered = threading.Event()
+        finish = threading.Event()
+
+        def held_export(_server, _request, task_id, tasks, _data):
+            entered.set()
+            assert finish.wait(timeout=20)
+            tasks[task_id]["status"] = "completed"
+
+        generate = "generate_zip" if kind == "zip" else "generate_folder_export"
+        monkeypatch.setattr(ExportUtils, generate, staticmethod(held_export))
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        drains = []
+
+        def counted_drain(timeout=30.0):
+            drains.append(timeout)
+            return real_begin_switch(timeout=min(timeout, 5.0))
+
+        monkeypatch.setattr(coordinator, "begin_switch", counted_drain)
+        client = _owner(server)
+        original = server.library_registry.active_library()
+        started = []
+
+        def start_export():
+            # The test client answers only once the background task has ended.
+            if kind == "zip":
+                started.append(client.get(f"{API}/pictures/export"))
+            else:
+                started.append(
+                    client.post(
+                        f"{API}/pictures/export/folder",
+                        params={"destination": str(tmp_path)},
+                    )
+                )
+
+        export = threading.Thread(target=start_export)
+        export.start()
+        try:
+            assert entered.wait(timeout=10), started
+            refused = _owner(server).post(
+                f"{API}/libraries/active", json={"uuid": spare_library.uuid}
+            )
+        finally:
+            finish.set()
+            export.join(timeout=20)
+        assert refused.status_code == 409, refused.text
+        assert "an export is still running" in refused.text
+        assert drains == []
+        assert server.library_registry.active_library().uuid == original.uuid
+
+        # The export has ended, and its name with it.
+        assert started[0].status_code == 200, started[0].text
+        try:
+            server.library_switch.switch_to(spare_library.uuid)
+            assert server.vault.image_root == spare_library.path
+        finally:
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+
     def test_a_switch_during_a_detached_import_is_refused_and_never_cross_writes(
         self, server, spare_library, monkeypatch
     ):

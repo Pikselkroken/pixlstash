@@ -66,6 +66,23 @@ def test_writer_wait_is_bounded_and_restores_ready_for_coherent_runtime():
     coordinator.release_read(lease)
 
 
+def test_named_work_goes_with_its_own_lease():
+    """Two leases of one generation are equal; only the named one's release
+    may take the name away."""
+    coordinator = LibraryGenerationCoordinator(_coherent_server())
+    export = coordinator.acquire_read()
+    page = coordinator.acquire_read()
+    assert export == page
+    assert coordinator.running_work() is None
+
+    coordinator.name_work(export, "an export is still running")
+    coordinator.release_read(page)
+    assert coordinator.running_work() == "an export is still running"
+
+    coordinator.release_read(export)
+    assert coordinator.running_work() is None
+
+
 def test_outer_http_lease_lives_through_the_final_body_frame():
     events = []
 

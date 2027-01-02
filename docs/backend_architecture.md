@@ -6365,17 +6365,23 @@ fails promptly with 409 rather than waiting behind the writer.
 
 A switch is refused with 409 before admission closes when
 `LibrarySwitchService._what_is_holding_the_library` names a holder that keeps
-its lease for minutes: a folder-mapping commit, a one-shot import, or a
-committed upload import (its `PictureImportTask` holds a read lease from commit
-until it settles, so it holds the library while still queued). An upload whose
-files are staged but not committed holds no lease, yet it is named too, since
-the switch would delete its `.staging` folder, until it is committed, cancelled,
-or idle past the staging reaper's TTL. The question is asked again once the
-drain ends, because a request the drain waited for may have staged an upload's
-first files; a holder named then refuses the switch and admission reopens on
-the same library. When the drain
-times out (30 s), the switch is refused with 409, naming such a holder if one
-started meanwhile, otherwise with the coordinator's own message.
+its lease for minutes: a folder-mapping commit, a one-shot import, a committed
+upload import (its `PictureImportTask` holds a read lease from commit until it
+settles, so it holds the library while still queued), an export, or a picture
+plugin's run. The last two name their own lease with
+`LibraryGenerationCoordinator.name_work(lease, work)`, and the name goes when
+the lease is released. New work that keeps a lease for longer than a request
+does the same: without a name, a switch closes admission, answers every request
+with 503 for 30 s and is refused anyway. An upload whose files are staged but
+not committed holds no lease, yet it is named too, since the switch would delete
+its `.staging` folder, until it is committed, cancelled, or idle past the
+staging reaper's TTL. The question is asked again once the drain ends, because a
+request the drain waited for may have staged an upload's first files; a holder
+named then refuses the switch and admission reopens on the same library. When
+the drain times out (30 s), the switch is refused with 409, naming such a holder
+if one started meanwhile, otherwise with the coordinator's own message. A
+downgrade of the open library is refused before its drain, and when the drain
+times out, in the same way.
 
 An unfinished LoRA run of the open library (`training_runs.busy_runs`: queued,
 running or stopping, or completed but not yet imported) refuses the switch the
