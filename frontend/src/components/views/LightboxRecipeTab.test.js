@@ -120,7 +120,9 @@ vi.mock("../../utils/apiClient", async () => ({
 }));
 
 const STUBS = {
-  RailTags: true,
+  RailTags: {
+    template: '<div><slot name="lead" /><slot name="sections" /></div>',
+  },
   LightboxFilmstrip: true,
   LightboxDescriptionPanel: true,
   // Real-but-thin, so the payload the lightbox hands the panel can be read off
@@ -1143,11 +1145,8 @@ describe("the lightbox Edit tab", () => {
       { id: 5, tags: [], format: "png" },
     ]);
     const compareButton = () => wrapper.find(".lightbox-compare-btn");
-    // Shown, and greyed with how to pick, before there are two.
-    expect(compareButton().attributes("aria-disabled")).toBe("true");
-    expect(compareButton().attributes("aria-label")).toContain("Ctrl-click");
-    await compareButton().trigger("click");
-    expect(wrapper.vm.compare).toBeNull();
+    // On the bar only once there are two.
+    expect(compareButton().exists()).toBe(false);
     // One Ctrl-click on another thumb adds it to the picture on screen, which
     // Compare lays under it.
     wrapper
@@ -1155,7 +1154,6 @@ describe("the lightbox Edit tab", () => {
       .vm.$emit("pick", { id: 5, index: 1 });
     await flush();
     expect(wrapper.vm.filmstripPicks).toEqual(["7", "5"]);
-    expect(compareButton().attributes("aria-disabled")).toBeUndefined();
     await compareButton().trigger("click");
     await flush();
     expect(wrapper.vm.compare).toMatchObject({

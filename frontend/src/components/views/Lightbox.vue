@@ -87,10 +87,16 @@
               <v-icon size="16">mdi-chevron-left</v-icon>
             </button>
             <v-icon size="16">mdi-layers-outline</v-icon>
-            <span class="lightbox-stack-chip-text num"
-              >{{ lightboxStackPlace.position + 1 }} of
-              {{ lightboxStackPlace.count }} in this stack</span
-            >
+            <span class="lightbox-stack-chip-text num">
+              <Tooltip
+                text="Place in this stack"
+                activator="parent"
+                :describe="false"
+              />
+              {{ lightboxStackPlace.position + 1 }} /
+              {{ lightboxStackPlace.count
+              }}<span class="visually-hidden"> in this stack</span>
+            </span>
             <button
               type="button"
               class="lightbox-stack-chip-step"
@@ -143,7 +149,9 @@
                scroll sideways, so they clip anything drawn in place below.
                Neither is offered in the Scrapheap: the server adds no deleted
                picture to a set or a project, and the grid's menus hide both
-               there too. -->
+               there too. Both are on the bar for every picture, so filing one
+               is never a hunt; one picture of a stack gets them greyed, with
+               the reason as their tip. Glyphs only, named by aria-labels. -->
           <Tooltip
             v-if="image && !isReadOnly && !inScrapheap"
             :text="stackGroupingLockReason || lastSetHint"
@@ -165,7 +173,7 @@
           </Tooltip>
           <Tooltip
             v-if="image && !isReadOnly && !inScrapheap"
-            :text="stackGroupingLockReason || ''"
+            :text="stackGroupingLockReason || 'Set project'"
           >
             <template #activator="{ props: projectTipProps }">
               <AddToEntityControl
@@ -191,15 +199,14 @@
             :aria-pressed="showDetections ? 'true' : 'false'"
             @click.stop="showDetections = !showDetections"
           />
-          <!-- Compare two pictures Ctrl-clicked in the filmstrip. Shown greyed
-               until there are two: the tip says how to pick them. -->
+          <!-- Compare two pictures Ctrl-clicked in the filmstrip: here only
+               while it holds a pair. The ⋯ row's tip says how to pick them. -->
           <AppBarButton
-            v-if="image"
+            v-if="image && !filmstripCompareReason"
             class="lightbox-compare-btn"
             icon="compare-horizontal"
-            :tooltip="filmstripCompareReason || 'Compare the two pictures picked'"
-            :aria-disabled="filmstripCompareReason ? 'true' : undefined"
-            @click.stop="compareFilmstripPicks"
+            tooltip="Compare the two pictures picked"
+            @click.stop="compareFilmstripPicks({ focusCanvas: true })"
           />
           <!-- The zoom readout lives ON the control (owner ruling): a live
                whole-percent of natural size beside the retained icon. The
@@ -216,16 +223,6 @@
           >
             <span class="zoom-btn-label">{{ zoomButtonLabel }}</span>
           </AppBarButton>
-          <!-- Full screen (F): the real one, title bar and sidebar gone. In it
-               this bar comes down from the top edge and ends in the way out. -->
-          <AppBarButton
-            v-if="!fullscreen"
-            class="lightbox-fullscreen-btn"
-            icon="fullscreen"
-            tooltip="Full screen (F)"
-            aria-keyshortcuts="F"
-            @click.stop="toggleFullscreen"
-          />
           <!-- Windows of 720px or less have no rail, so the rating comes back
                here as a menu. Not in the Scrapheap: the server rates no
                deleted picture. -->
@@ -288,10 +285,21 @@
             </div>
           </v-menu>
         </div>
-        <!-- The bar's ⋯: the picture tools that fold first when the rail
-             takes the width (`@container lbbar`, Lightbox.css). Outside the
-             scroller, so its in-place panel is not clipped. Each row is its
-             bar button again, with the same v-if. -->
+        <!-- Full screen (F): the real one, title bar and sidebar gone. In it
+             this bar comes down from the top edge and ends in the way out.
+             Outside the scroller (owner ruling): in sight at every width. -->
+        <AppBarButton
+          v-if="image && !fullscreen"
+          class="lightbox-fullscreen-btn"
+          icon="fullscreen"
+          tooltip="Full screen (F)"
+          aria-keyshortcuts="F"
+          @click.stop="toggleFullscreen"
+        />
+        <!-- The bar's ⋯: only what is not on the bar, so it appears when
+             Segmentation boxes and Compare fold (`@container lbbar`,
+             Lightbox.css). Outside the scroller, so its in-place panel is not
+             clipped. -->
         <TbOverflowMenu v-if="image" class="lightbox-overflow">
           <template #default="{ close }">
             <button
@@ -328,21 +336,6 @@
               />
               <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
               <span class="ctx-label-text">Compare the two pictures picked</span>
-            </button>
-            <button
-              v-if="!fullscreen"
-              type="button"
-              class="ctx-item lightbox-overflow-fullscreen"
-              role="menuitem"
-              aria-keyshortcuts="F"
-              @click.stop="
-                close({ focusTrigger: false });
-                toggleFullscreen();
-              "
-            >
-              <v-icon class="ctx-icon">mdi-fullscreen</v-icon>
-              <span class="ctx-label-text">Full screen</span>
-              <kbd class="ctx-shortcut" aria-hidden="true">F</kbd>
             </button>
           </template>
         </TbOverflowMenu>
@@ -606,20 +599,6 @@
               </template>
               <template v-if="lightboxReady && !paintActive">
                 <div
-                  v-if="
-                    boxesAll && !faceBboxes.length && !detectionBboxes.length
-                  "
-                  class="face-bbox-empty"
-                >
-                  No faces or objects found
-                </div>
-                <div
-                  v-else-if="showDetections && !detectionBboxes.length"
-                  class="face-bbox-empty"
-                >
-                  No objects found
-                </div>
-                <div
                   v-for="(face, idx) in faceBboxes"
                   v-show="
                     boxesAll ||
@@ -830,6 +809,40 @@
               </div>
             </div>
           </div>
+
+          <!-- No boxes to draw. Outside the transformed media, so the note
+               and its button keep their size and place at every zoom. -->
+          <template v-if="lightboxReady && !paintActive && !compareShown">
+            <div
+              v-if="boxesAll && !faceBboxes.length && !detectionBboxes.length"
+              class="face-bbox-empty"
+            >
+              No faces or objects found
+            </div>
+            <div
+              v-else-if="showDetections && !detectionBboxes.length"
+              class="face-bbox-empty"
+              @dblclick.stop
+            >
+              <template v-if="segmentStartedIds.has(String(image?.id))">
+                Object detection started
+              </template>
+              <template v-else>
+                No objects found
+                <AppButton
+                  v-if="canSegment"
+                  class="lightbox-segment-btn"
+                  size="sm"
+                  on-dark
+                  icon-left="shape-outline"
+                  tooltip="Detect objects and store bounding boxes"
+                  @click.stop="emit('segment', image)"
+                >
+                  Segment
+                </AppButton>
+              </template>
+            </div>
+          </template>
 
           <!-- A skin detail preview being drawn (Edit tab). Styled with the
                preview, in SkinDetailSection. -->
@@ -1270,6 +1283,7 @@
         class="lightbox-sidebar"
         label="Picture details"
         lightbox
+        flush
         :open="inspectorShown"
         :tabs="sidebarTabs"
       >
@@ -1290,6 +1304,7 @@
             :picture-id="image.id"
             :card="image"
             :image="image"
+            :reading="image.description === undefined && !descriptionUnread"
             :score="shownScore(image)"
             :readonly="!!ratingBlock(image)"
             :favouritable="!isReadOnly && favouritable"
@@ -1398,10 +1413,7 @@
                immediately, with Undo on the receipt; greyed with the reason
                when the file cannot carry a turn every viewer agrees on. -->
           <template #quick-changes>
-            <div class="lightbox-quick" data-guide="edit-picture.quick-changes">
-              <div class="section-label section-label--on-dark">
-                Quick changes
-              </div>
+            <div class="lightbox-quick">
               <div class="lightbox-quick-actions">
                 <AppButton
                   size="sm"
@@ -1990,9 +2002,10 @@ const stackGroupingLockReason = computed(() => {
 });
 const addToSetControlRef = ref(null);
 const entityListsStore = useEntityListsStore();
+// The Set control shows only its glyph, so its tip names it first.
 const lastSetHint = computed(() => {
   const name = entityListsStore.lastUsedSet?.name;
-  return name ? `G adds to ${name}` : "";
+  return name ? `Set. G adds to ${name}` : "Set";
 });
 // Info is the grid rail's one-picture view (`RailPicture`): T, Ctrl+V and the
 // faces panel's focus reach into it.
@@ -2636,6 +2649,8 @@ const emit = defineEmits([
   "edit-more-options",
   // Delete / Backspace on the picture on screen (#2346).
   "delete-picture",
+  // The empty Segmentation boxes note's Segment: the grid owns the dialog.
+  "segment",
 ]);
 
 const descriptionPanelRef = ref(null);
@@ -4985,13 +5000,13 @@ function addToLastSet() {
   }
 }
 
-/** Q (0) and R (1): switch the key's tag on this picture, wherever the pane is.
- * With no tag yet, the pane opens on the field that chooses one. */
+/** Q (0) and R (1): switch the key's tags on this picture, wherever the pane
+ * is. With no tag yet, the pane opens on the field that chooses one. */
 function pressTagKey(index) {
   if (!userPrefsStore.tagShortcutsLoaded) return;
-  const tag = userPrefsStore.tagShortcuts[index];
-  if (tag) {
-    void railPictureRef.value?.switchTag(image.value.id, tag);
+  const tags = userPrefsStore.tagShortcuts[index];
+  if (tags.length) {
+    void railPictureRef.value?.switchTag(image.value.id, tags);
     return;
   }
   openSidebar();
@@ -5305,14 +5320,14 @@ const filmstripCurrentIndex = computed(() =>
   image.value ? filmstripIndexById.value.get(String(image.value.id)) : undefined,
 );
 
-// "5 of 111" in the toolbar: the order ← and → walk, which counts a stack
-// opened here member by member. The walk wraps, so one picture is all it
-// takes to have nowhere to go.
+// "5 / 111" in the toolbar, as the stack chip's "2 / 4": the order ← and →
+// walk, which counts a stack opened here member by member. The walk wraps, so
+// one picture is all it takes to have nowhere to go.
 const positionLabel = computed(() => {
   const idx = filmstripCurrentIndex.value;
   const total = filmstripImages.value.length;
   if (!(idx >= 0) || !total) return "";
-  return `${(idx + 1).toLocaleString()} of ${total.toLocaleString()}`;
+  return `${(idx + 1).toLocaleString()} / ${total.toLocaleString()}`;
 });
 const canStep = computed(() => filmstripImages.value.length > 1);
 
@@ -5520,6 +5535,19 @@ function nameFacesFromSkinDetail() {
 const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
+// Detection reads still images only, and the server refuses a deleted one.
+const canSegment = computed(
+  () =>
+    !isReadOnly.value &&
+    !props.inScrapheap &&
+    !!image.value &&
+    !isSupportedVideoFile(getLightboxFormat(image.value)),
+);
+// Pictures a Segment run was started on. The note says "started", not
+// "running": a run that fails sends no signal to take an id out again.
+const segmentStartedIds = ref(new Set());
+// Reopening offers Segment again, also after a run that failed.
+watch(open, () => segmentStartedIds.value.clear());
 
 /** The labels the object detector found, folded for matching against tags. */
 const detectionLabels = computed(
@@ -7052,9 +7080,13 @@ async function compareFilmstrip(ids) {
   return startCompare(beforeId, afterId);
 }
 
-async function compareFilmstripPicks() {
+async function compareFilmstripPicks({ focusCanvas = false } = {}) {
   // Kept on a refusal (a video among them), so a pick can be swapped out.
-  if (await compareFilmstrip(filmstripPicks.value)) filmstripPicks.value = [];
+  if (!(await compareFilmstrip(filmstripPicks.value))) return;
+  filmstripPicks.value = [];
+  // The bar button leaves the bar with the picks, so focus must not go with
+  // it. The ⋯ row's close() already gave focus back to the ⋯, which stays.
+  if (focusCanvas) lightboxCanvasRef.value?.focus?.();
 }
 
 // The filmstrip's right-click menu: `{x, y, invoker, ids, picked}` while
@@ -8726,7 +8758,18 @@ onPictureSignal(smartScoreUpdate, "any", fetchLightboxMetadata);
 // completing in one Vue flush coalesce to the later payload, which can omit the
 // open card. fetchDetections is requestId-deduped and drops a response for a card
 // that is no longer displayed, so a redundant fetch is one cheap call, not a race.
-onPictureSignal(detectionUpdate, "any", fetchDetections);
+let detectionsRead = null;
+onPictureSignal(detectionUpdate, "any", (id) => {
+  detectionsRead = fetchDetections(id);
+});
+
+/** A Segment run answered for these pictures: the note stops saying "started". */
+async function segmentationFinished(ids) {
+  // Boxes first, so the note does not say "No objects found" in between.
+  await nextTick();
+  await detectionsRead;
+  for (const id of ids) segmentStartedIds.value.delete(String(id));
+}
 
 // OCR finished (or was cleared for a re-read) for some pictures. Unlike the
 // detection signal this one is gated on the open picture: a text read is one
@@ -9285,9 +9328,11 @@ defineExpose({
   // Stacks opened here: a delete of one of their members takes just that one.
   expandedStackIds: () => new Set(lightboxExpandedStackIds.value),
   // A Segment run started: press the toggle so its boxes show when they land.
-  showSegmentation: () => {
+  showSegmentation: (ids = []) => {
     showDetections.value = true;
+    for (const id of ids) segmentStartedIds.value.add(String(id));
   },
+  segmentationFinished,
   restoreRating,
   forgetFilmstripThumbs,
 });

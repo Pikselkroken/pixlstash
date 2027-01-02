@@ -1,86 +1,19 @@
 <template>
   <!-- The body of the sidebar's Edit tab (#1381, design "Slim Form"): pick an
        edit workflow, say what should change, run it. The lightbox stays on the
-       picture; the result joins its stack and the tab says where it went. -->
+       picture; the result joins its stack and the tab says where it went. A
+       line per section, open for as long as they fit (`FoldList`). -->
   <div class="edit-pane">
-    <!-- No ComfyUI, or none of its workflows takes a picture: nothing to run,
-         but the picture can still be turned, cropped, filtered and given skin
-         detail. -->
-    <div v-if="nothingToRun" class="edit-empty">
-      <template v-if="comfyuiConfigured">
-        <RunReasonNotice
-          v-if="packReason"
-          class="edit-missing-notice edit-pack-notice"
-          :reason="packReason"
-          on-dark
-          @retry="reloadCards"
-        />
-        <p v-if="unrunnable" class="edit-empty-lead">
-          None of your edit workflows can run as they stand. Open one in
-          Workflows and press Run… to see why.
-        </p>
-        <p v-else class="edit-empty-lead">
-          None of your workflows takes a single picture as its input, so there is
-          nothing to run this picture through.
-        </p>
-        <p class="edit-note">
-          An image-to-image, inpaint or outpaint workflow with one open picture
-          input shows up here.
-        </p>
-        <AppButton
-          size="sm"
-          block
-          on-dark
-          @click="router.push({ name: 'workflows' })"
-        >
-          Open Workflows
-        </AppButton>
-      </template>
-      <div class="edit-scroll">
-        <template v-if="paint">
-          <div class="section-label section-label--on-dark edit-sec">
-            <span>What</span>
-          </div>
-          <Segmented
-            :model-value="shownWhat"
-            full
-            aria-label="What"
-            data-testid="edit-what"
-            :options="whatOptions"
-            @update:model-value="(value) => emit('update:what', value)"
-          />
-          <!-- Skin's Body part draws in the selection, so it needs the tools.
-               Extend is left out: only a workflow reads it. -->
-          <PaintToolbox
-            v-if="shownWhat === 'skin'"
-            :paint="paint"
-            :can-extend="false"
-          />
-          <div
-            v-if="hasSelection"
-            class="section-label section-label--on-dark edit-sec"
-          >
-            <span>Selection</span>
-            <button
-              class="edit-sec-act edit-sec-act--clear"
-              type="button"
-              @click="paint.clear()"
-            >
-              Clear
-            </button>
-          </div>
-        </template>
-        <slot v-if="shownWhat === 'change'" name="quick-changes" />
-        <slot v-if="shownWhat === 'skin'" name="skin" />
-      </div>
+    <div v-if="comfyuiConfigured && loading" class="edit-note edit-lead">
+      Reading your workflows…
     </div>
-    <div v-else-if="loading" class="edit-note">Reading your workflows…</div>
-    <div v-else-if="loadError" class="edit-note">{{ loadError }}</div>
-
+    <div v-else-if="comfyuiConfigured && loadError" class="edit-note edit-lead">
+      {{ loadError }}
+    </div>
     <template v-else>
-      <div class="edit-scroll">
-        <!-- Workflows dropped for nodes a known pack provides (#2054): the
-             install would bring them back, so the tab offers it. -->
+      <!-- Workflows dropped for nodes a known pack provides (#2054): the
+           install would bring them back, so the tab offers it. -->
+      <div v-if="comfyuiConfigured && (packReason || !cards.length)" class="edit-lead">
         <RunReasonNotice
           v-if="packReason"
           class="edit-missing-notice edit-pack-notice"
@@ -88,11 +21,55 @@
           on-dark
           @retry="reloadCards"
         />
-        <!-- Where the edit goes: the mark tools head the tab, then the
-             selection's refinements. Without a selection the whole picture
-             changes. -->
-        <template v-if="paint">
-          <PaintToolbox :paint="paint" />
+        <div v-if="!cards.length" class="edit-empty">
+      <p v-if="unrunnable" class="edit-empty-lead">
+        None of your edit workflows can run as they stand. Open one in
+        Workflows and press Run… to see why.
+      </p>
+      <p v-else class="edit-empty-lead">
+        None of your workflows takes a single picture as its input, so there is
+        nothing to run this picture through.
+      </p>
+      <p class="edit-note">
+        An image-to-image, inpaint or outpaint workflow with one open picture
+        input shows up here.
+      </p>
+      <AppButton
+        size="sm"
+        block
+        on-dark
+        @click="router.push({ name: 'workflows' })"
+      >
+        Open Workflows
+      </AppButton>
+        </div>
+      </div>
+      <!-- No ComfyUI, or no workflow to run: the picture can still be turned,
+           cropped, filtered and given skin detail. -->
+      <FoldList>
+        <!-- Where the edit goes: the mark tools, then the selection's
+             refinements. Without a selection the whole picture changes.
+             Skin's Body part draws in the selection, so it needs the tools
+             with no workflow too; only a workflow reads Extend. -->
+        <FoldSection
+          v-if="paint && (formShown || (nothingToRun && shownWhat === 'skin'))"
+          name="edit.where"
+          label="Where"
+          :rank="5"
+          data-guide="edit-picture.mark-where"
+        >
+          <template #summary>{{ scopeText }}</template>
+          <template #actions>
+            <span class="edit-aside">{{ paintToolLabel }}</span>
+            <button type="button" class="edit-help-mark" aria-label="About marking where">
+              <Tooltip
+                text="Mark the part to change with these tools. Without a selection the whole picture changes."
+                activator="parent"
+              />
+              <v-icon size="16" aria-hidden="true">mdi-help-circle-outline</v-icon>
+            </button>
+          </template>
+          <PaintToolbox :paint="paint" :can-extend="!nothingToRun" />
           <!-- Where the What works: the selection, or the whole picture. -->
           <p class="edit-note" data-testid="edit-scope">
             <span class="edit-scope-label">Scope</span>
@@ -229,29 +206,45 @@
               {{ paint.maskError.value }}
             </p>
           </template>
-        </template>
+        </FoldSection>
 
         <!-- What the scope gets: Change is the workflow and the prompt (Detail face among its quick changes);
              Skin is the person's skin detail. -->
-          <template v-if="paint">
-            <div class="section-label section-label--on-dark edit-sec">
-              <span>What</span>
-            </div>
-            <Segmented
-              :model-value="shownWhat"
-              full
-              aria-label="What"
-              data-testid="edit-what"
-              :options="whatOptions"
-              @update:model-value="(value) => emit('update:what', value)"
-            />
-          </template>
+        <FoldSection v-if="paint" name="edit.what" label="What" :rank="3">
+          <template #summary>{{
+            whatOptions.find((option) => option.id === shownWhat).label
+          }}</template>
+          <Segmented
+            :model-value="shownWhat"
+            full
+            aria-label="What"
+            data-testid="edit-what"
+            :options="whatOptions"
+            @update:model-value="(value) => emit('update:what', value)"
+          />
+        </FoldSection>
 
-        <template v-if="shownWhat === 'change'">
-        <template v-if="applyToIds.length > 1">
-          <div class="section-label section-label--on-dark edit-sec">
-            <span>Apply to</span>
-          </div>
+        <FoldSection
+          v-if="shownWhat === 'change'"
+          name="edit.quick"
+          label="Quick changes"
+          :rank="4"
+          data-guide="edit-picture.quick-changes"
+        >
+          <template #summary>Rotate, crop, filters</template>
+          <slot name="quick-changes" />
+        </FoldSection>
+
+        <template v-if="formShown && shownWhat === 'change'">
+        <FoldSection
+          v-if="applyToIds.length > 1"
+          name="edit.apply"
+          label="Apply to"
+          :rank="2"
+        >
+          <template #summary>{{
+            runsOnAll ? `${applyToIds.length} selected` : "This picture"
+          }}</template>
           <Segmented
             :model-value="handMark ? 'this' : applyTo"
             full
@@ -267,11 +260,14 @@
             An extension stays on the picture it was dragged on. Clear it to
             run on all {{ applyToIds.length }}.
           </p>
-        </template>
+        </FoldSection>
 
-        <div class="section-label section-label--on-dark edit-sec">
-          <span :id="workflowLabelId">Runs with</span>
-          <span class="edit-sec-end">
+        <FoldSection name="edit.runs" label="Runs with" :rank="6">
+          <template #label
+            ><span :id="workflowLabelId">Runs with</span></template
+          >
+          <template #summary>{{ chosenCard?.name || "Choose a workflow" }}</template>
+          <template #actions>
             <span v-if="workflowId === rememberedKey" class="edit-aside"
               >last used</span
             >
@@ -290,8 +286,7 @@
               Open
               <v-icon size="14">mdi-chevron-right</v-icon>
             </button>
-          </span>
-        </div>
+          </template>
         <!-- The app's one menu in its on-dark skin, not a native <select>:
              an OS-drawn popup ignores the theme (PluginSelect was a <select>
              briefly for the same reason). A below-opening menu's min-width is
@@ -436,11 +431,16 @@
           class="edit-note"
         >
           {{ chosenCard.type_label }} workflows need Extend. Choose it under
-          Mark where.
+          Where.
         </p>
+        </FoldSection>
 
-        <div class="section-label section-label--on-dark edit-sec">
-          <label :for="instructionFieldId">{{ promptHelp.label }}</label>
+        <FoldSection name="edit.prompt" :label="promptHelp.label" :rank="7">
+          <template #label
+            ><span :id="promptLabelId">{{ promptHelp.label }}</span></template
+          >
+          <template #summary>{{ instruction }}</template>
+          <template #actions>
           <button
             class="edit-sec-act edit-sec-act--help"
             type="button"
@@ -451,9 +451,10 @@
             <v-icon size="14">mdi-help-circle-outline</v-icon>
             How to write it
           </button>
-        </div>
+          </template>
         <textarea
           :id="instructionFieldId"
+          :aria-labelledby="promptLabelId"
           v-model="instruction"
           class="edit-textarea"
           rows="4"
@@ -462,16 +463,17 @@
         <div v-show="helpOpen" :id="helpId" class="edit-help">
           <p v-for="(tip, index) in promptHelp.tips" :key="index">{{ tip }}</p>
         </div>
+        </FoldSection>
 
-        <slot name="quick-changes" />
-
-        <template v-if="runHere">
-          <div class="section-label section-label--on-dark edit-sec">
-            <span>{{ runHeading }}</span>
+        <FoldSection v-if="runHere" name="edit.result" :label="runHeading" :rank="8">
+          <template #summary>{{
+            run.status === "running" ? `${comfyuiProgressPercent}%` : ""
+          }}</template>
+          <template #actions>
             <span v-if="run.status === 'running'" class="edit-aside"
               >{{ comfyuiProgressPercent }}%</span
             >
-          </div>
+          </template>
           <template v-if="run.status === 'running'">
             <div
               class="edit-bar"
@@ -530,12 +532,13 @@
               </p>
             </div>
           </div>
-        </template>
+        </FoldSection>
         </template>
 
         <slot v-if="shownWhat === 'skin'" name="skin" />
-      </div>
+      </FoldList>
     </template>
+
 
     <!-- The footer, Run at the very bottom. Detail faces is a quick change, so
          it also works with no edit workflow to run: its button shows then too.
@@ -673,6 +676,9 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { useRouter } from "vue-router";
 import RunReasonNotice from "../io/RunReasonNotice.vue";
+import FoldList from "../widgets/FoldList.vue";
+import FoldSection from "../widgets/FoldSection.vue";
+import { openSection } from "../../composables/useFoldSections";
 import AppButton from "../widgets/AppButton.vue";
 import PaintToolbox from "./PaintToolbox.vue";
 import Segmented from "../widgets/Segmented.vue";
@@ -706,6 +712,7 @@ import { stackMemberIds } from "../../utils/stackMembers";
 import {
   EXTEND_FEATHER_MAX,
   EXTEND_STEP,
+  PAINT_TOOLS,
 } from "../../composables/usePaintSelection";
 
 const props = defineProps({
@@ -823,6 +830,7 @@ const PROMPT_HELP = {
 
 const workflowLabelId = useId();
 const pickerValueId = useId();
+const promptLabelId = useId();
 const instructionFieldId = useId();
 const helpId = useId();
 
@@ -1000,6 +1008,13 @@ const scopeText = computed(() => {
   }
   return "Whole picture";
 });
+/** The tool in hand, named on Where's head. */
+const paintToolLabel = computed(
+  () =>
+    PAINT_TOOLS.find((item) => item.id === props.paint?.tool.value)?.label ?? "",
+);
+// X takes Extend from the keyboard, and its fields are in Where.
+watch(extending, (on) => on && openSection("edit.where"));
 const applyToOptions = computed(() => [
   { id: "this", label: "This picture" },
   {
@@ -1722,13 +1737,10 @@ defineExpose({
   flex: 1;
 }
 
-/* With no workflow to run, what is under the notice scrolls here too: a foot
-   below the pane stays on screen. */
-.edit-pane > .edit-empty {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
+/* What the tab says before its sections. */
+.edit-lead {
+  flex: none;
+  padding: var(--space-4);
 }
 
 /* On Skin the foot can have nothing in it: no rule over nothing. */
@@ -1736,29 +1748,23 @@ defineExpose({
   display: none;
 }
 
-.edit-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  /* Room for the focus ring, which is drawn outside a full-width field and was
-     clipped to a top and bottom line by the scroll box. The negative margin
-     keeps the fields' edges where they were. */
-  --ring-room: calc(var(--focus-width) + var(--focus-offset));
-  padding: var(--ring-room);
-  margin: calc(-1 * var(--ring-room));
-}
-
+/* A heading inside Where: the refinements of what is marked. */
 .edit-sec {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-5) 0 var(--space-3);
+  padding: var(--space-4) 0 var(--space-3);
 }
 
-.edit-scroll > .edit-sec:first-child {
-  padding-top: 0;
+.edit-help-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  cursor: help;
 }
 
 .edit-sec-end {
@@ -2144,6 +2150,10 @@ defineExpose({
   transition: width var(--dur-2) var(--ease-standard);
 }
 
+.edit-scope-label {
+  margin-right: var(--space-2);
+}
+
 .edit-note {
   margin: var(--space-3) 0 0;
   font-size: var(--text-xs);
@@ -2216,8 +2226,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding-top: var(--space-4);
-  margin-top: var(--space-4);
+  padding: var(--space-4);
   border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
 }
 
@@ -2238,11 +2247,6 @@ defineExpose({
 
 .edit-run-row > :last-child {
   flex: none;
-}
-
-/* Fills the pane, so a footer under it sits at the bottom. */
-.edit-empty {
-  flex: 1 0 auto;
 }
 
 /* Stack with the original, and the selection's undo, above Run. */

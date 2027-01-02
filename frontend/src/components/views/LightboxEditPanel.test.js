@@ -49,6 +49,7 @@ vi.mock("../../utils/apiClient", () => ({
   onSessionReset: () => () => {},
 }));
 
+import { resetFoldSections } from "../../composables/useFoldSections";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
@@ -1016,14 +1017,14 @@ describe("the Edit tab with the Paint tools", () => {
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
     // One label, "Prompt", in every mode; the placeholder and the tips say what to write.
-    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
+    expect(wrapper.find('section[aria-label="Prompt"] .section-head__label').text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toBe("Make the sky stormy");
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
     expect(rows()).toEqual(["Fill, Inpaint"]);
     // The prompt box asks for what goes in the selection, and says how.
-    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
+    expect(wrapper.find('section[aria-label="Prompt"] .section-head__label').text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toContain("scarf");
     paint.hasSelection.value = false;
     await flush();
@@ -1482,7 +1483,33 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
     expect(paint.undo).toHaveBeenCalledTimes(1);
   });
 
-  it("puts the Quick changes under the form", async () => {
+  it("folds the Prompt from its label, as every other head", async () => {
+    resetFoldSections();
+    listWorkflowCards.mockResolvedValue({ cards: CARDS });
+    const wrapper = await mountPanel({ paint: fakePaint() });
+    const section = wrapper.find('section[aria-label="Prompt"]');
+    const label = section.find(".section-head__label > span");
+    // Named by the head, with no <label> to take the click elsewhere.
+    expect(section.find("textarea").attributes("aria-labelledby")).toBe(
+      label.attributes("id"),
+    );
+    expect(section.find("label").exists()).toBe(false);
+    const expanded = () =>
+      section.find(".section-head__chevron").attributes("aria-expanded");
+    const inert = () => section.find(".fold-section__clip").attributes("inert");
+    expect([expanded(), inert()]).toEqual(["true", undefined]);
+    await label.trigger("click");
+    expect(expanded()).toBe("false");
+    expect(inert()).toBeDefined();
+    await label.trigger("click");
+    expect([expanded(), inert()]).toEqual(["true", undefined]);
+    // The Guide rings these by their markers.
+    for (const id of ["mark-where", "quick-changes"]) {
+      expect(wrapper.find(`[data-guide="edit-picture.${id}"]`).exists()).toBe(true);
+    }
+  });
+
+  it("gives the Quick changes a section of their own", async () => {
     listWorkflowCards.mockResolvedValue({ cards: CARDS });
     const wrapper = mount(LightboxEditPanel, {
       props: { pictureId: 7, active: true },
@@ -1491,7 +1518,7 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
     });
     await flush();
     await flush();
-    expect(wrapper.find(".edit-scroll .quick").exists()).toBe(true);
+    expect(wrapper.find('section[aria-label="Quick changes"] .quick').exists()).toBe(true);
   });
 
   it("without ComfyUI holds only the Quick changes and reads no workflows", async () => {
@@ -1576,8 +1603,7 @@ describe("the Edit tab's What and Scope", () => {
     await wrapper.get('[aria-label="Brush (B)"]').trigger("click");
     expect(paint.setTool).toHaveBeenCalledWith("brush");
     expect(wrapper.find('[aria-label="Extend (X)"]').exists()).toBe(false);
-    const clear = wrapper.findAll("button").find((b) => b.text() === "Clear");
-    await clear.trigger("click");
+    await wrapper.get(".edit-sec-act--clear").trigger("click");
     expect(paint.clear).toHaveBeenCalled();
     await wrapper.get(".edit-undo").trigger("click");
     expect(paint.undo).toHaveBeenCalled();

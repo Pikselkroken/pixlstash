@@ -101,7 +101,7 @@ test.describe('deleting from the lightbox', () => {
     await page.keyboard.press('Delete')
     await expect.poll(() => shownPictureId(lightbox)).toBe(order[1])
     await expect(lightbox.root).toBeVisible()
-    await expect(position(page)).toHaveText(/1 of 2/)
+    await expect(position(page)).toHaveText(/1 \/ 2/)
     await expect.poll(() => scrapheapIds(apiContext)).toContain(order[0])
 
     // The receipt says where it went, and the next key works at once without
@@ -136,7 +136,7 @@ test.describe('deleting from the lightbox', () => {
 
     await page.keyboard.press('ControlOrMeta+z')
     await expect.poll(() => shownPictureId(lightbox)).toBe(order[0])
-    await expect(position(page)).toHaveText(/1 of 3/)
+    await expect(position(page)).toHaveText(/1 \/ 3/)
     await expect.poll(() => scrapheapIds(apiContext)).not.toContain(order[0])
     // And it is back in the order: right steps to the picture after it.
     await page.keyboard.press('ArrowRight')
@@ -154,7 +154,7 @@ test.describe('deleting from the lightbox', () => {
     // A held key: one delete at a time, each step shown, one receipt only.
     await page.keyboard.press('Delete')
     await expect.poll(() => shownPictureId(lightbox)).toBe(order[1])
-    await expect(position(page)).toHaveText(/2 of 2/)
+    await expect(position(page)).toHaveText(/2 \/ 2/)
     await page.keyboard.press('Delete')
     await expect.poll(() => shownPictureId(lightbox)).toBe(order[0])
     await expect(receipt(page)).toHaveCount(1)

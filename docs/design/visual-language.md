@@ -1184,7 +1184,7 @@ vanish — they **fold** into the ⋯ overflow (`TbOverflowMenu`, a
   bar get a ⋯ for a single control: the burger takes the same width as that
   control's glyph, so it saves nothing and costs a click. Drop the label and
   keep the glyph instead (the grid toolbar's View, which is why that bar has
-  no ⋯).
+  no ⋯). A ⋯ never repeats a control that is on the bar.
 - **Some controls never fold.** Undo is the recovery control and stays a
   single visible target at every width. A standing state (the scope pill)
   compresses to its icon rather than folding — a filter that hides is a
