@@ -946,7 +946,10 @@
             </div>
           </div>
 
+          <!-- Drawn only when the toolbar's arrows are on: with one place
+               to be, a step goes nowhere. -->
           <button
+            v-if="canStep"
             v-show="!versionsShown"
             class="lightbox-nav lightbox-nav-left"
             :class="{ hidden: chromeHidden }"
@@ -958,6 +961,7 @@
             <v-icon>mdi-chevron-left</v-icon>
           </button>
           <button
+            v-if="canStep"
             v-show="!versionsShown"
             class="lightbox-nav lightbox-nav-right"
             :class="{ hidden: chromeHidden }"
@@ -1031,7 +1035,7 @@
                is worse than redundant, because that click is not the click the
                user wants. They return when the receipt retires. -->
           <div
-            v-if="swipeHintVisible && !hasReceipt"
+            v-if="swipeHintVisible && canStep && !hasReceipt"
             class="lightbox-swipe-hint"
           >
             <v-icon size="18">mdi-swap-horizontal</v-icon>
