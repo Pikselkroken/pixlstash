@@ -315,6 +315,37 @@ def _add_two_unlike_pictures(vault, image_root) -> list[int]:
     return vault.db.run_task(seed)
 
 
+def test_a_queued_picture_that_is_not_ready_lets_the_likeness_finder_rest(tmp_path):
+    """A sweep takes only queued pictures with an embedding, parameters and a
+    perceptual hash. The embedding task queues a picture it could not decode
+    with neither, and the unprocessable mark keeps it from ever getting them;
+    it is not work, or the finder offers an empty task every turn."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        _add_two_unlike_pictures(vault, tmp_path)
+        finder = MissingLikenessFinder(vault.db)
+        assert finder.find_task().run()["pairs_written"] == 0
+        assert finder.find_task() is None
+
+        def queue_unready(session):
+            picture = Picture(
+                file_path="corrupt.png",
+                filename="corrupt.png",
+                format="png",
+                width=64,
+                height=64,
+                size_bin_index=0,
+            )
+            session.add(picture)
+            session.commit()
+            # What the embedding task stores for a picture it could not decode.
+            picture.aesthetic_score = -1.0
+            PictureLikenessQueue.enqueue(session, [picture.id])
+            session.commit()
+
+        vault.db.run_task(queue_unready)
+        assert finder.find_task() is None, "an empty likeness task every turn"
+
+
 def test_a_sweep_that_finds_no_pair_lets_the_likeness_finder_rest(tmp_path):
     """No pairs also means "never swept", so a sweep that legitimately finds
     none must not be offered again on every planner turn: the empty tasks kept
