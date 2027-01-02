@@ -458,3 +458,79 @@ describe("ReviewSessionsOverlay - the tag panel", () => {
     }
   });
 });
+
+// ── The consistency confirm bar keeps the dialog Enter rule ─────────────────
+// AppDialog's ENTER_EXEMPT rule: Enter on a focused button is that button's.
+// The bar's Enter applies only when focus is not on one of its own buttons.
+
+describe("ReviewSessionsOverlay - Enter in the consistency confirm bar", () => {
+  const conflict = { pid: 10, priorHas: 0, priorNot: 3, asserting: "has" };
+
+  /** The real session view, with "No" on the card staged as a contradiction. */
+  async function mountWithPendingConfirm() {
+    const store = useReviewSessionsStore();
+    const { ReviewSessionView: _session, ...stubs } = overlayOpts.global.stubs;
+    const w = mount(ReviewSessionsOverlay, {
+      ...overlayOpts,
+      global: { ...overlayOpts.global, stubs },
+    });
+    await flushPromises();
+    seedWithHistory(store);
+    vi.spyOn(store, "decisionConflict").mockReturnValue(conflict);
+    const answer = vi.spyOn(store, "answerBinary").mockResolvedValue(undefined);
+    await nextTick();
+    press("n");
+    await nextTick();
+    expect(w.find(".rs-confirm").exists()).toBe(true);
+    return { w, answer };
+  }
+
+  function enterOn(el) {
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(event);
+    return event;
+  }
+
+  const confirmButton = (w, label) =>
+    w.findAll(".rs-confirm-btn").find((b) => b.text().includes(label));
+
+  it("leaves Enter on the focused Cancel to the button, so it cancels", async () => {
+    const { w, answer } = await mountWithPendingConfirm();
+    try {
+      const cancel = confirmButton(w, "Cancel");
+      cancel.element.focus();
+
+      const event = enterOn(cancel.element);
+      expect(event.defaultPrevented).toBe(false);
+      expect(answer).not.toHaveBeenCalled();
+      // The browser's own activation of the focused button.
+      await cancel.trigger("click");
+      expect(w.find(".rs-confirm").exists()).toBe(false);
+      expect(answer).not.toHaveBeenCalled();
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("still applies on Enter when focus is not on the bar's buttons", async () => {
+    const { w, answer } = await mountWithPendingConfirm();
+    // A decision button clicked with the mouse keeps focus in Chromium.
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    try {
+      outside.focus();
+      const event = enterOn(outside);
+      expect(event.defaultPrevented).toBe(true);
+      expect(answer).toHaveBeenCalledWith("no");
+      await nextTick();
+      expect(w.find(".rs-confirm").exists()).toBe(false);
+    } finally {
+      outside.remove();
+      w.unmount();
+    }
+  });
+});
