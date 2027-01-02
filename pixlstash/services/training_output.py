@@ -3,8 +3,8 @@
 One ``source`` folder on the shelf takes every run, trained on this computer
 or rented; the oldest such row is the one used. It no longer comes from an
 ai-toolkit checkout. With none chosen, the first run registers PixlStash's own
-folder, :data:`DEFAULT_DIRNAME` beside the hub. Choosing another keeps the old
-one on the shelf as an ordinary model folder, so its LoRAs stay listed.
+folder (:func:`own_folder`). Choosing another keeps the old one on the shelf as
+an ordinary model folder, so its LoRAs stay listed.
 """
 
 from __future__ import annotations
@@ -25,9 +25,34 @@ DEFAULT_DIRNAME = "trained-loras"
 _SAFE_RESOLVED_PATH_RE = re.compile(r"[^\x00\n]+")
 
 
-def default_folder(config_dir: str) -> str:
-    """PixlStash's own folder for trained LoRAs, beside the hub."""
-    return os.path.join(config_dir, DEFAULT_DIRNAME)
+def in_use(hub, path: str) -> bool:
+    """Whether the shelf uses *path* as an ordinary folder runs cannot go to.
+
+    A training folder is never scanned in place and never written into by
+    downloads, so a folder that holds models or is marked as a destination
+    cannot become one.
+    """
+    found = hub.fetchone(
+        "SELECT 1 FROM model_folder WHERE path = ? AND kind = 'user' AND "
+        "(is_default = 1 OR is_download_target = 1 OR EXISTS "
+        "(SELECT 1 FROM model_file WHERE model_folder_id = model_folder.id))",
+        (os.path.realpath(path),),
+    )
+    return found is not None
+
+
+def own_folder(hub, config_dir: str) -> str:
+    """PixlStash's own folder for trained LoRAs, beside the hub.
+
+    Numbered when the shelf uses the first as an ordinary folder: runs went
+    there before another was chosen, and its LoRAs stay listed in place.
+    """
+    first = os.path.join(config_dir, DEFAULT_DIRNAME)
+    folder, number = first, 1
+    while in_use(hub, folder):
+        number += 1
+        folder = f"{first}-{number}"
+    return folder
 
 
 def current(hub) -> dict | None:
@@ -86,7 +111,7 @@ DOCKER_PROBLEM = (
 def status(hub, config_dir: str, in_docker: bool = False) -> dict:
     """The setting as the Training pane shows it."""
     found = current(hub)
-    default = default_folder(config_dir)
+    default = own_folder(hub, config_dir)
     path = found["path"] if found else default
     problem = unusable_because(path)
     if found is None and in_docker:

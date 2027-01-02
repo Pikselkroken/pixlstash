@@ -7,7 +7,10 @@ nothing leaves the machine; the request shape is tested in test_vast_ai.
 import contextlib
 import json
 import os
+import shutil
 import tempfile
+import time
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -28,6 +31,7 @@ from tests.utils import (
     ensure_share_target,
     mint_read_token,
     remote_host_ops,
+    write_adapter,
 )
 
 API = "/api/v1"
@@ -120,7 +124,11 @@ def fresh(env, monkeypatch):
     vast_ai.forget_key()
     huggingface.forget_token()
     with env["server"].hub.transaction() as conn:
+        ours = "SELECT id FROM model_folder WHERE kind IN ('source', 'user')"
+        conn.execute(f"DELETE FROM model_file WHERE model_folder_id IN ({ours})")
         conn.execute("DELETE FROM model_folder WHERE kind IN ('source', 'user')")
+    for own in Path(env["folder"]).glob("trained-loras*"):
+        shutil.rmtree(own)
 
 
 def _connect(owner):
@@ -319,6 +327,78 @@ def test_choosing_a_folder_keeps_the_old_one_on_the_shelf(env):
     # And back: the ordinary folder becomes the training folder again.
     body = owner.put(OUT, json={"path": None}).json()
     assert body["is_default"] is True
+
+
+def _train_then_choose_another(env):
+    """A LoRA lands in PixlStash's own folder, then the owner picks another.
+
+    Answers both paths, once the shelf lists the LoRA where it is.
+    """
+    owner, hub = env["owner"], env["server"].hub
+    own = os.path.realpath(owner.put(OUT, json={"path": None}).json()["path"])
+    write_adapter(Path(own) / "someone.safetensors", name="someone")
+    chosen = tempfile.mkdtemp(dir=env["folder"])
+    assert owner.put(OUT, json={"path": chosen}).status_code == 200
+    deadline = time.time() + 30
+    while not _files_in(hub, own):
+        assert time.time() < deadline, "the old folder was never catalogued"
+        time.sleep(0.05)
+    return own, os.path.realpath(chosen)
+
+
+def _files_in(hub, folder):
+    return [
+        row["relpath"]
+        for row in hub.fetchall(
+            "SELECT relpath FROM model_file JOIN model_folder "
+            "ON model_folder.id = model_file.model_folder_id "
+            "WHERE model_folder.path = ?",
+            (folder,),
+        )
+    ]
+
+
+def test_pixlstashs_own_folder_can_be_used_again_once_it_holds_loras(env):
+    owner, hub = env["owner"], env["server"].hub
+    own, _ = _train_then_choose_another(env)
+
+    r = owner.put(OUT, json={"path": None})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    # A training folder is not catalogued in place, so the one whose LoRAs the
+    # shelf lists stays as it is, and runs go to a new one beside it.
+    assert body["path"] == f"{own}-2"
+    assert body["is_default"] is True and body["problem"] is None
+    assert os.path.isdir(f"{own}-2")
+    assert _files_in(hub, own) == ["someone.safetensors"]
+    # Chosen again, it is the same one.
+    assert owner.put(OUT, json={"path": None}).json()["path"] == f"{own}-2"
+
+
+@pytest.mark.parametrize("trained_there", [False, True])
+def test_a_run_finds_a_folder_after_the_chosen_one_is_forgotten(
+    env, monkeypatch, trained_there
+):
+    owner, hub = env["owner"], env["server"].hub
+    if trained_there:
+        own, chosen = _train_then_choose_another(env)
+    else:
+        own = os.path.realpath(owner.put(OUT, json={"path": None}).json()["path"])
+        chosen = os.path.realpath(tempfile.mkdtemp(dir=env["folder"]))
+        assert owner.put(OUT, json={"path": chosen}).status_code == 200
+    row = hub.fetchone("SELECT id FROM model_folder WHERE path = ?", (chosen,))
+    r = owner.delete(f"{API}/model-folders/{row['id']}")
+    assert r.status_code == 200, r.text
+
+    said = owner.get(OUT).json()
+    assert said["chosen"] is False and said["problem"] is None
+    service = env["server"].vault.training_service
+    monkeypatch.setattr(service, "owner_config", lambda _: {"repo_path": "/ai-toolkit"})
+    folder, _ = service._run_folders({"uuid": "test-run"})
+    # Empty, PixlStash's own folder takes runs again. Else one beside it does.
+    assert folder == (f"{own}-2" if trained_there else own)
+    assert os.path.realpath(said["path"]) == folder
+    assert os.path.isdir(folder)
 
 
 def test_a_folder_this_computer_cannot_use_is_refused_and_said(env):

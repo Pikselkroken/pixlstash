@@ -15925,7 +15925,11 @@ nothing, and with no folder chosen the first run registers PixlStash's own,
 `trained-loras` beside the hub (`TrainingService.default_output_folder`, set
 by the server). Choosing a folder makes it the `source` row and every other
 `source` row an ordinary `user` folder, scanned at once, so their LoRAs stay
-on the shelf; nothing is moved or deleted. A folder the path rules refuse on
+on the shelf; nothing is moved or deleted. PixlStash's own folder takes runs
+again when it is chosen back, or when the chosen one is forgotten in Model
+folders. Once the shelf lists LoRAs in it, `trained-loras-2` beside it does
+(`training_output.own_folder`): a `source` folder is never catalogued in
+place, so those LoRAs would leave the shelf. A folder the path rules refuse on
 this computer (one from another machine's library) is answered with a
 `problem`, and a run that meets it fails pointing at Settings › Training.
 

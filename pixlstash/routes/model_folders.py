@@ -90,7 +90,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_caches import huggingface_cache_dir
 from pixlstash.services.builtin_models import is_declared_root
-from pixlstash.services import comfyui_link_service, model_downloads
+from pixlstash.services import comfyui_link_service, model_downloads, training_output
 from pixlstash.services.comfyui_service import (
     comfyui_folder_paths,
     comfyui_model_roots,
@@ -111,6 +111,7 @@ from pixlstash.services.model_folder_scanner import (
     _LIKE_ESCAPE,
     DOWNLOADS_FOLDER_KIND,
     SHELF_MODEL_SUFFIXES,
+    SOURCE_FOLDER_KIND,
     TAKEN_FROM_KINDS,
     ModelFolderScanner,
 )
@@ -1059,6 +1060,48 @@ def register_model_folder(
         ) from exc
     logger.info("Model folder registered: %s (kind=%s)", path, kind)
     return folder_id
+
+
+def take_as_training_folder(server, path: str) -> int:
+    """Make *path* a training folder (``source``), on the shelf already or not.
+
+    Args:
+        server: The Server instance, for ``hub``, ``vault`` and Docker mode.
+        path: The folder runs should go to.
+
+    Returns:
+        The folder's id.
+
+    Raises:
+        HTTPException: 400 when the shelf uses it for something else, or as
+            :func:`register_model_folder` refuses a new one.
+    """
+    found = server.hub.fetchone(
+        "SELECT id, kind FROM model_folder WHERE path = ?", (os.path.realpath(path),)
+    )
+    if found is None:
+        return register_model_folder(server, path, SOURCE_FOLDER_KIND)
+    if training_output.in_use(server.hub, path):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "That folder already holds models on the shelf. Choose an "
+                "empty folder outside it."
+            ),
+        )
+    if found["kind"] == "user":
+        movable, owner = _DERIVED_BY_KIND[SOURCE_FOLDER_KIND]
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model_folder SET kind = ?, movable = ?, owner = ? WHERE id = ?",
+                (SOURCE_FOLDER_KIND, movable, owner, found["id"]),
+            )
+    elif found["kind"] != SOURCE_FOLDER_KIND:
+        raise HTTPException(
+            status_code=400,
+            detail="That folder is one PixlStash keeps for itself; choose another.",
+        )
+    return int(found["id"])
 
 
 def queue_model_folder_scan(server, folder_id: int, path: str, kind: str) -> bool:
