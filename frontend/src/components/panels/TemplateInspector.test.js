@@ -137,6 +137,7 @@ describe("the template inspector", () => {
     expect(wrapper.text()).toContain(
       "Runs with credits on Comfy's partner API nodes through Example Co",
     );
+    expect(wrapper.text()).toContain("PixlStash can run it on Comfy Cloud only.");
   });
 
   // The task list is the title bar's pill, on every screen, so this rail has

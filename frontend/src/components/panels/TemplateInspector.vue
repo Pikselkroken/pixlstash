@@ -201,11 +201,12 @@ const missingFiles = computed(() =>
 );
 const sizeText = computed(() => formatModelSize(template.value?.size));
 
-// ComfyUI calls it a premium template that runs with credits.
+// ComfyUI calls it a premium template that runs with credits. The account goes
+// with each run, and Comfy Cloud's is the only one PixlStash holds.
 const partnerText = computed(() => {
   const providers = template.value?.providers ?? [];
   const via = providers.length ? ` through ${providers.join(", ")}` : "";
-  return `Runs with credits on Comfy's partner API nodes${via}, and downloads nothing. It needs a Comfy account.`;
+  return `Runs with credits on Comfy's partner API nodes${via}, and downloads nothing. It needs a Comfy account. PixlStash can run it on Comfy Cloud only.`;
 });
 
 const sourceText = computed(() => {
