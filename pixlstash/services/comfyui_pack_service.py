@@ -142,7 +142,7 @@ def _comfyui_busy(pinned_url: str) -> Optional[str]:
     try:
         response = requests.request(
             "GET",
-            f"{pinned_url}queue",
+            f"{pinned_url}api/queue",
             timeout=10,
             allow_redirects=False,
             proxies=comfyui_link_service.NO_PROXY,
@@ -183,7 +183,7 @@ def restart_comfyui(pinned_url: str) -> Optional[str]:
         try:
             response = requests.request(
                 method,
-                f"{pinned_url}{path}",
+                f"{pinned_url}api/{path}",
                 json={} if method == "POST" else None,
                 timeout=10,
                 allow_redirects=False,

@@ -231,7 +231,7 @@ def _drop_prompt(base_url: str, prompt_id: str) -> None:
     calls = [("/queue", {"delete": [prompt_id]})]
     try:
         response = requests.get(
-            f"{base_url}/queue", timeout=10, allow_redirects=False, proxies=NO_PROXY
+            f"{base_url}/api/queue", timeout=10, allow_redirects=False, proxies=NO_PROXY
         )
         response.raise_for_status()
         running = (response.json() or {}).get("queue_running") or []
@@ -251,7 +251,7 @@ def _drop_prompt(base_url: str, prompt_id: str) -> None:
     for path, body in calls:
         try:
             response = requests.post(
-                f"{base_url}{path}",
+                f"{base_url}/api{path}",
                 json=body,
                 timeout=10,
                 allow_redirects=False,

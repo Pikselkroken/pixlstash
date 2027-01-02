@@ -6,6 +6,9 @@ ComfyUI address points at it (``e2e_comfyui_url``). It answers the routes
 PixlStash calls the way ComfyUI does, so a spec can run a workflow through the
 real backend with no ``page.route`` on the run routes:
 
+Every ComfyUI route below is served under ``/api`` and only there. ComfyUI will
+remove the same routes without ``/api``, so a call to one is a 404 here.
+
 * ``GET /system_stats``, ``GET /object_info[/<class>]``, ``GET /extensions``
   (the ComfyUI-PixlStash scripts, so the pack reads as installed), ``GET /queue``
   (always empty: every prompt finishes as it is queued), ``POST /queue`` and
@@ -281,9 +284,19 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return None
 
+    def _comfyui_path(self) -> str | None:
+        """ComfyUI's route asked for, or ``None`` when it is not under ``/api``."""
+        path = urlsplit(self.path).path
+        return path.removeprefix("/api") if path.startswith("/api/") else None
+
     def do_GET(self):
         url = urlsplit(self.path)
-        path, query = url.path, parse_qs(url.query)
+        if url.path == "/__fake/prompts":
+            with _lock:
+                return self._send(200, _prompts)
+        path, query = self._comfyui_path(), parse_qs(url.query)
+        if path is None:
+            return self._unknown()
         with _lock:
             if path == "/system_stats":
                 return self._send(
@@ -328,12 +341,10 @@ class Handler(BaseHTTPRequestHandler):
                 if image is None:
                     return self._send(404, {"error": "no such image"})
                 return self._send(200, image, "image/png")
-            if path == "/__fake/prompts":
-                return self._send(200, _prompts)
         self._unknown()
 
     def do_POST(self):
-        path = urlsplit(self.path).path
+        path = self._comfyui_path()
         with _lock:
             if path == "/prompt":
                 body = self._body()

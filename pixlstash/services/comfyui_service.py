@@ -401,7 +401,7 @@ def cancel_runs(run_ids: list[str]) -> int:
             refused = False
             for path, body in calls:
                 resp = requests.post(
-                    f"{base_url}{path}",
+                    f"{base_url}/api{path}",
                     json=body,
                     timeout=10,
                     allow_redirects=False,
@@ -589,7 +589,7 @@ def _note_running_prompts(base_url: str) -> None:
     """
     try:
         response = requests.get(
-            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+            f"{base_url}/api/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
         )
         response.raise_for_status()
         queue = response.json()
@@ -887,7 +887,7 @@ def _upload_image_to_comfyui(
         }
         try:
             response = requests.post(
-                f"{base_url}/upload/image",
+                f"{base_url}/api/upload/image",
                 files=files,
                 data=data,
                 timeout=30,
@@ -968,7 +968,7 @@ def _submit_comfyui_prompt(
         payload["client_id"] = client_id
     try:
         response = requests.post(
-            f"{base_url}/prompt",
+            f"{base_url}/api/prompt",
             json=payload,
             timeout=30,
             allow_redirects=False,
@@ -1350,7 +1350,7 @@ def _fetch_comfyui_history(base_url: str, prompt_id: str) -> dict:
         return history
     try:
         response = requests.get(
-            f"{base_url}/history/{prompt_id}",
+            f"{base_url}/api/history/{prompt_id}",
             timeout=30,
             allow_redirects=False,
             proxies=NO_PROXY,
@@ -1483,7 +1483,7 @@ def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
         return comfy_cloud.going(prompt_id)
     try:
         response = requests.get(
-            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+            f"{base_url}/api/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
         )
         response.raise_for_status()
         queue = response.json()
@@ -1695,7 +1695,7 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
     }
     try:
         response = requests.get(
-            f"{base_url}/view",
+            f"{base_url}/api/view",
             params=params,
             timeout=30,
             allow_redirects=False,
@@ -2832,7 +2832,10 @@ def _comfyui_abort(base_url: str) -> dict:
     result = {"interrupted": False, "queue_cleared": False}
     try:
         resp = requests.post(
-            f"{base_url}/interrupt", timeout=10, allow_redirects=False, proxies=NO_PROXY
+            f"{base_url}/api/interrupt",
+            timeout=10,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
         result["interrupted"] = resp.status_code < 300
         if not result["interrupted"]:
@@ -2846,7 +2849,7 @@ def _comfyui_abort(base_url: str) -> dict:
 
     try:
         resp = requests.post(
-            f"{base_url}/queue",
+            f"{base_url}/api/queue",
             json={"clear": True},
             timeout=10,
             allow_redirects=False,
@@ -2886,7 +2889,10 @@ def comfyui_pixlstash_scripts(base_url: str) -> set[str] | None:
         return set()
     try:
         response = requests.get(
-            f"{base_url}/extensions", timeout=5, allow_redirects=False, proxies=NO_PROXY
+            f"{base_url}/api/extensions",
+            timeout=5,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
         response.raise_for_status()
         scripts = response.json()
@@ -2920,7 +2926,7 @@ def comfyui_shelf_loader_current(base_url: str) -> bool | None:
         return False
     try:
         response = requests.get(
-            f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}",
+            f"{base_url}/api/object_info/{PIXLSTASH_CHECKPOINT_LOADER}",
             timeout=5,
             allow_redirects=False,
             proxies=NO_PROXY,
@@ -3146,7 +3152,7 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
     try:
         # A redirect is not ComfyUI answering: it is another host's address.
         response = requests.get(
-            f"{base}system_stats",
+            f"{base}api/system_stats",
             timeout=timeout,
             allow_redirects=False,
             proxies=NO_PROXY,

@@ -405,7 +405,7 @@ def _write_settings(pinned_url: str, settings: dict) -> None:
     200 is success.
     """
     response = requests.post(
-        f"{pinned_url}settings",
+        f"{pinned_url}api/settings",
         json=settings,
         timeout=10,
         allow_redirects=False,
@@ -441,7 +441,7 @@ def _check_round_trip(pinned_url: str, token: str) -> Optional[str]:
     """
     try:
         response = requests.get(
-            f"{pinned_url}pixlstash/sort_mechanisms",
+            f"{pinned_url}api/pixlstash/sort_mechanisms",
             headers={"Authorization": f"Bearer {token}"},
             timeout=30,
             allow_redirects=False,
