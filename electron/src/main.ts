@@ -442,16 +442,21 @@ function createMainWindow(): void {
   mainWindow.webContents.on('will-frame-navigate', guardFrameNavigation);
   // A child window inherits the parent's webPreferences (preload included), so
   // its navigation must be governed too: validating only the URL it opened with
-  // would let it navigate off-origin one hop later, bridge and all.
+  // would let it navigate off-origin one hop later, bridge and all. A window the
+  // child opens inherits them in turn, so it is guarded the same way.
+  const guardChild = (child: Electron.BrowserWindow): void => {
+    child.webContents.setWindowOpenHandler(openHandler);
+    child.webContents.on('will-navigate', guardNavigation);
+    child.webContents.on('will-redirect', guardNavigation);
+    child.webContents.on('will-frame-navigate', guardFrameNavigation);
+    child.webContents.on('did-create-window', guardChild);
+  };
   mainWindow.webContents.on('did-create-window', (child, { frameName }) => {
     if (frameName === 'pixlstash-lightbox') {
       lightboxWindows.add(child);
       child.on('closed', () => lightboxWindows.delete(child));
     }
-    child.webContents.setWindowOpenHandler(openHandler);
-    child.webContents.on('will-navigate', guardNavigation);
-    child.webContents.on('will-redirect', guardNavigation);
-    child.webContents.on('will-frame-navigate', guardFrameNavigation);
+    guardChild(child);
   });
   // A backend restart (a new port) or a setup page moves the main window to
   // another origin. A Lightbox window left on the old one has its own channel

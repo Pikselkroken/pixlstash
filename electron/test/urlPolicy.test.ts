@@ -685,6 +685,11 @@ describe('main.ts window-open wiring', () => {
     assert.match(source, /const guardFrameNavigation[\s\S]{0,300}?isAllowedTarget\(event\.url\)/);
   });
 
+  it('guards the windows a child window opens, not only the child', () => {
+    assert.match(source, /const guardChild = [\s\S]{0,400}?child\.webContents\.on\('did-create-window', guardChild\)/);
+    assert.match(source, /mainWindow\.webContents\.on\('did-create-window'[\s\S]{0,300}?guardChild\(child\)/);
+  });
+
   it('denies web permissions by default and grants only to the app origin', () => {
     assert.match(source, /setPermissionRequestHandler\(/);
     assert.match(source, /setPermissionCheckHandler\(/);
