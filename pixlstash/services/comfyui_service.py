@@ -264,10 +264,13 @@ def _record_run_outcome_locked(
     Returns a copy of the outcome, which the retention below may already have
     dropped when every other run is still going.
     """
+    live = _live_runs.get(prompt_id) or {}
     if status not in ("running", "waiting"):
         _live_runs.pop(prompt_id, None)
         _held_cancels.pop(prompt_id, None)
-    previous = _run_outcomes.pop(prompt_id, None) or {}
+    # Retention below can drop the record of a run still going; its entry in
+    # the runs in flight holds the same run id and library.
+    previous = _run_outcomes.pop(prompt_id, None) or live
     run_id = run_id or previous.get("run_id")
     outcome = {
         "run_id": run_id,

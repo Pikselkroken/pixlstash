@@ -352,6 +352,24 @@ def test_a_run_still_going_keeps_its_run_id_past_newer_ended_runs(monkeypatch):
     assert len(comfyui_service._run_ids) == 2
 
 
+def test_a_live_run_whose_outcome_retention_dropped_ends_under_its_run_id(
+    monkeypatch,
+):
+    """With every kept run still going, retention drops the oldest one's
+    record. Its ending still names its run, which the run log settles its row
+    by, and its library, which keeps another library from reading it."""
+    monkeypatch.setattr(comfyui_service, "MAX_RUN_OUTCOMES", 1)
+    for name in ("_run_outcomes", "_run_ids", "_live_runs", "_held_cancels"):
+        monkeypatch.setattr(comfyui_service, name, {})
+    monkeypatch.setattr(comfyui_service, "_listening", {COMFY})
+    heard = []
+    monkeypatch.setattr(comfyui_service, "_ending_listener", heard.append)
+    comfyui_service.follow_run("p-old", COMFY, library_uuid="lib", run_id="run-old")
+    comfyui_service.follow_run("p-new", COMFY, library_uuid="lib", run_id="run-new")
+    comfyui_service.record_run_outcome("p-old", "completed", picture_ids=[7])
+    assert [(o["run_id"], o["library_uuid"]) for o in heard] == [("run-old", "lib")]
+
+
 def test_following_a_run_never_drops_its_own_run_id(monkeypatch):
     for name in ("_run_outcomes", "_run_ids", "_live_runs", "_held_cancels"):
         monkeypatch.setattr(comfyui_service, name, {})
