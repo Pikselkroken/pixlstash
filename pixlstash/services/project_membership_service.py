@@ -5,7 +5,7 @@ pictures must be moved between :class:`~pixlstash.db_models.PictureProjectMember
 rows: each picture is *added* to the new project and *removed* from the old one.
 Removal is **reference-aware** - a picture stays in the old project when another
 character or picture set still assigned to that project anchors it there (see
-:func:`pixlstash.routes._helpers.picture_referenced_by_project`). When the entity
+:func:`pixlstash.routes._helpers.projects_referencing_pictures`). When the entity
 leaves all projects, each picture's scalar ``Picture.project_id`` pointer falls
 back to any remaining membership.
 
@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from fastapi import HTTPException
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from pixlstash.db_models import (
     Character,
@@ -63,7 +63,7 @@ from pixlstash.db_models import (
     Project,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import picture_referenced_by_project
+from pixlstash.routes._helpers import projects_referencing_pictures
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
@@ -255,6 +255,37 @@ def reconcile_entity_projects_change(
     if not ensure_ids and not remove_ids:
         return result
 
+    stack_projects: dict[int, set[int]] = {}
+
+    def anchoring_projects(pic: Picture) -> set[int]:
+        """The projects another character or picture set anchors *pic* in.
+
+        All live members of a stack have the same projects, so what references
+        one counts for every one, and a stack is read once for all of them.
+        """
+
+        def referencing(*pictures) -> set[int]:
+            return projects_referencing_pictures(
+                session,
+                select(Picture.id).where(*pictures),
+                exclude_character_id=exclude_character_id,
+                exclude_set_id=exclude_set_id,
+            )
+
+        projects: set[int] = set()
+        if pic.stack_id is not None:
+            if pic.stack_id not in stack_projects:
+                # coalesce: on the bare column SQLite takes the index on
+                # ``deleted`` and reads the whole library for one stack.
+                stack_projects[pic.stack_id] = referencing(
+                    Picture.stack_id == pic.stack_id,
+                    func.coalesce(Picture.deleted, False).is_(False),
+                )
+            projects = stack_projects[pic.stack_id]
+        if pic.stack_id is None or pic.deleted:
+            projects = projects | referencing(Picture.id == pic.id)
+        return projects
+
     picture_scope = scope_id_subquery(
         session, pic_id_list, name="_pixlstash_entity_project_picture_ids"
     )
@@ -281,14 +312,9 @@ def reconcile_entity_projects_change(
 
         # 2. Disassociate the picture from every departed project, unless another
         #    character or picture set still in that project anchors it.
+        anchored = anchoring_projects(pic) if remove_ids else set()
         for project_id in remove_ids:
-            if picture_referenced_by_project(
-                session,
-                int(pic.id),
-                project_id,
-                exclude_character_id=exclude_character_id,
-                exclude_set_id=exclude_set_id,
-            ):
+            if project_id in anchored:
                 continue
             old_membership = session.exec(
                 select(PictureProjectMember).where(

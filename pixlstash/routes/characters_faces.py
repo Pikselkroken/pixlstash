@@ -492,9 +492,12 @@ def create_router(server) -> APIRouter:
                 # Issue #125: a character may belong to several projects, so the
                 # newly assigned pictures join *all* of them. Reading the primary
                 # FK here would leave them out of every secondary project.
-                assigned_picture_ids = [
-                    int(face.picture_id) for face in unique_faces if face.picture_id
-                ]
+                # Pictures that still wait for their faces join now, as an import
+                # onto the person does: nothing joins them once a face is found.
+                joined = {int(face.picture_id) for face in unique_faces}
+                joined.update(pending_picture_ids)
+                # A stack moves as a unit, its members without a new face too.
+                assigned_picture_ids = expand_picture_ids_to_stacks(session, joined)
                 project_ids = character_project_ids(session, character_id)
                 if assigned_picture_ids and project_ids:
                     reconcile_entity_projects_change(

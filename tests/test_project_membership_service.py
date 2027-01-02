@@ -27,6 +27,8 @@ import tempfile
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
@@ -37,6 +39,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    PictureStack,
     Project,
 )
 from pixlstash.server import Server
@@ -47,6 +50,11 @@ from pixlstash.services.project_membership_service import (
     reconcile_entity_projects_change,
     set_character_projects,
     set_picture_set_projects,
+)
+from tests.utils import (
+    API_PREFIX,
+    quiesce_background_work,
+    sqlite_variable_limit,
 )
 
 
@@ -86,7 +94,7 @@ def _make_anchor(session, kind, project_id, pic_id, name, face_index=0):
     Since issue #125 the assignment is written in both representations - the
     scalar primary-project FK *and* the membership join row - via
     ``set_character_projects`` / ``set_picture_set_projects``, because
-    ``picture_referenced_by_project`` now reads the join. A fixture that only set
+    ``projects_referencing_pictures`` now reads the join. A fixture that only set
     the FK would leave the anchor invisible and silently weaken every
     reference-aware retention assertion below.
 
@@ -531,3 +539,297 @@ def test_unknown_project_id_is_rejected(server, kind):
     status, entity_projects, p1_id = _run(server, scenario)
     assert status == 404
     assert entity_projects == [p1_id]
+
+
+def test_pictures_put_on_a_person_join_the_projects_before_their_faces_are_read(server):
+    """They wait for a face, as new files dropped on the person do, and those
+    join at once. So does a stack's member without a face: a stack moves as a
+    unit. A lone picture without a face was not assigned, and stays out."""
+    quiesce_background_work(server)
+
+    def seed(session):
+        project = Project(name="waiting")
+        person = Character(name="waiting")
+        stack = PictureStack(name="waiting")
+        reviewed = PictureStack(name="reviewed")
+        names = ("read", "waiting", "stacked", "stacked_no_face", "no_face")
+        names += ("named", "beside_named")
+        pictures = {name: Picture(file_path=f"{name}.jpg") for name in names}
+        session.add_all([project, person, stack, reviewed, *pictures.values()])
+        session.flush()
+        set_character_projects(session, person, [project.id])
+        for position, name in enumerate(("stacked", "stacked_no_face")):
+            pictures[name].stack_id = stack.id
+            pictures[name].stack_position = position
+        for position, name in enumerate(("named", "beside_named")):
+            pictures[name].stack_id = reviewed.id
+            pictures[name].stack_position = position
+        named_face = Face(
+            picture_id=pictures["named"].id,
+            frame_index=0,
+            face_index=0,
+            character_id=person.id,
+            bbox=[0, 0, 10, 10],
+        )
+        session.add(named_face)
+        session.add(
+            Face(
+                picture_id=pictures["read"].id,
+                frame_index=0,
+                face_index=0,
+                bbox=[0, 0, 10, 10],
+            )
+        )
+        for name in ("stacked_no_face", "no_face"):
+            session.add(
+                Face(picture_id=pictures[name].id, frame_index=0, face_index=-1)
+            )
+        session.commit()
+        ids = {name: pictures[name].id for name in names}
+        return project.id, person.id, named_face.id, ids
+
+    project_id, person_id, named_face_id, ids = _run(server, seed)
+
+    def joined():
+        return {
+            name
+            for name, pic_id in ids.items()
+            if project_id in _run(server, _memberships, pic_id)
+        }
+
+    client = TestClient(server.api)
+    login = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+
+    assigned = client.post(
+        f"{API_PREFIX}/characters/{person_id}/faces",
+        json={
+            "picture_ids": [
+                ids[name] for name in ("read", "waiting", "stacked", "no_face")
+            ]
+        },
+    )
+
+    assert assigned.status_code == 200, assigned.text
+    assert joined() == {"read", "waiting", "stacked", "stacked_no_face"}
+
+    undone = client.post(f"{API_PREFIX}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert joined() == set()
+
+    # The named face is the person's already; the picture beside it waits.
+    reviewed = client.post(
+        f"{API_PREFIX}/characters/{person_id}/faces",
+        json={
+            "face_assignments": [{"picture_id": ids["named"], "face_id": named_face_id}]
+        },
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    assert joined() == {"named", "beside_named"}
+
+
+def _waiting_picture(session, person, project, name):
+    """A picture in *project* that waits for a face to become *person*'s."""
+    picture = Picture(
+        file_path=f"{name}.jpg",
+        project_id=project.id,
+        pending_character_id=person.id,
+    )
+    session.add(picture)
+    session.flush()
+    session.add(PictureProjectMember(project_id=project.id, picture_id=picture.id))
+    return picture
+
+
+def test_a_picture_that_waits_for_its_faces_follows_the_person_to_another_project(
+    server,
+):
+    """Nothing looks at projects again once its face is found."""
+
+    def seed(session):
+        left, joined = Project(name="left"), Project(name="joined")
+        person = Character(name="moving")
+        session.add_all([left, joined, person])
+        session.flush()
+        set_character_projects(session, person, [left.id])
+        picture = _waiting_picture(session, person, left, "moving")
+        session.commit()
+        return person.id, picture.id, joined.id
+
+    person_id, picture_id, joined_id = _run(server, seed)
+    client = TestClient(server.api)
+    login = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+
+    moved = client.patch(
+        f"{API_PREFIX}/characters/{person_id}", json={"project_ids": [joined_id]}
+    )
+
+    assert moved.status_code == 200, moved.text
+    assert _run(server, _memberships, picture_id) == {joined_id}
+
+
+def test_a_picture_that_waits_for_its_faces_stays_in_the_persons_project(server):
+    """A set that leaves the project does not take the person's picture along,
+    nor the picture without a face that is stacked with it."""
+
+    def scenario(session):
+        project = Project(name="kept")
+        person = Character(name="staying")
+        stack = PictureStack(name="staying")
+        session.add_all([project, person, stack])
+        session.flush()
+        set_character_projects(session, person, [project.id])
+        picture = _waiting_picture(session, person, project, "staying")
+        beside = Picture(file_path="beside.jpg", project_id=project.id)
+        session.add(beside)
+        session.flush()
+        session.add(PictureProjectMember(project_id=project.id, picture_id=beside.id))
+        session.add(Face(picture_id=beside.id, frame_index=0, face_index=-1))
+        for position, member in enumerate((picture, beside)):
+            member.stack_id = stack.id
+            member.stack_position = position
+        set_id = _make_anchor(session, "set", project.id, picture.id, "leaving")
+        session.add(PictureSetMember(set_id=set_id, picture_id=beside.id))
+        session.flush()
+        reconcile_entity_projects_change(
+            session,
+            picture_ids=[picture.id, beside.id],
+            ensure_project_ids=[],
+            remove_project_ids=[project.id],
+            exclude_set_id=set_id,
+        )
+        session.flush()
+        return [_memberships(session, p.id) for p in (picture, beside)], project.id
+
+    memberships, project_id = _run(server, scenario)
+    assert memberships == [{project_id}, {project_id}]
+
+
+def _stacks_in_a_leaving_set(server, sizes):
+    """Stacks of *sizes* pictures in one project, all in one picture set.
+
+    Returns the ids: ``(project_id, set_id, [[picture_id, …], …])``.
+    """
+
+    def seed(session):
+        project = Project(name="large")
+        leaving = PictureSet(name="leaving")
+        session.add_all([project, leaving])
+        session.flush()
+        set_picture_set_projects(session, leaving, [project.id])
+        stacks = []
+        for size in sizes:
+            stack = PictureStack(name="large")
+            session.add(stack)
+            session.flush()
+            pictures = [
+                Picture(
+                    file_path=f"large_{stack.id}_{position}.jpg",
+                    project_id=project.id,
+                    stack_id=stack.id,
+                    stack_position=position,
+                )
+                for position in range(size)
+            ]
+            session.add_all(pictures)
+            session.flush()
+            stacks.append([picture.id for picture in pictures])
+        for picture_id in (pid for stack in stacks for pid in stack):
+            session.add(PictureSetMember(set_id=leaving.id, picture_id=picture_id))
+            session.add(
+                PictureProjectMember(project_id=project.id, picture_id=picture_id)
+            )
+        session.commit()
+        return project.id, leaving.id, stacks
+
+    return _run(server, seed)
+
+
+def _take_set_out(session, project_id, set_id, picture_ids):
+    """Reconcile *picture_ids* after their set left the project, and return the
+    ones still in it."""
+    reconcile_entity_projects_change(
+        session,
+        picture_ids=picture_ids,
+        ensure_project_ids=[],
+        remove_project_ids=[project_id],
+        exclude_set_id=set_id,
+    )
+    session.commit()
+    return {pid for pid in picture_ids if project_id in _memberships(session, pid)}
+
+
+def test_a_large_stack_with_many_people_and_sets_follows_its_set_out(server):
+    """More pictures, people and sets in one stack than SQLite takes variables
+    in one statement."""
+    quiesce_background_work(server)
+    project_id, set_id, [picture_ids] = _stacks_in_a_leaving_set(server, [120])
+
+    def add_people_and_sets(session):
+        for picture_id in picture_ids:
+            for kind in ("character", "set"):
+                _make_anchor(session, kind, None, picture_id, f"{kind}-{picture_id}")
+        session.commit()
+
+    _run(server, add_people_and_sets)
+
+    with sqlite_variable_limit(server, 100):
+        kept = _run(server, _take_set_out, project_id, set_id, picture_ids)
+
+    assert kept == set()
+
+
+def test_what_keeps_a_stack_in_a_project_is_read_once_for_all_its_pictures(server):
+    """Once per picture made a stack of two thousand take half a minute."""
+    quiesce_background_work(server)
+    project_id, set_id, stacks = _stacks_in_a_leaving_set(server, [6, 4])
+    kept_stack, left_stack = stacks
+
+    def anchor_one_picture(session):
+        _make_anchor(session, "character", project_id, kept_stack[3], "staying")
+        session.commit()
+
+    _run(server, anchor_one_picture)
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        kept = _run(
+            server, _take_set_out, project_id, set_id, [*kept_stack, *left_stack]
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert kept == set(kept_stack)
+    lookups = [
+        sql
+        for sql in statements
+        if "FROM characterprojectmember" in sql and "FROM face" in sql
+    ]
+    assert len(lookups) == len(stacks)
+
+
+def test_a_deleted_picture_of_a_stack_keeps_only_itself_in_a_project(server):
+    """What holds it does not hold the pictures the grid still shows."""
+    quiesce_background_work(server)
+    project_id, set_id, [picture_ids] = _stacks_in_a_leaving_set(server, [3])
+
+    def delete_and_anchor_last(session):
+        session.get(Picture, picture_ids[-1]).deleted = True
+        _make_anchor(session, "set", project_id, picture_ids[-1], "staying")
+        session.commit()
+
+    _run(server, delete_and_anchor_last)
+
+    kept = _run(server, _take_set_out, project_id, set_id, picture_ids)
+
+    assert kept == {picture_ids[-1]}
