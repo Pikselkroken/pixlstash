@@ -358,6 +358,31 @@ def test_video_plugins_reencode_every_frame_and_size_output_from_the_transform()
             )
 
 
+@pytest.mark.parametrize("strength", [0.1, 1.0])
+@pytest.mark.parametrize("angle", [0, 45, 90, 125])
+def test_motion_blur_keeps_the_brightness_and_the_place_of_a_picture(angle, strength):
+    """A turned blur line still adds up to one and still has its middle on the
+    pixel it blurs."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("blur_sharpen")
+    params = {"mode": "motion_blur", "strength": strength, "angle": angle}
+    grey = np.full((41, 41, 3), 100, dtype=np.uint8)
+    square = grey.copy()
+    square[15:26, 15:26] = 200
+
+    flat, blurred = (
+        np.asarray(out, dtype=int)
+        for out in plugin.run(
+            [Image.fromarray(grey), Image.fromarray(square)], parameters=params
+        )
+    )
+
+    assert np.abs(flat - 100).max() <= 1
+    # The square is in the middle, so a half turn of the result changes nothing.
+    assert np.abs(blurred - blurred[::-1, ::-1]).max() <= 2
+
+
 def _ffmpeg(*args: str) -> None:
     exe = ffmpeg_utils.ffmpeg_executable()
     assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."

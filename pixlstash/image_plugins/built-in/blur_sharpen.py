@@ -127,10 +127,11 @@ class BlurSharpenPlugin(ImagePlugin):
         length = max(3, length | 1)  # must be odd and ≥ 3
         kernel = np.zeros((length, length), dtype=np.float32)
         kernel[length // 2, :] = 1.0
-        kernel /= kernel.sum()
-        cx = cy = length / 2.0
+        cx = cy = (length - 1) / 2.0
         M = cv2.getRotationMatrix2D((cx, cy), angle_deg, 1.0)
-        return cv2.warpAffine(kernel, M, (length, length))
+        kernel = cv2.warpAffine(kernel, M, (length, length))
+        # Turning the line changes its sum, so it is scaled afterwards.
+        return kernel / kernel.sum()
 
     @staticmethod
     def _camera_shake_kernel(size: int, arc_fraction: float = 0.25) -> np.ndarray:
