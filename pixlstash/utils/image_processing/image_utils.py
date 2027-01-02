@@ -1008,12 +1008,28 @@ class ImageUtils:
                 if exif_data and piexif:
                     exif_dict = piexif.load(exif_data)
                     date_str = None
-                    for tag in ("DateTimeOriginal", "DateTime", "DateTimeDigitised"):
-                        val = exif_dict["0th"].get(
-                            piexif.ImageIFD.__dict__.get(tag)
-                        ) or exif_dict["Exif"].get(piexif.ExifIFD.__dict__.get(tag))
+                    date_offset_tag = None
+                    # When it was taken, then when it was scanned, then when
+                    # the file was last changed. A scanner often writes only
+                    # the second. Each date has its own offset tag.
+                    exif_ifd_tags = piexif.ExifIFD
+                    for ifd, tag, offset_tag in (
+                        (
+                            "Exif",
+                            exif_ifd_tags.DateTimeOriginal,
+                            exif_ifd_tags.OffsetTimeOriginal,
+                        ),
+                        (
+                            "Exif",
+                            exif_ifd_tags.DateTimeDigitized,
+                            exif_ifd_tags.OffsetTimeDigitized,
+                        ),
+                        ("0th", piexif.ImageIFD.DateTime, exif_ifd_tags.OffsetTime),
+                    ):
+                        val = (exif_dict.get(ifd) or {}).get(tag)
                         if val:
                             date_str = val.decode() if isinstance(val, bytes) else val
+                            date_offset_tag = offset_tag
                             break
                     if date_str:
 
@@ -1021,6 +1037,7 @@ class ImageUtils:
                             try:
                                 exif_ifd = exif_dict.get("Exif") or {}
                                 offset_tag_ids = [
+                                    date_offset_tag,
                                     getattr(piexif.ExifIFD, "OffsetTimeOriginal", None),
                                     getattr(piexif.ExifIFD, "OffsetTime", None),
                                     getattr(
@@ -1060,12 +1077,31 @@ class ImageUtils:
                                 )
                                 return dt.astimezone(timezone.utc)
 
+                            # No offset tag: the camera wrote local wall time.
+                            # astimezone() on a naive datetime applies the
+                            # system zone's offset for that date, so a summer
+                            # photo keeps its summer offset all year.
                             dt = datetime.strptime(date_str, "%Y:%m:%d %H:%M:%S")
-                            local_tz = (
-                                datetime.now(timezone.utc).astimezone().tzinfo
-                                or timezone.utc
-                            )
-                            return dt.replace(tzinfo=local_tz).astimezone(timezone.utc)
+                            try:
+                                return dt.astimezone(timezone.utc)
+                            except (OSError, OverflowError) as exc:
+                                # Windows cannot convert a local time before
+                                # 1970. Take the offset the system zone gives
+                                # the same date and time in 2000 (a leap year,
+                                # so 29 February works too). Logged at INFO:
+                                # the stored date is a substitute.
+                                offset = dt.replace(year=2000).astimezone().utcoffset()
+                                logger.info(
+                                    "EXIF date %s is outside the range the system "
+                                    "can convert (%s); using the offset for the "
+                                    "same date in 2000 (%s).",
+                                    date_str,
+                                    exc,
+                                    offset,
+                                )
+                                return dt.replace(tzinfo=timezone(offset)).astimezone(
+                                    timezone.utc
+                                )
                         except Exception as exc:
                             logger.debug("Failed to parse EXIF datetime: %s", exc)
         except Exception as exc:

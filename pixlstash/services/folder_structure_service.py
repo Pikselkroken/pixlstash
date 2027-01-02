@@ -1411,8 +1411,10 @@ def _grouped_by_parent(
 
 
 def _capture_day(exif) -> Optional[str]:
-    """``YYYY:MM:DD`` from EXIF DateTimeOriginal, else DateTime, else ``None``."""
-    value = exif.get_ifd(0x8769).get(36867) or exif.get(306)
+    """``YYYY:MM:DD`` from EXIF DateTimeOriginal, else DateTimeDigitized (all a
+    scanner may write), else DateTime, else ``None``."""
+    sub_ifd = exif.get_ifd(0x8769)
+    value = sub_ifd.get(36867) or sub_ifd.get(36868) or exif.get(306)
     if isinstance(value, str) and len(value) >= 10:
         return value[:10]
     return None
