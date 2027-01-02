@@ -32,7 +32,7 @@ from types import SimpleNamespace
 import piexif
 import piexif.helper
 import pytest
-from PIL import Image
+from PIL import ExifTags, Image
 from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import OperationalError
@@ -2919,6 +2919,37 @@ def test_a1111_data_is_read_from_exif_too(store, name):
         == read_picture(store, twin).workflow_instance_hash
     )
     assert generation(store, picture_id).seed == "18446744073709551615"
+
+
+SWARMUI_COMMENT = '{"sui_image_params": {"prompt": "a castle", "seed": 1}}'
+
+
+@pytest.mark.parametrize(
+    "block, text, comment",
+    [
+        pytest.param("<", "utf_16_le", SWARMUI_COMMENT, id="swarmui"),
+        # Read the other way round, its first character is half of a pair.
+        pytest.param("<", "utf_16_le", "付费城堡", id="exiftool-chinese"),
+        pytest.param("<", "utf_16_be", "城堡, sky\nSteps: 20", id="a1111-copied"),
+        pytest.param(">", "utf_16_be", A1111_PARAMETERS, id="a1111"),
+        pytest.param("<", "utf_16_be", "café", id="one-word-copied"),
+        pytest.param("<", "utf_16_be", "付费城堡", id="chinese-copied"),
+        pytest.param(">", "utf_16_be", "一只猫😀", id="chinese-big-endian"),
+    ],
+)
+def test_an_exif_comment_is_read_in_its_own_byte_order(tmp_path, block, text, comment):
+    """A program writes UTF-16 in the EXIF block's byte order, or in another."""
+    exif = Image.Exif()
+    exif.endian = block
+    exif.get_ifd(ExifTags.IFD.Exif)[ExifTags.Base.UserComment] = (
+        b"UNICODE\0" + comment.encode(text)
+    )
+    path = tmp_path / "comment.jpg"
+    Image.new("RGB", (4, 4), "black").save(path, exif=exif)
+
+    embedded = ImageUtils.extract_embedded_metadata(str(path))
+
+    assert embedded["exif"]["UserComment"] == comment
 
 
 # A LoRA tag between two commas, as A1111 users type it.

@@ -342,6 +342,12 @@ class ImageUtils:
         (``services/a1111_recipe.py``). The value carries its own 8-byte
         encoding tag, so ``piexif`` decodes it rather than the bytes fallback in
         :meth:`_coerce_metadata_value`, which would garble the UTF-16 one.
+
+        ``piexif`` reads UTF-16 as big-endian only. EXIF gives it the byte order
+        of its block, which SwarmUI and exiftool follow. But A1111 always writes
+        big-endian, and other tools copy its bytes into a little-endian block. So
+        a text that reads as Latin or has a space that way is big-endian, and so
+        is one that is broken the other way.
         """
         try:
             raw = exif_data.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.UserComment)
@@ -351,6 +357,12 @@ class ImageUtils:
         if isinstance(raw, str) or raw is None:
             return raw
         try:
+            if exif_data.endian == "<" and raw.startswith(b"UNICODE\0"):
+                big = raw[8:].decode("utf_16_be", errors="replace")
+                little = raw[8:].decode("utf_16_le", errors="replace")
+                is_latin = max(big, default="") <= "\xff"
+                if not is_latin and " " not in big and "\ufffd" not in little:
+                    return little
             return piexif.helper.UserComment.load(raw)
         except Exception as exc:
             # A comment with no encoding tag, or one piexif does not know.
