@@ -1787,20 +1787,9 @@ def workflow_defaults(
             if slot.is_lora:
                 loaded.add(slot.asset)
                 lora_widgets[slot.asset] = slot.widget
-                # The slot's own strength: a numbered slot (a stacker's, a
-                # row of the multi-adapter loader) numbers its widget alike.
-                row = re.search(r"_\d+$", slot.widget)
-                strength = (
-                    (document.get(slot.node_id) or {})
-                    .get("inputs", {})
-                    .get(f"strength_model{row.group(0) if row else ''}")
-                )
-                if isinstance(strength, (int, float)) and not isinstance(
-                    strength, bool
-                ):
-                    lora_strengths.setdefault(slot.asset, Counter())[
-                        float(strength)
-                    ] += 1
+                strength = _slot_strength(document, slot)
+                if strength is not None:
+                    lora_strengths.setdefault(slot.asset, Counter())[strength] += 1
                 continue
             kind = model_fix_kind(slot.class_type, slot.widget)
             names = addresses.get(slot.node_id, [])
@@ -2238,6 +2227,24 @@ def _mode(counter: Counter):
     return max(counter.items(), key=lambda item: (item[1], str(item[0])))[0]
 
 
+def _slot_strength(document: dict, slot) -> Optional[float]:
+    """The strength *document* gives one LoRA slot; ``None`` when it holds none.
+
+    A numbered slot (a stacker's, a row of the multi-adapter loader) numbers
+    its strength widget alike: ``lora_name_2`` is weighted by
+    ``strength_model_2``.
+    """
+    row = re.search(r"_\d+$", slot.widget)
+    strength = (
+        (document.get(slot.node_id) or {})
+        .get("inputs", {})
+        .get(f"strength_model{row.group(0) if row else ''}")
+    )
+    if isinstance(strength, bool) or not isinstance(strength, (int, float)):
+        return None
+    return float(strength)
+
+
 def lora_modal_strength(
     hub: HubDatabase, vault, workflow_id: str, asset: str
 ) -> Optional[float]:
@@ -2266,13 +2273,9 @@ def lora_modal_strength(
         for slot in reads[structural_hash].slots:
             if not (slot.is_lora and slot.asset == asset):
                 continue
-            strength = (
-                (document.get(slot.node_id) or {})
-                .get("inputs", {})
-                .get("strength_model")
-            )
-            if isinstance(strength, (int, float)) and not isinstance(strength, bool):
-                seen[float(strength)] += 1
+            strength = _slot_strength(document, slot)
+            if strength is not None:
+                seen[strength] += 1
     return _mode(seen) if seen else None
 
 
