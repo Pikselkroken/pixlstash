@@ -457,6 +457,8 @@ def register_routes(router, server):
             resp.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
             resp.headers["Cache-Control"] = "no-cache, must-revalidate"
             resp.headers["X-Content-Type-Options"] = "nosniff"
+            if disposition:
+                resp.headers["Content-Disposition"] = disposition
             return resp
 
         # Browsers (Chrome, Firefox) cannot display HEIC/HEIF or TIFF natively.
@@ -480,6 +482,15 @@ def register_routes(router, server):
         as_stored = original and not (apply_wm or strip or orientation != 1)
         keeps_format = as_stored or (original and fmt_lower in DOWNLOAD_KEEPS_FORMAT)
         transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not keeps_format
+
+        # Suggest the original file name for "Save image as" on every response
+        # that sends the picture, 'inline' so it still renders in the page. A
+        # transcoded one is in another format, which that name would mislabel.
+        disposition = None
+        if pic.original_file_name and not transcoded:
+            disposition = content_disposition(
+                "inline", pic.original_file_name.replace('"', "")
+            )
 
         # Does this response have to arrive already turned?
         #
@@ -566,6 +577,8 @@ def register_routes(router, server):
                         # a picture was rewritten, so it must be allowed to ask.
                         resp.headers["Cache-Control"] = "no-cache, must-revalidate"
                         resp.headers["X-Content-Type-Options"] = "nosniff"
+                        if disposition:
+                            resp.headers["Content-Disposition"] = disposition
                         return resp
                 except OSError as exc:
                     logger.warning(
@@ -610,6 +623,8 @@ def register_routes(router, server):
             )
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
             response.headers["X-Content-Type-Options"] = "nosniff"
+            if disposition:
+                response.headers["Content-Disposition"] = disposition
             return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
@@ -636,14 +651,8 @@ def register_routes(router, server):
             except OSError:
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        if pic.original_file_name:
-            # Suggest the original filename when using "Save image as" in the browser.
-            # Using 'inline' keeps the image rendering in-page while still providing
-            # the filename hint - no URL change needed.
-            safe_name = pic.original_file_name.replace('"', "")
-            response.headers["Content-Disposition"] = content_disposition(
-                "inline", safe_name
-            )
+        if disposition:
+            response.headers["Content-Disposition"] = disposition
         origin = request.headers.get("origin")
         if origin and (
             origin in server.allow_origins

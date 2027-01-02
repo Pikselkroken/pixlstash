@@ -436,6 +436,93 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
     )
 
 
+def test_a_turned_render_is_served_with_the_original_name(server):
+    """A turned PNG is rendered on its first view and sent from the render
+    cache after that, and both suggest the original name, as the stored file
+    does."""
+    rel = os.path.join("render-name", "turned.png")
+    _write_png(os.path.join(server.vault.image_root, rel))
+    pic_id = _add_picture(server, rel)
+
+    def _turn_and_name(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        pic.original_file_name = "holiday.png"
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn_and_name)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        rendered = owner.get(f"/pictures/{pic_id}.png")
+        cached = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+
+    assert (rendered.status_code, cached.status_code) == (200, 200)
+    # Only the cache hit carries a validator.
+    assert ("etag" in rendered.headers, "etag" in cached.headers) == (False, True)
+    assert [sent.headers.get("content-disposition") for sent in (rendered, cached)] == [
+        'inline; filename="holiday.png"'
+    ] * 2
+
+
+@pytest.mark.parametrize(
+    ("who", "name", "suggested"),
+    [
+        ("owner", "scan.tif", None),
+        ("share link", "photo.png", 'inline; filename="photo.png"'),
+    ],
+)
+def test_the_suggested_name_fits_the_file_that_is_sent(
+    server, tmp_path, who, name, suggested
+):
+    """A TIFF is shown as a PNG, which its own name would mislabel, so it is
+    sent without one. A stored file sent to a share link keeps its name."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    stored = folder / name
+    Image.new("RGB", (8, 6), (10, 20, 30)).save(stored)
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(folder))
+    )
+
+    def _name(session):
+        pic = session.get(Picture, pic_id)
+        pic.original_file_name = name
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_name)
+    client = TestClient(server.api)
+    try:
+        login = client.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        if who == "share link":
+            link = mint_read_token(
+                client,
+                who,
+                resource_type="picture",
+                resource_id=pic_id,
+                watermark=False,
+            )
+            client.close()
+            client = bearer_client(server, link)
+        served = client.get(f"/pictures/{pic_id}{stored.suffix}")
+    finally:
+        client.close()
+
+    assert served.status_code == 200, served.text
+    assert served.headers["content-type"] == "image/png"
+    assert served.headers.get("content-disposition") == suggested
+
+
 @pytest.mark.parametrize(
     "earlier",
     [
