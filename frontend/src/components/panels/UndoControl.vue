@@ -20,6 +20,8 @@
  *     step that would be undone, and activating it undoes to that step.
  *   • Steps that have been undone stay visible, struck through, until a new
  *     action supersedes them.
+ *   • A step that touched one picture shows that picture beside its row, so
+ *     "Moved 1 picture to the Scrapheap" says which one.
  *
  * Keyboard: the list is buttons in tab order, and ArrowDown/ArrowUp, Home and
  * End also move between them, so a long history is not one Tab per row. The
@@ -29,9 +31,12 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
+import { getOperationPictures } from "../../api/operations";
+import { pictureThumbnailUrl } from "../../api/pictures";
 import { isReadOnly } from "../../utils/apiClient";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import AppBarButton from "../widgets/AppBarButton.vue";
+import Tooltip from "../widgets/Tooltip.vue";
 import {
   formatOperationTime,
   iconForOpType,
@@ -167,6 +172,52 @@ function rowSteps(row) {
 
 function preview(row) {
   previewId.value = row.kind === "past" ? row.op.id : null;
+  if (hasPicturePreview(row)) loadStepPicture(row.op.id);
+}
+
+/**
+ * The one picture each step touched, by operation id: its id, or null when
+ * there is none to show. Unset until the row is hovered or focused.
+ */
+const stepPictures = ref({});
+
+/**
+ * A step that deletes one picture from a stack also records the pictures it
+ * renumbered, so its `target_count` is above one and only the server's
+ * sentence says that one picture went.
+ */
+const ONE_TO_SCRAPHEAP = /(?:^Moved| \u00b7) 1 picture to the Scrapheap$/;
+
+function hasPicturePreview(row) {
+  if (row.kind !== "past") return false;
+  return (
+    Number(row.op.target_count) === 1 ||
+    ONE_TO_SCRAPHEAP.test(String(row.op.summary ?? ""))
+  );
+}
+
+/** Read on hover, ahead of the tooltip's delay, so the tip opens filled. */
+async function loadStepPicture(operationId) {
+  if (stepPictures.value[operationId] !== undefined) return;
+  try {
+    const step = await getOperationPictures(operationId);
+    stepPictures.value[operationId] =
+      step?.picture_count === 1 ? (step.picture_ids?.[0] ?? null) : null;
+  } catch (e) {
+    console.warn(
+      `UndoControl: no picture for operation ${operationId}; ` +
+        "its row is shown without a preview",
+      e,
+    );
+    stepPictures.value[operationId] = null;
+  }
+}
+
+/** Versioned by the newest step, or a rotate shows the picture as it was. */
+function stepPictureUrl(operationId) {
+  return pictureThumbnailUrl(stepPictures.value[operationId], {
+    version: `history-${past.value[0]?.id}`,
+  });
 }
 
 function rowIcon(op) {
@@ -217,6 +268,7 @@ let recoveryIds = null;
  */
 watch(menuOpen, async (isOpen) => {
   previewId.value = null;
+  stepPictures.value = {};
   if (!isOpen) {
     recoveryIds = null;
     return;
@@ -397,6 +449,23 @@ defineExpose({
               }}</v-icon>
               <span class="uc-row-label">{{ rowLabel(row.op) }}</span>
               <span class="uc-row-time">{{ rowTime(row.op) }}</span>
+              <!-- To the side, so it never covers the next row. -->
+              <Tooltip
+                v-if="hasPicturePreview(row)"
+                activator="parent"
+                location="start"
+                :describe="false"
+                :disabled="stepPictures[row.op.id] === null"
+              >
+                <span class="uc-picture">
+                  <img
+                    v-if="stepPictures[row.op.id]"
+                    :src="stepPictureUrl(row.op.id)"
+                    alt=""
+                    @error="stepPictures[row.op.id] = null"
+                  />
+                </span>
+              </Tooltip>
             </button>
           </div>
           <!-- The footer teaches the one gesture the list answers to. A
@@ -519,6 +588,20 @@ defineExpose({
 }
 /* Focus inside the previewed block needs no rule of its own: the global ink
    outline draws outside the row, so it stays visible over the range wash. */
+
+/* A fixed box, so the tip does not move when the picture arrives. */
+.uc-picture {
+  display: block;
+  width: calc(2 * var(--space-9));
+  height: calc(2 * var(--space-9));
+}
+.uc-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
 
 /* Undone steps: visible, struck through, inert. Mirrors the shortcuts dialog's
    own disabled-row treatment rather than inventing a second one. */

@@ -20,6 +20,7 @@ vi.mock("../../utils/apiClient", async () => {
     apiClient: { get: vi.fn(), post: vi.fn() },
     isReadOnly: ref(false),
     setRequestClientId: vi.fn(),
+    appendShareToken: (url) => url,
   };
 });
 
@@ -30,6 +31,7 @@ vi.mock("../../api/operations", () => ({
   redoOperation: vi.fn().mockResolvedValue({ operations: [] }),
   undoOperation: vi.fn().mockResolvedValue({ operations: [] }),
   undoBatch: vi.fn().mockResolvedValue({ operations: [] }),
+  getOperationPictures: vi.fn(),
 }));
 
 const { routerPush } = vi.hoisted(() => ({
@@ -39,7 +41,11 @@ vi.mock("vue-router", () => ({ useRouter: () => ({ push: routerPush }) }));
 
 import UndoControl from "./UndoControl.vue";
 import { isReadOnly as readOnlyRef } from "../../utils/apiClient";
-import { getUndoState, listOperations } from "../../api/operations";
+import {
+  getOperationPictures,
+  getUndoState,
+  listOperations,
+} from "../../api/operations";
 import { useOperationStore } from "../../stores/useOperationStore";
 
 // Vuetify is not installed in the test app (importing it pulls raw .css), so
@@ -79,8 +85,9 @@ const VMenuStub = {
 // it opens, and needs Vuetify besides.
 const TooltipStub = {
   name: "Tooltip",
-  props: ["text"],
-  template: '<span class="tip" :data-text="text" />',
+  props: ["text", "disabled"],
+  template:
+    '<span class="tip" :data-text="text"><slot v-if="!disabled" /></span>',
 };
 
 const globalOpts = {
@@ -370,6 +377,71 @@ describe("UndoControl - the hover preview", () => {
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".tbm-footer").text()).toContain("Undo 3 steps");
     expect(wrapper.findAll(".uc-row--willundo")).toHaveLength(3);
+  });
+});
+
+describe("UndoControl - the picture a step touched", () => {
+  const SCRAPPED = "Moved 1 picture to the Scrapheap";
+  const row = (wrapper, at = 0) => wrapper.findAll(".uc-row--past")[at];
+
+  beforeEach(() => {
+    getOperationPictures.mockReset();
+    getOperationPictures.mockResolvedValue({
+      picture_count: 1,
+      picture_ids: [77],
+    });
+  });
+
+  it.each([
+    ["hover", "mouseenter"],
+    ["keyboard focus", "focus"],
+  ])("shows the picture on %s", async (_name, event) => {
+    const { wrapper } = await mountOpen([
+      op({ id: 9 }),
+      op({ id: 4, target_count: 1, summary: SCRAPPED }),
+    ]);
+    await row(wrapper, 1).trigger(event);
+    await flushPromises();
+
+    expect(getOperationPictures).toHaveBeenCalledExactlyOnceWith(4);
+    expect(row(wrapper, 1).find("img").attributes("src")).toContain(
+      "/pictures/thumbnails/77.webp",
+    );
+  });
+
+  // Renumbering the stack records its other pictures on the same step.
+  it.each([
+    SCRAPPED,
+    "Kept the cover of 1 stack \u00b7 1 picture to the Scrapheap",
+  ])("shows the one picture a stack lost: %s", async (summary) => {
+    const { wrapper } = await mountOpen([
+      op({ id: 4, target_count: 3, summary }),
+    ]);
+    await row(wrapper).trigger("mouseenter");
+    await flushPromises();
+    expect(row(wrapper).find("img").attributes("src")).toContain("/77.webp");
+  });
+
+  it.each([
+    "Moved 11 pictures to the Scrapheap",
+    "Kept the cover of 2 stacks \u00b7 21 pictures to the Scrapheap",
+  ])("asks for nothing when several pictures changed: %s", async (summary) => {
+    const { wrapper } = await mountOpen([op({ target_count: 21, summary })]);
+    await row(wrapper).trigger("mouseenter");
+    await flushPromises();
+    expect(getOperationPictures).not.toHaveBeenCalled();
+    expect(row(wrapper).find(".tip").exists()).toBe(false);
+  });
+
+  it.each([
+    ["was deleted for good", { picture_count: 1, picture_ids: [] }],
+    ["is one of a larger step", { picture_count: 2, picture_ids: [77, 78] }],
+  ])("opens no empty box when the picture %s", async (_name, answer) => {
+    getOperationPictures.mockResolvedValue(answer);
+    const { wrapper } = await mountOpen([op({ id: 4, target_count: 1 })]);
+    await row(wrapper).trigger("mouseenter");
+    await flushPromises();
+    expect(row(wrapper).find(".uc-picture").exists()).toBe(false);
   });
 });
 
