@@ -11,15 +11,17 @@ vi.mock("../utils/apiClient", () => ({
 }));
 
 vi.mock("../api/config", () => ({
+  getUserConfig: vi.fn(),
   patchUserConfig: vi.fn(),
 }));
 
-import { patchUserConfig } from "../api/config";
+import { getUserConfig, patchUserConfig } from "../api/config";
 import { useUserPrefsStore } from "./useUserPrefsStore";
 
 beforeEach(() => {
   setActivePinia(createPinia());
   isReadOnly.value = false;
+  getUserConfig.mockReset();
   patchUserConfig.mockReset();
 });
 
@@ -84,6 +86,7 @@ describe("font size", () => {
 describe("the tags for Q and R (#3898)", () => {
   it("are loaded, saved together and put back when a save is refused", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
+    getUserConfig.mockResolvedValue({ tag_shortcuts: ["portfolio", ""] });
     patchUserConfig.mockResolvedValue({});
     const prefs = useUserPrefsStore();
     expect(prefs.tagShortcutsLoaded).toBe(false);
@@ -103,6 +106,20 @@ describe("the tags for Q and R (#3898)", () => {
     patchUserConfig.mockRejectedValue(new Error("refused"));
     expect(await prefs.setTagShortcut(0, ["__tag"])).toBe(false);
     expect(prefs.tagShortcuts).toEqual([["portfolio"], ["retouch", "hero"]]);
+  });
+
+  it("keep the other key as another window left it", async () => {
+    getUserConfig.mockResolvedValue({ tag_shortcuts: ["sky", ""] });
+    patchUserConfig.mockResolvedValue({});
+    const prefs = useUserPrefsStore();
+    prefs.hydrateTagShortcuts({ tag_shortcuts: ["portfolio", ""] });
+
+    expect(await prefs.setTagShortcut(1, "retouch")).toBe(true);
+
+    expect(patchUserConfig).toHaveBeenCalledWith({
+      tag_shortcuts: [["sky"], ["retouch"]],
+    });
+    expect(prefs.tagShortcuts).toEqual([["sky"], ["retouch"]]);
   });
 });
 

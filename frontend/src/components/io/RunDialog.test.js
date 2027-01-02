@@ -1543,6 +1543,20 @@ describe("a workflow's fixed parameters", () => {
     });
   });
 
+  it("frees one next to those another window freed since the form opened", async () => {
+    const steps = { slot_label: "KSampler", input_name: "steps" };
+    const cfg = { slot_label: "KSampler", input_name: "cfg" };
+    const denoise = { slot_label: "KSampler", input_name: "denoise" };
+    withPins([steps]);
+    setWorkflowPins.mockImplementation(async (_key, pins) => ({ pins }));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    const field = wrapper.vm.fixedFields.find((f) => f.input_name === "denoise");
+    withPins([steps, cfg]);
+    await wrapper.vm.freeField(field);
+    await flushPromises();
+    expect(setWorkflowPins).toHaveBeenCalledWith(KEY, [steps, cfg, denoise]);
+  });
+
   it("tells the Workflow tab even when the picker moved on while the write was out", async () => {
     const denoise = { slot_label: "KSampler", input_name: "denoise" };
     withPins([]);
@@ -1553,6 +1567,7 @@ describe("a workflow's fixed parameters", () => {
     const wrapper = await mountRun({ kind: "card", workflowId: KEY });
     const field = wrapper.vm.fixedFields.find((f) => f.input_name === "denoise");
     const freeing = wrapper.vm.freeField(field);
+    await flushPromises();
     wrapper.vm.workflowId = OTHER;
     await flushPromises();
     answer();
@@ -1569,6 +1584,7 @@ describe("a workflow's fixed parameters", () => {
     const wrapper = await mountRun({ kind: "card", workflowId: KEY });
     const field = wrapper.vm.fixedFields.find((f) => f.input_name === "denoise");
     const freeing = wrapper.vm.freeField(field);
+    await flushPromises();
     notifySessionReset("logout");
     answer();
     await freeing;
@@ -3139,6 +3155,72 @@ describe("the pictures a workflow takes", () => {
     ]);
   });
 
+  it("pins next to a pin another window made since the form asked", async () => {
+    const theirPin = "f".repeat(64);
+    const mine = input(SUBJECT, { fill: "request", picture_id: 99 });
+    preflightWorkflowRun.mockResolvedValue(answer([mine, input(REFERENCE)]));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    preflightWorkflowRun.mockResolvedValue(
+      answer([
+        mine,
+        input(REFERENCE, { mode: "fixed", pixel_sha: theirPin, picture_id: 7, fill: "fixed" }),
+      ]),
+    );
+
+    await wrapper.vm.togglePin(wrapper.vm.pictureInputs[0]);
+    await flushPromises();
+
+    expect(setWorkflowInputs.mock.calls[0][1][1]).toEqual({
+      slot_label: REFERENCE,
+      input_name: "image",
+      mode: "fixed",
+      pixel_sha: theirPin,
+    });
+  });
+
+  it("pins nothing once the login changed during the read before it", async () => {
+    const rows = [input(SUBJECT, { fill: "request", picture_id: 99 })];
+    preflightWorkflowRun.mockResolvedValue(answer(rows));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    let release;
+    preflightWorkflowRun.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve(answer(rows)))),
+    );
+    const pinning = wrapper.vm.togglePin(wrapper.vm.pictureInputs[0]);
+    await flushPromises();
+    notifySessionReset("login");
+    release();
+    await pinning;
+    expect(setWorkflowInputs).not.toHaveBeenCalled();
+  });
+
+  it("pins nothing when another edit overtakes the read before it", async () => {
+    // The overtaken answer is dropped, so the rows on screen are still from
+    // before the click and may lack a pin another window made.
+    const rows = [input(SUBJECT, { fill: "request", picture_id: 99 })];
+    preflightWorkflowRun.mockResolvedValue(answer(rows));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    const releases = [];
+    preflightWorkflowRun.mockImplementation(
+      () => new Promise((resolve) => releases.push(() => resolve(answer(rows)))),
+    );
+    const pinning = wrapper.vm.togglePin(wrapper.vm.pictureInputs[0]);
+    await flushPromises();
+    const editing = wrapper.vm.runPreflight();
+    releases[0]();
+    await flushPromises();
+    expect(setWorkflowInputs).not.toHaveBeenCalled();
+    expect(wrapper.vm.inputsError).toContain("Still reading");
+    await pinning;
+
+    // Once the newer answer is in, the same click goes through.
+    releases[1]();
+    await editing;
+    preflightWorkflowRun.mockResolvedValue(answer(rows));
+    await wrapper.vm.togglePin(wrapper.vm.pictureInputs[0]);
+    expect(setWorkflowInputs).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps an unpinned picture for this run rather than emptying the slot", async () => {
     preflightWorkflowRun.mockResolvedValue(
       answer([input(REFERENCE, { mode: "fixed", pixel_sha: "e".repeat(64), picture_id: 7, fill: "fixed" })]),
@@ -3169,7 +3251,8 @@ describe("the pictures a workflow takes", () => {
       "picker",
       "selection",
     ]);
-    expect(preflightWorkflowRun).toHaveBeenCalledTimes(2);
+    // On opening, before the write and after it.
+    expect(preflightWorkflowRun).toHaveBeenCalledTimes(3);
   });
 
   it("says so, and keeps the form, when the setup cannot be written", async () => {
@@ -3185,7 +3268,8 @@ describe("the pictures a workflow takes", () => {
     await flushPromises();
 
     expect(wrapper.vm.inputsError).toContain("not a kept picture");
-    expect(preflightWorkflowRun).toHaveBeenCalledTimes(1);
+    // On opening and before the write; none after a write that was refused.
+    expect(preflightWorkflowRun).toHaveBeenCalledTimes(2);
   });
 
   it("will not pin again until the last pin's re-read has landed (#1501 review)", async () => {
@@ -3199,6 +3283,8 @@ describe("the pictures a workflow takes", () => {
     const wrapper = await mountRun({ kind: "card", workflowId: KEY });
 
     let release;
+    // The read before the write answers; the one after it is held.
+    preflightWorkflowRun.mockResolvedValueOnce(answer(rows));
     preflightWorkflowRun.mockImplementationOnce(
       () => new Promise((resolve) => (release = () => resolve(answer(rows)))),
     );

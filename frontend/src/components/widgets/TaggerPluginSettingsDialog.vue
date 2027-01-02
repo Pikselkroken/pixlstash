@@ -17,6 +17,7 @@ import { computed, ref, watch } from "vue";
 import { patchUserConfig } from "../../api/config";
 import TaggerParametersUI from "./TaggerParametersUI.vue";
 import { errorDetail } from "../../utils/apiError";
+import { changedFields } from "../../utils/changedFields";
 import AppButton from "./AppButton.vue";
 import AppDialog from "./AppDialog.vue";
 
@@ -36,6 +37,8 @@ const open = computed({
 });
 
 const formParams = ref({});
+// The form as it opened: a save sends only what differs from it.
+let opened = {};
 const saving = ref(false);
 const saveError = ref("");
 
@@ -56,7 +59,8 @@ watch(
   ([plugin, params, isOpen]) => {
     if (isOpen && plugin) {
       // Merge stored params over defaults so missing keys are filled.
-      formParams.value = { ...defaultParams(), ...params };
+      opened = { ...defaultParams(), ...params };
+      formParams.value = { ...opened };
       saveError.value = "";
     }
   },
@@ -72,7 +76,9 @@ async function save() {
     await patchUserConfig({
       tagger_settings: {
         plugins: {
-          [props.plugin.name]: { params: { ...formParams.value } },
+          [props.plugin.name]: {
+            params: changedFields(opened, formParams.value),
+          },
         },
       },
     });

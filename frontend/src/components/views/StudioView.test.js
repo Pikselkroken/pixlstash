@@ -31,6 +31,8 @@ const api = vi.hoisted(() => ({
   patchPictureSet: vi.fn(),
   bulkAddPicturesToSet: vi.fn(),
   deleteCharacter: vi.fn(),
+  getCharacter: vi.fn(),
+  getPictureSet: vi.fn(),
   patchCharacter: vi.fn(),
   removePictureFromSet: vi.fn(),
   removeTake: vi.fn(),
@@ -81,6 +83,7 @@ vi.mock("../../api/pictureSets", () => ({
   listPictureSets: vi.fn(),
   createPictureSet: api.createPictureSet,
   deletePictureSet: api.deletePictureSet,
+  getPictureSet: api.getPictureSet,
   patchPictureSet: api.patchPictureSet,
   bulkAddPicturesToSet: api.bulkAddPicturesToSet,
   removePictureFromSet: api.removePictureFromSet,
@@ -88,6 +91,7 @@ vi.mock("../../api/pictureSets", () => ({
 vi.mock("../../api/characters", () => ({
   characterThumbnailUrl: (id) => `/character/${id}.webp`,
   deleteCharacter: api.deleteCharacter,
+  getCharacter: api.getCharacter,
   patchCharacter: api.patchCharacter,
   getReferencePictures: api.getReferencePictures,
 }));
@@ -581,6 +585,9 @@ describe("selecting Studio cards", () => {
       cast: OVERVIEW.cast.map((c) => ({ ...c, project_ids: [3] })),
       locations: OVERVIEW.locations.map((l) => ({ ...l, project_ids: [] })),
     });
+    api.getCharacter.mockResolvedValue({ id: 5, project_ids: [3] });
+    // Another window put the location in project 4 since this one read it.
+    api.getPictureSet.mockResolvedValue({ id: 30, project_ids: [4] });
     const wrapper = await mountAt("/studio?section=favourites");
     await wrapper.find('[data-key="scene:1"]').trigger("click");
     await wrapper.find('[data-key="cast:5"]').trigger("click", { ctrlKey: true });
@@ -595,7 +602,7 @@ describe("selecting Studio cards", () => {
     await flushPromises();
     expect(api.patchScene).toHaveBeenCalledWith(1, { project_id: 9 });
     expect(api.patchCharacter).toHaveBeenCalledWith(5, { project_ids: [3, 9] });
-    expect(api.patchPictureSet).toHaveBeenCalledWith(30, { project_ids: [9] });
+    expect(api.patchPictureSet).toHaveBeenCalledWith(30, { project_ids: [4, 9] });
 
     picker.vm.$emit("selected", { projectId: 3, action: "removed" });
     await flushPromises();

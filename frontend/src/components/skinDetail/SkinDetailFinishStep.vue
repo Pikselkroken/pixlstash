@@ -214,20 +214,33 @@ async function reread(p) {
   const data = await getSkinDetail(p.id);
   p.sets = data.sets ?? [];
   p.layers = data.layers ?? [];
-  p.drafts = {};
-  if (!p.sets.some((s) => s.id === p.setId)) p.setId = p.sets[0]?.id ?? null;
+  if (!p.sets.some((s) => s.id === p.setId)) {
+    p.setId = p.sets[0]?.id ?? null;
+    p.drafts = {};
+  }
 }
 
 async function saveToSet(p) {
+  // Taken together: another set can be chosen, and a slider moved, meanwhile.
   const set = setOf(p);
+  const drafts = { ...p.drafts };
   try {
+    // The set's layers as stored now, not as the step opened: another window
+    // may have added one since, and the write replaces them all.
+    const data = await getSkinDetail(p.id);
+    const stored = (data.sets ?? []).find((s) => s.id === set.id) ?? set;
     await patchSkinSet(p.id, set.id, {
-      layers: membersOf(p).map((l) => ({
+      layers: layersOfSet(stored, data.layers ?? []).map((l) => ({
         layer_id: l.id,
-        strength: p.drafts[l.id] ?? l.strength,
+        strength: drafts[l.id] ?? l.strength,
       })),
     });
     await reread(p);
+    // Only what was saved is no longer a change for this run.
+    if (p.setId !== set.id) return;
+    for (const id of Object.keys(drafts)) {
+      if (p.drafts[id] === drafts[id]) delete p.drafts[id];
+    }
   } catch (e) {
     console.error("Couldn't save the strengths to the set", e);
     noticeStore.error(errorMessage(e, "Couldn't save those strengths. Please try again."), {
@@ -264,6 +277,7 @@ async function saveAsNewSet(body) {
     newSet.open = false;
     newSet.createdId = null;
     await reread(p);
+    p.drafts = {};
     p.setId = createdId;
   } catch (e) {
     console.error("Couldn't save the strengths as a new set", e);

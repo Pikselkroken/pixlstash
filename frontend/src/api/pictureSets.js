@@ -58,11 +58,14 @@ export async function listPictureSets({ params } = {}) {
 /**
  * Read one picture set.
  * @param {number|string} id
+ * @param {Object} [options]
+ * @param {Object} [options.params] - `info: true` answers with the set alone,
+ *   without its pictures.
  * @returns {Promise<Object>} the response body, which nests the set itself
- *   under `set` alongside its membership details.
+ *   under `set` alongside its membership details (`info` answers it flat).
  */
-export async function getPictureSet(id) {
-  return unwrap(apiClient.get(setsUrl(`/${id}`)));
+export async function getPictureSet(id, { params } = {}) {
+  return unwrap(apiClient.get(setsUrl(`/${id}`), params ? { params } : undefined));
 }
 
 /**

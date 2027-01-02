@@ -120,9 +120,9 @@ describe("ImportFoldersSection", () => {
     await name.setValue("Renders");
     await button(wrapper, "Save").trigger("click");
     await flushPromises();
+    // Only the name: another window may have changed the other choice since.
     expect(api.patchFolder).toHaveBeenCalledWith("import", 3, {
       label: "Renders",
-      delete_after_import: false,
     });
     expect(wrapper.find(".ifs-form__error").text()).toContain("overlaps");
   });

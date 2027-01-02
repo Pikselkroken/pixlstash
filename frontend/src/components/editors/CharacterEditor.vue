@@ -207,6 +207,7 @@ import { computed, ref, useId, watch, nextTick, onUnmounted } from "vue";
 import { API_BASE_URL, appendShareToken } from "../../utils/apiClient";
 import {
   createCharacter,
+  getCharacter,
   patchCharacter,
   getReferencePictures,
   getFaceClusters,
@@ -229,6 +230,7 @@ import AdapterTray from "../widgets/AdapterTray.vue";
 import FaceClustersDialog from "../io/FaceClustersDialog.vue";
 import CharacterFields from "./CharacterFields.vue";
 import { errorDetail } from "../../utils/apiError";
+import { changedFields, editedList } from "../../utils/changedFields";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -267,17 +269,17 @@ const localCharacter = ref({
   thumbnail_picture_id: null,
 });
 
-// What the server had when the form was filled. The PATCH treats an ABSENT
+// The form as it was filled. A save sends only what the person changed, so it
+// leaves alone what another window changed since. The PATCH treats an ABSENT
 // `thumbnail_picture_id` as "leave the pin alone" and `null` as "clear it", so
-// the key is only sent when the user actually picked something - a host that
-// hands the editor a character row without the field can then never wipe a pin
-// it never showed.
-const initialThumbnailPictureId = ref(null);
+// a host that hands the editor a character row without the field can never
+// wipe a pin it never showed.
+let opened = {};
 
 // One numeric form for the pin, everywhere. `isThumbnail` compared as strings
-// while the "did the user pick?" check in `submitCharacter` compares with
-// `===`, so a string id from either side would have made the two disagree -
-// the badge on and the key suppressed.
+// while `changedFields` tells a string from a number, so a string id from
+// either side would have made the two disagree - the badge on and the pin sent
+// as changed.
 function pictureId(pic) {
   const raw = pic?.id ?? pic;
   return raw == null ? null : Number(raw);
@@ -608,7 +610,7 @@ watch(
         thumbnail_picture_id: null,
       };
     }
-    initialThumbnailPictureId.value = localCharacter.value.thumbnail_picture_id;
+    opened = { ...localCharacter.value };
   },
   { immediate: true },
 );
@@ -619,11 +621,12 @@ async function submitCharacter() {
     return;
   }
 
-  const payload = { ...localCharacter.value };
-  if (payload.thumbnail_picture_id === initialThumbnailPictureId.value) {
-    delete payload.thumbnail_picture_id;
-  }
-  await saveCharacter(payload);
+  const { id } = localCharacter.value;
+  await saveCharacter(
+    id
+      ? { id, ...changedFields(opened, localCharacter.value) }
+      : { ...localCharacter.value },
+  );
 }
 
 // One create at a time (#647). The button wears `saving`, and `save` refuses a
@@ -652,6 +655,13 @@ async function saveCharacter(charData) {
   try {
     let envelope;
     if (charData.id) {
+      if (charData.project_ids) {
+        charData.project_ids = editedList(
+          opened.project_ids,
+          charData.project_ids,
+          getEntityProjectIds(await getCharacter(charData.id)),
+        );
+      }
       envelope = await patchCharacter(charData.id, charData);
     } else {
       envelope = await createCharacter(charData);

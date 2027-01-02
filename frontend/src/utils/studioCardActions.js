@@ -6,15 +6,24 @@
  * that owns that thing, so the Studio's grid does what Media's sidebar does to
  * the same person or set.
  */
-import { deleteCharacter, patchCharacter } from "../api/characters";
+import { deleteCharacter, getCharacter, patchCharacter } from "../api/characters";
 import {
   bulkAddPicturesToSet,
   createPictureSet,
   deletePictureSet,
+  getPictureSet,
   patchPictureSet,
 } from "../api/pictureSets";
-import { createScene, deleteScene, getScene, listSetInStudio, patchScene } from "../api/studio";
+import {
+  createScene,
+  deleteScene,
+  getScene,
+  getStudioOverview,
+  listSetInStudio,
+  patchScene,
+} from "../api/studio";
 import { isPlaceholderName, nameFromDescription } from "./itemNames";
+import { getEntityProjectIds } from "./projectMembership";
 import { ITEM_KINDS } from "./sheetKinds";
 
 /** A card's key in a selection: kinds share ids, so the kind is in it. */
@@ -116,11 +125,25 @@ export async function deleteCard(card) {
 }
 
 /**
+ * The projects the card's item is in now, not the card's own list: another
+ * window may have changed them, and a save replaces the whole list.
+ */
+async function storedProjectIds(card) {
+  if (card.kind === "cast") return getEntityProjectIds(await getCharacter(card.id));
+  if (card.kind !== "scene") {
+    return getEntityProjectIds(await getPictureSet(card.id, { params: { info: true } }));
+  }
+  // Not `getScene`: that read says how an ended shoot went, and says it once.
+  const { scenes } = await getStudioOverview();
+  return getEntityProjectIds(scenes.find((scene) => scene.id === card.id));
+}
+
+/**
  * Put the card's item in a project, or take it out. A scene is in one project
  * at most, so adding moves it; a person or a set can be in several.
  */
 export async function setCardProject(card, projectId, add) {
-  const current = card.project_ids ?? [];
+  const current = await storedProjectIds(card);
   if (card.kind === "scene") {
     if (!add && !current.includes(projectId)) return;
     return patchScene(card.id, { project_id: add ? projectId : null });

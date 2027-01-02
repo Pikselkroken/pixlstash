@@ -33,6 +33,7 @@ const CREATED_ENVELOPE = {
 // rather than closing over it; beforeEach re-establishes both from CREATED_ENVELOPE.
 vi.mock("../../api/characters", () => ({
   createCharacter: vi.fn(),
+  getCharacter: vi.fn(),
   patchCharacter: vi.fn(),
   getReferencePictures: vi
     .fn()
@@ -53,6 +54,7 @@ vi.mock("../../utils/apiClient", () => ({
 
 import {
   createCharacter,
+  getCharacter,
   patchCharacter,
   addCharacterFaces,
   addCharacterFacesByFaceId,
@@ -130,7 +132,7 @@ describe("CharacterEditor unwraps the mutation envelope", () => {
 });
 
 describe("CharacterEditor - multi-project membership", () => {
-  it("loads every project and PATCHes the complete edited selection", async () => {
+  it("loads every project and PATCHes the edit onto the stored list", async () => {
     const wrapper = mount(CharacterEditor, {
       props: {
         open: true,
@@ -168,6 +170,8 @@ describe("CharacterEditor - multi-project membership", () => {
       false,
     ]);
 
+    // Another window took the person out of 2 and put them in 7 meanwhile.
+    getCharacter.mockResolvedValue({ id: 99, project_ids: [1, 7] });
     await projectCheckboxes[0].setValue(false);
     await projectCheckboxes[2].setValue(true);
     await wrapper.vm.save();
@@ -176,7 +180,7 @@ describe("CharacterEditor - multi-project membership", () => {
     expect(patchCharacter).toHaveBeenCalledTimes(1);
     expect(patchCharacter.mock.calls[0][1]).toMatchObject({
       id: 99,
-      project_ids: [2, 3],
+      project_ids: [7, 3],
     });
     expect(patchCharacter.mock.calls[0][1]).not.toHaveProperty("project_id");
   });

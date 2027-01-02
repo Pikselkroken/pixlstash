@@ -1,6 +1,6 @@
 // The Penalised Tags list in Settings › Smart score. Every save sends the
-// whole list, so quick edits must each start from the list the one before
-// them left.
+// whole list, so an edit must start from the stored list: the one the edit
+// before it, or another window, left.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
@@ -85,9 +85,8 @@ beforeEach(() => {
 
 describe("SmartScoreSection: Penalised Tags edits", () => {
   it("a second quick removal sends the list the first one left", async () => {
-    getUserConfig.mockResolvedValueOnce(
-      config({ "test-a": 3, "test-b": 4, "test-c": 2 }),
-    );
+    let stored = { "test-a": 3, "test-b": 4, "test-c": 2 };
+    getUserConfig.mockImplementation(async () => config({ ...stored }));
     const wrapper = mountSection();
     await flushPromises();
     const first = deferred();
@@ -95,6 +94,7 @@ describe("SmartScoreSection: Penalised Tags edits", () => {
 
     await removeButton(wrapper, "test-a").trigger("click");
     await removeButton(wrapper, "test-b").trigger("click");
+    stored = { "test-b": 4, "test-c": 2 };
     first.resolve({});
     await flushPromises();
 
@@ -105,9 +105,31 @@ describe("SmartScoreSection: Penalised Tags edits", () => {
     expect(labels(wrapper)).toEqual(["test-c"]);
   });
 
+  it("keeps what another window saved since the lists were read", async () => {
+    getUserConfig.mockResolvedValueOnce(
+      config({ "test-a": 3 }, { hidden: ["test-h"] }),
+    );
+    patchUserConfig.mockResolvedValue({});
+    const wrapper = mountSection();
+    await flushPromises();
+    getUserConfig.mockResolvedValue(
+      config({ "test-a": 3, "test-b": 5 }, { hidden: ["test-h", "test-i"] }),
+    );
+
+    await removeButton(wrapper, "test-a").trigger("click");
+    await flushPromises();
+    await removeButton(wrapper, "test-h").trigger("click");
+    await flushPromises();
+
+    expect(patchUserConfig.mock.calls.map(([partial]) => partial)).toEqual([
+      { smart_score_penalised_tags: { "test-b": 5 } },
+      { hidden_tags: ["test-i"] },
+    ]);
+  });
+
   it("a tag added while the list loads joins the loaded list", async () => {
     const read = deferred();
-    getUserConfig.mockReturnValueOnce(read.promise);
+    getUserConfig.mockReturnValue(read.promise);
     patchUserConfig.mockResolvedValue({});
     const wrapper = mountSection();
     await flushPromises();

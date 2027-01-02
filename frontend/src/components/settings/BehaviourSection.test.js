@@ -240,7 +240,8 @@ describe("a plugin's saved parameters survive reopening its dialog", () => {
     await flushPromises();
     await nextTick();
 
-    // Reopen and save again, touching nothing. The server must not be told 0.35.
+    // Reopen and save again, touching nothing. The server must not be told 0.35:
+    // the second save has nothing to say about any setting.
     await gear(w).trigger("click");
     await nextTick();
     save = w.findAll("button").find((b) => b.text() === "Save");
@@ -248,9 +249,9 @@ describe("a plugin's saved parameters survive reopening its dialog", () => {
     await flushPromises();
 
     const params = patchUserConfig.mock.calls
-      .map((c) => c[0]?.tagger_settings?.plugins?.wd14?.params?.threshold)
+      .map((c) => c[0]?.tagger_settings?.plugins?.wd14?.params)
       .filter((v) => v !== undefined);
-    expect(params).toEqual([0.9, 0.9]);
+    expect(params).toEqual([{ threshold: 0.9 }, {}]);
   });
 });
 
@@ -354,6 +355,8 @@ describe("the PixlStash tagger's settings sit in the pane", () => {
     await nextTick();
 
     expect(form(w).props("modelValue")).toEqual({ threshold_offset: -0.2 });
+    // Saves the edit now, not half a second later in the middle of another test.
+    w.unmount();
   });
 
   it("keeps an unsaved edit when the settings object is replaced by an equal copy", async () => {
@@ -366,6 +369,8 @@ describe("the PixlStash tagger's settings sit in the pane", () => {
     await nextTick();
 
     expect(form(w).props("modelValue")).toEqual({ threshold_offset: -0.2 });
+    // Saves the edit now, not half a second later in the middle of another test.
+    w.unmount();
   });
 
   it("does reseed when the saved params really change", async () => {
@@ -457,8 +462,8 @@ describe("the loaded-state poll reads only while the pane can be seen", () => {
 });
 
 // The Undesired Tags list (#4269): the tags auto-tagging never adds. Every
-// save sends the whole list, so quick edits must each start from the list the
-// one before them left.
+// save sends the whole list, so an edit must start from the stored list: the one
+// the edit before it, or another window, left.
 describe("the Undesired Tags list", () => {
   function deferred() {
     let resolve;
@@ -513,7 +518,7 @@ describe("the Undesired Tags list", () => {
   });
 
   it("adds a tag and shows it as the server saved it", async () => {
-    getUserConfig.mockResolvedValueOnce({ undesired_tags: ["solo"] });
+    getUserConfig.mockResolvedValue({ undesired_tags: ["solo"] });
     patchUserConfig.mockResolvedValueOnce(saved(["male focus", "solo"]));
     const wrapper = mountPane();
     await flushPromises();
@@ -527,10 +532,23 @@ describe("the Undesired Tags list", () => {
     expect(chips(wrapper)).toEqual(["male focus", "solo"]);
   });
 
+  it("keeps a tag another window added since the list was read", async () => {
+    getUserConfig.mockResolvedValueOnce({ undesired_tags: ["solo"] });
+    const wrapper = mountPane();
+    await flushPromises();
+    getUserConfig.mockResolvedValue({ undesired_tags: ["solo", "meme"] });
+    patchUserConfig.mockResolvedValueOnce(saved(["meme"]));
+
+    await removeButton(wrapper, "solo").trigger("click");
+    await flushPromises();
+
+    expect(savedLists()).toEqual([["meme"]]);
+    expect(chips(wrapper)).toEqual(["meme"]);
+  });
+
   it("a second quick removal sends the list the first one left", async () => {
-    getUserConfig.mockResolvedValueOnce({
-      undesired_tags: ["test-a", "test-b", "test-c"],
-    });
+    let stored = ["test-a", "test-b", "test-c"];
+    getUserConfig.mockImplementation(async () => ({ undesired_tags: stored }));
     const wrapper = mountPane();
     await flushPromises();
     const first = deferred();
@@ -540,7 +558,8 @@ describe("the Undesired Tags list", () => {
 
     await removeButton(wrapper, "test-a").trigger("click");
     await removeButton(wrapper, "test-b").trigger("click");
-    first.resolve(saved(["test-b", "test-c"]));
+    stored = ["test-b", "test-c"];
+    first.resolve(saved(stored));
     await flushPromises();
 
     expect(savedLists()).toEqual([["test-b", "test-c"], ["test-c"]]);
@@ -548,7 +567,7 @@ describe("the Undesired Tags list", () => {
   });
 
   it("saves nothing when the list could not be read", async () => {
-    getUserConfig.mockRejectedValueOnce(new Error("offline"));
+    getUserConfig.mockRejectedValue(new Error("offline"));
     const wrapper = mountPane();
     await flushPromises();
 
@@ -591,7 +610,7 @@ describe("the Undesired Tags list", () => {
   });
 
   it("keeps the list and says so when a save fails", async () => {
-    getUserConfig.mockResolvedValueOnce({ undesired_tags: ["solo"] });
+    getUserConfig.mockResolvedValue({ undesired_tags: ["solo"] });
     patchUserConfig.mockRejectedValueOnce(new Error("offline"));
     const wrapper = mountPane();
     await flushPromises();

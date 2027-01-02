@@ -23,8 +23,8 @@ const emit = defineEmits(["update:hidden-tags", "update:apply-tag-filter"]);
 const noticeStore = useNoticeStore();
 
 // Reads and edits run one at a time, in order. Each save sends a whole list, so
-// an edit builds its list at its turn from the one the last read or save left,
-// not from the list on screen when it was clicked.
+// an edit reads the stored list at its turn and builds on that, not on the list
+// on screen when it was clicked.
 const inTurn = useUserPrefsStore().inSmartScoreTurn;
 
 // ── Tag filter (hidden tags) - moved here from Behaviour ──────────────────────
@@ -203,10 +203,11 @@ async function fetchData() {
   }
 }
 
-/** Run an edit on the stored lists. After a failed read they are read again
- *  first; false, with nothing saved, when that fails too. */
+/** Run an edit on the stored lists. Each save sends a whole list, so they are
+ *  read again first: another window may have changed them. False, with nothing
+ *  saved, when that read fails. */
 async function editLists(edit) {
-  if (!listsRead) await fetchData();
+  await fetchData();
   if (!listsRead) return false;
   await edit();
   return true;

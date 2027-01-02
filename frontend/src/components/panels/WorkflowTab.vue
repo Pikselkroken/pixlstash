@@ -3335,13 +3335,16 @@ watch(
  * the default set, which is what the server means by "the default pins apply
  * again".
  */
-const defaults = computed(() => {
-  const rows = detail.value?.card?.default_recipe?.values ?? [];
+const defaults = computed(() => defaultRows(detail.value));
+
+/** One card detail's default values, each with whether it is set each run. */
+function defaultRows(body) {
+  const rows = body?.card?.default_recipe?.values ?? [];
   return rows.map((row) => ({
     ...row,
-    pinned: setEachRun(row, detail.value?.pins),
+    pinned: setEachRun(row, body?.pins),
   }));
-});
+}
 
 /**
  * The pins as they were when this workflow was opened. The panel groups by
@@ -4573,15 +4576,19 @@ function selectionMark() {
 }
 
 /**
- * The defaults a whole-set write for `key` may be built from, or null.
+ * What a whole-set write for `key` is built from, or null: its stored
+ * defaults (`rows`) and pins.
  *
- * Read when the queued write RUNS, not when it was queued, so an earlier write
- * it waited behind is in them. By then the rail may have moved on: `defaults`
- * is then another card's (or nothing, mid-read), and a whole-set PUT built
- * from them would replace `key`'s own overrides. Refused and said instead.
+ * Read from the server when the queued write RUNS, so an earlier write it
+ * waited behind is in them, and so is what another window changed since the
+ * rail read the card. A rail that has moved on by then is no longer showing
+ * what the write was for: refused and said instead.
  */
-function defaultsFor(key) {
-  if (stillOn(key) && detail.value) return defaults.value;
+async function storedDefaults(key) {
+  if (stillOn(key) && detail.value) {
+    const body = await getWorkflowCard(key);
+    return { rows: defaultRows(body), pins: body.pins };
+  }
   console.warn(`[workflows] a write to ${key} dropped: the selection moved`);
   notices.push({
     level: "error",
@@ -4623,10 +4630,10 @@ function writeDefault(row, edit = null) {
   const key = selectedKey.value;
   if (!key) return;
   return queueWrite(`default:${row.label}`, async () => {
-    const rows = defaultsFor(key);
-    if (!rows) return;
     try {
-      const kept = editedExcept(rows, row.slot_label, row.input_name);
+      const stored = await storedDefaults(key);
+      if (!stored) return;
+      const kept = editedExcept(stored.rows, row.slot_label, row.input_name);
       if (edit) {
         kept.push({
           slot_label: row.slot_label,
@@ -4658,8 +4665,6 @@ function exposeParameter(entry) {
   exposeOpen.value = false;
   if (!key) return;
   return queueWrite("expose", async () => {
-    const rows = defaultsFor(key);
-    if (!rows) return;
     const address = { slot_label: entry.slot_label, input_name: entry.input_name };
     const others = (list) =>
       list
@@ -4673,6 +4678,9 @@ function exposeParameter(entry) {
           input_name: row.input_name,
         }));
     try {
+      const before = await storedDefaults(key);
+      if (!before) return;
+      const { rows } = before;
       const body = await setWorkflowDefaults(key, [
         ...editedExcept(rows, entry.slot_label, entry.input_name),
         { ...address, value: entry.value, name: entry.name },
@@ -4703,20 +4711,20 @@ function togglePin(row) {
   const key = selectedKey.value;
   if (!key) return;
   return queueWrite(`default:${row.label}`, async () => {
-    const rows = defaultsFor(key);
-    if (!rows) return;
+    const same = (entry) =>
+      entry.slot_label === row.slot_label &&
+      entry.input_name === row.input_name;
+    // Read now, not at click time: a write queued ahead may have moved it. And
+    // off this rail, not the stored pins: the click is on the pin it shows.
+    const pinned = defaults.value.find(same)?.pinned ?? row.pinned;
     try {
+      const stored = await storedDefaults(key);
+      if (!stored) return;
       // From the stored list when there is one, so a pin whose parameter is
       // not among today's defaults survives: it decides a Run field now.
-      const stored = detail.value?.pins;
-      const base = Array.isArray(stored)
-        ? stored
-        : rows.filter((entry) => entry.pinned);
-      const same = (entry) =>
-        entry.slot_label === row.slot_label &&
-        entry.input_name === row.input_name;
-      // Read now, not at click time: a write queued ahead may have moved it.
-      const pinned = rows.find(same)?.pinned ?? row.pinned;
+      const base = Array.isArray(stored.pins)
+        ? stored.pins
+        : stored.rows.filter((entry) => entry.pinned);
       const pins = (
         pinned
           ? base.filter((entry) => !same(entry))

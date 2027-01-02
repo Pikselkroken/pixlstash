@@ -24,6 +24,7 @@ import { useConfirm } from "../../composables/useConfirm";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import TaggerParametersUI from "./TaggerParametersUI.vue";
 import { errorDetail } from "../../utils/apiError";
+import { changedFields } from "../../utils/changedFields";
 import AppButton from "./AppButton.vue";
 import AppDialog from "./AppDialog.vue";
 import SettingsSection from "../settings/SettingsSection.vue";
@@ -184,11 +185,10 @@ async function save() {
   // otherwise read the setting as still off and offer the re-check twice.
   const stored = lastSavedJson ? JSON.parse(lastSavedJson) : params.value;
   const next = withoutClearedFields(formParams.value, stored);
-  if (
-    JSON.stringify(next) === JSON.stringify({ ...defaultParams(), ...stored })
-  ) {
-    return;
-  }
+  // Only what was changed here: the server keeps the settings it is not sent,
+  // which another window may have changed.
+  const changed = changedFields({ ...defaultParams(), ...stored }, next);
+  if (!Object.keys(changed).length) return;
   saving.value = true;
   saveError.value = "";
   // The backend reads this setting off the PixlStash tagger only.
@@ -198,7 +198,7 @@ async function save() {
     next.whole_face_crop === true;
   try {
     await patchUserConfig({
-      tagger_settings: { plugins: { [name]: { params: next } } },
+      tagger_settings: { plugins: { [name]: { params: changed } } },
     });
     lastSavedJson = JSON.stringify({ ...stored, ...next });
     emit("update:settings", {

@@ -201,6 +201,7 @@ import {
 import { useImportFoldersStore } from "../../stores/useImportFoldersStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { errorDetail } from "../../utils/apiError";
+import { changedFields } from "../../utils/changedFields";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { relativeDate } from "../../utils/snapshots";
 
@@ -263,12 +264,25 @@ function latestLabel(folder) {
   return relativeDate(folder.last_imported_at);
 }
 
+function formBody() {
+  const body = {
+    label: form.label.trim() || defaultLabel.value,
+    delete_after_import: form.deleteAfterImport,
+  };
+  if (inDocker.value) body.host_path = form.hostPath.trim() || null;
+  return body;
+}
+
+// The form as it was filled, to send only what the person changed.
+let opened = {};
+
 function openEditor(folder) {
   editorFolder.value = folder;
   form.folder = "";
   form.hostPath = folder?.host_path ?? "";
   form.label = folder?.label ?? "";
   form.deleteAfterImport = Boolean(folder?.delete_after_import);
+  opened = formBody();
   saveError.value = "";
   editorOpen.value = true;
 }
@@ -289,14 +303,14 @@ async function saveEditor() {
   if (!editorFolder.value && !form.folder.trim()) return;
   saving.value = true;
   saveError.value = "";
-  const body = {
-    label: form.label.trim() || defaultLabel.value,
-    delete_after_import: form.deleteAfterImport,
-  };
-  if (inDocker.value) body.host_path = form.hostPath.trim() || null;
+  const body = formBody();
   try {
     if (editorFolder.value) {
-      await patchFolder("import", editorFolder.value.id, body);
+      await patchFolder(
+        "import",
+        editorFolder.value.id,
+        changedFields(opened, body),
+      );
     } else {
       await createFolder("import", { ...body, folder: form.folder.trim() });
     }

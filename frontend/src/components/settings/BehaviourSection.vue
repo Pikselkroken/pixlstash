@@ -60,28 +60,36 @@ const undesiredTags = ref([]);
 const undesiredTagInput = ref("");
 const undesiredTagsError = ref("");
 const undesiredTagsSuccess = ref("");
-// False until a read has answered. Each save sends the whole list, so a save
-// made from a list that never loaded would replace the stored one.
-const undesiredTagsLoaded = ref(false);
 let undesiredSavedTimer = null;
 
 // Reads and edits run one at a time, in order, in the same turns as the Smart
-// score pane's tag lists. Each save sends the whole list, so an edit builds
-// its list at its turn from the one the last read or save left, not from the
-// list on screen when it was clicked. The turns live in the store, so a save
+// score pane's tag lists. Each save sends the whole list, so an edit reads the
+// stored list at its turn and builds on that, not on the list on screen:
+// another window may have changed it. The turns live in the store, so a save
 // still running when Settings closes finishes before the next open reads.
 const inUndesiredTurn = useUserPrefsStore().inSmartScoreTurn;
 
-async function saveUndesiredTags(nextTags) {
+function showUndesiredTags(cfg) {
+  undesiredTags.value = Array.isArray(cfg?.undesired_tags)
+    ? cfg.undesired_tags
+    : [];
+}
+
+async function saveUndesiredTags(edit) {
   undesiredTagsSuccess.value = "";
-  if (!undesiredTagsLoaded.value) {
-    undesiredTagsError.value =
-      "Could not read your undesired tags. Close and reopen Settings to try again.";
-    return;
-  }
   undesiredTagsError.value = "";
   try {
-    const body = await patchUserConfig({ undesired_tags: nextTags });
+    showUndesiredTags(await getUserConfig());
+  } catch (e) {
+    console.error("Could not read the undesired tags before a save", e);
+    undesiredTagsError.value =
+      "Could not read your undesired tags. Please try again.";
+    return;
+  }
+  try {
+    const body = await patchUserConfig({
+      undesired_tags: edit(undesiredTags.value),
+    });
     // The saved list, as the server normalised it ("Male_Focus" reads back
     // as "male focus").
     undesiredTags.value = body.config.undesired_tags;
@@ -102,19 +110,18 @@ async function addUndesiredTag() {
   if (!trimmed) return;
   undesiredTagInput.value = "";
   await inUndesiredTurn(() =>
-    saveUndesiredTags([...undesiredTags.value, trimmed]),
+    saveUndesiredTags((tags) => [...tags, trimmed]),
   );
 }
 
 async function removeUndesiredTag(tag) {
   await inUndesiredTurn(() =>
-    saveUndesiredTags(undesiredTags.value.filter((entry) => entry !== tag)),
+    saveUndesiredTags((tags) => tags.filter((entry) => entry !== tag)),
   );
 }
 
 async function fetchBehaviourSettings() {
   keepModelsInMemoryError.value = "";
-  undesiredTagsLoaded.value = false;
   try {
     const cfg = await getUserConfig();
     if (typeof cfg?.keep_models_in_memory === "boolean") {
@@ -122,10 +129,7 @@ async function fetchBehaviourSettings() {
     } else {
       keepModelsInMemory.value = true;
     }
-    undesiredTags.value = Array.isArray(cfg?.undesired_tags)
-      ? cfg.undesired_tags
-      : [];
-    undesiredTagsLoaded.value = true;
+    showUndesiredTags(cfg);
   } catch {
     keepModelsInMemoryError.value = "Failed to load behaviour settings.";
   }

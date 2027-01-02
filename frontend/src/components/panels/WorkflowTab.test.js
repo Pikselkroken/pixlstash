@@ -3016,6 +3016,7 @@ describe("a default's provenance and reset", () => {
     const written = detail({
       card: { defaults: [{ ...STEPS, value: "30", provenance: "edited" }, CFG] },
     });
+    getWorkflowCard.mockResolvedValue(written);
     wrapper.findComponent({ name: "WorkflowRecipesTab" }).vm.$emit("defaults-changed", KEY, written);
     await tabButton("Workflow").trigger("click");
     await flush(wrapper);
@@ -3044,12 +3045,14 @@ describe("a default's provenance and reset", () => {
     const written = detail({
       card: { defaults: [{ ...STEPS, value: "30", provenance: "edited" }, CFG] },
     });
+    getWorkflowCard.mockResolvedValue(written);
     wrapper.findComponent({ name: "WorkflowRecipesTab" }).vm.$emit("defaults-changed", KEY, written);
     // ... then the stale read lands.
     late(detail({ card: { defaults: [STEPS, CFG] } }));
     await flush(wrapper);
     await tabButton("Workflow").trigger("click");
     await flush(wrapper);
+    expect(rowNamed(wrapper, "steps").find(".wfdef-prov").text()).toBe("Yours");
     await rowNamed(wrapper, "cfg").find(".wfdef-reset").trigger("click");
     await flush(wrapper);
     expect(setWorkflowDefaults).toHaveBeenLastCalledWith(KEY, [
@@ -3069,6 +3072,22 @@ describe("a default's provenance and reset", () => {
     expect(rowNamed(wrapper, "steps").find(".wfdef-reset").exists()).toBe(
       false,
     );
+  });
+
+  it("keeps a default another window edited since the card was read", async () => {
+    getWorkflowCard.mockResolvedValue(detail({ card: { defaults: [STEPS, CFG] } }));
+    const { wrapper } = await mountWith([KEY]);
+    await openParams(wrapper);
+    getWorkflowCard.mockResolvedValue(
+      detail({
+        card: { defaults: [{ ...STEPS, value: "30", provenance: "edited" }, CFG] },
+      }),
+    );
+    await rowNamed(wrapper, "cfg").find(".wfdef-reset").trigger("click");
+    await flush(wrapper);
+    expect(setWorkflowDefaults).toHaveBeenLastCalledWith(KEY, [
+      { slot_label: "slot-a", input_name: "steps", value: "30" },
+    ]);
   });
 
   it("resets one value by writing back every other edited one", async () => {
@@ -3250,9 +3269,30 @@ describe("a default's provenance and reset", () => {
       { slot_label: "slot-a", input_name: "steps" },
       { slot_label: "slot-a", input_name: "sampler_name" },
     ];
+    getWorkflowCard.mockResolvedValue(
+      detail({ card: { defaults: [STEPS, SAMPLER] }, pins: freed }),
+    );
     useRunDialogStore().pinsWritten = { workflowId: KEY, pins: freed };
     await flush(wrapper);
     expect(pinOf(wrapper, "sampler_name").attributes("aria-checked")).toBe("false");
+    await toggleOf(wrapper, "steps").trigger("click");
+    await flush(wrapper);
+    expect(setWorkflowPins).toHaveBeenCalledWith(KEY, [freed[1]]);
+  });
+
+  it("keeps a pin another window changed since the card was read", async () => {
+    getWorkflowCard.mockResolvedValue(
+      detail({ card: { defaults: [STEPS, SAMPLER] } }),
+    );
+    const { wrapper } = await mountWith([KEY]);
+    await openParams(wrapper);
+    const freed = [
+      { slot_label: "slot-a", input_name: "steps" },
+      { slot_label: "slot-a", input_name: "sampler_name" },
+    ];
+    getWorkflowCard.mockResolvedValue(
+      detail({ card: { defaults: [STEPS, SAMPLER] }, pins: freed }),
+    );
     await toggleOf(wrapper, "steps").trigger("click");
     await flush(wrapper);
     expect(setWorkflowPins).toHaveBeenCalledWith(KEY, [freed[1]]);

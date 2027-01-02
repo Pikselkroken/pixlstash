@@ -1449,6 +1449,7 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
       await select(wrapper, "bird");
       await select(wrapper, "coat");
       // R has no tag: it takes both at once, and the lightbox never sees R.
+      vi.mocked(getUserConfig).mockResolvedValueOnce({ tag_shortcuts: ["rain", ""] });
       expect(press("r").defaultPrevented).toBe(true);
       await flush();
       expect(ask).not.toHaveBeenCalled();

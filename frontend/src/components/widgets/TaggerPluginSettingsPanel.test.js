@@ -200,7 +200,7 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     await vi.advanceTimersByTimeAsync(1);
     await flushPromises();
 
-    expect(saved()).toEqual([{ threshold_offset: 0.12, whole_face_crop: false }]);
+    expect(saved()).toEqual([{ threshold_offset: 0.12 }]);
     expect(wrapper.text()).toContain("Saved.");
     expect(wrapper.findAll("button").map((b) => b.text())).not.toContain(
       "Save",
@@ -214,6 +214,17 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     expect(patchUserConfig).not.toHaveBeenCalled();
   });
 
+  it("sends only the setting that changed", async () => {
+    const wrapper = mountPanel(
+      { threshold_offset: 0.1, whole_face_crop: true },
+      OFFSET_PLUGIN,
+    );
+    await edit(wrapper, { threshold_offset: 0.2 });
+
+    // The other one stays what it is on the server, whoever set it there.
+    expect(saved()).toEqual([{ threshold_offset: 0.2 }]);
+  });
+
   it("still saves the other fields while a number box is left empty", async () => {
     const wrapper = mountPanel(
       { threshold_offset: 0.1, whole_face_crop: false },
@@ -223,9 +234,8 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     await edit(wrapper, { whole_face_crop: true });
 
     // The empty box keeps its stored value rather than blocking the save.
-    expect(saved()).toEqual([{ threshold_offset: 0.1, whole_face_crop: true }]);
+    expect(saved()).toEqual([{ whole_face_crop: true }]);
   });
-
 
   it("resets to defaults and saves that", async () => {
     const wrapper = mountPanel(
@@ -239,7 +249,7 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     await vi.advanceTimersByTimeAsync(500);
     await flushPromises();
 
-    expect(saved()).toEqual([{ threshold_offset: 0, whole_face_crop: false }]);
+    expect(saved()).toEqual([{ threshold_offset: 0 }]);
   });
 
   it("saves a pending edit when Settings closes inside the pause", async () => {
@@ -251,7 +261,7 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     wrapper.unmount();
     await flushPromises();
 
-    expect(saved()).toEqual([{ threshold_offset: 0.2, whole_face_crop: false }]);
+    expect(saved()).toEqual([{ threshold_offset: 0.2 }]);
   });
 
   // With the panel gone, its own error line is drawn nowhere.

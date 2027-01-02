@@ -1,7 +1,7 @@
 import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { isReadOnly } from "../utils/apiClient";
-import { patchUserConfig } from "../api/config";
+import { getUserConfig, patchUserConfig } from "../api/config";
 import { useNoticeStore } from "./useNoticeStore";
 import { applyReducedMotionSetting } from "../utils/reducedMotion";
 
@@ -138,16 +138,21 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   // By value: the stored lists come back as reactive proxies.
   const sameKey = (a, b) => a.join("\n") === b.join("\n");
 
-  function hydrateTagShortcuts(cfg) {
+  function storedTagShortcuts(cfg) {
     const tags = Array.isArray(cfg?.tag_shortcuts) ? cfg.tag_shortcuts : [];
-    tagShortcuts.value = [0, 1].map((i) => keyTags(tags[i]));
+    return [0, 1].map((i) => keyTags(tags[i]));
+  }
+
+  function hydrateTagShortcuts(cfg) {
+    tagShortcuts.value = storedTagShortcuts(cfg);
     tagShortcutsLoaded.value = true;
   }
 
   /**
    * Give Q (0) or R (1) its tags; an empty list empties the key. Put back if
    * the server refuses them, so a key never switches tags that are not the
-   * stored ones.
+   * stored ones. The server stores the pair, so the other key's tags are read
+   * first: another window may have changed them.
    * @param {0|1} index
    * @param {string[]|string} tags
    * @returns {Promise<boolean>} whether the key has the tags now.
@@ -159,7 +164,18 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     if (isReadOnly.value) return false;
     tagShortcuts.value = next;
     try {
-      await patchUserConfig({ tag_shortcuts: next });
+      const stored = await inSmartScoreTurn(async () => {
+        const pair = storedTagShortcuts(await getUserConfig());
+        pair[index] = next[index];
+        await patchUserConfig({ tag_shortcuts: pair });
+        return pair;
+      });
+      const other = index ? 0 : 1;
+      if (sameKey(tagShortcuts.value[other], before[other])) {
+        tagShortcuts.value = stored.map((t, i) =>
+          i === index ? tagShortcuts.value[i] : t,
+        );
+      }
       return true;
     } catch (e) {
       console.error("Failed to save the tags for Q and R:", next, e);

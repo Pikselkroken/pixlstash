@@ -134,6 +134,23 @@ describe("CharacterEditor - thumbnail pin", () => {
     );
   });
 
+  it("sends only what was changed, so another window's edit stays", async () => {
+    const wrapper = await openEditor({
+      id: 99,
+      name: "Alice",
+      description: "as this window read it",
+      project_ids: [3],
+      thumbnail_picture_id: 22,
+    });
+    await pickButtons(wrapper)[0].trigger("click");
+    await wrapper.vm.save();
+    await flushPromises();
+    expect(patchCharacter).toHaveBeenCalledWith(99, {
+      id: 99,
+      thumbnail_picture_id: 11,
+    });
+  });
+
   it("offers a way back when the pin is no longer in the reference list", async () => {
     // The reference list is recomputed from scores, so a pinned picture can
     // drop out of it. The badge is the only control, so without this the pin is

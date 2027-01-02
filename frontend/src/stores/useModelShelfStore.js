@@ -1260,6 +1260,9 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
   // the wire when the credential changed. Every fetch takes the next number,
   // so only the newest one may write.
   let epoch = 0;
+  // Counts logins only, for a write that reads first: `epoch` also moves with
+  // every list read, and that must not drop a write.
+  let sessionEpoch = 0;
 
   function remember() {
     // The name text is left out: it is never restored, so writing it on every
@@ -3256,7 +3259,6 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
         quiet,
       },
     );
-    if (result?.set) latestDeclines.set(set.id, result.set.declined ?? []);
     if (result?.added?.length) {
       const added = new Set(result.added);
       noteCheckpoint(
@@ -3567,7 +3569,6 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       verb: "merge",
       failure: "The sets could not be merged.",
     });
-    if (result?.set) latestDeclines.set(into.id, result.set.declined ?? []);
     if (result) clearSetSelection();
     return result;
   }
@@ -3575,45 +3576,33 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
   let declineQueue = Promise.resolve();
 
   /**
-   * One change to a set's removed list, queued behind any still in flight and
-   * computed from the list the last write returned. The server stores the
-   * list whole, so every write is a DELTA applied to the latest list when it
-   * runs: two quick removals both land, and undoing an older one takes out
-   * only what it added. `clear` empties the list first, then `add` applies.
+   * One change to a set's removed list, queued behind any still in flight. The
+   * server stores the list whole, so every write is a DELTA applied to the
+   * list read from the server when it runs: two quick removals both land,
+   * undoing an older one takes out only what it added, and what another window
+   * removed stays out. `clear` empties the list first, then `add` applies; it
+   * replaces the list, so it reads nothing.
    */
   function changeDeclines(setId, { add = [], remove = [], clear = false }) {
+    const session = sessionEpoch;
     const run = async () => {
-      const current =
-        latestDeclines.get(setId) ??
-        handMadeSets.value.find((s) => s.id === setId)?.declined ??
-        [];
-      const gone = new Set(remove);
-      const next = [
-        ...new Set([
-          ...(clear ? [] : current.filter((sha) => !gone.has(sha))),
-          ...add,
-        ]),
-      ];
-      const result = await setWorkflowSetDeclines(setId, next);
-      latestDeclines.set(setId, result?.set?.declined ?? next);
-      return result;
+      let kept = [];
+      if (!clear) {
+        const body = await fetchWorkflowSets();
+        const stored = (body.hand_made ?? []).find((s) => s.id === setId);
+        if (!stored) throw new Error(`workflow set ${setId} is gone`);
+        const gone = new Set(remove);
+        kept = (stored.declined ?? []).filter((sha) => !gone.has(sha));
+      }
+      if (session !== sessionEpoch) {
+        throw new Error(`the login changed before set ${setId} was written`);
+      }
+      return setWorkflowSetDeclines(setId, [...new Set([...kept, ...add])]);
     };
     const queued = declineQueue.then(run, run);
     declineQueue = queued.catch(() => null);
     return queued;
   }
-
-  // What each set's list was after this session's last write to it, as the
-  // server answered it. Kept across refetches: one that left before the last
-  // write landed would otherwise hand the next write a stale list. Dropped
-  // only for a set that is gone.
-  const latestDeclines = new Map();
-  watch(handMadeSets, (sets) => {
-    const live = new Set(sets.map((set) => set.id));
-    for (const id of [...latestDeclines.keys()]) {
-      if (!live.has(id)) latestDeclines.delete(id);
-    }
-  });
 
   /** The hand-made sets holding any of these model ids, for the delete warning. */
   function handMadeSetsHolding(ids) {
@@ -4891,6 +4880,8 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
    * payload: the picker emits ids it was handed, and between the menu opening
    * and the click landing the selection may have moved. Anything no longer
    * selected, or without a hash to address, is dropped rather than written.
+   * The attachments are read from the server first: another window may have
+   * changed them since the shelf was drawn, and the union has to keep that.
    *
    * No confirmation, deliberately, though the shelf has no undo: an assignment
    * is fully reconstructable from what is on screen, so the prompt would cost a
@@ -4920,11 +4911,34 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     );
     if (!targets.length) return false;
 
+    const session = sessionEpoch;
+    let stored;
+    try {
+      const read = await Promise.all(
+        blockRequests([...new Set(targets.map(blockOf))]),
+      );
+      stored = new Map(read.flat().map((row) => [row.id, row]));
+    } catch (err) {
+      console.warn("[modelShelf] could not read the stored attachments:", err);
+      notices.push({
+        level: "error",
+        text: assignReceipt(0, targets.length, entityName, attach),
+      });
+      return false;
+    }
+    // The ids are the last login's: nothing is written for it any more.
+    if (session !== sessionEpoch) {
+      console.warn("[modelShelf] an assignment dropped: the login changed");
+      return false;
+    }
+
     const results = await Promise.allSettled(
-      targets.map((row) => {
+      targets.map(async (row) => {
+        const now = stored.get(row.id);
+        if (!now) throw new Error(`model ${row.id} is no longer on the shelf`);
         // Drop any existing entry for this entity first, so an attach cannot
         // duplicate one and a detach removes it however it was recorded.
-        const rest = (row.attachments ?? []).filter(
+        const rest = (now.attachments ?? []).filter(
           (att) =>
             !(att.entity_type === entityType && att.entity_id === entityId),
         );
@@ -5237,6 +5251,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
   }
 
   function resetForSession() {
+    sessionEpoch += 1;
     epoch += 1;
     rows.value = [];
     newIds.value = new Set();

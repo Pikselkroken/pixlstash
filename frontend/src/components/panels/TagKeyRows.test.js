@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
+const getUserConfig = vi.fn();
 const patchUserConfig = vi.fn();
 vi.mock("../../api/config", () => ({
+  getUserConfig: (...a) => getUserConfig(...a),
   patchUserConfig: (...a) => patchUserConfig(...a),
 }));
 
@@ -24,6 +26,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 async function mountRows(tags, props = {}) {
   if (tags) useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: tags });
+  getUserConfig.mockResolvedValue({ tag_shortcuts: tags });
   const wrapper = mount(TagKeyRows, {
     props: {
       pictureId: 7,
