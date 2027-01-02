@@ -2331,6 +2331,21 @@ def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
     assert "location" in resp.json()["detail"]
     resp = client.post(f"{API_PREFIX}/studio/scenes/987654/figure-shoot")
     assert resp.status_code == 404, resp.text
+    # The location and one head each must fit in the render's ten pictures.
+    crowded, _picture = _figure_scene(env, monkeypatch)
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    monkeypatch.setattr(figure_shoot, "start", lambda *_a, **_k: "job-1")
+    member = client.get(f"{API_PREFIX}/studio/scenes/{crowded}").json()["cast"][0]
+    for count, status in ((9, 200), (10, 422)):
+        resp = client.patch(
+            f"{API_PREFIX}/studio/scenes/{crowded}", json={"cast": [member] * count}
+        )
+        assert resp.status_code == 200, resp.text
+        resp = client.post(f"{API_PREFIX}/studio/scenes/{crowded}/figure-shoot")
+        assert resp.status_code == status, resp.text
+    assert "at most 9 people" in resp.json()["detail"]
 
 
 def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
@@ -2378,3 +2393,132 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
     assert member.face_boxes == {member.reference_paths[0]: [box, again]}
     assert started["render"]["cn_apply"]["class_type"] == "QwenImageDiffsynthControlnet"
     assert "q_lora" not in started["face"] and "enc" in started["face"]
+
+
+def test_a_figure_shoot_plans_the_outfit_and_prop_pictures_the_camera_sees(
+    env, monkeypatch
+):
+    client = env.client
+    scene_id, _picture = _figure_scene(env, monkeypatch)
+    person = client.get(f"{API_PREFIX}/studio/scenes/{scene_id}").json()["cast"][0][
+        "character_id"
+    ]
+    front, three_quarter = _pictures(env, 2, "figure-outfit")
+    (umbrella,) = _pictures(env, 1, "figure-umbrella")
+    (lamp,) = _pictures(env, 1, "figure-lamp")
+    outfit = _item(client, "outfit")
+    held = _item(client, "prop", description="An umbrella")
+    placed = _item(client, "prop", description="A lamp")
+    for set_id, ids in (
+        (outfit, [front, three_quarter]),
+        (held, [umbrella]),
+        (placed, [lamp]),
+    ):
+        client.post(
+            f"{API_PREFIX}/picture_sets/{set_id}/members", json={"picture_ids": ids}
+        )
+    resp = client.patch(
+        f"{API_PREFIX}/studio/scenes/{scene_id}",
+        json={
+            "cast": [
+                {
+                    "character_id": person,
+                    "box": [0.4, 0.2, 0.2, 0.7],
+                    "outfit_set_id": outfit,
+                    "pose": "turned ¾ to the left",
+                }
+            ],
+            "props": [
+                {"set_id": held, "state": "open", "held_by": person},
+                {"set_id": placed, "box": [0.7, 0.5, 0.2, 0.4]},
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    started = {}
+    monkeypatch.setattr(
+        figure_shoot, "start", lambda _s, plan, *_a: started.update(plan=plan) or "j"
+    )
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    assert resp.status_code == 200, resp.text
+    files = env.server.vault.db.run_immediate_read_task(
+        lambda session: {
+            pid: Path(
+                env.server.vault.library_picture_path(
+                    session.get(Picture, pid).file_path
+                )
+            )
+            for pid in (three_quarter, umbrella, lamp)
+        }
+    )
+    plan = started["plan"]
+    assert plan.cast[0].outfit_path == files[three_quarter]
+    first, second = plan.props
+    assert (first.what, first.state, first.path) == (
+        "An umbrella",
+        "open",
+        files[umbrella],
+    )
+    assert first.holder == 0 and first.box is None
+    assert (second.path, second.holder, second.box) == (
+        files[lamp],
+        None,
+        [0.7, 0.5, 0.2, 0.4],
+    )
+
+
+def test_a_figure_shoot_of_a_one_picture_location_reads_the_fronts(env, monkeypatch):
+    """A stored Reverse view the location has no picture for is the Front one,
+    for the outfit and the prop too."""
+    client = env.client
+    scene_id, _picture = _figure_scene(env, monkeypatch)
+    scene_url = f"{API_PREFIX}/studio/scenes/{scene_id}"
+    scene = client.get(scene_url).json()
+    person = scene["cast"][0]["character_id"]
+    outfit_ids = _pictures(env, 4, "reverse-outfit")
+    prop_ids = _pictures(env, 4, "reverse-prop")
+    outfit, prop = _item(client, "outfit"), _item(client, "prop")
+    for set_id, ids in ((outfit, outfit_ids), (prop, prop_ids)):
+        client.post(
+            f"{API_PREFIX}/picture_sets/{set_id}/members", json={"picture_ids": ids}
+        )
+    resp = client.patch(
+        scene_url,
+        json={
+            "camera": {**(scene["camera"] or {}), "view": 1},
+            "cast": [
+                {
+                    "character_id": person,
+                    "box": [0.4, 0.2, 0.2, 0.7],
+                    "outfit_set_id": outfit,
+                }
+            ],
+            "props": [{"set_id": prop, "box": [0.7, 0.5, 0.2, 0.4]}],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"]["view"] == 1
+    started = {}
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    monkeypatch.setattr(
+        figure_shoot, "start", lambda _s, plan, *_a: started.update(plan=plan) or "j"
+    )
+    resp = client.post(f"{scene_url}/figure-shoot")
+    assert resp.status_code == 200, resp.text
+    fronts = env.server.vault.db.run_immediate_read_task(
+        lambda session: [
+            Path(
+                env.server.vault.library_picture_path(
+                    session.get(Picture, pid).file_path
+                )
+            )
+            for pid in (outfit_ids[0], prop_ids[0])
+        ]
+    )
+    plan = started["plan"]
+    assert [plan.cast[0].outfit_path, plan.props[0].path] == fronts

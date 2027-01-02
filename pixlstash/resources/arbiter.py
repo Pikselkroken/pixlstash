@@ -96,7 +96,8 @@ class TenantProbe(Protocol):
     """
 
     def device(self) -> str | None:
-        """The UUID of the card this tenant runs on; None for a remote one."""
+        """The UUID of the card this tenant runs on; None for one with no card
+        NVML sees here (a ComfyUI on the Docker host)."""
 
     def usage_mb(self) -> int | None:
         """What the tenant holds on its card now, or None if unmeasurable."""
@@ -376,7 +377,8 @@ class ResourceArbiter:
         """Ask for heavy or exclusive memory. Granted now or queued FIFO.
 
         *device* None means the tenant's own card; a tenant with no card here
-        (a remote ComfyUI) is granted at once and takes nothing.
+        (a ComfyUI on the Docker host NVML cannot see) is granted at once and
+        takes nothing.
         """
         if kind is LeaseKind.LIGHT:
             raise ValueError("LIGHT leases are asked for with try_light")
@@ -978,7 +980,7 @@ class ResourceArbiter:
                     tenant.value,
                     exc,
                 )
-                # Its last card, not None: None means a remote tenant, which
+                # Its last card, not None: None means a tenant with no card here, which
                 # is granted unchecked. Never read yet, PixlStash's own card,
                 # as ComfyUIProbe assumes. Busy keeps its leases waiting.
                 states[tenant] = {

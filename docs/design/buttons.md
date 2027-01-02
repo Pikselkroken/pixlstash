@@ -254,6 +254,14 @@ migration.
 
 No `icon-right` is needed: there is no `append-icon` in the codebase.
 
+### A key action that leaves the app
+
+`href` renders `AppButton` as an `<a>` with the same classes, for a key action
+that opens an external page: the Vast.ai connect step's "Create a Vast.ai
+account". Pass `target` and `rel` as attributes. A link cannot be disabled, so
+`disabled` and `loading` do not apply to it; use a `<button>` for anything
+that can be blocked or pending.
+
 ### The on-dark context
 
 `on-dark` is a prop on both dialects, for a button on a ground that stays dark
