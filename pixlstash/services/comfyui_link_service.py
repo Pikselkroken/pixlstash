@@ -884,10 +884,9 @@ def _retire_other_computers(server) -> None:
             continue
         public_id = record.get("token_public_id")
         logger.warning(
-            "ComfyUI connection %s is linked to %s, on another computer, which "
-            "PixlStash no longer works with; revoking its link token %s.",
+            "ComfyUI connection %s is linked to a ComfyUI on another computer, "
+            "which PixlStash no longer works with; revoking its link token %s.",
             connection_id,
-            record.get("comfyui_url"),
             public_id,
         )
         try:
@@ -923,9 +922,7 @@ def _retire_other_computers(server) -> None:
         if here is None:
             return False
         logger.info(
-            "Runs went to ComfyUI at %s, on another computer; they go to %s "
-            "from now on.",
-            user.comfyui_url,
+            "Runs went to a ComfyUI on another computer; they go to %s from now on.",
             here,
         )
         comfyui_connections.set_url(user, here)
