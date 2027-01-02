@@ -270,6 +270,24 @@ describe("TagHealthBoard: default sort tie-break (rawCorrections, not alphabetic
   });
 });
 
+describe("TagHealthBoard: row tips", () => {
+  it("builds a row's tip when it is asked for, not one per tag", async () => {
+    store.healthRows = [
+      healthRow({ tag: "a", has_model: false }),
+      healthRow({ tag: "b", ground_truth: 0, est_wrong: 0, est_missing: 0 }),
+    ];
+    const w = mount(TagHealthBoard, {
+      global: { stubs: { VTooltip: true, "v-icon": VIcon } },
+    });
+    const ROW = ".rs-board-row:not(.rs-board-row--head)";
+    const tips = () => w.findAll(`${ROW} v-tooltip-stub`);
+    expect(tips()).toHaveLength(0);
+
+    await w.find(`${ROW} .rs-board-num`).trigger("mouseenter");
+    expect(tips()).toHaveLength(1);
+  });
+});
+
 // A row whose review is PROVABLY empty (no confirmed examples in scope and no
 // confident predictions) gets a disabled "Start review" rather than a click
 // that produces a review with zero cards. The gate is deliberately narrow: it
@@ -300,7 +318,7 @@ describe("TagHealthBoard: provably-empty Start review gate", () => {
     expect(btn.classes()).toContain("rs-board-btn--blocked");
 
     // The reason names the cause AND the remedy - not a bare "unavailable".
-    const title = w.find(".rs-board-action").attributes("data-tip");
+    const title = w.find(".rs-board-action .tip").attributes("data-tip");
     expect(title).toMatch(/nothing to compare/i);
     expect(title).toMatch(/confirm this tag on a few pictures/i);
     expect(title).not.toMatch(/unavailable/i);
@@ -333,7 +351,7 @@ describe("TagHealthBoard: provably-empty Start review gate", () => {
     const btn = startBtn(w);
     expect(btn.attributes("disabled")).toBeUndefined(); // … still enabled.
     expect(btn.classes()).not.toContain("rs-board-btn--blocked");
-    expect(w.find(".rs-board-action").attributes("data-tip")).toBeUndefined();
+    expect(w.find(".rs-board-action .tip").exists()).toBe(false);
 
     await btn.trigger("click");
     expect(w.emitted("start-review")[0]).toEqual(["shirt"]);
@@ -406,7 +424,7 @@ describe("TagHealthBoard: provably-empty Start review gate", () => {
     const btn = w.find(".rs-board-btn--open");
     expect(btn.exists()).toBe(true);
     expect(btn.attributes("disabled")).toBeUndefined();
-    expect(w.find(".rs-board-action").attributes("data-tip")).toBeUndefined();
+    expect(w.find(".rs-board-action .tip").exists()).toBe(false);
   });
 
   it("does not fire on rows that predate the ground_truth field", () => {
