@@ -953,6 +953,9 @@ These get skipped and that is exactly why a UI looks cheap.
   on `.active`; a selected tile gets a `--rail-w` `Highlight` ring inside it,
   and a focused selected tile adds a `CanvasText` ring just inside that one,
   because the raised selection layer covers the card's own focus outline.
+  It also forces every text and icon colour, so two states told apart only by
+  colour look the same: the stars a rating has not reached turn `GrayText`
+  (with `!important`, over the colour Vuetify sets inline).
 - **Disabled:** drop to `--opacity-disabled` (0.38) of the token, never a
   different grey. The fade is legal here and only here: WCAG 1.4.3 exempts an
   inactive control, so a disabled label may sit below the contrast floor.

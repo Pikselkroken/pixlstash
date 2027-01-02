@@ -64,6 +64,7 @@
                   ? 'rgba(var(--v-theme-accent))'
                   : 'rgba(var(--v-theme-on-background), 0.6)'
               "
+              :class="{ 'star-overlay__star--off': n > dScore }"
             />
           </component>
         </span>
@@ -291,6 +292,17 @@ function cycleRating() {
 
   .star-overlay__short {
     display: inline-flex;
+  }
+}
+
+/* Windows High Contrast paints both star colours in the text colour, so a
+   rated row and an unrated one looked the same (visual-language.md §11). The
+   stars the rating has not reached turn GrayText; `!important` beats the
+   colour Vuetify sets inline. */
+@media (forced-colors: active) {
+  .star-overlay__star--off {
+    forced-color-adjust: none;
+    color: GrayText !important;
   }
 }
 

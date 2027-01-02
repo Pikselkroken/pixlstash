@@ -122,4 +122,16 @@ describe("forced colors", () => {
       ),
     ).toContain("background: Highlight");
   });
+
+  // Forced colors paints both star colours in the text colour, so a picture
+  // rated 2 and an unrated one showed the same five stars.
+  it("greys the stars a rating has not reached", () => {
+    const rule = forcedRule(
+      "../components/widgets/StarRatingOverlay.vue",
+      ".star-overlay__star--off",
+    );
+    expect(rule).toContain("forced-color-adjust: none");
+    // Vuetify sets the star's colour inline, so the rule needs !important.
+    expect(rule).toContain("color: GrayText !important");
+  });
 });
