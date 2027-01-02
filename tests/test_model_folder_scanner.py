@@ -160,6 +160,38 @@ class TestAdapters:
         assert json.loads(row["trigger_words"]) == ["ohwx"]
         assert row["param_count"] > 0
 
+    def test_a_header_number_out_of_range_is_left_blank(self, hub, scanner, tmp_path):
+        # The numbers come from the untrusted header; the step is stored in an
+        # INTEGER, and JSON's Infinity has no int at all.
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        tensors = {
+            "blocks.0.lora_A.weight": tensor_entry([8, 16]),
+            "blocks.0.lora_B.weight": tensor_entry([16, 8]),
+        }
+        metadata = {
+            "huge": {"training_info": '{"step": 100000000000000000000}'},
+            "inf": {"training_info": '{"step": Infinity}'},
+            "tags": {"ss_tag_frequency": '{"1_x": {"ohwx": Infinity, "dog": 3}}'},
+        }
+        for name, extra in metadata.items():
+            write_safetensors(
+                folder / f"{name}.safetensors", tensors, {"format": "pt", **extra}
+            )
+        write_adapter(folder / "fine.safetensors")
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {
+            "huge.safetensors",
+            "inf.safetensors",
+            "tags.safetensors",
+            "fine.safetensors",
+        }
+        steps = [row["training_step"] for row in adapters(hub).values()]
+        assert steps == [None] * 4
+
     def test_a_file_that_did_not_name_itself_is_left_unnamed(
         self, hub, scanner, tmp_path
     ):

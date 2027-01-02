@@ -8,12 +8,14 @@ output and a model-site download), not invented.
 
 import json
 import struct
+import time
 
 import pytest
 
 from pixlstash.utils.adapter_header import (
     KIND_UNKNOWN,
     QUANT_MIXED,
+    count_parameters,
     describe_adapter,
     detect_adapter_kind,
     family_from_header,
@@ -343,6 +345,26 @@ def test_quant_is_mixed_when_no_dtype_holds_a_majority():
 
 def test_quant_is_none_for_a_header_with_no_measurable_tensor():
     assert quant_from_header({"__metadata__": {"format": "pt"}}) is None
+
+
+def test_parameter_count_fits_an_sqlite_integer():
+    """The scan stores the count in an INTEGER column, which tops out at 2**63 - 1."""
+    assert count_parameters({"w": _entry("F16", [2**40, 2**40])}) == 0
+    two_halves = {"a": _entry("F16", [2**62]), "b": _entry("F16", [2**62])}
+    assert count_parameters(two_halves) == 0
+
+
+def test_quant_survives_a_shape_too_large_for_a_float():
+    header = {"huge": _entry("F16", [10**200, 10**200]), "w": _entry("F32", [8])}
+    assert quant_from_header(header) == "f32"
+
+
+def test_huge_dimensions_are_not_multiplied_out():
+    """Multiplying 400 dimensions of 4000 digits each takes seconds."""
+    header = {"w": _entry("F16", [10**4000 - 1] * 400)}
+    started = time.perf_counter()
+    assert count_parameters(header) == 0
+    assert time.perf_counter() - started < 1.0
 
 
 def test_weights_id_ignores_dtype_and_follows_names_and_shapes():
