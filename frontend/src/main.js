@@ -9,8 +9,7 @@ import { createApp } from "vue";
 import { createPinia } from "pinia";
 import { createVuetify } from "vuetify";
 import { readRememberedTheme } from "./utils/themeMemory";
-import * as components from "vuetify/components";
-import * as directives from "vuetify/directives";
+import * as components from "./vuetifyComponents.js";
 import router from "./router/index.js";
 import { markEnd, markStart } from "./utils/perfMarks.js";
 import { VMENU_DEFAULTS } from "./utils/menuKeyboard.js";
@@ -380,7 +379,6 @@ const vuetify = createVuetify({
   // Enter presses a focused button in a menu (`keepEnterOnMenuButton`).
   defaults: { VMenu: VMENU_DEFAULTS },
   components,
-  directives,
 });
 
 createApp(Root).use(createPinia()).use(vuetify).use(router).mount("#app");
