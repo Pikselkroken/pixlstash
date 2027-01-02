@@ -21,6 +21,12 @@ Not here yet from the write-up: the check that the render kept the room (and
 the redraw on the next seed), putting the real room back around the people,
 and picking the calmest reference face.
 
+Between steps 5 and 6 the real location photo is put back everywhere but the
+people, what they hold, the props and their floor shadows (``restore``), and
+step 7's grain then goes on the people only. A render that lost the room or
+does not line up with the photo is kept as it is, with a note, and grained all
+over. So is one whose scene sets its weather, time or happenings.
+
 The graphs are submitted straight to the owner's ComfyUI and waited on, as
 ``prompt_llm`` does, so the in-between pictures (the raw render, the swap
 crops) never reach the library: only the finished picture does. The shelf
@@ -437,7 +443,7 @@ def _shoot(
     # Here, not at the top: these import torch, and the server must start
     # without it (test_server_import_pulls_no_ml_libraries; the routes import
     # this module).
-    from pixlstash.studio_figures import figures, light
+    from pixlstash.studio_figures import figures, light, restore
     from pixlstash.studio_figures import room as room_mod
 
     # The faces first: a person with no usable face stops the shoot in
@@ -572,6 +578,11 @@ def _shoot(
         if render.size != size:
             render = render.resize(size, Image.LANCZOS)
 
+        _update(job_id, step="Putting the real room back")
+        render, drawn, why = restore.real_room(plan, render, canvas, guide, room.floor)
+        if why:
+            _note(job_id, f"The real room was not put back: {why}.")
+
         edits = []
         for i, (m, person) in enumerate(zip(plan.cast, people)):
             _update(job_id, step=f"Giving {m.name} their face")
@@ -600,7 +611,8 @@ def _shoot(
 
     _update(job_id, step="Adding the location's grain")
     try:
-        spec = grain.spectrum(frame)
+        # With the photo back, the people stand beside it at the picture's size.
+        spec = grain.spectrum(frame if drawn is None else canvas)
     except ValueError as exc:
         logger.warning("No grain measured on %s: %s", plan.location_path, exc)
         _note(
@@ -613,7 +625,7 @@ def _shoot(
             spec,
             seed=plan.seed,
             k=grain.STRENGTH,
-            where=1 - swap.ovals(size, edits),
+            where=(1 if drawn is None else drawn) * (1 - swap.ovals(size, edits)),
         )
 
     _update(job_id, step="Saving the picture")

@@ -5,9 +5,9 @@ real location photo, the plain areas (walls, floors with no big edge) carry a
 fine texture: camera grain and the paper or plaster texture. ``spectrum``
 measures how strong that texture is at each size, as a radial power spectrum
 per channel (Y, Cb, Cr), and ``add_grain`` adds noise with that spectrum to a
-picture, at STRENGTH, with the face ovals left out (idea 186). The research
-puts it on the people only, after the real room is put back around them; the
-Studio does not put the room back yet, so the drawn room takes it too.
+picture, at STRENGTH, with the face ovals left out (idea 186). It goes on the
+people only once the real room is back around them (``restore``); when the room
+could not be put back, the drawn room takes it too.
 Nothing is written by a language model, and everything runs on the CPU.
 """
 
@@ -53,7 +53,7 @@ def spectrum(frame: Image.Image) -> dict:
     radial bin is kept. Only frequencies finer than 8 px count.
 
     Args:
-        frame: The RGB picture to measure (the location photo, at its own size).
+        frame: The RGB picture to measure (the location photo).
 
     Returns:
         A JSON-able dict: tiles (the number of plain tiles), rbins (the radial
