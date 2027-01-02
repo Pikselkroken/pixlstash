@@ -414,7 +414,9 @@ def create_router(server) -> APIRouter:
             "A person's `headshot_ids` "
             "(up to four) and `body_ids` (up to two) fill their card as a "
             "character sheet does, and `picture_count` is how many pictures "
-            "they are in. Set `stills_only` to exclude videos from item angles and cast cards."
+            "they are in. A person's `thumbnail_picture_id` is null when the "
+            "chosen picture was deleted or is in the Scrapheap. Set "
+            "`stills_only` to exclude videos from item angles and cast cards."
         ),
         response_model=Overview,
     )
@@ -480,6 +482,16 @@ def create_router(server) -> APIRouter:
             ]
             people_ids = {c.id for c in people}
             tiles = studio.sheet_tiles(session, people, stills_only=stills_only)
+            # The chosen picture's id is no foreign key, so it can outlive the
+            # picture. One in the Scrapheap leaves the Studio, as takes do.
+            live_choices = set(
+                session.exec(
+                    select(Picture.id).where(
+                        Picture.id.in_({c.thumbnail_picture_id for c in people}),
+                        Picture.deleted.is_(False),
+                    )
+                ).all()
+            )
 
             item_rows = session.exec(
                 select(StudioItem, PictureSet)
@@ -620,7 +632,9 @@ def create_router(server) -> APIRouter:
                         "kind": "cast",
                         "name": c.name,
                         "description": c.description or "",
-                        "thumbnail_picture_id": c.thumbnail_picture_id,
+                        "thumbnail_picture_id": c.thumbnail_picture_id
+                        if c.thumbnail_picture_id in live_choices
+                        else None,
                         "headshot_ids": tiles[c.id][0],
                         "body_ids": tiles[c.id][1],
                         "picture_count": tiles[c.id][2],

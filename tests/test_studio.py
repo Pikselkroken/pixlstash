@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlmodel import select
+from sqlmodel import delete, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, PictureSetMember
@@ -2190,6 +2190,42 @@ def test_a_person_s_card_carries_their_slots_in_the_overview(env):
     assert row["headshot_ids"] == []
     assert row["body_ids"] == []
     assert row["picture_count"] == 0
+
+
+@pytest.mark.parametrize("for_good", [False, True])
+def test_the_overview_names_no_chosen_picture_that_is_gone(env, for_good):
+    """In the Scrapheap or deleted for good; another person's choice stays."""
+    client, db = env.client, env.server.vault.db
+    person, other = _person(client), _person(client)
+    chosen, kept = _pictures(env, 2, f"chosen-{for_good}")
+
+    def add_faces(session):
+        session.add(Face(picture_id=chosen, character_id=person, bbox=[1, 1, 9, 9]))
+        session.add(Face(picture_id=kept, character_id=other, bbox=[1, 1, 9, 9]))
+        session.commit()
+
+    def remove(session):
+        if for_good:
+            session.exec(delete(Picture).where(Picture.id == chosen))
+        else:
+            session.get(Picture, chosen).deleted = True
+        session.commit()
+
+    def shown():
+        resp = client.get(f"{API_PREFIX}/studio/overview")
+        assert resp.status_code == 200, resp.text
+        cast = {c["id"]: c["thumbnail_picture_id"] for c in resp.json()["cast"]}
+        return cast[person], cast[other]
+
+    db.run_task(add_faces, priority=DBPriority.IMMEDIATE)
+    for who, picture in ((person, chosen), (other, kept)):
+        resp = client.patch(
+            f"{API_PREFIX}/characters/{who}", json={"thumbnail_picture_id": picture}
+        )
+        assert resp.status_code == 200, resp.text
+    assert shown() == (chosen, kept)
+    db.run_task(remove, priority=DBPriority.IMMEDIATE)
+    assert shown() == (None, kept)
 
 
 # ── the 3D-figure route (studio_figures) ────────────────────────────────────
