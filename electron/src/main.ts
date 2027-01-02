@@ -49,12 +49,14 @@ import {
 } from './urlPolicy';
 import {
   ServerProcess,
+  StartStoppedError,
   StartupRecovery,
   devInterpreter,
   devPythonPath,
   devRepoRoot,
   overlayMayBeAtFault,
 } from './backend/ServerProcess';
+import { ServerLane } from './backend/ServerLane';
 import { SAFE_PATH } from './backend/pythonFlags';
 import {
   isPermissionRepairRequired,
@@ -179,6 +181,14 @@ app.setPath(
 
 const manager = new BackendManager();
 let serverProcess: ServerProcess | null = null;
+// Everything that starts or stops the server takes its turn here. A server that
+// is up (`info`) is not a start to end: the turn under way may be long file work
+// that leaves it running, and the new start stops it in its own turn.
+const serverLane = new ServerLane(() => {
+  if (!serverProcess?.info) void serverProcess?.stop();
+});
+/** Counts boot() calls: a window opened again boots again. */
+let boots = 0;
 let mainWindow: BrowserWindow | null = null;
 // The detached Lightbox windows (#3331) the main window opened.
 const lightboxWindows = new Set<BrowserWindow>();
@@ -525,6 +535,9 @@ function buildTrayMenu(): Menu {
       label: 'Enable server',
       type: 'checkbox',
       checked: serverEnabled,
+      // Off until setup has written the config: turning it on would write one
+      // without a library folder, and setup would never be shown again.
+      enabled: existsSync(serverConfigPath()),
       // Flipping this restarts the backend so the external listener is bound (or
       // dropped); the window reloads onto the new loopback URL, same as Apply.
       click: () => void toggleServerEnabled(!serverEnabled),
@@ -551,6 +564,7 @@ async function toggleServerEnabled(enabled: boolean): Promise<void> {
   try {
     await writeServerSettings({ enabled, port: current.port, ssl: current.ssl });
   } catch (e) {
+    if (e instanceof StartStoppedError) return; // the app is quitting
     console.warn('[tray] failed to toggle the remote server:', e);
     refreshTrayMenu();
   }
@@ -944,7 +958,7 @@ async function writeServerSettings(settings: ServerSettings): Promise<void> {
   writeServerConfigAtomically(JSON.stringify(cfg, null, 2));
   // Keep the tray's "Enable server" checkbox in sync with the new config.
   refreshTrayMenu();
-  await startWithOverlayFallback(await activeOverlayAccel());
+  await relaunch();
 }
 
 function buildMenu(): void {
@@ -987,6 +1001,11 @@ function overlayFor(accel: Accel | null): string | null {
 async function changeBackendsLocation(rawDir: string): Promise<void> {
   const newDir = (rawDir || '').trim();
   if (!newDir) throw new Error('Please choose a folder.');
+  // A whole turn: a server started during the move would open files it moves.
+  await serverLane.run(() => moveBackends(newDir));
+}
+
+async function moveBackends(newDir: string): Promise<void> {
   const oldRoot = backendsRoot();
   const targetRoot = resolve(newDir);
   if (targetRoot === resolve(oldRoot)) return; // unchanged
@@ -1053,6 +1072,7 @@ async function startAndLoad(
   // Await teardown so the previous backend has released its port/files before
   // the new one binds (a restart must not race the old process).
   await serverProcess?.stop();
+  if (serverLane.replaced) throw new StartStoppedError();
   serverProcess = new ServerProcess(
     (code) => {
       if (!quitting) {
@@ -1064,7 +1084,25 @@ async function startAndLoad(
     },
     (upgrading) => sendPhase({ phase: upgrading ? 'upgrading' : 'starting' }),
   );
-  const running = await serverProcess.start(overlayFor(accel), deviceFor(accel), recovery);
+  try {
+    await openServer(serverProcess, accel, recovery, navigate);
+  } catch (error) {
+    // Stopping the server also breaks the page load of a start that was nearly
+    // done. Whatever broke, a replaced start did not fail.
+    if (!serverLane.replaced || error instanceof StartStoppedError) throw error;
+    console.warn(`[launch] a start ended by a newer one or by a quit: ${(error as Error).message}`);
+    throw new StartStoppedError();
+  }
+}
+
+/** Start `server` and open the window on it. */
+async function openServer(
+  server: ServerProcess,
+  accel: Accel | null,
+  recovery: StartupRecovery,
+  navigate: boolean,
+): Promise<void> {
+  const running = await server.start(overlayFor(accel), deviceFor(accel), recovery);
   // Setup reads the library folder through this server after the launch
   // returns, so where it is and how to authenticate to it outlive this
   // function.
@@ -1097,6 +1135,8 @@ async function startAndLoad(
  */
 async function navigateToRunningServer(): Promise<void> {
   if (!runningServer) return;
+  // Setup is over once the window goes to the app, so the tray item comes on.
+  refreshTrayMenu();
   sendPhase({ phase: 'ready', url: runningServer.url });
   if (mainWindow) await loadBackendPage(mainWindow, runningServer.url);
 }
@@ -1121,6 +1161,9 @@ async function activeOverlayAccel(): Promise<Accel | null> {
  * phantom-active GPU over a CPU backend (the accel:use zombie, 2026-07-20).
  * When the CPU start fails too, the launch throws and the overlay stays chosen.
  * With `accel === null` a failure rethrows unchanged (nothing to fall back from).
+ *
+ * Only call it inside a turn of {@link serverLane}: outside one it can start a
+ * second server on the library.
  */
 async function startWithOverlayFallback(
   accel: Accel | null,
@@ -1152,6 +1195,13 @@ async function startWithOverlayFallback(
   });
 }
 
+/** Restart on the active GPU overlay, in place of every start asked for before. */
+function relaunch(recovery: StartupRecovery = {}): Promise<void> {
+  return serverLane.launch(async () => {
+    await startWithOverlayFallback(await activeOverlayAccel(), recovery);
+  });
+}
+
 /**
  * Start the backend from first-run setup, offering the permission repair the
  * way `boot()` does.
@@ -1171,8 +1221,10 @@ async function startWithOverlayFallback(
  * the install step up, prints the message, and re-enables Back and Try again.
  */
 async function startFromSetup(accel: Accel | null, navigate: boolean): Promise<void> {
+  const launch = (recovery: StartupRecovery): Promise<void> =>
+    serverLane.launch(() => startWithOverlayFallback(accel, recovery, navigate));
   try {
-    await startWithOverlayFallback(accel, {}, navigate);
+    await launch({});
   } catch (caught) {
     // A folder holding a database we cannot open is a folder choice, so the
     // refusal returns to the picker rather than quitting: "choose another
@@ -1183,7 +1235,7 @@ async function startFromSetup(accel: Accel | null, navigate: boolean): Promise<v
           'PixlStash could not open the library database in that folder. Choose another folder, or let PixlStash start a new one there.',
         );
       }
-      await startWithOverlayFallback(accel, { recreateVault: true }, navigate);
+      await launch({ recreateVault: true });
       return;
     }
     if (!isPermissionRepairRequired(caught)) throw caught;
@@ -1194,7 +1246,7 @@ async function startFromSetup(accel: Accel | null, navigate: boolean): Promise<v
     }
     // Exactly one user-authorised retry, as boot() does. Python rechecks
     // ownership, type and inode before changing any recorded path.
-    await startWithOverlayFallback(accel, { repairPermissions: true }, navigate);
+    await launch({ repairPermissions: true });
   }
 }
 
@@ -1526,6 +1578,7 @@ async function recoverUnavailableLibrary(first: LibraryUnavailableError): Promis
 
 /** Launch: dev passthrough, or the bundled env (+ active GPU overlay), straight into the library. */
 async function boot(): Promise<void> {
+  const thisBoot = ++boots;
   try {
     sendPhase({ phase: 'detect' });
     hardware = await detectHardware(forcedBackend);
@@ -1537,7 +1590,7 @@ async function boot(): Promise<void> {
         await mainWindow?.loadFile(join(__dirname, 'renderer', 'setup.html'));
         return;
       }
-      await startAndLoad(null);
+      await serverLane.launch(() => startAndLoad(null));
       return;
     }
 
@@ -1558,9 +1611,12 @@ async function boot(): Promise<void> {
     // fails with an overlay active, deactivate it (dir kept for reinstall), tell
     // the user, and retry once on the bundled CPU/Metal env. If that also fails,
     // the error falls through to the fatal phase below as before.
-    await startWithOverlayFallback(await activeOverlayAccel());
+    await relaunch();
   } catch (caught) {
     let error: unknown = caught;
+    // A boot whose start was replaced by a newer boot's gets the same failure;
+    // only the newer one asks what to do about it.
+    if (thisBoot !== boots) return;
     if (isPermissionRepairRequired(error)) {
       if (!(await offerPermissionRepair(error))) {
         app.quit();
@@ -1599,6 +1655,8 @@ async function boot(): Promise<void> {
       error = await recoverUnavailableLibrary(error);
       if (error === null) return;
     }
+    // Quitting ends the start; the splash has no failure to report.
+    if (error instanceof StartStoppedError) return;
     sendPhase({ phase: 'error', message: (error as Error).message });
   }
 }
@@ -1606,10 +1664,10 @@ async function boot(): Promise<void> {
 /** The one authorised relaunch a recovery dialog buys, dev passthrough included. */
 async function retryLaunch(recovery: StartupRecovery): Promise<void> {
   if (isDevBackend()) {
-    await startAndLoad(null, recovery);
+    await serverLane.launch(() => startAndLoad(null, recovery));
     return;
   }
-  await startWithOverlayFallback(await activeOverlayAccel(), recovery);
+  await relaunch(recovery);
 }
 
 function readJsonFile(path: string): Record<string, unknown> | null {
@@ -2379,41 +2437,50 @@ function registerIpc(): void {
     if (!runtime) throw new Error('No bundled runtime available');
     // installOverlay wipes the target directory first, and a backend running on
     // this overlay holds its DLLs open - on Windows that wipe fails outright.
-    // Await teardown for the same reason changeBackendsLocation does.
-    const stopped = (await manager.getActiveAccel()) === accel;
-    if (stopped) {
-      await serverProcess?.stop();
-      serverProcess = null;
-    }
-    try {
-      await manager.installOverlay(
-        accel,
-        runtime,
-        (p) => mainWindow?.webContents.send('install:progress', p),
-        app.getVersion(),
-      );
-    } catch (installError) {
-      // The stop above left no server: start one on what is still usable, the
-      // old overlay or, once the wipe has run, the bundled env.
-      if (stopped) {
-        try {
-          await startWithOverlayFallback(await activeOverlayAccel());
-        } catch (relaunchError) {
-          // The install's error is the one to report.
-          console.error(
-            `[overlay] backend did not start again after the failed ${accel} install: ${(relaunchError as Error).message}`,
-          );
+    // The server stays down for the whole install then, so the install takes the
+    // turn with it. Any other install leaves the server up while it downloads.
+    const stopFirst = (await manager.getActiveAccel()) === accel;
+    const bundled = runtime;
+    const install = async (): Promise<void> => {
+      try {
+        await manager.installOverlay(
+          accel,
+          bundled,
+          (p) => mainWindow?.webContents.send('install:progress', p),
+          app.getVersion(),
+        );
+      } catch (installError) {
+        // The stop below left no server: start one on what is still usable, the
+        // old overlay or, once the wipe has run, the bundled env.
+        if (stopFirst) {
+          try {
+            await startWithOverlayFallback(await activeOverlayAccel());
+          } catch (relaunchError) {
+            // The install's error is the one to report.
+            console.error(
+              `[overlay] backend did not start again after the failed ${accel} install: ${(relaunchError as Error).message}`,
+            );
+          }
+          // The start reloads the window, and can fail after it has, so the
+          // Settings page awaiting this call may be gone and cannot show the error.
+          dialog.showErrorBox('GPU acceleration install failed', (installError as Error).message);
         }
-        // The start reloads the window, and can fail after it has, so the
-        // Settings page awaiting this call may be gone and cannot show the error.
-        dialog.showErrorBox('GPU acceleration install failed', (installError as Error).message);
+        throw installError;
       }
-      throw installError;
-    }
-    // If the freshly-installed overlay fails to start, fall back to CPU - the
-    // just-downloaded dir is kept (only the active state is cleared), and the
-    // state returned below is computed AFTER, so it reflects the real outcome.
-    await startWithOverlayFallback(accel);
+    };
+    if (!stopFirst) await install();
+    await serverLane.launch(async () => {
+      if (stopFirst) {
+        // Await teardown for the same reason changeBackendsLocation does.
+        await serverProcess?.stop();
+        serverProcess = null;
+        await install();
+      }
+      // If the freshly-installed overlay fails to start, fall back to CPU - the
+      // just-downloaded dir is kept (only the active state is cleared), and the
+      // state returned below is computed AFTER, so it reflects the real outcome.
+      await startWithOverlayFallback(accel);
+    });
     // Only once the new overlay is the one running: the restart above has let go
     // of the old overlay's files, and a fallback to CPU keeps the old one.
     if ((await manager.getActiveAccel()) === accel) await manager.removeReplaced(accel);
@@ -2434,8 +2501,10 @@ function registerIpc(): void {
     // started - and acceleratorState() is computed AFTER, so the UI can never
     // show a phantom-active GPU over a dead backend (the 2026-07-20 zombie:
     // active-accel.json said cu128, no server).
-    await manager.setActiveAccel(accel);
-    await startWithOverlayFallback(accel);
+    await serverLane.launch(async () => {
+      await manager.setActiveAccel(accel);
+      await startWithOverlayFallback(accel);
+    });
     return acceleratorState();
   });
 
@@ -2443,37 +2512,39 @@ function registerIpc(): void {
     requireAppRenderer(event, 'accel:remove');
     refuseAccelChangeInDev();
     const accel = requireAccel(raw);
-    // A backend running on this overlay holds its DLLs open, and on Windows the
-    // delete fails on them: stop it first, as accel:install does.
-    if ((await manager.getActiveAccel()) === accel) {
-      await serverProcess?.stop();
-      serverProcess = null;
-    }
-    let removeError: unknown;
-    try {
-      await manager.remove(accel);
-    } catch (e) {
-      removeError = e;
-    }
-    // Relaunch on whatever remains active (another overlay or null), after a
-    // failed delete too, since the stop above may have left no server. A
-    // remaining overlay that fails to start falls back to CPU; a null start
-    // failure rethrows to the IPC caller, except after a failed delete, whose
-    // error is the one reported.
-    try {
-      await startWithOverlayFallback(await activeOverlayAccel());
-      // The start reloaded the window, so the Settings page awaiting this call
-      // is gone and cannot show the error.
-      if (removeError) {
-        dialog.showErrorBox('GPU acceleration removal failed', (removeError as Error).message);
+    await serverLane.launch(async () => {
+      // A backend running on this overlay holds its DLLs open, and on Windows the
+      // delete fails on them: stop it first, as accel:install does.
+      if ((await manager.getActiveAccel()) === accel) {
+        await serverProcess?.stop();
+        serverProcess = null;
       }
-    } catch (relaunchErr) {
-      if (!removeError) throw relaunchErr;
-      console.error(
-        `[overlay] backend did not start again after the failed ${accel} removal: ${(relaunchErr as Error).message}`,
-      );
-    }
-    if (removeError) throw removeError;
+      let removeError: unknown;
+      try {
+        await manager.remove(accel);
+      } catch (e) {
+        removeError = e;
+      }
+      // Relaunch on whatever remains active (another overlay or null), after a
+      // failed delete too, since the stop above may have left no server. A
+      // remaining overlay that fails to start falls back to CPU; a null start
+      // failure rethrows to the IPC caller, except after a failed delete, whose
+      // error is the one reported.
+      try {
+        await startWithOverlayFallback(await activeOverlayAccel());
+        // The start reloaded the window, so the Settings page awaiting this call
+        // is gone and cannot show the error.
+        if (removeError) {
+          dialog.showErrorBox('GPU acceleration removal failed', (removeError as Error).message);
+        }
+      } catch (relaunchErr) {
+        if (!removeError) throw relaunchErr;
+        console.error(
+          `[overlay] backend did not start again after the failed ${accel} removal: ${(relaunchErr as Error).message}`,
+        );
+      }
+      if (removeError) throw removeError;
+    });
     return acceleratorState();
   });
 }
@@ -2604,6 +2675,7 @@ if (cliArgs !== null) {
     quitting = true;
     tray?.destroy();
     tray = null;
+    serverLane.close();
     // Confirm the backend's process tree is gone BEFORE Electron exits. On
     // Windows the bundled python isn't reaped when we die, so a fire-and-forget
     // stop can orphan it holding resources\python locked - which then wedges the

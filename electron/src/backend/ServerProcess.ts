@@ -217,15 +217,26 @@ export class StartupTimeoutError extends Error {
   }
 }
 
+/** {@link ServerProcess.stop} ended a start on purpose: nothing went wrong. */
+export class StartStoppedError extends Error {
+  constructor() {
+    super('The PixlStash server was stopped while it was starting.');
+    this.name = 'StartStoppedError';
+  }
+}
+
 /**
  * Whether a failed start may be the GPU overlay's fault, so a CPU retry can
  * help. A refused file permission or a library that will not open fails the
  * same way on the CPU, and the retry would throw away the typed error that
- * offers the user a way out.
+ * offers the user a way out. A start that was stopped did not fail at all.
  */
 export function overlayMayBeAtFault(error: unknown): boolean {
   return (
-    !isPermissionRepairRequired(error) && !isVaultUnusable(error) && !isLibraryUnavailable(error)
+    !isPermissionRepairRequired(error) &&
+    !isVaultUnusable(error) &&
+    !isLibraryUnavailable(error) &&
+    !(error instanceof StartStoppedError)
   );
 }
 
@@ -285,7 +296,8 @@ export class UpgradeMarkerReader {
  * Rejects with a {@link StartupTimeoutError} naming `logPath` once `timeoutMs`
  * has passed. While `keepWaiting()` is true the deadline moves on with the
  * clock, so a library upgrade is never cut off and the server still has the
- * whole window once the upgrade ends.
+ * whole window once the upgrade ends. Once `ended()` is true nobody waits for
+ * the answer any more, and the poll stops asking.
  */
 export function pollHealth(
   url: string,
@@ -293,6 +305,7 @@ export function pollHealth(
   nonce: string,
   logPath: string,
   keepWaiting: () => boolean = () => false,
+  ended: () => boolean = () => false,
 ): Promise<void> {
   let deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
@@ -329,6 +342,7 @@ export function pollHealth(
       req.setTimeout(2000, () => req.destroy());
     };
     const retry = () => {
+      if (ended()) return;
       if (keepWaiting()) deadline = Math.max(deadline, Date.now() + timeoutMs);
       if (Date.now() > deadline) {
         reject(new StartupTimeoutError(timeoutMs, logPath));
@@ -544,6 +558,10 @@ export class ServerProcess {
   /** Set by stop() so the exit handler treats the death as intentional (e.g. a
    * settings-driven restart or app quit) and does NOT surface an error. */
   private stopping = false;
+  /** Rejects the start in flight; null while none is. */
+  private failStartup: ((e: Error) => void) | null = null;
+  /** The one teardown every stop() waits for. */
+  private teardown: Promise<void> | null = null;
   /** Whether the backend was spawned in its own process group (see `start`). */
   private detached = false;
   private remoteAccessCode: string | null = null;
@@ -576,6 +594,8 @@ export class ServerProcess {
    * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build, and on
    * Windows its CUDA DLL folders to PATH (see {@link overlayDllDirs}). `null`
    * runs the bundled CPU/Metal env as-is.
+   *
+   * Rejects with a {@link StartStoppedError} as soon as stop() ends the start.
    */
   async start(
     overlayDir: string | null,
@@ -593,6 +613,9 @@ export class ServerProcess {
     const url = `http://127.0.0.1:${port}`;
 
     await mkdir(dirname(serverLogPath()), { recursive: true });
+    // The last wait before the spawn: a stop() during it found no process to
+    // end, so the backend must not be started behind it.
+    if (this.stopping) throw new StartStoppedError();
     this.logStream = new RotatingLogFile(serverLogPath());
     this.logStream.write(`\n=== ${new Date().toISOString()} starting ${python}${overlayDir ? ` (overlay ${overlayDir})` : ''} ===\n`);
 
@@ -676,8 +699,7 @@ export class ServerProcess {
     // While the backend says it is upgrading the library, the start window is
     // held open: stopping an upgrade leaves the library at its old version, so
     // the next start would only begin it again. A crash still ends the wait at
-    // once (startupCrash below). Quit stops the backend and then exits the app;
-    // a stop() also lets the window close again.
+    // once (startupCrash below), and so does a stop().
     let upgrading = false;
     const onUpgradeRecord = (value: boolean) => {
       if (value === upgrading) return;
@@ -695,15 +717,15 @@ export class ServerProcess {
     // If the process dies before it is healthy, reject startup immediately
     // instead of waiting out the health-check window.
     let ready = false;
-    let failStartup: ((e: Error) => void) | null = null;
     const startupCrash = new Promise<never>((_, reject) => {
-      failStartup = reject;
+      this.failStartup = reject;
     });
     this.child.on('exit', (code, signal) => {
       this.exited = true;
       this.running = null;
       if (this.stopping) {
-        // We asked it to stop (settings restart / quit) - death is expected.
+        // We asked it to stop (settings restart / quit) - death is expected, and
+        // stop() has already ended a start in flight.
         return;
       }
       if (ready) {
@@ -711,7 +733,7 @@ export class ServerProcess {
         this.onExit?.(code);
       } else {
         // Crashed during startup - fail fast with the captured reason.
-        failStartup?.(startupFailureError(code, signal, tail.text()));
+        this.failStartup?.(startupFailureError(code, signal, tail.text()));
       }
     });
 
@@ -721,16 +743,19 @@ export class ServerProcess {
       // so it answers as soon as uvicorn binds. Race it against an early exit
       // so a crashing backend reports at once rather than after the full
       // timeout.
-      const keepWaiting = () => upgrading && !this.exited && !this.stopping;
+      const keepWaiting = () => upgrading && !this.exited;
+      const ended = () => this.stopping;
       await Promise.race([
-        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting),
+        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting, ended),
         startupCrash,
       ]);
     } catch (e) {
-      failStartup = null; // the kill below must not re-reject settled startup
-      void this.stop(); // best-effort cleanup; don't delay surfacing the error
+      this.failStartup = null; // the kill below must not re-reject settled startup
+      // Don't delay surfacing the error: the next launch waits for this teardown.
+      void this.stop();
       throw e;
     }
+    this.failStartup = null;
 
     ready = true;
     this.running = { url, port, sessionToken };
@@ -742,9 +767,18 @@ export class ServerProcess {
    * caller (app quit, settings restart, overlay move) can rely on the files
    * being released before it proceeds. Records the teardown into the server log
    * so a kill that misbehaves is diagnosable.
+   *
+   * A start in flight ends at once with a {@link StartStoppedError}. Every call
+   * waits for the same teardown, so none returns while the process still runs.
    */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     this.stopping = true;
+    this.failStartup?.(new StartStoppedError());
+    this.teardown ??= this.tearDown();
+    return this.teardown;
+  }
+
+  private async tearDown(): Promise<void> {
     const child = this.child;
     const stream = this.logStream;
     this.child = null;

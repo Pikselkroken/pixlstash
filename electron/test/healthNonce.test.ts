@@ -48,6 +48,21 @@ describe('pollHealth trusts only the backend it started', () => {
     }
   });
 
+  it('stops asking once the start has ended', async () => {
+    let asked = 0;
+    const server = createServer((_req, res) => {
+      asked += 1;
+      res.end('{}');
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/version`;
+    void pollHealth(url, 5_000, 'test-nonce', 'server.log', () => false, () => asked > 0);
+    await new Promise((resolve) => setTimeout(resolve, 1_300)); // it asks every half second
+    assert.equal(asked, 1);
+  });
+
   it('says at the deadline how long it waited and where the log is, and promises no retry', async () => {
     // A pack that hangs ends here (no upgrade record). Starting again does not
     // help a start that is too slow, so the message must not suggest it.
