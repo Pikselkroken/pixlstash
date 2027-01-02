@@ -295,19 +295,14 @@ export function useGridScoring({
     updateVisibleThumbnails();
   }
 
-  function _spliceAndReinsert(
-    items,
-    currentIndex,
-    target,
-    targetScore,
-    getScore,
-    descending,
-  ) {
+  // Moves `target` before the first card that sorts after it, by the same key
+  // and comparison the insert path uses (gridImageSortKey).
+  function _spliceAndReinsert(items, currentIndex, target, descending) {
     items.splice(currentIndex, 1);
-    let insertIndex = items.findIndex((item) => {
-      const score = getScore(item);
-      return descending ? score < targetScore : score > targetScore;
-    });
+    const targetKey = gridImageSortKey(target);
+    let insertIndex = items.findIndex((item) =>
+      isAfterSortKey(gridImageSortKey(item), targetKey, descending),
+    );
     if (insertIndex === -1) insertIndex = items.length;
     if (insertIndex === currentIndex) {
       const updated = allGridImages.value.slice();
@@ -342,14 +337,11 @@ export function useGridScoring({
 
     const target = items[currentIndex];
     target.score = newScore;
-    const targetScore = newScore ?? 0;
     const descending = gridSortDescending.value;
     const insertIndex = _spliceAndReinsert(
       items,
       currentIndex,
       target,
-      targetScore,
-      (item) => item.score ?? 0,
       descending,
     );
     if (insertIndex !== null) {
@@ -383,7 +375,6 @@ export function useGridScoring({
       // Writing the sentinel onto `smartScore` would make a null-scored card render
       // a fake 0.
       const normalisedScore = Number.isFinite(smartScore) ? smartScore : null;
-      const targetKey = smartScoreSortKey(normalisedScore);
       // Write the TRUE score to BOTH the camelCase and snake_case keys.
       // getGridSmartScoreValue reads `smartScore` then falls back to `smart_score`
       // (grid cards / metadata responses carry both), so setting only one key would
@@ -398,50 +389,56 @@ export function useGridScoring({
           items[currentIndex]?.thumbnail ?? latestInfo?.thumbnail ?? null,
       };
       const descending = gridSortDescending.value;
-      _spliceAndReinsert(
-        items,
-        currentIndex,
-        target,
-        targetKey,
-        (item) => smartScoreSortKey(getGridSmartScoreValue(item)),
-        descending,
-      );
+      _spliceAndReinsert(items, currentIndex, target, descending);
     } finally {
       smartScoreRepositioning = false;
     }
   }
 
-  // Numeric sort key for a freshly-fetched grid item under the active sort,
-  // mirroring the fields the grid already displays/sorts on (see
-  // getCompactGroupLabel / sort-overlay logic). Returns a finite number used to
-  // find the insert index; `id` is the implicit tiebreaker.
-  function gridImageSortKey(img) {
+  // The value the server orders a grid item by under the active sort
+  // (pixlstash/db_models/picture.py), or null when the picture has none. Each
+  // sort reads only its own column: a picture missing it must not borrow
+  // another sort's value, or a new unrated picture sorted by its id and landed
+  // above every rated one.
+  function gridImageSortValue(img) {
     const sort =
       typeof sortStore.selectedSort === "string" ? sortStore.selectedSort : "";
-    if (sort === "IMPORTED_AT" && img?.imported_at) {
-      return Date.parse(img.imported_at) || 0;
+    const finite = (value) => (Number.isFinite(value) ? value : null);
+    const date = (value) => (value ? finite(Date.parse(value)) : null);
+    if (sort === "IMPORTED_AT") return date(img?.imported_at);
+    if (sort.includes("DATE")) return date(img?.created_at);
+    if (sort.includes("SMART_SCORE")) return getGridSmartScoreValue(img);
+    if (sort.includes("CHARACTER_LIKENESS")) {
+      return finite(img?.character_likeness);
     }
-    if (sort.includes("DATE") && img?.created_at) {
-      return Date.parse(img.created_at) || 0;
+    if (sort === "TEXT_CONTENT") return finite(img?.text_score);
+    if (sort === "SCORE") return finite(img?.score);
+    if (sort === "IMAGE_SIZE") {
+      const width = finite(img?.width);
+      const height = finite(img?.height);
+      return width === null || height === null ? null : width * height;
     }
-    if (sort.includes("SMART_SCORE")) {
-      // Match the server's ORDER BY exactly via the shared null rule (see
-      // smartScoreSortKey). The reposition path uses the same helper, so the two
-      // ordering paths cannot drift.
-      return smartScoreSortKey(getGridSmartScoreValue(img));
-    }
-    if (
-      sort.includes("CHARACTER_LIKENESS") &&
-      typeof img?.character_likeness === "number"
-    ) {
-      return img.character_likeness;
-    }
-    if (sort === "TEXT_CONTENT" && typeof img?.text_score === "number") {
-      return img.text_score;
-    }
-    if (typeof img?.score === "number") return img.score;
-    // Unknown / id-ordered sort → fall back to the picture id.
-    return Number(getPictureId(img?.id)) || 0;
+    // An id-ordered sort: the id tiebreak alone places the picture.
+    return 0;
+  }
+
+  // Sort key for a grid item under the active sort, compared by
+  // isAfterSortKey. The server orders by the sort's column, then by id in the
+  // same direction, and SQLite puts NULL first ascending and last descending:
+  // smartScoreSortKey's null rule, which holds for every column, not only the
+  // smart score. The reposition path uses the same helper, so the two ordering
+  // paths cannot drift.
+  function gridImageSortKey(img) {
+    return {
+      value: smartScoreSortKey(gridImageSortValue(img)),
+      id: Number(getPictureId(img?.id)) || 0,
+    };
+  }
+
+  // True when key `a` sorts after key `b` in the grid's direction.
+  function isAfterSortKey(a, b, descending) {
+    const after = (x, y) => (descending ? x < y : x > y);
+    return a.value === b.value ? after(a.id, b.id) : after(a.value, b.value);
   }
 
   // A full refetch places every picture the view should show; under an open
@@ -491,8 +488,8 @@ export function useGridScoring({
     // selected similarity character (find_pictures_by_character_likeness_sql),
     // not stored on the picture, so it is NOT in the `fields=grid` projection
     // (the backend has no character context to compute it there). gridImageSortKey
-    // therefore falls through to `score` and would splice the card at the wrong
-    // position. Fall back to a full refetch, which DOES recompute likeness.
+    // therefore finds no value and would put the card at the end. Fall back to a
+    // full refetch, which DOES recompute likeness.
     if (isCharacterLikenessSortActive()) {
       refetchOrDeferToLightboxClose();
       return;
@@ -559,7 +556,7 @@ export function useGridScoring({
     if (!fetched.length) return;
 
     const descending = gridSortDescending.value;
-    const isAfter = (a, b) => (descending ? a < b : a > b);
+    const isAfter = (a, b) => isAfterSortKey(a, b, descending);
     const current = Array.isArray(lastFetchedGridImages.value)
       ? lastFetchedGridImages.value
       : [];
@@ -580,8 +577,7 @@ export function useGridScoring({
     // One stable sort and one merge give the order that inserting each arrival
     // before the first row sorting after it would, even when the rows on screen
     // are no longer in order: that first-row position only moves forward as the
-    // key moves along the sort, so ties keep their reply order behind the rows
-    // already there.
+    // key moves along the sort.
     arrivals.sort((x, y) =>
       isAfter(x.key, y.key) ? 1 : isAfter(y.key, x.key) ? -1 : 0,
     );
@@ -667,19 +663,11 @@ export function useGridScoring({
 
     if (updateSort && isScoreSortActive()) {
       const descending = gridSortDescending.value;
+      const isAfter = (a, b) => isAfterSortKey(a.key, b.key, descending);
       updatedImages = updatedImages
-        .slice()
-        .sort((a, b) => {
-          const aScore = a?.score ?? 0;
-          const bScore = b?.score ?? 0;
-          if (aScore === bScore) {
-            const aIdx = a?.idx ?? 0;
-            const bIdx = b?.idx ?? 0;
-            return aIdx - bIdx;
-          }
-          return descending ? bScore - aScore : aScore - bScore;
-        })
-        .map((img, idx) => (img ? { ...img, idx } : img));
+        .map((img) => ({ img, key: gridImageSortKey(img) }))
+        .sort((a, b) => (isAfter(a, b) ? 1 : isAfter(b, a) ? -1 : 0))
+        .map(({ img }, idx) => (img ? { ...img, idx } : img));
       allGridImages.value = updatedImages;
       invalidateVisibleThumbnailRanges();
     } else {
