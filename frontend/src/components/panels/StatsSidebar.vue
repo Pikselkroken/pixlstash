@@ -159,6 +159,7 @@ const oneCard = computed(
 const {
   image: oneImage,
   faces: oneFaces,
+  reading: oneReading,
   refresh: refreshOne,
 } = useRailPicture(() => oneId.value);
 const isScrapheapView = computed(
@@ -174,7 +175,7 @@ const head = computed(() => {
     return { title: props.viewName, full: props.viewName };
   }
   if (railMode.value === "many") {
-    const text = `${selectedIds.value.length.toLocaleString()} pictures`;
+    const text = `${selectedIds.value.length.toLocaleString()} pictures selected`;
     return { title: text, full: text };
   }
   const people = [
@@ -1344,6 +1345,7 @@ function handleResolutionBarClick(label) {
     label="Inspector"
     :open="sidebarStore.statsOpen"
     :tabs="bandTabs"
+    :flush="railMode !== 'none' && !covered"
   >
     <!-- One head row on the toolbar's line (#2161): what the rail is about -
          the view, the one picture, or how many - and, while anything is
@@ -1462,6 +1464,7 @@ function handleResolutionBarClick(label) {
       v-model:image="oneImage"
       v-model:faces="oneFaces"
       :picture-id="oneId"
+      :reading="oneReading"
       :card="oneCard"
       :score="oneCard ? scoreOf(oneCard) : 0"
       :readonly="isScrapheapView"

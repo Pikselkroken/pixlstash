@@ -1,5 +1,7 @@
 // Vast.ai settings (#4581): the HuggingFace token switch is saved the moment
-// it is flipped, with no Save to press.
+// it is flipped, with no Save to press. Unconnected, the connect step asks
+// first whether the owner is new to Vast.ai, so the sign-up link is hard to
+// miss.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -32,9 +34,22 @@ function listing(sendHfToken) {
   };
 }
 
-function mountDialog() {
+function unconnected() {
+  return {
+    default: "this",
+    this: {},
+    vast: {
+      connected: false,
+      referral_url: "https://example.com/referral",
+      keys_url: "https://example.com/keys",
+    },
+    huggingface: { connected: false },
+  };
+}
+
+function mountDialog(state = listing(false)) {
   const store = useTrainingComputerStore();
-  store.listing = listing(false);
+  store.listing = state;
   store.vastDialogOpen = true;
   return mount(VastSettingsDialog, {
     global: {
@@ -81,5 +96,52 @@ describe("VastSettingsDialog", () => {
     await flushPromises();
     expect(wrapper.findComponent({ name: "VSwitch" }).props("modelValue")).toBe(false);
     expect(wrapper.text()).toContain("test-refused");
+  });
+
+  it("asks first, with the sign-up link as the new user's key action", async () => {
+    const wrapper = mountDialog(unconnected());
+    await flushPromises();
+    const referral = wrapper.find('[data-testid="vast-referral"]');
+    expect(referral.element.tagName).toBe("A");
+    expect(referral.attributes("href")).toBe("https://example.com/referral");
+    expect(referral.classes()).toContain("app-btn--primary");
+    expect(wrapper.text()).toContain("PixlStash gets a commission");
+    expect(wrapper.find('[data-testid="vast-key"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="vast-connect"]').exists()).toBe(false);
+    // The sign-up link is the one amber button on this step.
+    expect(wrapper.find('[data-testid="vast-save"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Make an API key");
+  });
+
+  it("moves to the key step once the sign-up page is opened", async () => {
+    const wrapper = mountDialog(unconnected());
+    await flushPromises();
+    await wrapper.find('[data-testid="vast-referral"]').trigger("click");
+    expect(wrapper.find('[data-testid="vast-signup-opened"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="vast-key"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="vast-connect"]').exists()).toBe(true);
+  });
+
+  it("keeps the sign-up link, and its disclosure, on the key step", async () => {
+    const wrapper = mountDialog(unconnected());
+    await flushPromises();
+    await wrapper.find('[data-testid="vast-have-account"]').trigger("click");
+    expect(wrapper.find('[data-testid="vast-key"]').exists()).toBe(true);
+    const referral = wrapper.find('[data-testid="vast-referral"]');
+    expect(referral.attributes("href")).toBe("https://example.com/referral");
+    expect(wrapper.text()).toContain("PixlStash gets a commission");
+  });
+
+  it("asks again each time it is opened", async () => {
+    const wrapper = mountDialog(unconnected());
+    await flushPromises();
+    await wrapper.find('[data-testid="vast-have-account"]').trigger("click");
+    const store = useTrainingComputerStore();
+    store.vastDialogOpen = false;
+    await flushPromises();
+    store.vastDialogOpen = true;
+    await flushPromises();
+    expect(wrapper.find('[data-testid="vast-have-account"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="vast-key"]').exists()).toBe(false);
   });
 });

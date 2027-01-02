@@ -15,26 +15,47 @@
         PixlStash rents one GPU for each run and stops it when the run ends.
         Vast.ai bills its own account, which you pay into before you start.
       </p>
-      <ol class="vsd-steps">
-        <li>
-          New to Vast.ai?
-          <a
-            class="vsd-link"
-            :href="vast?.referral_url"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="vast-referral"
-            >Sign up through PixlStash's link
-            <v-icon size="x-small" aria-hidden="true">mdi-open-in-new</v-icon></a
-          >
-          and add credit.
-          <span class="vsd-muted"
-            >PixlStash gets a commission if you sign up through its link. You
-            pay the same price.</span
-          >
-        </li>
-        <li>
-          Make an API key on the
+      <!-- The connect step asks first: a new user cannot reach the key
+           field without passing the sign-up card and its logo. Each card's
+           own button is the answer, so the cards are not a radio group. -->
+      <template v-if="!door">
+        <div class="vsd-doors">
+          <section class="vsd-door" aria-labelledby="vsd-door-new">
+            <VastAiLogo class="vsd-logo" />
+            <h3 id="vsd-door-new" class="vsd-door-title">I am new to Vast.ai</h3>
+            <span class="vsd-hint"
+              >Make an account and add credit. Then come back for the key.</span
+            >
+            <AppButton
+              variant="primary"
+              :href="vast?.referral_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="vast-referral"
+              @click="door = 'new'"
+              >Create a Vast.ai account
+              <v-icon size="x-small" aria-hidden="true">mdi-open-in-new</v-icon></AppButton
+            >
+          </section>
+          <section class="vsd-door" aria-labelledby="vsd-door-key">
+            <v-icon class="vsd-door-icon" aria-hidden="true">mdi-key</v-icon>
+            <h3 id="vsd-door-key" class="vsd-door-title">I have an account</h3>
+            <span class="vsd-hint">Paste an API key from your Vast.ai Keys page.</span>
+            <AppButton data-testid="vast-have-account" @click="door = 'key'"
+              >Use my API key</AppButton
+            >
+          </section>
+        </div>
+        <span class="vsd-muted"
+          >PixlStash gets a commission if you sign up through its link. You pay
+          the same price.</span
+        >
+      </template>
+
+      <template v-else>
+        <p v-if="door === 'new'" class="vsd-lead" data-testid="vast-signup-opened">
+          The sign-up page opened in your browser. When you have added credit,
+          make a key on the
           <a
             class="vsd-link"
             :href="vast?.keys_url"
@@ -42,19 +63,56 @@
             rel="noopener noreferrer"
             >Keys page
             <v-icon size="x-small" aria-hidden="true">mdi-open-in-new</v-icon></a
-          >. A restricted key that can only rent and manage instances is enough.
-        </li>
-        <li>Paste it here. It stays on this PixlStash server and is never shown again.</li>
-      </ol>
-      <AppInput
-        v-model="apiKey"
-        type="password"
-        label="API key"
-        mono
-        autofocus
-        :error="error"
-        data-testid="vast-key"
-      />
+          >
+          and paste it here.
+        </p>
+        <template v-else>
+          <p class="vsd-lead">
+            New to Vast.ai?
+            <a
+              class="vsd-link"
+              :href="vast?.referral_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="vast-referral"
+              @click="door = 'new'"
+              >Create an account
+              <v-icon size="x-small" aria-hidden="true">mdi-open-in-new</v-icon></a
+            >
+            <span class="vsd-muted"
+              >PixlStash gets a commission if you sign up through its link. You
+              pay the same price.</span
+            >
+          </p>
+          <ol class="vsd-steps">
+            <li>
+              Make an API key on the
+              <a
+                class="vsd-link"
+                :href="vast?.keys_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Keys page
+                <v-icon size="x-small" aria-hidden="true">mdi-open-in-new</v-icon></a
+              >. A restricted key that can only rent and manage instances is
+              enough.
+            </li>
+            <li>
+              Paste it here. It stays on this PixlStash server and is never shown
+              again.
+            </li>
+          </ol>
+        </template>
+        <AppInput
+          v-model="apiKey"
+          type="password"
+          label="API key"
+          mono
+          autofocus
+          :error="error"
+          data-testid="vast-key"
+        />
+      </template>
     </template>
 
     <template v-else>
@@ -172,7 +230,7 @@
       <span class="vsd-sp"></span>
       <AppButton variant="ghost" @click="close">Cancel</AppButton>
       <AppButton
-        v-if="!connected"
+        v-if="!connected && door"
         variant="primary"
         :disabled="busy || !apiKey.trim()"
         data-testid="vast-connect"
@@ -180,7 +238,7 @@
         >Connect</AppButton
       >
       <AppButton
-        v-else
+        v-else-if="connected"
         variant="primary"
         :disabled="busy || Boolean(termsProblem)"
         data-testid="vast-save"
@@ -204,6 +262,7 @@ import AppInput from "../widgets/AppInput.vue";
 import FieldLabel from "../widgets/FieldLabel.vue";
 import CountryMultiSelect from "../widgets/CountryMultiSelect.vue";
 import Segmented from "../widgets/Segmented.vue";
+import VastAiLogo from "../widgets/VastAiLogo.vue";
 import { EU_CODES } from "../../utils/countries.js";
 
 const EU = EU_CODES;
@@ -247,6 +306,9 @@ const store = useTrainingComputerStore();
 const vast = computed(() => store.vast);
 const connected = computed(() => Boolean(vast.value?.connected));
 
+// The connect step's answer: null asks, "new" after the sign-up link,
+// "key" for an existing account.
+const door = ref(null);
 const apiKey = ref("");
 // null until the owner picks: nothing is rented before they do.
 const where = ref(null);
@@ -307,6 +369,7 @@ watch(
     if (previous && previous[0] && previous[1] === connected.value) return;
     apiKey.value = "";
     error.value = "";
+    door.value = null;
     const saved = vast.value ?? {};
     const countries = saved.countries;
     if (countries === null) where.value = "anywhere";
@@ -424,6 +487,47 @@ async function disconnect() {
   flex-direction: column;
   gap: var(--space-3);
   font-size: var(--text-sm);
+}
+
+.vsd-doors {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.vsd-door {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid rgb(var(--v-theme-border));
+  border-radius: var(--radius-md);
+}
+
+.vsd-door .app-btn {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+.vsd-logo {
+  height: var(--space-6);
+  width: auto;
+  align-self: flex-start;
+}
+
+/* The key card's icon stands where the logo stands, at the logo's height. */
+.vsd-door .vsd-door-icon {
+  width: var(--space-6);
+  height: var(--space-6);
+  font-size: var(--space-6);
+  opacity: var(--opacity-text-secondary);
+}
+
+.vsd-door-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
 }
 
 .vsd-muted {

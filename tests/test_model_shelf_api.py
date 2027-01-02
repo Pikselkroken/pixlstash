@@ -11868,7 +11868,7 @@ def test_a_comfyui_that_cannot_be_asked_still_merges(
     monkeypatch.setattr(model_files_routes, "fetch_object_info", unreachable)
     monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "http://localhost:18193"}
     )
     assert r.status_code == 200, r.text
     try:
@@ -12015,7 +12015,7 @@ def test_a_dry_run_warns_that_comfyui_reads_the_copy_being_removed(
     )
     monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "http://localhost:18193"}
     )
     assert r.status_code in {200, 204}, r.text
     try:
@@ -13298,7 +13298,7 @@ def comfyui_at(shelf_env, monkeypatch):
 
     monkeypatch.setattr(comfyui_service, "comfyui_folder_paths", refuse)
     r = shelf_env.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "http://localhost:18193"}
     )
     assert r.status_code == 200, r.text
 
@@ -13395,7 +13395,7 @@ def test_comfyui_reads_are_unknown_when_comfyui_cannot_be_asked(
     assert r.json() == {"known": False, "reads": []}
     assert len(comfyui_at.asked) == 1
 
-    comfyui_at({"loras": [str(tmp_path)]}, where="local_network")
+    comfyui_at({"loras": [str(tmp_path)]}, where="docker_host")
     assert shelf_env.owner.get(_READS).json() == {"known": False, "reads": []}
     assert len(comfyui_at.asked) == 1, "a ComfyUI on another machine was asked"
 
