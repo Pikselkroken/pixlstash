@@ -877,6 +877,14 @@ def _set_source_picture_ids_on_new_outputs(
 
     def update(session: Session):
         for out_id, src_id in pairs:
+            if session.get(Picture, src_id) is None:
+                logger.warning(
+                    "Picture %s was deleted while picture %s was made from it, "
+                    "so they are not linked",
+                    src_id,
+                    out_id,
+                )
+                continue
             pic = session.get(Picture, out_id)
             if pic is not None:
                 pic.source_picture_id = src_id

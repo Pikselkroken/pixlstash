@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw
 from sqlmodel import select
 
 from pixlstash.db_models import CharacterReferenceMember, Face, Picture
+from pixlstash.image_plugins import service as image_plugin_service
 from pixlstash.server import Server
 from pixlstash.event_types import EventType
 from pixlstash.routes.comfyui import WORKFLOW_BUILTIN_DIR
@@ -2336,6 +2337,28 @@ def test_a_used_sheet_stays_in_the_scrapheap_and_purges_cleanly(client, monkeypa
     left = _state(server, [held, *panels])
     assert held not in left
     assert all(not left[pid].deleted for pid in panels)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        lambda server, source, made: comfyui_service._set_source_picture_id_on_pictures(
+            server, source, [made]
+        ),
+        lambda server, source, made: (
+            image_plugin_service._set_source_picture_ids_on_new_outputs(
+                server, [source], [made], [made]
+            )
+        ),
+    ],
+    ids=["comfyui_run", "image_plugin"],
+)
+def test_a_picture_whose_source_was_deleted_meanwhile_gets_no_link(client, link):
+    """The foreign key refuses that link, and failing there skipped all that
+    comes after it: the set a run was started from, and a good ending."""
+    made = _upload_sheet(client, [("x", 1940, 0, 1536)])
+    link(client.server, 987654321, made)
+    assert _state(client.server, [made])[made].source_picture_id is None
 
 
 def test_ranking_scores_a_sheet_by_its_own_faces(client, sheet_id):

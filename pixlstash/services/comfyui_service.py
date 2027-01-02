@@ -2163,6 +2163,14 @@ def _set_source_picture_id_on_pictures(
         return
 
     def update(session):
+        if session.get(Picture, source_picture_id) is None:
+            logger.warning(
+                "Picture %s was deleted while a run drew from it, so the run's "
+                "pictures %s are not linked to it",
+                source_picture_id,
+                target_picture_ids,
+            )
+            return
         for pid in target_picture_ids:
             pic = session.get(Picture, pid)
             if pic is not None:
