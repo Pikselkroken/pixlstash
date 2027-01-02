@@ -155,6 +155,38 @@ describe('formatUserClock', () => {
   })
 })
 
+describe('locale format after a time zone change', () => {
+  // The desktop app stays open while the laptop changes zone. Node applies a
+  // new `TZ` to `Date` and to every `Intl.DateTimeFormat` built after it, so
+  // the expected strings are built fresh, in the zone the test switches to.
+  const STAMP = '2024-01-20T20:30:00Z'
+  const DATETIME = {year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'}
+  const DATE = {year: 'numeric', month: '2-digit', day: '2-digit'}
+  const TIME = {hour: '2-digit', minute: '2-digit'}
+
+  it('writes the stamp, the day and the clock in the zone in force now', () => {
+    const before = process.env.TZ
+    try {
+      process.env.TZ = 'UTC'
+      const at = new Date(STAMP)
+      // Fill the cache in the first zone.
+      formatUserDate(STAMP, 'locale')
+      formatUserDay(STAMP, 'locale')
+      formatUserClock(at, 'locale')
+
+      // 20:30 UTC is 05:30 the next day in Tokyo.
+      process.env.TZ = 'Asia/Tokyo'
+      expect(at.getHours()).toBe(5)
+      expect(formatUserDate(STAMP, 'locale')).toBe(at.toLocaleString(undefined, DATETIME))
+      expect(formatUserDay(STAMP, 'locale')).toBe(at.toLocaleDateString(undefined, DATE))
+      expect(formatUserClock(at, 'locale')).toBe(at.toLocaleTimeString(undefined, TIME))
+    } finally {
+      if (before === undefined) delete process.env.TZ
+      else process.env.TZ = before
+    }
+  })
+})
+
 describe('getStackThreshold', () => {
   it('returns 0.9 for null / undefined / empty', () => {
     expect(getStackThreshold(null)).toBe(0.9)

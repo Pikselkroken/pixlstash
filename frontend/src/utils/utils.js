@@ -46,8 +46,30 @@ const LOCALE_TIME_OPTIONS = {hour: '2-digit', minute: '2-digit'};
 // `toLocaleString` builds one per call - `locale` is the DEFAULT format, so a
 // list of a couple of thousand rows pays for a couple of thousand of them on
 // every render. Two option sets, two formatters, kept.
+//
+// A formatter fixes its time zone when it is built, and the desktop app stays
+// open while a laptop changes zone, so the cache is emptied when the zone
+// changes. Asking `Intl` for the zone costs as much as building a formatter,
+// so the zone is recognised by its UTC offsets in January and July instead:
+// `Date` reads those in well under a microsecond and they follow a zone change
+// at once.
+const ZONE_PROBE_YEAR = new Date().getUTCFullYear();
+const ZONE_PROBE_JANUARY = new Date(Date.UTC(ZONE_PROBE_YEAR, 0, 15));
+const ZONE_PROBE_JULY = new Date(Date.UTC(ZONE_PROBE_YEAR, 6, 15));
 const intlFormatters = new Map();
+let intlFormattersJanuaryOffset = NaN;
+let intlFormattersJulyOffset = NaN;
 function intlFormat(date, options) {
+  const januaryOffset = ZONE_PROBE_JANUARY.getTimezoneOffset();
+  const julyOffset = ZONE_PROBE_JULY.getTimezoneOffset();
+  if (
+    januaryOffset !== intlFormattersJanuaryOffset ||
+    julyOffset !== intlFormattersJulyOffset
+  ) {
+    intlFormatters.clear();
+    intlFormattersJanuaryOffset = januaryOffset;
+    intlFormattersJulyOffset = julyOffset;
+  }
   let formatter = intlFormatters.get(options);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat(undefined, options);
