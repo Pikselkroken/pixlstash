@@ -8560,7 +8560,10 @@ watch(
     if ([0, 1, 2, 7, 8].some((i) => next[i] !== prev?.[i])) {
       fetchAllPicturesCount();
     }
-    debouncedFetchAllGridImages.cancel();
+    // After this flush, not now: a gesture that also bumps gridVersion in the
+    // same turn (clearing a search does) queues its debounced reload after
+    // this watcher has run, and the load below already covers it.
+    nextTick(() => debouncedFetchAllGridImages.cancel());
     const fetchKey = buildGridFetchKey();
     const fetched = roundSelection
       ? resortRoundSelection()
