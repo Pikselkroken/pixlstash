@@ -3,6 +3,7 @@
     <span class="slider-row__value">{{ modelValue }}{{ suffix }}</span>
     <div class="slider-row__track">
       <v-slider
+        v-slider-name="ariaLabel"
         :model-value="modelValue"
         :min="min"
         :max="max"
@@ -19,6 +20,7 @@
 
 <script setup>
 import { VSlider } from "vuetify/components";
+import { vSliderName } from "../../utils/sliderName";
 
 defineProps({
   modelValue: { type: Number, default: 0 },
@@ -26,6 +28,8 @@ defineProps({
   max: { type: Number, default: 100 },
   step: { type: Number, default: 1 },
   suffix: { type: String, default: "" },
+  // The slider's name: the row's title is text beside it, not a label for it.
+  ariaLabel: { type: String, default: "" },
 });
 
 const emit = defineEmits(["update:modelValue"]);

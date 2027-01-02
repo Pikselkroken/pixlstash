@@ -369,6 +369,20 @@ describe("Ctrl+A", () => {
   });
 });
 
+describe("Home and End", () => {
+  it("take the cursor to the first and last card", async () => {
+    const wrapper = await grid(1008);
+    const store = useWorkflowsStore();
+    const keys = cardKeys(wrapper);
+    await wrapper.find(".wfv-row").trigger("keydown", { key: "End" });
+    expect(cursorKey(wrapper)).toBe(keys.at(-1));
+    await wrapper.find(".wfv-grid").trigger("keydown", { key: "Home" });
+    expect(cursorKey(wrapper)).toBe(keys[0]);
+    // A move, not a pick.
+    expect(store.selectedKeys).toEqual([]);
+  });
+});
+
 describe("Escape", () => {
   it("clears the selection", async () => {
     const wrapper = await grid(1008);
