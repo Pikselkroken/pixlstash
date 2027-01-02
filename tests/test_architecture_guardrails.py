@@ -2401,13 +2401,14 @@ def test_opencv_floor_carries_the_fixed_ffmpeg(platform_version, has_fixed_wheel
 
     pip leaves a dependency alone while it satisfies the range, so only the
     floor moves an existing install to a fixed wheel. macOS 14 has no fixed
-    wheel: a floor it cannot meet would end its installs instead.
+    wheel: it stays on the releases that have one for it, or pip would build
+    the fixed release from source.
     """
     specifier = _parse_pyproject_specifiers({"platform_version": platform_version})[
         "opencv-python"
     ]
 
-    assert specifier.contains("5.1.0.95")
+    assert specifier.contains("5.1.0.95") is has_fixed_wheel
     # The last release before the fix, which still has a wheel for macOS 14.
     assert specifier.contains("5.0.0.93") is not has_fixed_wheel
 
