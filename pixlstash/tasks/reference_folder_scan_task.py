@@ -557,8 +557,8 @@ class ReferenceFolderScanTask(BaseTask):
             )
             return list(session.exec(select(Picture).where(owner)).all())
 
-        existing_pictures: list[Picture] = self._db.run_task(
-            fetch_existing, priority=DBPriority.LOW
+        existing_pictures: list[Picture] = self._db.run_immediate_read_task(
+            fetch_existing
         )
         # Keyed by the path os.walk produces. For a reference folder that is
         # the stored absolute path as-is; for the root the stored path is
@@ -588,8 +588,8 @@ class ReferenceFolderScanTask(BaseTask):
             rows = session.exec(select(DeletedFileLog.path_sha)).all()
             return {sha for sha in rows if sha}
 
-        deleted_path_shas: set[str] = self._db.run_task(
-            fetch_deleted_path_shas, priority=DBPriority.LOW
+        deleted_path_shas: set[str] = self._db.run_immediate_read_task(
+            fetch_deleted_path_shas
         )
 
         # A folder's first scan takes every file: a folder mapping is applied to
