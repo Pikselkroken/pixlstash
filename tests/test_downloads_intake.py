@@ -4,6 +4,7 @@ import errno
 import logging
 import os
 import sqlite3
+import struct
 
 import pytest
 
@@ -23,6 +24,7 @@ from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.tasks import downloads_intake_finder
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
 from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.adapter_header import _MAX_HEADER_BYTES
 from tests.utils import (
     insert_model_folder,
     write_complete_adapter,
@@ -174,6 +176,21 @@ def test_a_truncated_safetensors_is_not_complete(tmp_path):
     gguf = tmp_path / "model.gguf"
     gguf.write_bytes(b"GGUF")
     assert safetensors_complete(str(gguf))
+
+
+def test_an_oversized_header_is_not_read(tmp_path, monkeypatch):
+    """The length prefix is the file's claim; past the cap the header is not loaded."""
+    path = tmp_path / "huge.safetensors"
+    header_len = _MAX_HEADER_BYTES + 1
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<Q", header_len))
+        handle.truncate(8 + header_len + 16)
+
+    def no_parse(_text):
+        raise AssertionError("the oversized header was read and parsed")
+
+    monkeypatch.setattr(downloads_intake.json, "loads", no_parse)
+    assert safetensors_complete(str(path)) is False
 
 
 def test_only_finished_model_files_at_the_top_are_candidates(tmp_path):

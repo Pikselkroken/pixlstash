@@ -67,6 +67,7 @@ from pixlstash.services.model_mover import (
     unlink_source,
 )
 from pixlstash.services.portable_identity import _fsync_directory
+from pixlstash.utils.adapter_header import _MAX_HEADER_BYTES
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 
 logger = get_logger(__name__)
@@ -163,7 +164,11 @@ def safetensors_complete(path: str) -> bool:
             if len(prefix) < 8:
                 return False
             (header_len,) = struct.unpack("<Q", prefix)
-            if header_len == 0 or 8 + header_len > size:
+            if (
+                header_len == 0
+                or header_len > _MAX_HEADER_BYTES
+                or 8 + header_len > size
+            ):
                 return False
             header = json.loads(handle.read(header_len))
     except (OSError, ValueError, UnicodeDecodeError, struct.error) as exc:
