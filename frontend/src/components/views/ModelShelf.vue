@@ -3627,7 +3627,7 @@ function onRowKeydown(row, event) {
   }
   if (isMenuKey(event)) {
     event.preventDefault();
-    openMenuAtRow(event.currentTarget);
+    openMenuAtRow(row.id, event.currentTarget);
     return;
   }
   // Escape is NOT handled here. It is owned by a window listener, so it works
@@ -3706,19 +3706,24 @@ function startRenameSelected() {
 }
 
 /**
- * Right-click a row: the full verb inventory, at the pointer.
+ * Make sure the menu about to open on a model acts on that model.
  *
- * The file-manager rule, which is also the grid's: right-clicking a row that is
- * NOT selected selects it and acts on it alone; right-clicking one that is
- * leaves the selection alone, so a menu opened on any of forty selected rows
+ * The file-manager rule, which is also the grid's: opening the menu on a row
+ * that is NOT selected selects it and acts on it alone; opening it on one that
+ * is leaves the selection alone, so a menu opened on any of forty selected rows
  * acts on all forty. Without that, the commonest gesture in a bulk edit -
  * select, then right-click one of them - would silently drop the other 39.
  */
+function selectForMenu(id) {
+  if (!store.isSelected(id)) {
+    store.selectFromClick(id, {}, orderedRowIds.value);
+  }
+}
+
+/** Right-click a row: the full verb inventory, at the pointer. */
 function openRowMenu(row, event) {
   focusedRowKey.value = row.rowKey;
-  if (!store.isSelected(row.id)) {
-    store.selectFromClick(row.id, {}, orderedRowIds.value);
-  }
+  selectForMenu(row.id);
   selBarRef.value?.openContextMenu(event.clientX, event.clientY);
 }
 
@@ -3726,7 +3731,7 @@ function openRowMenu(row, event) {
  * The set grid asked for the verb menu at a pointer.
  *
  * The grid has already made the card or tray row under it the selection, by the
- * same file-manager rule {@link openRowMenu} follows; this is only the half that
+ * same file-manager rule {@link selectForMenu} follows; this is only the half that
  * needs the bar's ref, which lives here because there is one bar for both views.
  */
 function openGridMenu({ x, y, setKey }) {
@@ -3744,7 +3749,8 @@ function isMenuKey(event) {
 }
 
 /** Open the verb menu over a row's own box, for the keyboard's sake. */
-function openMenuAtRow(el) {
+function openMenuAtRow(id, el) {
+  selectForMenu(id);
   const box = el?.getBoundingClientRect?.();
   selBarRef.value?.openContextMenu(
     box ? box.left + 24 : 0,
@@ -3780,12 +3786,10 @@ function pickMember(row, member, event) {
   );
 }
 
-/** Right-click a member: the same file-manager rule `openRowMenu` follows. */
+/** Right-click a member: the same menu, on that file alone. */
 function openMemberMenu(row, member, event) {
   focusedRowKey.value = memberKey(row, member);
-  if (!store.isSelected(member.id)) {
-    store.selectFromClick(member.id, {}, orderedRowIds.value);
-  }
+  selectForMenu(member.id);
   selBarRef.value?.openContextMenu(event.clientX, event.clientY);
 }
 
@@ -3831,7 +3835,7 @@ function onMemberKeydown(row, member, event) {
   }
   if (isMenuKey(event)) {
     event.preventDefault();
-    openMenuAtRow(event.currentTarget);
+    openMenuAtRow(member.id, event.currentTarget);
   }
 }
 
