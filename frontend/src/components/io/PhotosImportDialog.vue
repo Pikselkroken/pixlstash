@@ -1,20 +1,17 @@
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
 import {
-  extractSupportedImportFilesFromDataTransfer,
-  isImportOrModelFile,
   isModelFile,
   isSupportedImportFile,
   IMPORT_FILE_ACCEPT,
-  UNSUPPORTED_FILES_NOTICE,
-  unreadableDropReporter,
+  readImportDrop,
+  warnUnsupportedFiles,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { listProjects } from "../../api/projects.js";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
-import { useNoticeStore } from "../../stores/useNoticeStore";
 
 import { API_BASE_URL } from "../../utils/apiClient";
 const props = defineProps({
@@ -24,7 +21,6 @@ const props = defineProps({
 });
 
 const emit = defineEmits(["update:open", "local-import", "project-created"]);
-const noticeStore = useNoticeStore();
 
 const dialogOpen = computed({
   get: () => props.open,
@@ -108,8 +104,13 @@ function openLocalPicker() {
 }
 
 function handleLocalChange(event) {
-  const files = getSupportedFiles(event?.target?.files);
+  const picked = event?.target?.files;
+  const files = getSupportedFiles(picked);
   localFiles.value = files;
+  // The picker's `accept` is advisory: its "All files" lets anything through.
+  if (picked?.length) {
+    warnUnsupportedFiles(picked.length - files.length, files.length);
+  }
   if (files.length) {
     triggerLocalImport(files);
   }
@@ -159,20 +160,10 @@ async function handleLocalDrop(event) {
   dragActive.value = false;
   // Our own drag-out dropped back: the window-level handler says so.
   if (isOwnShareCopyDrop(event?.dataTransfer)) return;
-  const files = await extractSupportedImportFilesFromDataTransfer(
-    event?.dataTransfer,
-    {
-      accept: isImportOrModelFile,
-      onUnreadable: unreadableDropReporter(event?.dataTransfer),
-    },
-  );
-  if (!files.length) {
-    // Said here: the window's importer leaves this drop to the dropzone.
-    noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
-      key: "import-unsupported-files",
-    });
-    return;
-  }
+  const { files, skipped } = await readImportDrop(event?.dataTransfer);
+  // Said here: the window's importer leaves this drop to the dropzone.
+  warnUnsupportedFiles(skipped, files.length);
+  if (!files.length) return;
   // The window's handler puts the model files on the shelf.
   const pictures = files.filter((file) => !isModelFile(file));
   if (pictures.length) triggerLocalImport(pictures);

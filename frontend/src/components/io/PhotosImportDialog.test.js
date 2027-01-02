@@ -59,11 +59,11 @@ function fileDrop(name, type, more = []) {
   return { event, file };
 }
 
-async function dropOnDropzone(name, type, more) {
+function mountDialog() {
   setActivePinia(createPinia());
   startLocalImport.mockClear();
   onLocalImport.mockClear();
-  const wrapper = mount(Host, {
+  return mount(Host, {
     attachTo: document.body,
     global: {
       stubs: {
@@ -78,6 +78,10 @@ async function dropOnDropzone(name, type, more) {
       },
     },
   });
+}
+
+async function dropOnDropzone(name, type, more) {
+  const wrapper = mountDialog();
   const { event, file } = fileDrop(name, type, more);
   wrapper.find(".local-import-dropzone").element.dispatchEvent(event);
   // Both handlers await the DataTransfer walk before importing.
@@ -101,6 +105,16 @@ describe("a file dropped on the Local import drop area", () => {
     expect(onLocalImport).not.toHaveBeenCalled();
     expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
       "None of those files are a supported image, video or archive.",
+    ]);
+  });
+
+  it("that cannot be imported, beside a picture, is counted", async () => {
+    const picture = new File(["x"], "scan.jpg", { type: "image/jpeg" });
+    await dropOnDropzone("notes.docx", "application/octet-stream", [picture]);
+
+    expect(onLocalImport.mock.calls[0][0].files).toEqual([picture]);
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "1 of those files is not a supported image, video or archive, and was skipped.",
     ]);
   });
 
@@ -131,6 +145,39 @@ describe("a file dropped on the Local import drop area", () => {
     expect(onLocalImport).not.toHaveBeenCalled();
     expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
       "Those are copies of pictures already in your library, so nothing was imported.",
+    ]);
+  });
+});
+
+/** Choose `files` with the Local import file picker. */
+async function pick(files) {
+  const input = mountDialog().find(".local-import-input");
+  Object.defineProperty(input.element, "files", { value: files });
+  await input.trigger("change");
+  await flushPromises();
+}
+
+describe("files chosen with Choose files", () => {
+  it("say how many were skipped as unsupported", async () => {
+    const picture = new File(["x"], "scan.jpg", { type: "image/jpeg" });
+    await pick([
+      picture,
+      new File(["x"], "notes.docx"),
+      new File(["x"], "sheet.xlsx"),
+    ]);
+
+    expect(onLocalImport.mock.calls[0][0].files).toEqual([picture]);
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "2 of those files are not a supported image, video or archive, and were skipped.",
+    ]);
+  });
+
+  it("none of which can be imported are reported", async () => {
+    await pick([new File(["x"], "notes.docx")]);
+
+    expect(onLocalImport).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "None of those files are a supported image, video or archive.",
     ]);
   });
 });

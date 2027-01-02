@@ -65,7 +65,17 @@ function drop(...names) {
 function dropOn(target, ...names) {
   const files = names.map((name) => new File(["x"], name));
   const event = new Event("drop", { bubbles: true, cancelable: true });
-  event.dataTransfer = { files, items: [], types: ["Files"] };
+  const items = files.map((file) => ({
+    kind: "file",
+    webkitGetAsEntry: () => ({
+      isFile: true,
+      isDirectory: false,
+      name: file.name,
+      fullPath: `/${file.name}`,
+      file: (ok) => ok(file),
+    }),
+  }));
+  event.dataTransfer = { files, items, types: ["Files"] };
   target.dispatchEvent(event);
   // The handler awaits the DataTransfer walk before importing.
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -260,6 +270,7 @@ describe("useWindowFileImport", () => {
       expect(startLocalImport).not.toHaveBeenCalled();
       await dropOn(card, "flow.json", "holiday.jpg");
       expect(startLocalImport).toHaveBeenCalledTimes(1);
+      expect(notices.notices).toEqual([]);
     } finally {
       view.remove();
     }
@@ -325,6 +336,16 @@ describe("useWindowFileImport", () => {
     const warnings = notices.notices.filter((n) => n.level === "warning");
     expect(warnings.map((n) => [n.text, n.count])).toEqual([
       ["1 item could not be read and was skipped", 1],
+    ]);
+  });
+
+  it("says how many files of a mixed drop were skipped", async () => {
+    await drop("holiday.jpg", "notes.docx", "sheet.xlsx");
+    expect(startLocalImport.mock.calls[0][0].map((f) => f.name)).toEqual([
+      "holiday.jpg",
+    ]);
+    expect(notices.notices.map((n) => n.text)).toEqual([
+      "2 of those files are not a supported image, video or archive, and were skipped.",
     ]);
   });
 

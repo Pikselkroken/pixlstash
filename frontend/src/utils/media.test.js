@@ -7,6 +7,7 @@ import {
   dropEffectFor,
   extractSupportedImportFilesFromDataTransfer,
   importRelativePath,
+  readImportDrop,
   unreadableDropReporter,
   isFaceDrag,
   isFileDrag,
@@ -550,6 +551,20 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     )
 
     expect(onUnreadable).not.toHaveBeenCalled()
+  })
+})
+
+describe('readImportDrop', () => {
+  it('counts what nobody imports, but not the files a system leaves in a folder', async () => {
+    const names = ['a.jpg', 'notes.docx', '.DS_Store', 'Thumbs.db', 'desktop.ini']
+    const drop = entriesDrop(
+      dirEntry('/shoot', names.map((name) => fileEntry(`/shoot/${name}`))),
+    )
+
+    const { files, skipped } = await readImportDrop(drop)
+
+    expect(files.map((f) => f.name)).toEqual(['a.jpg'])
+    expect(skipped).toBe(1)
   })
 })
 
