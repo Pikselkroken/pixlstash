@@ -178,7 +178,10 @@ async function loadShareResourceOptions(type) {
     let items = [];
     if (type === "picture_set") {
       const rows = await listPictureSets();
-      items = (rows || []).map((s) => ({ id: s.id, label: s.name }));
+      // A person's reference set is theirs, not a set to share.
+      items = (rows || [])
+        .filter((s) => !s.reference_character)
+        .map((s) => ({ id: s.id, label: s.name }));
     } else if (type === "character") {
       const chars = await listCharacters();
       items = (chars || []).map((c) => ({ id: c.id, label: c.name }));

@@ -1296,8 +1296,9 @@ const setOptions = computed(() => {
   );
   return [
     { label: "Pick a set", value: "", disabled: true },
+    // A person's reference set is theirs, not a set to add.
     ...allSets.value
-      .filter((s) => !used.has(s.id))
+      .filter((s) => !s.reference_character && !used.has(s.id))
       .map((s) => ({ label: s.name, value: String(s.id) })),
   ];
 });

@@ -98,6 +98,7 @@ import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
+import { listPictureSets } from "../../api/pictureSets";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
 import { SCENE_CLIPS } from "../../utils/studioWorkflows";
 import StudioView from "./StudioView.vue";
@@ -316,6 +317,22 @@ describe("the Studio's grids", () => {
     await dialog.findAllComponents({ name: "AppButton" }).find((b) => b.text() === "Add").trigger("click");
     await flushPromises();
     expect(api.listSetInStudio).toHaveBeenCalledWith(88, "outfit");
+  });
+
+  it("offers no person's reference set in Add a set, and keeps a locked one", async () => {
+    listPictureSets.mockResolvedValueOnce([
+      { id: 88, name: "Raincoat" },
+      { id: 89, name: "reference_pictures", reference_character: { id: 3 } },
+      { id: 90, name: "Archive", locked: true },
+    ]);
+    const wrapper = await mountAt("/studio?section=props&add=1");
+    await flushPromises();
+    const pick = wrapper.findComponent('[data-testid="studio-add-set-pick"]');
+    expect(pick.props("options").map((o) => o.label)).toEqual([
+      "Pick a set",
+      "Raincoat",
+      "Archive",
+    ]);
   });
 
   it("opens Add a set when a sidebar row menu asks for it", async () => {

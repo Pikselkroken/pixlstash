@@ -3313,6 +3313,67 @@ describe("the pictures a workflow takes", () => {
 });
 
 
+describe("where a run with no picture files its output", () => {
+  const LAST_SET_KEY = "pixlstash:runDialogSetId";
+  const fromCard = { kind: "card", workflowId: KEY };
+  const SETS = [
+    { id: 7, name: "Portraits" },
+    { id: 8, name: "reference_pictures", reference_character: { id: 3 } },
+    { id: 9, name: "Archive", locked: true },
+  ];
+  const mountIn = async (context, source = fromCard) => {
+    const wrapper = mount(RunDialog, { props: { source, context }, ...globalOpts });
+    await flushPromises();
+    return wrapper;
+  };
+  const destination = (wrapper) =>
+    wrapper
+      .findAllComponents({ name: "AppSelect" })
+      .find((select) => select.props("label") === "Results go to");
+
+  beforeEach(() => {
+    localStorage.removeItem(LAST_SET_KEY);
+    listPictureSets.mockResolvedValue(SETS);
+  });
+  afterEach(() => localStorage.removeItem(LAST_SET_KEY));
+
+  it("offers no person's reference set and no locked set", async () => {
+    const wrapper = await mountIn({});
+    expect(destination(wrapper).props("options").map((o) => o.label)).toEqual([
+      "No set",
+      "Portraits",
+    ]);
+  });
+
+  it("starts on the set in view, and sends it", async () => {
+    const wrapper = await mountIn({ set_id: 7 });
+    expect(destination(wrapper).props("modelValue")).toBe("7");
+    await wrapper.vm.submit();
+    expect(runWorkflowCard.mock.calls[0][0].destination.set_id).toBe(7);
+  });
+
+  it.each([
+    ["the set in view is locked", { set_id: 9 }, ""],
+    ["the last run's set has been locked since", {}, "9"],
+    ["the last run went to a person's reference set", {}, "8"],
+  ])("starts on No set, and sends none, when %s", async (_why, context, last) => {
+    if (last) localStorage.setItem(LAST_SET_KEY, last);
+    const wrapper = await mountIn(context);
+    expect(destination(wrapper).props("modelValue")).toBe("");
+    await wrapper.vm.submit();
+    expect(runWorkflowCard).toHaveBeenCalledTimes(1);
+    expect(runWorkflowCard.mock.calls[0][0].destination).toBeUndefined();
+  });
+
+  it("does not say a picture's run goes into the locked set in view", async () => {
+    const fromPicture = { kind: "picture", pictureIds: [42] };
+    const open = await mountIn({ set_id: 7 }, fromPicture);
+    expect(open.find(".rund-kv").text()).toContain("Portraits, beside the pictures");
+    const locked = await mountIn({ set_id: 9 }, fromPicture);
+    expect(locked.find(".rund-kv").text()).toContain("Your library, in no set");
+  });
+});
+
 // "Create with LoRA…" from a person's or a set's menu: the regular Run popup,
 // narrowed to the workflows that fit the LoRA attached to it, with that LoRA
 // added in a loader of its own and the results filed back to it.

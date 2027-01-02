@@ -69,6 +69,7 @@ vi.mock("vuetify/components", () => ({
 import AccountSection from "./AccountSection.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { createToken, getAuthState } from "../../api/users";
+import { listPictureSets } from "../../api/pictureSets";
 
 const stubs = {
   VIcon: true,
@@ -99,6 +100,22 @@ beforeEach(() => {
   setTokenLibraries.mockResolvedValue({ all_libraries: true });
   store.libraries = [{ uuid: "a" }, { uuid: "b" }];
   store.canManage = true;
+});
+
+describe("the sets a share token can be for", () => {
+  it("leaves out a person's reference set, and keeps a locked set", async () => {
+    listPictureSets.mockResolvedValueOnce([
+      { id: 7, name: "Portraits" },
+      { id: 8, name: "reference_pictures", reference_character: { id: 3 } },
+      { id: 9, name: "Archive", locked: true },
+    ]);
+    const wrapper = await table();
+    await wrapper.vm.loadShareResourceOptions("picture_set");
+    expect(wrapper.vm.shareResourceOptions).toEqual([
+      { id: 7, label: "Portraits" },
+      { id: 9, label: "Archive" },
+    ]);
+  });
 });
 
 describe("the Every library switch", () => {
