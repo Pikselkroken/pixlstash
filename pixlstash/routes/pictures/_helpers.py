@@ -143,7 +143,12 @@ def _fetch_hidden_picture_ids(server, request: Request, picture_ids: list[int]):
 
 
 def _create_picture_imports(
-    server, uploaded_files, dest_folder, progress_callback=None, on_file_failed=None
+    server,
+    uploaded_files,
+    dest_folder,
+    progress_callback=None,
+    on_file_failed=None,
+    file_times=None,
 ):
     """
     Given a list of (img_bytes, ext), create Picture objects for new images,
@@ -171,6 +176,8 @@ def _create_picture_imports(
             not be written or read as a picture or a video. With it, the file is
             left out of ``new_picture_map`` and the batch goes on; without it,
             the error is raised.
+        file_times: Optional map of index -> the time the file was last changed,
+            the picture's date when its content holds none.
 
     Returns:
         ``(fingerprints, existing_map, scrapheaped_map, new_picture_map)``.
@@ -221,6 +228,12 @@ def _create_picture_imports(
             continue
         sampled_sha, _size_bytes, _full_sha = fingerprint
         img_bytes, ext, original_name = file_entry
+        created_at = None
+        if file_times and index in file_times:
+            created_at = (
+                ImageUtils.extract_created_at_from_metadata(img_bytes)
+                or file_times[index]
+            )
         try:
             pic_uuid = str(uuid.uuid4()) + ext
             logger.debug(f"Importing picture from uploaded bytes as id={pic_uuid}")
@@ -229,6 +242,7 @@ def _create_picture_imports(
                 image_bytes=img_bytes,
                 picture_uuid=pic_uuid,
                 pixel_sha=sampled_sha,
+                created_at=created_at,
                 original_file_name=original_name,
                 subfolder=subfolder,
             )

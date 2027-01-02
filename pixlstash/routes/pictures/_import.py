@@ -174,6 +174,26 @@ def _zip_files(zip_file: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     ]
 
 
+def _zip_member_time(info: zipfile.ZipInfo) -> Optional[datetime]:
+    """When the zip says the file was last changed, or ``None`` without a date.
+
+    A zip stores no time zone, so the time is read as this computer's, like an
+    EXIF date without one. 1980-01-01 is what a tool that sets no date leaves.
+    """
+    if info.date_time[:3] == (1980, 1, 1):
+        return None
+    try:
+        return datetime(*info.date_time).astimezone(timezone.utc)
+    except ValueError as exc:
+        logger.warning(
+            "Ignoring the date %s of %s in a zip: %s",
+            info.date_time,
+            info.filename,
+            exc,
+        )
+        return None
+
+
 # Reaper bounds. An opened-but-never-committed session leaks its .staging/ dir
 # and memory; a finished session is never popped otherwise. The reaper (run
 # opportunistically from the staging routes) evicts both.
@@ -540,6 +560,8 @@ def register_routes(router, server):
         # tags media with its stem in the same folder. A plain upload has no
         # folder; a zip member's folder is its directory inside the archive.
         uploaded_file_keys: list[tuple[str, str]] = []
+        # Upload index -> the date a zip gives the file.
+        zip_file_times: dict[int, datetime] = {}
         sidecar_text_by_key: dict[tuple[str, str], str] = {}
         allowed_caption_exts = {".txt"}
         if file is not None:
@@ -609,6 +631,9 @@ def register_routes(router, server):
                                         _decode_caption(data, info.filename),
                                     )
                                     continue
+                                file_time = _zip_member_time(info)
+                                if file_time is not None:
+                                    zip_file_times[len(uploaded_files)] = file_time
                                 uploaded_files.append((data, inner_ext, base_name))
                                 uploaded_file_keys.append(sidecar_key)
                                 added += 1
@@ -788,6 +813,7 @@ def register_routes(router, server):
                         dest_folder,
                         progress_callback=_on_picture_written,
                         on_file_failed=_on_file_failed,
+                        file_times=zip_file_times,
                     )
                 )
                 if len(failed_errors) == len(uploaded_files):
@@ -1576,7 +1602,9 @@ def register_routes(router, server):
                     ),
                 )
 
-        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
+        def _stage_media_bytes(
+            data: bytes, ext: str, original_name: str, file_time: Optional[datetime]
+        ) -> bool:
             """Write already-read media bytes into the staging dir (zip entries)."""
             if not data:
                 return False
@@ -1599,6 +1627,7 @@ def register_routes(router, server):
                     "original_file_name": os.path.basename(original_name),
                     "client_key": current_key,
                     "sidecar_folder": _zip_member_folder(current_folder, original_name),
+                    "file_time": file_time,
                 }
             )
             return True
@@ -1698,7 +1727,9 @@ def register_routes(router, server):
                                 _decode_caption(data, info.filename),
                             )
                         continue
-                    if _stage_media_bytes(data, inner_ext, info.filename):
+                    if _stage_media_bytes(
+                        data, inner_ext, info.filename, _zip_member_time(info)
+                    ):
                         added += 1
                     else:
                         unreadable.append(info.filename)

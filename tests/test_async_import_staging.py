@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -995,6 +996,45 @@ def _broken_zip_bytes(fault: str, broken: tuple[int, ...]) -> bytes:
             raw[local + 30] = 0xFF
         central += 46 + len(info.filename)
     return bytes(raw)
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_a_picture_from_a_zip_takes_the_date_the_zip_gives_it(owner_server, staged):
+    srv, client = owner_server
+    taken = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x0132] = "2011:02:03 04:05:06"
+    Image.new("RGB", (32, 32), (9, 90, 40 + staged)).save(taken, "JPEG", exif=exif)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, date, data in (
+            ("dated.png", (2015, 6, 1, 12, 30, 0), _png_bytes((1, 2, 3 + staged))),
+            ("own-date.jpg", (2015, 6, 1, 12, 30, 0), taken.getvalue()),
+            # What a tool that sets no date writes.
+            ("undated.png", (1980, 1, 1, 0, 0, 0), _png_bytes((7, 8, 9 + staged))),
+        ):
+            zf.writestr(zipfile.ZipInfo(name, date), data)
+    files = [("file", ("bundle.zip", buf.getvalue(), "application/zip"))]
+    before = datetime.now(timezone.utc)
+
+    if staged:
+        opened = client.post(f"{API}/pictures/import/staging", json={})
+        session = f"{API}/pictures/import/staging/{opened.json()['staging_id']}"
+        assert client.post(f"{session}/files", files=files).json()["staged"] == 3
+        client.post(f"{session}/commit")
+        _wait_for_stage(client, opened.json()["staging_id"], target=("completed",))
+    else:
+        r = client.post(f"{API}/pictures/import", files=files)
+        wait_for_import_task(client, r.json()["task_id"])
+
+    stored = {
+        pic.original_file_name: pic.created_at.replace(tzinfo=timezone.utc)
+        for pic in srv.vault.db.run_task(lambda s: s.exec(select(Picture)).all())
+    }
+    # A zip and an EXIF date without a time zone are both this computer's time.
+    assert stored["dated.png"] == datetime(2015, 6, 1, 12, 30).astimezone(timezone.utc)
+    assert stored["own-date.jpg"].year == 2011
+    assert stored["undated.png"] >= before
 
 
 ZIP_FAULTS = ["bad checksum", "bad data", "password", "unknown method", "damaged name"]

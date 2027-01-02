@@ -1554,6 +1554,7 @@ class ImageUtils:
         pixel_sha: Optional[str] = None,
         subfolder: Optional[str] = None,
         move_source: bool = False,
+        file_time: Optional[datetime] = None,
     ) -> Picture:
         """
         Create a Picture from a file path, using metadata for created_at if available.
@@ -1567,20 +1568,28 @@ class ImageUtils:
                 :meth:`create_picture_from_bytes`.
             move_source: Move the source file into the library instead of
                 copying it, for a source nothing reads afterwards.
+            file_time: When the picture was last changed, for a source written
+                just now whose own time says nothing.
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
         if VideoUtils.is_video_file(source_file_path):
-            created_at = VideoUtils.extract_created_at_from_file(
-                source_file_path
-            ) or datetime.fromtimestamp(
-                os.path.getmtime(source_file_path), tz=timezone.utc
+            created_at = (
+                VideoUtils.extract_created_at_from_file(source_file_path)
+                or file_time
+                or datetime.fromtimestamp(
+                    os.path.getmtime(source_file_path), tz=timezone.utc
+                )
             )
         else:
             with open(source_file_path, "rb") as f:
                 image_bytes = f.read()
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=source_file_path
+            created_at = (
+                ImageUtils.extract_created_at_from_metadata(
+                    image_bytes,
+                    fallback_file_path=None if file_time else source_file_path,
+                )
+                or file_time
             )
         with open(source_file_path, "rb") as source:
             return ImageUtils._create_picture(

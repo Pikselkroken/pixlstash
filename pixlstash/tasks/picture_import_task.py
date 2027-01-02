@@ -93,7 +93,8 @@ class PictureImportTask(BaseTask):
         _db: The application ``VaultDatabase``.
         _staged_files: List of ``{"file_path", "original_file_name",
             "client_key", "sidecar_folder"}`` staged entries to ingest. The
-            folder is the label its captions are matched in.
+            folder is the label its captions are matched in. One from a zip
+            also has ``"file_time"``, the date the zip gives the file.
         _project_id: Optional project the imported pictures are added to.
         _staging_id: The staging-session id (carried into the result/logs).
         _staging_dir: Absolute path of the staging directory to remove when done.
@@ -422,6 +423,7 @@ class PictureImportTask(BaseTask):
                     pixel_sha=pixel_sha,
                     subfolder=subfolder,
                     move_source=True,
+                    file_time=entry.get("file_time"),
                 )
                 create_s.append(time.perf_counter() - create_started)
                 pic.imported_at = datetime.now(timezone.utc)
