@@ -531,6 +531,8 @@ Add/remove user tags; bulk clear; confirm or reject model-predicted tags (`TagPr
 
 **The label ledger in bulk (#2675).** `GET /tag_predictions/labels` pages through every `TagPrediction` row carrying a POS or NEG verdict (`tag_prediction_service.list_labels`), so a tool that trains or evaluates a tagger reads the verdicts from the library instead of keeping its own copy. It filters on `tag`, `label_source` (default `human`), `label_state` and `labeled_since`, leaves out pictures on the Scrapheap, and orders by prediction id. `OWNER_ONLY`, and on `READ_BLOCKED_GET_PATHS`. Read-only. Contract: `docs/integration_architecture.md` §2.8. Tests: `tests/test_tag_predictions_api.py`.
 
+**The face-crop retag keeps a person's tags too.** `retag_face_crops`, offered when *Whole-face close-up* is switched on, deletes the four crop tags of every picture with a face so the tagger writes them again. It keeps a row with `Tag.source` `"human"` or a human POS ledger row. Test: `tests/test_tag_prediction_scope.py`.
+
 ### `projects.py`, `picture_sets.py`, `stacks.py`
 Standard CRUD; set/stack membership management; stack reordering.
 
@@ -2852,7 +2854,7 @@ Modules in [pixlstash/services/](../pixlstash/services/) contain business logic 
 | [services/review_service.py](../pixlstash/services/review_service.py) | Service layer for review sessions (one tag + a frozen scope + one scan's results): create, scan-once, append-only refresh, archive/abort, and per-item decisions. `Review.source` and `candidate_limit` freeze which candidate source fills the queue, so a refresh asks the same way |
 | [services/picture_changes_service.py](../pixlstash/services/picture_changes_service.py) | When each picture, person, set and Folders-tree folder last changed, derived on request from the operation log, the human label ledger and import times (§24.4) |
 | [services/operation_log_service.py](../pixlstash/services/operation_log_service.py) | The operation log (§21): snapshots the reversible metadata facets of the affected pictures before and after a mutation, records the diff as one append-only `Operation` row (with a batch id when it is part of a bulk action), and applies a recorded state back for undo/redo. `run_recorded_metadata_task` is the wrapper mutation sites call instead of `vault.db.run_task`, so capture, mutation and recording share one queued task |
-| [services/impossible_tag_clear_service.py](../pixlstash/services/impossible_tag_clear_service.py) | Bulk-clear the filter-implied wrong tags for the human-reviewed "Impossible tags" grid selection (recording a human NEG per removed tag), plus the symmetric undo; used by the impossible-tags routes |
+| [services/impossible_tag_clear_service.py](../pixlstash/services/impossible_tag_clear_service.py) | Bulk-clear the filter-implied wrong tags for the human-reviewed "Impossible tags" grid selection (recording a human NEG per removed tag), plus the symmetric undo; used by the impossible-tags routes. A picture without any `Face` row has not been checked for faces yet, so the filter leaves it out and the clear does not touch it |
 
 ### 10.1 DB access rule for services (enforced in CI)
 

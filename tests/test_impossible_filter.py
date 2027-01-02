@@ -7,6 +7,7 @@ picture's own tags/faces (no precomputed queue). The load-bearing guarantees:
   * ``no_humans`` selects no-detected-face pictures tagged "no humans"/"scenery" that
     also carry a person-tag;
   * both are no-face-gated (a picture with a real face is never selected);
+  * a picture that was not checked for faces yet is never selected;
   * multiple kinds are OR'd; an unset filter changes nothing.
 """
 
@@ -22,14 +23,16 @@ def _make_session() -> Session:
 
 
 def _add_picture(
-    session: Session, path: str, *, real_face: bool, tags: list[str]
+    session: Session, path: str, *, real_face: bool | None, tags: list[str]
 ) -> int:
     pic = Picture(file_path=path, pixel_sha=path, format="JPEG")
     session.add(pic)
     session.commit()
     session.refresh(pic)
     # real_face=False → a sentinel face row (face_index=-1), i.e. "no face detected".
-    session.add(Face(picture_id=pic.id, face_index=0 if real_face else -1))
+    # real_face=None → no face row at all, i.e. "not checked for faces yet".
+    if real_face is not None:
+        session.add(Face(picture_id=pic.id, face_index=0 if real_face else -1))
     for tag in tags:
         session.add(Tag(picture_id=pic.id, tag=tag))
     session.commit()
@@ -53,10 +56,15 @@ def test_live_impossible_filters():
         # D: no face, only a hair tag (no meta-tag, no face-requiring) → neither matches.
         d = _add_picture(s, "/d.jpg", real_face=False, tags=["brown hair"])
 
-        assert _find(s) == {a, b, c, d}  # unset filter: everyone
+        # E: not checked for faces yet, both kinds of tags → neither matches.
+        e = _add_picture(
+            s, "/e.jpg", real_face=None, tags=["no humans", "face", "brown hair"]
+        )
+
+        assert _find(s) == {a, b, c, d, e}  # unset filter: everyone
         assert _find(s, impossible_sources=["no_face"]) == {b}
         assert _find(s, impossible_sources=["no_humans"]) == {a}
         # OR of both kinds
         assert _find(s, impossible_sources=["no_face", "no_humans"]) == {a, b}
         # an unrecognised kind contributes no clause (no rows, not an error)
-        assert _find(s, impossible_sources=["object"]) == {a, b, c, d}
+        assert _find(s, impossible_sources=["object"]) == {a, b, c, d, e}

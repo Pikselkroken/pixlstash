@@ -38,6 +38,7 @@ from fastapi.testclient import TestClient
 from pixlstash.db_models import (
     Face,
     Picture,
+    TAG_SOURCE_HUMAN,
     Tag,
     is_description_sentinel,
     is_tag_sentinel,
@@ -350,8 +351,9 @@ def test_bulk_reset_tags_scope(env):
 def test_face_crop_retag_redoes_only_face_pictures_crop_tags(env):
     """POST /taggers/face-crop-retag (#1662): owner only, and narrower than
     reset_tags - on a picture with a frame-0 face it drops only the crop-owned
-    tags and non-human predictions, keeps hand-added tags and human labels,
-    and queues the picture; a picture without a face is left alone."""
+    tags and non-human predictions, keeps hand-added tags (also a crop tag from
+    a caption file) and human labels, and queues the picture; a picture without
+    a face is left alone."""
     server, client, anon, picture_ids, scoped = env
     _detach_finders(
         server, [TaskType.TAGGER, TaskType.FACE_EXTRACTION, TaskType.FACE_MODEL_REFRESH]
@@ -373,6 +375,8 @@ def test_face_crop_retag_redoes_only_face_pictures_crop_tags(env):
         # A crop tag a human confirmed, and a tag LIKE '__tag%' would match.
         session.add(Tag(picture_id=face_pic, tag="flux chin"))
         session.add(Tag(picture_id=face_pic, tag="a tagline"))
+        # A crop tag from a caption file: a person's, with no ledger row.
+        session.add(Tag(picture_id=face_pic, tag="blocky", source=TAG_SOURCE_HUMAN))
         session.add(
             TagPrediction(
                 picture_id=face_pic,
@@ -429,7 +433,13 @@ def test_face_crop_retag_redoes_only_face_pictures_crop_tags(env):
     assert r.status_code == 200, r.text
     assert r.json() == {"count": 1}
     after = server.vault.db.run_immediate_read_task(tags)
-    assert after[face_pic] == {"my own tag", "flux chin", "a tagline", "__tag"}
+    assert after[face_pic] == {
+        "my own tag",
+        "flux chin",
+        "a tagline",
+        "blocky",
+        "__tag",
+    }
     assert after[faceless_pic] == {"malformed eyes", "my own tag"}
     assert not _prediction_exists(server, face_pic, "malformed eyes")
     assert _prediction_exists(server, face_pic, "flux chin"), (

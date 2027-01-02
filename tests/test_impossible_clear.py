@@ -25,7 +25,7 @@ def _add(
     session: Session,
     path: str,
     *,
-    real_face: bool,
+    real_face: bool | None,
     tags: list[str],
     description: str | None = None,
     human_tags: tuple[str, ...] = (),
@@ -36,7 +36,9 @@ def _add(
     session.add(pic)
     session.commit()
     session.refresh(pic)
-    session.add(Face(picture_id=pic.id, face_index=0 if real_face else -1))
+    # None: no face row at all, the picture was not checked for faces yet.
+    if real_face is not None:
+        session.add(Face(picture_id=pic.id, face_index=0 if real_face else -1))
     for t in tags:
         session.add(
             Tag(picture_id=pic.id, tag=t, source="human" if t in human_tags else None)
@@ -101,6 +103,28 @@ def test_clear_records_neg_and_is_no_face_gated_and_undo():
             led = _ledger(s, p1, tag)
             assert led.label_state == "UNKNOWN"
             assert led.label_source is None
+
+
+def test_clear_leaves_a_picture_not_checked_for_faces_yet():
+    """Its tags can come from a caption file, before any face check ran."""
+    with _session() as s:
+        tags = ["no humans", "face", "brown hair"]
+        waiting = _add(
+            s,
+            "/waiting.jpg",
+            real_face=None,
+            tags=tags,
+            description="a wooden wardrobe with a mirror",
+        )
+        checked = _add(s, "/checked.jpg", real_face=False, tags=tags)
+
+        removed = clear_in_session(
+            s, [waiting, checked], ["no_face", "no_humans", "object"]
+        )
+
+        assert set(removed) == {(checked, "face", None), (checked, "brown hair", None)}
+        assert _tags(s, waiting) == set(tags)
+        assert _ledger(s, waiting, "face") is None
 
 
 def test_no_face_filter_keeps_hair():
