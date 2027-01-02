@@ -10,8 +10,10 @@ import tempfile
 import numpy as np
 import pytest
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import Session, delete, select
 
+from pixlstash.database import _compute_picture_metadata_hashes
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.inference import anime_face_detector
 from pixlstash.inference.anime_face_detector import (
@@ -461,6 +463,117 @@ def test_a_face_drawn_or_a_purge_during_detection_costs_the_batch_nothing(
             select(Face).where(Face.picture_id == purged)
         ).all()
     )
+
+
+CROP = {"width": 400, "height": 300, "x": 100, "y": 0, "side": 300}
+
+
+@pytest.fixture
+def faceless(server):
+    """``faceless(n)`` adds n pictures without a face row; removed afterwards."""
+    made: list[int] = []
+
+    def add(count: int) -> list[int]:
+        def create(session: Session):
+            pics = [Picture(file_path=f"drawn/new-{i}.png") for i in range(count)]
+            session.add_all(pics)
+            session.commit()
+            return [pic.id for pic in pics]
+
+        ids = server.vault.db.run_task(create)
+        made.extend(ids)
+        return ids
+
+    yield add
+
+    def remove(session: Session):
+        session.exec(delete(Face).where(Face.picture_id.in_(made)))
+        session.exec(delete(Picture).where(Picture.id.in_(made)))
+        session.commit()
+
+    server.vault.db.run_task(remove)
+
+
+def _store_faces(server, ids, faces_of=lambda pid: (0,)):
+    """Save one detected batch the way the task does; returns the write's future."""
+    return FaceExtractionTask(server.vault.db, None, [])._flush_to_db(
+        [
+            Face(picture_id=pid, frame_index=0, face_index=index, bbox=[5, 5, 25, 25])
+            for pid in ids
+            for index in faces_of(pid)
+        ],
+        [(pid, CROP) for pid in ids],
+    )
+
+
+def test_the_square_crops_of_a_batch_are_stored_with_one_statement(server, faceless):
+    """Saving a batch takes as many statements for twelve pictures as for two.
+
+    Only the faces are inserted one by one. A crop is no part of the metadata
+    hash, so that is worked out once, for the faces.
+    """
+    engine = server.vault.db._engine
+    statements: list[str] = []
+
+    def on_statement(conn, cursor, statement, *_rest):
+        if not statement.startswith("INSERT INTO face "):
+            statements.append(statement)
+
+    seen = {}
+    for count in (2, 12):
+        ids = faceless(count)
+        event.listen(engine, "before_cursor_execute", on_statement)
+        try:
+            _store_faces(server, ids).result()
+        finally:
+            event.remove(engine, "before_cursor_execute", on_statement)
+        updates = [s for s in statements if s.startswith("UPDATE picture ")]
+        seen[count] = len(statements)
+        assert sum("square_crop_side=" in s for s in updates) == 1
+        assert sum("metadata_hash=" in s for s in updates) == 1
+        statements.clear()
+
+        assert [_state(server, pid)["crop"] for pid in ids] == [(100, 0, 300)] * count
+
+        def hashes(session: Session, ids=ids):
+            stored = session.exec(
+                select(Picture.id, Picture.metadata_hash).where(Picture.id.in_(ids))
+            ).all()
+            return dict(stored), _compute_picture_metadata_hashes(session, ids)
+
+        stored, computed = server.vault.db.run_immediate_read_task(hashes)
+        assert stored == computed
+    assert seen[2] == seen[12], "the work grows with the pictures in the batch"
+
+
+def test_a_batch_whose_faces_clash_stores_no_crop_either(server, faceless):
+    """Two detections in one slot roll the write back; no crop outlives its faces."""
+    ids = faceless(3)
+    clash = ids[1]
+    _store_faces(server, ids, lambda pid: (0, 0) if pid == clash else (0,)).result()
+    for pid in ids:
+        state = _state(server, pid)
+        assert (state["faces"], state["crop"]) == ([], (None, None, None))
+
+
+def test_a_crop_that_cannot_be_stored_leaves_the_faces(server, faceless):
+    """The people a picture was imported with are matched to its faces right after
+    this save, and only once, so the faces must be there."""
+    ids = faceless(2)
+    engine = server.vault.db._engine
+
+    def refuse(conn, cursor, statement, *_rest):
+        if "square_crop_side=" in statement:
+            raise RuntimeError("test: the crop cannot be stored")
+
+    event.listen(engine, "before_cursor_execute", refuse)
+    try:
+        _store_faces(server, ids).result()
+    finally:
+        event.remove(engine, "before_cursor_execute", refuse)
+    for pid in ids:
+        state = _state(server, pid)
+        assert (len(state["faces"]), state["crop"]) == (1, (None, None, None))
 
 
 # ── the real model, when it is on disk ───────────────────────────────────────

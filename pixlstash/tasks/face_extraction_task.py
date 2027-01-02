@@ -10,7 +10,7 @@ from typing import Callable, List
 
 import cv2
 import numpy as np
-from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import bindparam, inspect as sa_inspect, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.attributes import NO_VALUE
 from sqlmodel import select
@@ -56,6 +56,19 @@ CROP_EXPAND_SCALE = 1.25
 # The cold-load cost is covered by estimate_face_extraction_vram_mb the first
 # time; subsequent tasks only pay for activation memory during a forward pass.
 INSIGHTFACE_INFERENCE_SCRATCH_MB = 150
+
+# The square crop of one picture; run with one set of values per picture.
+_STORE_SQUARE_CROP = (
+    update(Picture.__table__)
+    .where(Picture.__table__.c.id == bindparam("pid"))
+    .values(
+        thumbnail_width=bindparam("crop_width"),
+        thumbnail_height=bindparam("crop_height"),
+        square_crop_x=bindparam("crop_x"),
+        square_crop_y=bindparam("crop_y"),
+        square_crop_side=bindparam("crop_side"),
+    )
+)
 
 
 class FaceExtractionTask(BaseTask):
@@ -1206,20 +1219,17 @@ class FaceExtractionTask(BaseTask):
                 )
                 return
 
-            for picture_id, crop in crops:
-                if picture_id not in still_faceless:
-                    continue
-                picture = session.get(Picture, picture_id)
-                if picture is None:
-                    continue
-                if crop:
-                    picture.thumbnail_width = crop.get("width")
-                    picture.thumbnail_height = crop.get("height")
-                    picture.square_crop_x = crop.get("x")
-                    picture.square_crop_y = crop.get("y")
-                    picture.square_crop_side = crop.get("side")
-                session.add(picture)
+            # A plain UPDATE is enough: no crop is part of the metadata hash, and a
+            # picture that was purged matches no row.
+            framed = [
+                {"pid": picture_id} | {f"crop_{key}": crop[key] for key in crop}
+                for picture_id, crop in crops
+                if crop and picture_id in still_faceless
+            ]
+            if not framed:
+                return
             try:
+                session.execute(_STORE_SQUARE_CROP, framed)
                 session.commit()
             except Exception as exc:
                 session.rollback()

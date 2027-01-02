@@ -14,7 +14,7 @@ processed first and never starved by a refresh.
 import time
 from typing import Callable
 
-from sqlalchemy import or_
+from sqlalchemy import func, literal_column, union_all
 from sqlmodel import Session, select
 from sqlalchemy.orm import selectinload
 
@@ -118,18 +118,20 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
         # pack. Without this guard the refresh sweep would select the picture and
         # FaceModelRefreshTask would re-detect and delete the manual annotation as
         # "no longer detected" - the box vanishes silently after being drawn.
-        stale_face_subq = (
-            select(Face.picture_id)
-            .where(
-                Face.features.is_not(None),
-                or_(
-                    Face.model_pack != current_pack,
-                    Face.model_pack.is_(None),
-                ),
+        # The expression ``ix_face_model_pack`` is on; no recorded pack sorts first.
+        # One SELECT per range of it: asked for with ``!=`` or in one OR, SQLite
+        # steps over every face of the current pack as well.
+        stored_pack = func.coalesce(Face.model_pack, literal_column("''"))
+        stale_faces = union_all(
+            *(
+                select(Face.picture_id).where(Face.features.is_not(None), other_pack)
+                for other_pack in (
+                    stored_pack < current_pack,
+                    stored_pack > current_pack,
+                )
             )
-            .distinct()
         )
-        return (Picture.id.in_(stale_face_subq),)
+        return (Picture.id.in_(stale_faces),)
 
     @staticmethod
     def _fetch_stale_pack_pictures(

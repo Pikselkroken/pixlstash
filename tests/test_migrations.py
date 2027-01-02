@@ -3003,6 +3003,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_face_model_pack"}
 
 # Columns whose values a data-only migration after 0156 clears, so that a
 # finder computes them again. The 0156 test leaves their values out of its row
@@ -3866,7 +3867,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3876,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
@@ -3909,3 +3909,59 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
                 "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
             ).fetchall()
         assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_indexes_the_faces_of_a_populated_vault():
+    """The upgrade indexes the faces and keeps them, the downgrade drops the
+    index, and a re-run is a no-op."""
+    previous = "0180_merge_reference_sets_and_face_frame_time"
+
+    def faces(conn):
+        return conn.execute(
+            "SELECT id, picture_id, features, model_pack FROM face ORDER BY id"
+        ).fetchall()
+
+    def index_sql(conn):
+        return conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'ix_face_model_pack'"
+        ).fetchall()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            fresh = index_sql(conn)
+        assert len(fresh) == 1
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert index_sql(conn) == []
+            insert_minimal_row(conn, "picture", id=1, file_path="people.png")
+            for face_id, features, model_pack in (
+                (1, b"\x01" * 2048, "buffalo_l"),
+                (2, None, None),
+            ):
+                insert_minimal_row(
+                    conn,
+                    "face",
+                    id=face_id,
+                    picture_id=1,
+                    face_index=face_id,
+                    features=features,
+                    model_pack=model_pack,
+                )
+            conn.commit()
+            before = faces(conn)
+        assert len(before) == 2
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert index_sql(conn) == fresh
+            assert faces(conn) == before
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
