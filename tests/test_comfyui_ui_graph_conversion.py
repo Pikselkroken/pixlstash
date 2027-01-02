@@ -20,7 +20,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
+from pixlstash.routes.comfyui import without_peoples_picks
 from pixlstash.services.comfyui_editor_graph import (
     _depths,
     cloud_document,
@@ -1877,6 +1879,171 @@ def _encoder(node_id=6, stale="the encoder's own stale text"):
     )
 
 
+_ROWS = {
+    "template": {
+        "required": {
+            "lora_name": [["a.safetensors", "b.safetensors"], {}],
+            "strength": ["FLOAT", {"default": 1.0}],
+            "enabled": ["BOOLEAN", {"default": True}],
+        }
+    },
+    "min": 1,
+    "max": 3,
+}
+NAMED_OBJECT_INFO = {
+    # As ComfyUI 0.50 declares it: ``chroma_subsampling`` is newer than the
+    # file, and ``codec`` is a widget only the editor draws.
+    "MakeVideo": {
+        "input": {
+            "required": {"fps": ["FLOAT", {"default": 30.0}]},
+            "optional": {
+                "bit_depth": [["auto", "8"], {"default": "auto"}],
+                "chroma_subsampling": [["auto", "none"], {"default": "auto"}],
+                "color_space": [["sRGB", "HDR"], {"default": "sRGB"}],
+            },
+        },
+    },
+    "Palette": {
+        "input": {"required": {"palette": ["COLORS", {}], "count": ["INT", {}]}}
+    },
+    "LoadLoras": {
+        "input": {
+            "required": {
+                "loras": ["COMFY_DYNAMICGROUP_V3", _ROWS],
+                "note": ["STRING", {"default": ""}],
+            }
+        },
+    },
+}
+
+
+def _named(node_type, values, named):
+    """One node that holds its values in both of ComfyUI's forms."""
+    node = _node(1, node_type, widgets=values) | {"widgets_values_named": named}
+    prompt, problems = convert_ui_graph_to_api(_graph([node], []), NAMED_OBJECT_INFO)
+    return prompt and prompt["1"]["inputs"], problems
+
+
+class TestValuesSavedByName:
+    """ComfyUI saves each setting by position and, since 1.59, by name too.
+
+    It restores a file by name, so a file reads here as it opens there.
+    """
+
+    def test_a_setting_the_node_gained_since_does_not_shift_the_others(self):
+        named = {
+            "fps": 24,
+            "bit_depth": "8",
+            "color_space": "sRGB",
+            "codec": "none",
+        }
+        inputs, problems = _named("MakeVideo", [24, "8", "sRGB", "none"], named)
+        assert problems == []
+        assert inputs == {
+            "fps": 24,
+            "bit_depth": "8",
+            "chroma_subsampling": "auto",
+            "color_space": "sRGB",
+        }
+
+    def test_a_name_the_file_lacks_takes_its_default_and_not_its_position(self):
+        inputs, problems = _named("MakeVideo", [24, "8", "none", "HDR"], {"fps": 12})
+        assert problems == []
+        assert inputs == {
+            "fps": 12,
+            "bit_depth": "auto",
+            "chroma_subsampling": "auto",
+            "color_space": "sRGB",
+        }
+
+    def test_a_value_only_the_editor_can_draw_is_sent(self):
+        colors = ["#102030", "#405060"]
+        inputs, problems = _named(
+            "Palette", [colors, 2], {"palette": colors, "count": 2}
+        )
+        assert problems == []
+        # A list would read as a wire, so ComfyUI wraps one.
+        assert inputs == {"palette": {"__value__": colors}, "count": 2}
+
+    def test_a_subgraph_reads_its_own_values_by_name(self):
+        graph = _subgraph_workflow(instance_values=["gone", 9.0])
+        graph["nodes"][1]["widgets_values_named"] = {"factor": 2.5}
+        prompt, problems = convert_ui_graph_to_api(graph, SUBGRAPH_OBJECT_INFO)
+        assert problems == []
+        assert prompt["2:5"]["inputs"]["factor"] == 2.5
+
+    def test_a_custom_combo_reads_its_options_by_name(self):
+        named = {"choice": "Music", "index": 0, "option1": "SFX", "option2": "Music"}
+        node = _node(1, "CustomCombo", widgets=["SFX", 0, "SFX", "Music", ""])
+        prompt, problems = convert_ui_graph_to_api(
+            _graph([node | {"widgets_values_named": named}], []),
+            CUSTOM_WIDGET_OBJECT_INFO,
+        )
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"choice": "Music", "index": 1}
+
+    def test_a_persons_lora_named_only_by_name_refuses_the_export(self):
+        """What is converted here is what was checked for people's LoRAs."""
+        node = _node(1, "LoraLoader", widgets=["style.safetensors", 1])
+        named = {"lora_name": "Ann.safetensors", "strength_model": 1}
+        graph = _graph([node | {"widgets_values_named": named}], [])
+        with pytest.raises(HTTPException) as refused:
+            without_peoples_picks(graph, {"0" * 64}, filenames={"ann.safetensors"})
+        assert refused.value.status_code == 409
+
+
+class TestRowsOfSettings:
+    """``COMFY_DYNAMICGROUP_V3``: a count, then that many rows of settings."""
+
+    VALUES = [2, "a.safetensors", 0.5, True, "b.safetensors", 1, False, "hi"]
+    SENT = {
+        "loras.0.lora_name": "a.safetensors",
+        "loras.0.strength": 0.5,
+        "loras.0.enabled": True,
+        "loras.1.lora_name": "b.safetensors",
+        "loras.1.strength": 1,
+        "loras.1.enabled": False,
+        "note": "hi",
+    }
+
+    def test_rows_are_read_by_name(self):
+        # By position every value here is wrong.
+        inputs, problems = _named("LoadLoras", [1, "x"], {"loras": 2, **self.SENT})
+        assert problems == []
+        assert inputs == self.SENT
+
+    def test_rows_are_read_by_position_in_an_older_file(self):
+        inputs, problems = _named("LoadLoras", self.VALUES, None)
+        assert problems == []
+        assert inputs == self.SENT
+
+    @pytest.mark.parametrize("count", [4, 10**9, 1.5, "2", None, True])
+    def test_a_number_of_rows_the_node_cannot_have_is_refused(self, count):
+        for named in (None, {"loras": count, "note": ""}):
+            inputs, problems = _named("LoadLoras", [count, "a.safetensors"], named)
+            assert inputs is None
+            assert "loras" in problems[0]
+
+    def test_a_node_without_its_count_has_the_fewest_rows(self):
+        given = {"loras.0.lora_name": "b.safetensors", "note": "hi"}
+        for count in ({}, {"loras": 0}):
+            inputs, problems = _named("LoadLoras", [], given | count)
+            assert problems == []
+            assert inputs == given | {
+                "loras.0.strength": 1.0,
+                "loras.0.enabled": True,
+            }
+
+    def test_a_graph_with_rows_is_laid_out_and_reads_back_the_same(self):
+        graph = {"1": {"class_type": "LoadLoras", "inputs": self.SENT}}
+        layout, why = editor_graph(graph, NAMED_OBJECT_INFO)
+        assert why is None
+        assert layout["nodes"][0]["widgets_values"] == self.VALUES
+        prompt, problems = convert_ui_graph_to_api(layout, NAMED_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"] == self.SENT
+
+
 class TestPrimitiveNode:
     def test_its_value_lands_on_the_widget_and_it_is_not_sent(self):
         graph = _graph(
@@ -2684,3 +2851,69 @@ def test_nodes_numbered_anew_come_back_under_their_own_ids():
     back = with_own_ids(back, document)
     assert set(back) == {"30:6", "2"}
     assert back["2"]["inputs"]["source"] == ["30:6", 0]
+
+
+def _by_name(node, **named):
+    return node | {"widgets_values_named": named}
+
+
+def test_a_value_changed_here_wins_over_the_name_the_layout_saved_it_under():
+    """The layout's copy by name is from before; the graph is what runs."""
+    layout, why = editor_graph(_RUNS, _KEYED)
+    assert why is None
+    layout["nodes"] = [
+        _by_name(node, text="a cat") if node["type"] == "Text" else node
+        for node in layout["nodes"]
+    ]
+    graph = deepcopy(_RUNS)
+    graph["1"]["inputs"]["text"] = "a dog"
+    document, why, removed = cloud_document(
+        graph, _KEYED, layout, SECRET_FIELD_RE.search
+    )
+    assert why is None
+    assert "rebuilt" not in removed, "the saved layout is not used"
+    assert "a cat" not in json.dumps(document)
+    back, _ = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    prompt, problems = convert_ui_graph_to_api(back, _KEYED)
+    assert problems == []
+    assert prompt["1"]["inputs"] == {"text": "a dog"}
+
+
+def _key_back(saved):
+    """A bypassed node's key after Comfy Cloud saved the node as *saved*."""
+    _, document, removed = _sent(
+        _by_name(
+            _bypassed(widgets_values=["mine", SECRET]), name="mine", api_key=SECRET
+        )
+    )
+    assert SECRET not in json.dumps(document)
+    sent = next(node for node in document["nodes"] if node["id"] == 9)
+    assert "widgets_values_named" not in sent
+    sent |= saved
+    back, _ = put_back(document, json.loads(json.dumps(removed)), _KEYED)
+    return next(node for node in back["nodes"] if node["id"] == 9)
+
+
+def test_a_key_comes_back_under_its_name_too():
+    """Comfy Cloud writes its own copy by name, with the key left empty."""
+    node = _key_back({"widgets_values_named": {"name": "mine", "api_key": ""}})
+    assert node["widgets_values"] == ["mine", SECRET]
+    assert node["widgets_values_named"] == {"name": "mine", "api_key": SECRET}
+
+
+def test_a_key_typed_on_comfy_cloud_stands_under_its_name_too():
+    node = _key_back(
+        {
+            "widgets_values": ["mine", "typed there"],
+            "widgets_values_named": {"name": "mine", "api_key": "typed there"},
+        }
+    )
+    assert node["widgets_values"] == ["mine", "typed there"]
+    assert node["widgets_values_named"] == {"name": "mine", "api_key": "typed there"}
+
+
+def test_a_key_whose_name_the_node_lost_is_still_read():
+    """Without a place by name, the copy by name would hide the key."""
+    node = _key_back({"widgets_values_named": {"name": "mine"}})
+    assert node["widgets_values"] == ["mine", SECRET]
+    assert "widgets_values_named" not in node

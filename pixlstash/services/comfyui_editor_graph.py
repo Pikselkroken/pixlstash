@@ -18,10 +18,13 @@ from copy import deepcopy
 
 from pixlstash.services.comfyui_ui_graph import (
     _DYNAMIC_COMBO,
+    _DYNAMIC_GROUP,
+    _NAMED_VALUES,
     _NO_DEFAULT,
     _UNSAVED_WIDGETS,
     _declared_default,
     _declared_inputs,
+    _dynamic_group_inputs,
     _dynamic_option_inputs,
     _extra_widget_slots,
     _has_upload_button,
@@ -169,6 +172,12 @@ def _slots(node: dict, graph: dict, object_info: dict) -> tuple[list, list]:
         else:
             value = _declared_default(type_field, options)
             value = None if value is _NO_DEFAULT else value
+        if type_field == _DYNAMIC_GROUP:
+            # The graph names each row's inputs and not how many rows there are.
+            value = _declared_default(type_field, options)
+            while any(key.startswith(f"{name}.{value}.") for key in given):
+                value += 1
+            declared[index:index] = _dynamic_group_inputs(name, options, value) or []
         values.append(value)
         if _extra_widget_slots(options) or control_by_name(name, type_field, options):
             values.append("fixed")
@@ -876,6 +885,18 @@ def _other_values(graph: dict, back: dict | None) -> list[tuple] | None:
     return found
 
 
+def _by_position(layout: dict) -> dict:
+    """A copy of *layout* that holds its widget values once, by position.
+
+    Everything here blanks, compares and writes that list. The same values by
+    name would go past it, and ComfyUI opens a document with those.
+    """
+    layout = deepcopy(layout)
+    for _where, node in _all_nodes(layout):
+        node.pop(_NAMED_VALUES, None)
+    return layout
+
+
 def _with_values(layout: dict, graph: dict, object_info: dict) -> dict | None:
     """*layout* with *graph*'s values in its widgets, or ``None``.
 
@@ -942,7 +963,7 @@ def cloud_document(
             what *graph* says, the graph is laid out anew in its places.
         is_secret: Whether a widget of this name holds a credential.
     """
-    layout = layout if is_ui_graph(layout) else None
+    layout = _by_position(layout) if is_ui_graph(layout) else None
     if layout is None and graph is None:
         return None, "it holds no workflow", {}
     if graph is None:
@@ -1034,6 +1055,18 @@ def put_back(
             return path[0] in _PARTS
         return True
 
+    def put_by_name(node: dict, place: list | None, value) -> None:
+        """*value* under its name too, which is where ComfyUI reads it."""
+        named = node.get(_NAMED_VALUES)
+        if not isinstance(named, dict):
+            return
+        how, name = place or (None, None)
+        if how != "name" or name not in named:
+            # The same values by position are all there is to go by.
+            del node[_NAMED_VALUES]
+        elif named[name] in _NOTHING:
+            named[name] = value
+
     for entry in entries:
         where, node_id, kind, path, value, *place = entry
         is_widget = node_id is not None and path[0] == "widgets_values"
@@ -1062,6 +1095,8 @@ def put_back(
             continue
         if put(target, path, value):
             placed.append(entry)
+        if is_widget:
+            put_by_name(target, place[0] if place else None, value)
     for kind, gone in moved.items():
         # Settings of nodes that moved: theirs again where they all had the same.
         settings = [[entry[3:5] for entry in held] for held in gone.values()]

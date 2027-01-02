@@ -18,7 +18,10 @@ at.** ``/object_info`` is the same map the frontend builds its widgets from: it
 names every input of every installed class, in declaration order, and marks the
 ones that carry an extra frontend-only widget (``control_after_generate`` after
 a seed, the upload button on a file picker). With it in hand the positional
-``widgets_values`` array maps onto named inputs the way the editor maps it.
+``widgets_values`` array maps onto named inputs the way the editor maps it. A
+file from a current ComfyUI also keeps every value by name
+(``widgets_values_named``), and then the names are read and the array is not,
+which is what the editor does when it opens the file.
 
 What the map does not say is read from the frontend's own source (ComfyUI
 frontend 1.55.18) into small rules here: the widgets an extension adds to a
@@ -250,6 +253,7 @@ _GET_NODE = "GetNode"
 # widget is dropped and another added, and the values land on the wrong inputs.
 # A swap between two widgets of the SAME type is invisible to this and to any
 # other check the array allows - the honest residual, not a claim of safety.
+# A node that also saves its values by name does not have this problem.
 _TYPE_HOLDS = {
     "INT": lambda value: isinstance(value, int) and not isinstance(value, bool),
     "FLOAT": lambda value: (
@@ -260,6 +264,10 @@ _TYPE_HOLDS = {
     "COLOR": lambda value: isinstance(value, str),
     "BOUNDING_BOXES": lambda value: isinstance(value, list),
 }
+
+# Where a current ComfyUI keeps a node's widget values by widget name, beside the
+# positional array. Its editor restores from this one and ignores the array.
+_NAMED_VALUES = "widgets_values_named"
 
 # Node.mode in the editor graph: 2 is muted, 4 is bypassed. Neither runs.
 _MODE_MUTED = 2
@@ -336,6 +344,27 @@ def _dynamic_option_inputs(
     return None
 
 
+# ComfyUI's V3 dynamic group: a number of rows that each hold the same inputs,
+# such as the LoRAs of `LoadLoraModel`. The editor inserts the rows' widgets
+# straight after the one that counts them, named `<group>.<row>.<input>`
+# (frontend `dynamicGroupWidget.ts`), and never sends the count itself.
+_DYNAMIC_GROUP = "COMFY_DYNAMICGROUP_V3"
+
+
+def _dynamic_group_inputs(
+    name: str, options: dict, rows
+) -> list[tuple[str, object, dict, bool]] | None:
+    """The inputs of a group's rows, or None for a count it cannot have."""
+    if not _TYPE_HOLDS["INT"](rows) or rows > options.get("max", rows):
+        return None
+    row = _declared_inputs({"input": options.get("template") or {}})
+    return [
+        (f"{name}.{number}.{n}", t, o, r)
+        for number in range(max(rows, options.get("min", 0)))
+        for n, t, o, r in row
+    ]
+
+
 _NO_DEFAULT = object()
 
 
@@ -343,9 +372,12 @@ def _declared_default(type_field, options: dict):
     """The value ComfyUI gives a widget the file has no value for.
 
     The declared ``default``, else a combo's first choice (a list type, or the
-    ``options`` of a ``COMBO``, or a dynamic combo's first key) - what the
-    editor shows on a fresh node. ``_NO_DEFAULT`` when there is none.
+    ``options`` of a ``COMBO``, or a dynamic combo's first key), or a dynamic
+    group's fewest rows - what the editor shows on a fresh node.
+    ``_NO_DEFAULT`` when there is none.
     """
+    if type_field == _DYNAMIC_GROUP:
+        return options.get("min", 0)
     if "default" in options:
         return options["default"]
     if isinstance(type_field, list) and type_field:
@@ -373,7 +405,10 @@ def _is_widget(type_field, options: dict) -> bool:
         return False
     if not isinstance(type_field, str):
         return True
-    return type_field in _WIDGET_TYPES or type_field == _DYNAMIC_COMBO
+    return type_field in _WIDGET_TYPES or type_field in (
+        _DYNAMIC_COMBO,
+        _DYNAMIC_GROUP,
+    )
 
 
 def _extra_widget_slots(options: dict) -> int:
@@ -559,6 +594,10 @@ class _Inliner:
         feeding = sorted(self._widget_slots(definition))
         if slot not in feeding:
             return False, None
+        named = node.get(_NAMED_VALUES)
+        if isinstance(named, dict):
+            name = definition["inputs"][slot].get("name")
+            return name in named, named.get(name)
         rank = feeding.index(slot)
         if len(values) != len(feeding):
             self.problems.append(
@@ -1038,12 +1077,19 @@ class _Converter:
     def _node_inputs(self, node: dict, node_class: str) -> dict | None:
         """The API ``inputs`` map for one node, or None when it cannot be read.
 
-        **Both spellings of ``widgets_values`` are accounted for.** The list is
-        positional, so an unexplained entry shifts every value after it; the
-        dict is keyed by name and cannot shift, but a key this class does not
-        declare, or a widget this class declares and the file does not carry,
-        still means the file and ``/object_info`` disagree about the node - and
-        a rebuild from a disagreement is not the rebuild it claims to be.
+        **The values a node saved by name are read by name**, as the editor
+        reads them: a widget the map does not hold takes its declared default,
+        and a name this class does not declare is a widget of the editor's own
+        or one the node has lost, and is not sent. Nothing can shift, so
+        nothing has to be counted.
+
+        **Without that map, both spellings of ``widgets_values`` are accounted
+        for.** The list is positional, so an unexplained entry shifts every
+        value after it; the dict is keyed by name and cannot shift, but a key
+        this class does not declare, or a widget this class declares and the
+        file does not carry, still means the file and ``/object_info`` disagree
+        about the node - and a rebuild from a disagreement is not the rebuild it
+        claims to be.
         """
         declared = list(_declared_inputs(self.object_info[node_class]))
         upload = _has_upload_button(declared)
@@ -1059,6 +1105,12 @@ class _Converter:
         overrides = node.get(_WIDGET_OVERRIDES) or {}
         by_name = isinstance(widget_values, dict)
         positional = widget_values if isinstance(widget_values, list) else []
+        named = node.get(_NAMED_VALUES)
+        if by_name or not isinstance(named, dict):
+            named = {}
+        else:
+            positional = []
+        typed = {**named, **overrides}
         where = f"{node_class} (node {node.get('id')})"
         inputs: dict = {}
         consumed = 0
@@ -1068,7 +1120,9 @@ class _Converter:
         while index + 1 < len(declared):
             index += 1
             name, type_field, options, required = declared[index]
-            is_widget = _is_widget(type_field, options)
+            # A name the node saved a value under is a widget, also of a type
+            # only the editor knows (a colour list, an arrangement of layers).
+            is_widget = _is_widget(type_field, options) or name in named
             if is_widget:
                 widget_names.add(name)
             if name in connected:
@@ -1143,11 +1197,11 @@ class _Converter:
                 ):
                     return None
                 continue
-            if name in overrides or consumed < len(positional):
+            if name in typed or consumed < len(positional):
                 # The slot is consumed either way; an instance's own value
                 # replaces the default the definition keeps there, and stands
                 # in for one the inner node's file is too old to carry.
-                value = overrides[name] if name in overrides else positional[consumed]
+                value = typed[name] if name in typed else positional[consumed]
                 holds = (
                     _TYPE_HOLDS.get(type_field) if isinstance(type_field, str) else None
                 )
@@ -1179,6 +1233,17 @@ class _Converter:
                 declared, index, name, options, inputs.get(name), where
             ):
                 return None
+            if type_field == _DYNAMIC_GROUP:
+                count = inputs.pop(name)
+                rows = _dynamic_group_inputs(name, options, count)
+                if rows is None:
+                    self.problems.append(
+                        f"{where} has {said_of(count)} for the number of its "
+                        f"{name!r}, which this ComfyUI's version of the node "
+                        "does not allow"
+                    )
+                    return None
+                declared[index + 1 : index + 1] = rows
         # **Every wire is sent, declared or not**, under the socket's own name:
         # that is what the editor does when it queues a graph, and it is how a
         # socket this class grows at run time reaches ComfyUI (a V3 autogrow
@@ -1222,6 +1287,11 @@ class _Converter:
                 return None
             return inputs
         if node_class == _CUSTOM_COMBO:
+            if named:
+                # Laid out as the array has them, which is how they are read.
+                choices = [named[name] for name in named if name.startswith("option")]
+                positional = [named.get("choice"), named.get("index"), *choices]
+                consumed = 1
             chosen_at = self._custom_combo_index(positional, consumed, inputs, where)
             if chosen_at is None:
                 return None
