@@ -16201,8 +16201,12 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   floor line); when Depth Pro's camera is outside 1-3 m high or 40-100
   degrees across, the camera height the layout boxes imply, for that shoot
   only (`room.with_layout_camera`); an Anny figure per person of the default
-  build on their box's feet spot, height by InsightFace gender, turned to the
-  nearest person (`figures`). The spot is kept: one with no floor under it is
+  build on their box's feet spot, height by InsightFace gender, in one of two
+  poses (`figures`): *standing*, turned to the nearest person, or *walking*
+  (idea 243) when a word of their own action text starts with "walk"
+  ("sidewalk", "sleepwalker" and "sleep-walking" do not count): mid-stride,
+  turned 60 degrees to the left for "right to left" and to the right
+  otherwise. The spot is kept: one with no floor under it is
   a note to the owner, and a figure that clips into furniture, or into a
   person placed before it, is nudged sideways, at most 0.5 m, never behind
   or into another person. Then the depth guide

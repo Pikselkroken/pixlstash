@@ -2,6 +2,7 @@
 
 Each cast member becomes an Anny body of the default build (idea 242: fitting the build to the reference
 pictures adds nothing on normal builds), posed in a relaxed stance turned towards the nearest other person,
+or mid-stride when their own action says they walk (idea 243),
 dressed in simple shells and stood on the floor at the planned spot. The spot is kept (the owner's decision,
 ideas 226, 235 and 253): a spot with no floor under it is reported, not moved, and a figure that clips into
 the furniture beside it is nudged sideways, at most NUDGE_M, never behind another person.
@@ -21,6 +22,7 @@ RTMW's keypoints still measure the hair and the coat; they no longer fit the bui
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 from collections import Counter
@@ -58,6 +60,10 @@ DEFAULT_HEIGHT_M = {
 GENDER_IF_NO_FACE = "m"
 MAX_TURN_DEG = 35.0
 HEAD_TURN_DEG = 10.0
+# The walking pose (idea 243): the ankles' distance before and behind the body, how far the lead foot's toes
+# and the back foot's heel tip up, and the turn from facing the camera towards the walking direction.
+STRIDE_M, WALK_TOES_UP_DEG, WALK_HEEL_UP_DEG, WALK_TURN_DEG = 0.30, 12.0, 25.0, 60.0
+WALK_SINK_M = 0.045  # the pelvis sinks so both legs reach the floor
 SHELL_CM = {"upper": 2.5, "leg": 1.5}  # garment shells off the skin, by default
 COLOUR_DEFAULT = {
     "skin": (200, 160, 135),
@@ -125,6 +131,7 @@ class CastMember:
     reference_paths: list[Path]
     cx_px: float  # planned centre column, frame pixels
     feet_px: float  # planned feet row, frame pixels
+    doing: str = ""  # their own action text, which picks the pose
     height_m: float | None = None  # None: the adult default by InsightFace gender
     # Their stored face boxes in each reference picture (``swap.own_face``).
     face_boxes: dict[Path, list[list[float]]] = field(default_factory=dict)
@@ -223,6 +230,65 @@ def _rotz(deg: float) -> np.ndarray:
     return np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
 
 
+def _rotx(deg: float) -> np.ndarray:
+    t = np.deg2rad(deg)
+    return np.array([[1, 0, 0], [0, np.cos(t), -np.sin(t)], [0, np.sin(t), np.cos(t)]])
+
+
+def _walk_turn(doing: str) -> float | None:
+    """The walking body's turn (deg, + = towards image right), or None when no word of the action text starts
+    with "walk". "right to left" turns it left, anything else right. A hyphenated word is one word, so
+    "sleep-walking" does not walk."""
+    if not re.search(r"(?<![\w-])walk", doing, re.IGNORECASE):
+        return None
+    leftwards = re.search(r"\bright[\s-]+to[\s-]+left\b", doing, re.IGNORECASE)
+    return -WALK_TURN_DEG if leftwards else WALK_TURN_DEG
+
+
+def _nose_target(p: dict, rest_v: np.ndarray, hd: dict) -> dict:
+    """The nose vertex, turned about the neck by the head's own turn."""
+    hv = rest_v[:, 2] > hd["head"][2] - 0.05
+    nose = int(np.nonzero(hv)[0][rest_v[hv, 1].argmin()])
+    piv = hd["neck02"]
+    return {nose: (piv + _rotz(p["head"]) @ (rest_v[nose] - piv), 2.0)}
+
+
+def _walk_targets(p: dict, rest_v: np.ndarray, heads: np.ndarray):
+    """Joint and vertex targets of the walking pose (idea 243), in the body's own frame (-y is the front): the
+    lead foot a stride forward on its heel, the other a stride behind on its toes, each arm swinging opposite
+    its own leg."""
+    lab = _labels()
+    hd = {b: heads[lab.index(b)] for b in lab}
+    floor = rest_v[:, 2].min() + WALK_SINK_M
+    tb = {}
+    for side, s in (("L", 1.0), ("R", -1.0)):
+        ank, sh = hd[f"foot.{side}"], hd[f"upperarm01.{side}"]
+        if side == p["lead"]:
+            step, R = -STRIDE_M, _rotx(-WALK_TOES_UP_DEG)
+            upper, fore = [s * 0.10, 0.32, -1.0], [s * 0.06, 0.22, -1.0]
+        else:
+            step, R = STRIDE_M, _rotx(WALK_HEEL_UP_DEG)
+            upper, fore = [s * 0.10, -0.36, -1.0], [s * 0.03, -0.80, -1.0]
+        # the ankle as high as puts the tipped foot's lowest point on the floor
+        foot = rest_v[(rest_v[:, 2] < ank[2]) & (rest_v[:, 0] * s > 0)]
+        low = ((foot - ank) @ R.T)[:, 2].min()
+        new_ank = np.array([s * 0.09, ank[1] + step, floor - low])
+        for b in (f"foot.{side}", f"toe1-1.{side}", f"toe5-1.{side}"):
+            tb[b] = (new_ank + R @ (hd[b] - ank), 4.0)
+        # the knee: half way from the hip to the ankle, as far forward as the leg's length asks
+        hip, knee = hd[f"upperleg01.{side}"], hd[f"lowerleg01.{side}"]
+        leg = np.linalg.norm(knee - hip) + np.linalg.norm(ank - knee)
+        bend = math.sqrt(max(0.0, leg**2 - np.linalg.norm(new_ank - hip) ** 2)) / 2
+        out = _unit(np.cross([-1.0, 0, 0], new_ank - hip))  # square to the leg, forward
+        tb[f"lowerleg01.{side}"] = ((hip + new_ank) / 2 + bend * out, 0.5)
+        l_up = np.linalg.norm(hd[f"lowerarm01.{side}"] - sh)
+        l_fo = np.linalg.norm(hd[f"wrist.{side}"] - hd[f"lowerarm01.{side}"])
+        elb = sh + l_up * _unit(upper)
+        tb[f"lowerarm01.{side}"] = (elb, 1.0)
+        tb[f"wrist.{side}"] = (elb + l_fo * _unit(fore), 2.0)
+    return tb, _nose_target(p, rest_v, hd)
+
+
 def _targets(p: dict, rest_v: np.ndarray, heads: np.ndarray):
     """Joint and vertex targets in the body's own frame: a relaxed stance (weight on one leg, the other foot a
     step forward, both soles flat), hands in the pockets, the head turned a little towards the other person,
@@ -232,7 +298,7 @@ def _targets(p: dict, rest_v: np.ndarray, heads: np.ndarray):
     stand = p["stand"]
     sgn = {"L": 1.0, "R": -1.0}  # the body's own left is +x
     sink = 0.015  # the pelvis sinks a little so the bent knee can reach the floor
-    tb, tv = {}, {}
+    tb = {}
     for side in ("L", "R"):
         s = sgn[side]
         pts = [f"foot.{side}", f"toe1-1.{side}", f"toe5-1.{side}"]
@@ -275,10 +341,7 @@ def _targets(p: dict, rest_v: np.ndarray, heads: np.ndarray):
         d = np.array([s * 0.3, 0.25, -1.0])
         tb[f"lowerarm01.{side}"] = (sh + l_up * d / np.linalg.norm(d), 0.5)
     # the head turns a little further towards the other person: the nose rotates about the neck
-    hv = rest_v[:, 2] > hd["head"][2] - 0.05
-    nose = int(np.nonzero(hv)[0][rest_v[hv, 1].argmin()])
-    piv = hd["neck02"]
-    tv[nose] = (piv + _rotz(p["head"]) @ (rest_v[nose] - piv), 2.0)
+    tv = _nose_target(p, rest_v, hd)
     # 'hang': both arms hanging loosely, elbows a little bent (idea 109)
     hd_rest = {b: heads[lab.index(b)] for b in lab}
     for side, s in (("L", 1.0), ("R", -1.0)):
@@ -304,7 +367,8 @@ def _pose(p: dict, ph: dict, lc: dict):
     rest = _forward(ph, lc)
     rest_v = rest["vertices"][0].detach().numpy()
     heads = rest["bone_heads"][0].detach().numpy()
-    tb, tv = _targets(p, rest_v, heads)
+    pose_targets = _walk_targets if p["pose"] == "walking" else _targets
+    tb, tv = pose_targets(p, rest_v, heads)
     idx = torch.tensor([lab.index(b) for b in OPT_BONES])
     x = torch.zeros(len(OPT_BONES), 3, dtype=torch.float64, requires_grad=True)
     bt = torch.tensor(np.stack([t for t, _ in tb.values()]))
@@ -425,13 +489,15 @@ def _vertex_normals(v: np.ndarray, tri: np.ndarray) -> np.ndarray:
     return n
 
 
-def _skirt(v: np.ndarray, hb: np.ndarray, reg: np.ndarray):
+def _skirt(v: np.ndarray, hb: np.ndarray, reg: np.ndarray, hands: bool = True):
     """A coat below the hips: a lofted tube from the hip joints down to the knee joints, each slice the convex
-    hull of the hip slice and the legs at that height, grown by FLARE. Returns (verts, tris, extra)."""
+    hull of the hip slice and the legs at that height, grown by FLARE. A swinging hand (*hands* False) is
+    left out of the hull. Returns (verts, tris, extra)."""
     lab = _labels()
     hip = (hb[lab.index("upperleg01.L"), 2] + hb[lab.index("upperleg01.R"), 2]) / 2
     knee = (hb[lab.index("lowerleg01.L"), 2] + hb[lab.index("lowerleg01.R"), 2]) / 2
-    keep = np.isin(reg, ("torso", "leg", "bare")) & (v[:, 2] < hip + 0.1)
+    parts = ("torso", "leg", "bare") if hands else ("torso", "leg")
+    keep = np.isin(reg, parts) & (v[:, 2] < hip + 0.1)
     na, ns = 96, 24
     th = np.linspace(0, 2 * np.pi, na, endpoint=False)
     dirs = np.stack([np.cos(th), np.sin(th)], 1)
@@ -539,6 +605,7 @@ def _dress(
     n: np.ndarray,
     style: dict,
     coat_skirt: bool,
+    walking: bool = False,
 ):
     """The garment shells off the skin, the shoes and soles, the hair, and the coat skirt if any.
     Returns (verts, tris, extra) in the body's own frame."""
@@ -552,7 +619,7 @@ def _dress(
     cv_ = v + n * off[:, None]
     verts, tris, extra = cv_, _faces_tri(), {}
     if coat_skirt:
-        sv, st, extra = _skirt(cv_, hb, reg)
+        sv, st, extra = _skirt(cv_, hb, reg, hands=not walking)
         verts = np.concatenate([cv_, sv])
         tris = np.concatenate([tris, st + len(cv_)])
     if mass is not None:
@@ -958,11 +1025,20 @@ def build_figures(
         _step(steps, "2 height", m.name, hs, hd, t0)
         p["spot0"] = _floor_point(cam, p["cx_px"], p["feet_px"])
         people.append(p)
-    # step 4 (rule): the turn towards the nearest other person, from the planned spots
-    for p in people:
+    # step 4 (rule): the pose. Someone who walks strides in their walking direction; everyone else stands,
+    # turned towards the nearest other person, from the planned spots.
+    for m, p in zip(cast, people):
         t0 = time.time()
         others = [q for q in people if q is not p]
-        if others:
+        p.update(pose="standing", arms="hang")
+        walk = _walk_turn(m.doing)
+        if walk is not None:
+            # The lead leg is the one further from the camera, so the stride shows.
+            p.update(pose="walking", arms="swing", turn=walk, head=0.0, stand=None)
+            p["lead"] = "L" if walk > 0 else "R"
+            det = f"their action names walking: turned {walk:.0f} deg; lead leg {p['lead']}; arms swing"
+            st = "rule"
+        elif others:
             q = min(others, key=lambda q: np.linalg.norm(q["spot0"] - p["spot0"]))
             full, p["turn"] = _turn_towards(p["spot0"], q["spot0"])
             p["stand"] = "R" if p["turn"] > 0 else "L"
@@ -972,10 +1048,9 @@ def build_figures(
         else:
             p.update(turn=0.0, stand="L", head=0.0)
             det, st = "nobody else: facing the camera", "default"
-        p["arms"] = "hang"
-        _step(
-            steps, "4 stance", p["name"], st, det + "; arms 'hang' (stated default)", t0
-        )
+        if walk is None:
+            det += "; arms 'hang' (stated default)"
+        _step(steps, "4 stance", p["name"], st, det, t0)
     # step 3: skeletons, which measure the hair and the coat. The build is the default (idea 242).
     # Kept on each person, not by name: two cast members may share a name.
     for p in people:
@@ -1054,7 +1129,9 @@ def build_figures(
               f"IK residual max {max(resid.values()):.3f} m; lowest point of each foot above the floor {soles} m", t0)  # fmt: skip
         t0 = time.time()
         n = _vertex_normals(v, _faces_tri())
-        verts, tris, extra = _dress(v, hb, reg, n, p["hair"], p["coat"])
+        verts, tris, extra = _dress(
+            v, hb, reg, n, p["hair"], p["coat"], walking=p["pose"] == "walking"
+        )
         z0 = verts[:, 2].min()
         verts, hb = verts - [0, 0, z0], hb - [0, 0, z0]
         _step(steps, "5 dress", p["name"], "rule",
@@ -1097,7 +1174,7 @@ def build_figures(
         vw = vb + [spot[0], spot[1], 0]
         figures.append(Figure(name=p["name"], verts=vw, tris=tris, meta=dict(
             name=p["name"], sex=p["sex"], insightface_ages=p["ages"], body_height_m=p["height_m"],
-            phenotype=ph, turn_deg=p["turn"], stand=p["stand"], head_deg=p["head"], arms=p["arms"],
+            phenotype=ph, pose=p["pose"], turn_deg=p["turn"], stand=p["stand"], head_deg=p["head"], arms=p["arms"],
             hair=p["hair"], hair_measure=p["hair_measure"], coat=p["coat"], coat_measure=p["coat_measure"],
             colour=p["colour"], dressed_top_m=round(float(vw[:, 2].max()), 4), sole_m=round(float(-z0), 4),
             planned_spot_m=[round(float(x), 3) for x in p["spot0"]], placed_spot_m=[round(float(x), 3) for x in spot],
