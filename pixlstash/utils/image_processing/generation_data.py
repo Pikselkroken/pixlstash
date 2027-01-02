@@ -84,6 +84,13 @@ _VP8X_EXIF = 0x08
 _VP8X_XMP = 0x04
 
 
+def can_strip(head: bytes) -> bool:
+    """Whether *head*, a file's first 12 bytes or more, is a format handled here."""
+    return head.startswith((_PNG_SIGNATURE, b"\xff\xd8")) or (
+        head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    )
+
+
 def strip_generation_data(data: bytes) -> bytes | None:
     """Return *data* with its generation data removed, pixels untouched.
 
@@ -98,13 +105,13 @@ def strip_generation_data(data: bytes) -> bytes | None:
         ValueError: The file claims a handled format but its structure is
             broken (a truncated chunk or segment).
     """
+    if not can_strip(data):
+        return None
     if data.startswith(_PNG_SIGNATURE):
         return _strip_png(data)
-    if data.startswith(b"\xff\xd8"):
-        return _strip_jpeg(data)
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+    if data.startswith(b"RIFF"):
         return _strip_webp(data)
-    return None
+    return _strip_jpeg(data)
 
 
 def _orientation(data: bytes) -> int:

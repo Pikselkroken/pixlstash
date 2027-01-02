@@ -265,7 +265,7 @@ def _downgrade_to_this_checkout(vault_path: str) -> None:
                 ):
                     pending.append(parent)
         config = Config()
-        config.set_main_option("script_location", str(migrations))
+        config.set_main_option("script_location", str(migrations).replace("%", "%%"))
         # Through a file URI, as in _snapshot_sqlite: a "?" or "#" in a folder
         # name would otherwise end SQLAlchemy's URL.
         uri = Path(vault_path).absolute().as_uri()

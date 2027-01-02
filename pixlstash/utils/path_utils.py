@@ -1,6 +1,7 @@
 """Path safety utilities for server-side file I/O."""
 
 import ctypes
+import errno
 import ntpath
 import os
 import re
@@ -14,12 +15,19 @@ try:  # Windows-only; turns a file descriptor into the handle Windows checks.
 except ImportError:  # POSIX
     msvcrt = None
 
+from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.win32_api import win32
+
+logger = get_logger(__name__)
 
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
 _DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
+# A Win32 namespace prefix (``\\?\`` or ``\\.\``) before a drive or a UNC
+# share, as ``ntpath.normpath`` leaves it. Case-insensitive, as Windows is.
+_NAMESPACE_DRIVE = re.compile(r"^\\\\[?.]\\(?=[A-Za-z]:(?:\\|$))")
+_NAMESPACE_UNC = re.compile(r"^\\\\[?.]\\UNC\\", re.IGNORECASE)
 
 
 class LibraryRootsUnavailable(RuntimeError):
@@ -120,6 +128,43 @@ def resolve_path_within(base_dir: str, *segments: str) -> str:
     return resolved
 
 
+def strip_windows_namespace(path: str) -> str:
+    """*path* in its plain Windows spelling, without a namespace prefix.
+
+    ``\\\\?\\C:\\x`` and ``\\\\.\\C:\\x`` become ``C:\\x``;
+    ``\\\\?\\UNC\\srv\\share`` becomes ``\\\\srv\\share``. Windows' ``realpath``
+    keeps a prefix the caller wrote, and ``commonpath`` reads ``\\\\?\\C:`` as
+    another drive than ``C:``, so a folder spelled with the prefix was never
+    "within" the same folder spelled plainly. A guard that refuses an overlap
+    then let it through. A path with no plain spelling (a volume GUID,
+    ``GLOBALROOT``, a device) is returned as given.
+
+    A pure ``ntpath`` string operation, so it behaves the same on any platform;
+    callers apply it only on Windows (`plain_path`).
+    """
+    normalised = ntpath.normpath(path)
+    unc = _NAMESPACE_UNC.match(normalised)
+    if unc:
+        return "\\\\" + normalised[unc.end() :]
+    match = _NAMESPACE_DRIVE.match(normalised)
+    if match:
+        plain = normalised[match.end() :]
+        # ``\\?\C:`` names the drive's root; a bare ``C:`` is its working folder.
+        return plain + "\\" if len(plain) == 2 else plain
+    return path
+
+
+def plain_path(path: str) -> str:
+    """*path* without a Windows namespace prefix; unchanged on other systems.
+
+    For comparing two folders, where one spelling must not hide that they
+    are the same folder or one holds the other.
+    """
+    if os.name != "nt" or not path:
+        return path
+    return strip_windows_namespace(path)
+
+
 def path_is_within(path: str, base: str) -> bool:
     """Whether *path* lies within *base*, lexically or after symlink resolution.
 
@@ -145,12 +190,14 @@ def path_is_within(path: str, base: str) -> bool:
     if not path or not base:
         return False
     try:
-        norm_path = os.path.normcase(os.path.normpath(path))
-        norm_base = os.path.normcase(os.path.normpath(base))
+        # Both spellings plain first: a ``\\?\`` prefix on one side read as
+        # another drive, so "not within", and an overlap guard let it through.
+        norm_path = os.path.normcase(os.path.normpath(plain_path(path)))
+        norm_base = os.path.normcase(os.path.normpath(plain_path(base)))
         if os.path.commonpath([norm_path, norm_base]) == norm_base:
             return True
-        resolved_path = os.path.normcase(real_path(path))
-        resolved_base = os.path.normcase(real_path(base))
+        resolved_path = os.path.normcase(plain_path(real_path(path)))
+        resolved_base = os.path.normcase(plain_path(real_path(base)))
         return os.path.commonpath([resolved_path, resolved_base]) == resolved_base
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
@@ -179,16 +226,19 @@ def lexically_within(path: str, bases: "Iterable[str]") -> bool:
     if not path:
         return False
     target = os.path.normcase(os.path.normpath(path))
-    for base in bases:
-        if not base:
-            continue
-        for spelling in {os.path.normpath(base), real_path(base)}:
-            root = os.path.normcase(spelling)
-            if not root.endswith(os.sep):
-                root += os.sep
-            if target + os.sep == root or target.startswith(root):
-                return True
-    return False
+    bases = [base for base in bases if base]
+
+    def under(spelling: str) -> bool:
+        root = os.path.normcase(spelling)
+        if not root.endswith(os.sep):
+            root += os.sep
+        return target + os.sep == root or target.startswith(root)
+
+    # Every spelling first, then the resolved forms: resolving reads the disk,
+    # and a path of another computer can take milliseconds to ask about.
+    return any(under(os.path.normpath(base)) for base in bases) or any(
+        under(real_path(base)) for base in bases
+    )
 
 
 def require_regular_file(path: str) -> None:
@@ -202,6 +252,26 @@ def require_regular_file(path: str) -> None:
     """
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise shutil.SpecialFileError(f"{path} is not a regular file")
+
+
+#: Errors that say a path names no file. After any other one the disk gave no
+#: answer, and the file may well be there.
+NO_SUCH_FILE_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
+
+
+def may_be_file(path: str) -> bool:
+    """Whether a file is at *path*, or the disk gave no answer.
+
+    ``os.path.isfile`` says ``False`` to both a missing file and a failed look,
+    so a caller that is about to delete would take one for the other.
+    """
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError as exc:
+        if exc.errno in NO_SUCH_FILE_ERRNOS:
+            return False
+        logger.warning("Cannot tell whether a file is at %s: %s", path, exc)
+        return True
 
 
 # The reparse tag of a Windows junction. ``stat`` names it only on Windows.
@@ -299,12 +369,7 @@ def final_path_of_handle(handle: int) -> str:
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())
-    resolved = buffer.value
-    if resolved.startswith(_EXTENDED_UNC_PREFIX):
-        return "\\\\" + resolved[len(_EXTENDED_UNC_PREFIX) :]
-    if resolved.startswith(_EXTENDED_PREFIX):
-        return resolved[len(_EXTENDED_PREFIX) :]
-    return resolved
+    return plain_path(buffer.value)
 
 
 def open_within(path: str, folder: str) -> BinaryIO:
@@ -339,7 +404,7 @@ def open_within(path: str, folder: str) -> BinaryIO:
         handle = open(resolved, "rb")
         try:
             resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
-            if not is_within(resolved, folder):
+            if not is_within(resolved, plain_path(folder)):
                 raise OSError(f"{path} leads to {resolved}, outside {folder}")
         except BaseException:
             handle.close()
@@ -367,4 +432,32 @@ def open_within(path: str, folder: str) -> BinaryIO:
     except BaseException:
         handle.close()
         raise
+    return handle
+
+
+def open_resolved(path: str) -> BinaryIO:
+    """Open the file *path* leads to, wherever that is, as :func:`open_within`
+    does: links are followed once, before the open, and anything but a regular
+    file raises ``OSError`` without waiting for it."""
+    target = real_path(path)
+    return open_within(target, os.path.dirname(target))
+
+
+def open_checked(target: str) -> BinaryIO:
+    """Open *target*, a path that was resolved and then checked by the caller.
+
+    A link or another file that took its place, or that of a folder above it,
+    after the check is not read. ``open_within`` alone would follow a link to a
+    file further down in the same folder, so the handle is also compared with
+    what ``os.lstat`` finds at *target*.
+
+    Raises:
+        OSError: The file changed after the check, is not a regular file or
+            cannot be opened.
+    """
+    checked = os.lstat(target)
+    handle = open_within(target, os.path.dirname(target))
+    if not os.path.samestat(os.fstat(handle.fileno()), checked):
+        handle.close()
+        raise OSError(f"{target} changed after it was checked, so it was not read.")
     return handle

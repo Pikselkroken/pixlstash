@@ -378,17 +378,18 @@ Connect ComfyUI and make new pictures from a template or from pictures you like.
 - **Goal:** Generate · **Workspace:** Workflows
 - **Needs:** none (without ComfyUI the first task is *Connect ComfyUI*)
 - **Startup:** yes (slide 3, *Make more like these*; and on an empty library) · **New:** no
-- **Search terms:** generate, generation, create, make, render, new picture, AI art, AI image, image generation, txt2img, text to image, img2img, image to image, prompt, prompting, Stable Diffusion, SD, SDXL, Flux, diffusion, ComfyUI, Comfy, connect, connection, server, host, URL, address, remote GPU, second GPU, batch, variations, more like this, same style, template, starter workflow, blank, from scratch, queue, open in ComfyUI, send to ComfyUI, Lightning, speed LoRA, fast, few steps, missing model, model not found, replacement model
+- **Search terms:** generate, generation, create, make, render, new picture, AI art, AI image, image generation, txt2img, text to image, img2img, image to image, prompt, prompting, Stable Diffusion, SD, SDXL, Flux, diffusion, ComfyUI, Comfy, connect, connection, server, host, URL, address, batch, variations, more like this, same style, template, starter workflow, blank, from scratch, queue, open in ComfyUI, send to ComfyUI, Lightning, speed LoRA, fast, few steps, missing model, model not found, replacement model
 - **Illustration:** the *Generate* menu over three selected pictures, with *Make more like these…*.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
-| Connect ComfyUI | Settings › ComfyUI; the Workflows sidebar's *Set up ComfyUI* row | `frontend/src/components/settings/ComfyuiHostSection.vue`, `frontend/src/components/panels/WorkflowsComfyuiSlot.vue` | none | "Where is ComfyUI running?" with a connection answering |
+| Connect ComfyUI | Settings › ComfyUI; the Workflows sidebar's *Set up ComfyUI* row (ComfyUI runs on the same computer as PixlStash) | `frontend/src/components/settings/ComfyuiHostSection.vue`, `frontend/src/components/panels/WorkflowsComfyuiSlot.vue` | none | "Where is ComfyUI running?" with a connection answering |
 | Add a template | Workflows sidebar › *Templates* › a card › *Add to my workflows* | `frontend/src/components/panels/WorkflowsSidebar.vue`, `frontend/src/components/panels/TemplateInspector.vue` | none | the Templates grid with one template's inspector open |
 | Run a workflow | Workflows › a card › *Run…* (R); or right-click pictures › *Generate* › *Run a workflow on these…*; a missing model offers your own of the same family; *Lightning* for speed-LoRA workflows | `frontend/src/components/panels/WorkflowTab.vue`, `frontend/src/components/io/RunDialog.vue` | none | the Run popup with count and seed set |
 | Blank picture | Run popup › *Blank picture* | `frontend/src/components/io/RunDialog.vue` | none | the Run popup with *Blank picture* ticked |
 | Make more like these | right-click pictures › *Generate* › *Make more like these…* | `frontend/src/components/widgets/ImageGridContextMenu.vue`, `frontend/src/components/io/MakeMoreDialog.vue` | picture | the dialog with its source pictures in a row |
-| Several ComfyUI connections | Settings › ComfyUI › *Connections* › *Add connection* | `frontend/src/components/settings/ComfyuiHostSection.vue`, `frontend/src/components/settings/ComfyuiConnectionsTable.vue` | none | two connections, *Run on* set to the second |
+| Several ComfyUI connections | Settings › ComfyUI › *Connections* › *Add connection* (each ComfyUI on this computer, or Comfy Cloud) | `frontend/src/components/settings/ComfyuiHostSection.vue`, `frontend/src/components/settings/ComfyuiConnectionsTable.vue` | none | two connections, *Run on* set to the second |
+| Run on Comfy Cloud | the Workflows sidebar's *Run on* menu › *Connect Comfy Cloud…*; Settings › ComfyUI › *Connect Comfy Cloud* | `frontend/src/components/panels/ConnectComfyCloudDialog.vue`, `frontend/src/components/panels/WorkflowsComfyuiSlot.vue` | none | the dialog with its key field empty |
 | Open or finish in ComfyUI | Workflows inspector › *Open in ComfyUI*; a Draft card › *Finish in ComfyUI…* | `frontend/src/components/panels/WorkflowTab.vue`, `frontend/src/components/widgets/WorkflowCard.vue` | none | a Draft card with *Finish in ComfyUI…* |
 
 ### Models

@@ -194,6 +194,7 @@
         :locked="locked"
         :lock-note="lockNote"
         @update-description="onDescriptionUpdated"
+        @reread-description="emit('refresh')"
       />
     </slot>
 
@@ -318,7 +319,10 @@ const props = defineProps({
   score: { type: Number, default: 0 },
   /** The tile's heart rule: not read-only, not the Scrapheap. */
   favouritable: { type: Boolean, default: true },
-  /** The stars show the rating but take no click (a locked picture). */
+  /**
+   * The stars show the rating but take no click (a locked picture, or one in
+   * the Scrapheap).
+   */
   readonly: { type: Boolean, default: false },
   /** The picture's name, where the host's head does not already say it. */
   title: { type: String, default: "" },
@@ -715,8 +719,8 @@ defineExpose({
   tagsEditing: computed(() => Boolean(tagsRef.value?.editing)),
   /** Ctrl+V: the copied tags onto this picture. */
   pasteTags: () => tagsRef.value?.pasteClipboard(),
-  /** Q and R: switch the key's tag on a picture, or choose one for the key. */
-  switchTag: (pictureId, tag) => tagsRef.value?.switchTag(pictureId, tag),
+  /** Q and R: switch the key's tags on a picture, or choose one for the key. */
+  switchTag: (pictureId, tags) => tagsRef.value?.switchTag(pictureId, tags),
   chooseKeyTag: (index, pictureId) =>
     tagsRef.value?.chooseKeyTag(index, pictureId),
   focusPencil: () => pencilRef.value?.focus(),
@@ -752,6 +756,7 @@ defineExpose({
   --active-wash: rgba(var(--v-theme-dark-surface-primary), 0.2);
   --rail-line: rgba(var(--v-theme-on-dark-surface), 0.16);
   --rail-field: rgba(var(--v-theme-on-dark-surface), 0.05);
+  --rail-pop: rgb(var(--v-theme-dark-surface));
   color: rgb(var(--v-theme-on-dark-surface));
 }
 

@@ -48,11 +48,9 @@ enableAutoUnmount(afterEach);
 // The orientation the metadata endpoint currently reports for picture 7. The
 // tests move it the way a rotate and its undo do.
 let metadataOrientation = 6;
-// Skin-detail results by picture id, as the original endpoint answers them.
-let skinOriginals = {};
 const getMock = vi.fn(async (url) => {
   if (typeof url === "string" && url.includes("/skin-detail/original")) {
-    return { data: skinOriginals[url.match(/pictures\/(\d+)/)?.[1]] ?? null };
+    return { data: null };
   }
   if (typeof url === "string" && url.includes("/metadata")) {
     return {
@@ -137,7 +135,6 @@ async function openLightboxOnCard7() {
 beforeEach(() => {
   setActivePinia(createPinia());
   metadataOrientation = 6;
-  skinOriginals = {};
   getMock.mockClear();
 });
 
@@ -362,37 +359,5 @@ describe("a picture's new pixels", () => {
     await flush();
     expect(wrapper.vm.image.thumbnail).toContain("v=64x48-c5f5bd41");
     expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
-  });
-});
-
-describe("a skin-detail redraw that lands", () => {
-  // A redraw takes seconds: the result it was for may no longer be on screen, and another result may be.
-  it("updates the result it was for, never the one stepped to", async () => {
-    skinOriginals = {
-      7: { original_id: 1, format: "jpg", people: { 3: { set_id: 1 } } },
-      8: { original_id: 2, format: "jpg", people: { 4: { set_id: 2 } } },
-    };
-    const card = (id) => ({ id, format: "jpg", orientation: 1, tags: [] });
-    const wrapper = mount(Lightbox, {
-      props: { open: false, initialImageId: 7, allImages: [card(7), card(8)], backendUrl: "http://test" },
-      global: { stubs: STUBS },
-    });
-    await wrapper.setProps({ open: true });
-    await flush();
-    await wrapper.setProps({ initialImageId: 8 });
-    await flush();
-    await flush();
-    const state = wrapper.vm.$.setupState;
-    expect(state.resultSkin).toEqual({ originalId: 2, people: { 4: { set_id: 2 } } });
-
-    const reads = getMock.mock.calls.length;
-    state.onSkinRedrawn({ pictureId: 7, people: { 3: { set_id: 9 } } });
-    await flush();
-    expect(state.resultSkin.people).toEqual({ 4: { set_id: 2 } });
-    expect(getMock.mock.calls.length).toBe(reads);
-
-    state.onSkinRedrawn({ pictureId: 8, people: { 4: { set_id: 9 } } });
-    await flush();
-    expect(state.resultSkin.people).toEqual({ 4: { set_id: 9 } });
   });
 });

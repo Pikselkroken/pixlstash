@@ -254,6 +254,14 @@ migration.
 
 No `icon-right` is needed: there is no `append-icon` in the codebase.
 
+### A key action that leaves the app
+
+`href` renders `AppButton` as an `<a>` with the same classes, for a key action
+that opens an external page: the Vast.ai connect step's "Create a Vast.ai
+account". Pass `target` and `rel` as attributes. A link cannot be disabled, so
+`disabled` and `loading` do not apply to it; use a `<button>` for anything
+that can be blocked or pending.
+
 ### The on-dark context
 
 `on-dark` is a prop on both dialects, for a button on a ground that stays dark
@@ -567,7 +575,7 @@ server so its length is not knowable from the source.
   "<track>: <value>" in its tooltip and to a screen reader (the Studio's
   camera band). One option of a label track may be drawn as its icon alone
   (`iconOnly`) where the words do not all fit: Custom, after the freckle looks
-  Subtle, Medium and Full. Its label is then its tooltip, and on a `full` track
+  Subtle, Medium and Rich. Its label is then its tooltip, and on a `full` track
   each word takes its own width plus a share of what is left. It
   absorbs both sets of bespoke option cards, `.folder-type-option`,
   `.rs-dialog-order-btn`, `.remix-seg-btn`, `.dc-zv`, `.shelf-viewseg`, the

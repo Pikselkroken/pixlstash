@@ -14,6 +14,7 @@ const bulkRemoveTag = vi.fn(async () => ({}));
 const confirmTagPrediction = vi.fn(async () => ({}));
 const fetchTagSummary = vi.fn();
 const rejectTagPrediction = vi.fn(async () => ({}));
+const patchUserConfig = vi.fn(async () => ({}));
 vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...a) => bulkFetchTags(...a),
   listTagPredictions: (...a) => listTagPredictions(...a),
@@ -36,6 +37,7 @@ vi.mock("../../api/config", () => ({
   getUserConfig: vi.fn(async () => ({
     smart_score_penalised_tags: ["watermark", "red flag"],
   })),
+  patchUserConfig: (...a) => patchUserConfig(...a),
 }));
 vi.mock("../../api/users", () => ({ getPenalisedTags: vi.fn() }));
 vi.mock("../../api/taggers", () => ({ listTaggers: vi.fn(async () => ({})) }));
@@ -58,7 +60,14 @@ import { notifySessionReset, sessionContext } from "../../utils/apiClient";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import {
+  activeConfirm,
+  registerConfirmHost,
+  resolveConfirm,
+  unregisterConfirmHost,
+} from "../../composables/useConfirm";
 import { useOperationStore } from "../../stores/useOperationStore";
+import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useWsStore } from "../../stores/useWsStore";
 
 enableAutoUnmount(afterEach);
@@ -453,6 +462,25 @@ describe("selecting tags", () => {
       bulkRemoveTag.mock.calls.map(([, , opts]) => opts?.batchId),
     );
     expect(batches.size).toBe(1);
+  });
+
+  it("removes every selected tag from the picture they were picked on, after a step to another", async () => {
+    const wrapper = await mountTags([5]);
+    for (const name of ["rain", "coat"]) await label(wrapper, name).trigger("click");
+    const answers = [];
+    bulkRemoveTag.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    press("Delete");
+    await wrapper.setProps({ ids: [6] });
+    while (answers.length) {
+      answers.shift()({});
+      await flush();
+    }
+    expect(bulkRemoveTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[5], "coat"],
+      [[5], "rain"],
+    ]);
   });
 
   it("the × of a chip outside the selection removes that chip alone", async () => {
@@ -1123,6 +1151,128 @@ describe("the library's tag list", () => {
     expect(optionTexts(wrapper)).toEqual(["zebra1Tab"]);
   });
 
+  it("offers the tags last added, newest first, when the field is focused empty (#3366)", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    const added = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
+    // "gone" is on no picture any more; "man" is on this one already.
+    vi.mocked(listTags).mockResolvedValue([
+      ...added.map((tag) => ({ tag, count: 2 })),
+      { tag: "man", count: 5 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["gone", "man", ...added]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+
+    input.element.focus();
+    await flush();
+
+    expect(input.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.find('[role="listbox"]').attributes("aria-label")).toBe(
+      "Recent tags",
+    );
+    // Six, newest first; no Tab to take one, so Tab still leaves the field.
+    expect(optionTexts(wrapper)).toEqual([
+      "golf2",
+      "foxtrot2",
+      "echo2",
+      "delta2",
+      "charlie2",
+      "bravo2",
+    ]);
+
+    // Another library keeps its own list.
+    input.element.blur();
+    libraries.libraries = [{ uuid: "lib-b", name: "B", is_active: true }];
+    input.element.focus();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+  });
+
+  it("forgets the arrowed recent tag once it is added", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue([
+      { tag: "alpha", count: 2 },
+      { tag: "bravo", count: 2 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    input.element.focus();
+    await flush();
+    bulkAddTag.mockClear();
+
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+
+    // A second Enter on the empty field adds nothing: the arrowed row is gone.
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(input.attributes("aria-activedescendant")).toBeUndefined();
+  });
+
+  it("keeps the arrowed recent tag when an earlier add lands under it", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue(
+      ["alpha", "bravo", "charlie", "delta"].map((tag) => ({ tag, count: 2 })),
+    );
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo", "charlie"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    // "delta" is still being saved while bravo is arrowed to.
+    let saved;
+    bulkAddTag.mockImplementationOnce(
+      () => new Promise((resolve) => (saved = resolve)),
+    );
+    await input.setValue("delta");
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(optionTexts(wrapper)).toEqual(["charlie2", "bravo2", "alpha2"]);
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+
+    // The save lands: delta leads the list, and the highlight stays on bravo.
+    saved({});
+    await flush();
+    expect(optionTexts(wrapper)[0]).toBe("delta2");
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+    bulkAddTag.mockClear();
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(bulkAddTag.mock.calls[0][1]).toBe("bravo");
+  });
+
   it("marks the new session's anomalies only", async () => {
     bulkFetchTags.mockImplementation(async (ids) =>
       ids.map((id) => ({ id, tags: [{ id: id * 10, tag: "watermark" }] })),
@@ -1252,7 +1402,7 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     expect(tick(wrapper)).toBe("true");
     expect(chip(wrapper, "rain").exists()).toBe(true);
     expect(wrapper.emitted("tags-applied")).toEqual([
-      [{ tag: "rain", pictureIds: [1], action: "add" }],
+      [{ tag: "rain", tags: ["rain"], pictureIds: [1], action: "add" }],
     ]);
   });
 
@@ -1278,6 +1428,105 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     } finally {
       sessionContext.value = null;
     }
+  });
+
+  it("take the selected chips on Q or R, asking before they replace a key's tags", async () => {
+    stored[1] = ["bird", "coat", "rain"];
+    patchUserConfig.mockClear();
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const prefs = useUserPrefsStore();
+    const press = (key) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      return event;
+    };
+    const select = (wrapper, name) =>
+      chip(wrapper, name).find(".rail-chip__label").trigger("click");
+    const lightbox = vi.fn();
+    window.addEventListener("keydown", lightbox);
+    try {
+      const wrapper = await mountTags([1], { tagKeys: true });
+      await select(wrapper, "bird");
+      await select(wrapper, "coat");
+      // R has no tag: it takes both at once, and the lightbox never sees R.
+      expect(press("r").defaultPrevented).toBe(true);
+      await flush();
+      expect(ask).not.toHaveBeenCalled();
+      expect(lightbox).not.toHaveBeenCalled();
+      expect(prefs.tagShortcuts).toEqual([["rain"], ["bird", "coat"]]);
+      expect(patchUserConfig).toHaveBeenLastCalledWith({
+        tag_shortcuts: [["rain"], ["bird", "coat"]],
+      });
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(0);
+
+      // Q holds "rain": a refusal keeps it, and the selection.
+      await select(wrapper, "bird");
+      press("q");
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask.mock.calls[0][0]).toContain("“rain”");
+      expect(prefs.tagShortcuts[0]).toEqual(["rain"]);
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      ask.mockReturnValue(true);
+      press("q");
+      await flush();
+      expect(prefs.tagShortcuts[0]).toEqual(["bird"]);
+    } finally {
+      ask.mockRestore();
+      window.removeEventListener("keydown", lightbox);
+    }
+  });
+
+  it("keep the selection when the styled question is cancelled outside the panel", async () => {
+    registerConfirmHost();
+    try {
+      const wrapper = await mountTags([1], { tagKeys: true });
+      await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true }),
+      );
+      await flush();
+      expect(activeConfirm.value).not.toBeNull();
+      // Its keys are the question's: Escape neither clears the selection nor
+      // is taken from the dialog, and Q asks nothing more.
+      for (const key of ["Escape", "q"]) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+      await flush();
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      // The dialog is teleported out of the panel: Cancel is a press outside it.
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      resolveConfirm(false);
+      await flush();
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      expect(useUserPrefsStore().tagShortcuts[0]).toEqual(["rain"]);
+    } finally {
+      unregisterConfirmHost();
+    }
+  });
+
+  it("leave Q and R to the lightbox until the keys have loaded", async () => {
+    const prefs = useUserPrefsStore();
+    prefs.tagShortcutsLoaded = false;
+    const wrapper = await mountTags([1], { tagKeys: true });
+    await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+    const event = new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    await flush();
+    expect(event.defaultPrevented).toBe(false);
+    expect(prefs.tagShortcuts).toEqual([["rain"], []]);
+  });
+
+  it("leave Q and R alone where the host has no keys", async () => {
+    const wrapper = await mountTags([1]);
+    await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+    const event = new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    await flush();
+    expect(event.defaultPrevented).toBe(false);
+    expect(useUserPrefsStore().tagShortcuts).toEqual([["rain"], []]);
   });
 
   it("do not offer a hidden tag for a key", async () => {
