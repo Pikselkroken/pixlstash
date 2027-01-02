@@ -860,7 +860,10 @@ class ImageUtils:
 
     @staticmethod
     def write_thumbnail_bytes(
-        image_root: Optional[str], file_path: Optional[str], thumbnail: bytes
+        image_root: Optional[str],
+        file_path: Optional[str],
+        thumbnail: bytes,
+        durable: bool = True,
     ) -> Optional[str]:
         """Write thumbnail bytes to disk and return the path, or None on failure.
 
@@ -872,11 +875,16 @@ class ImageUtils:
         can observe a 0-byte or partial file and cache a broken image. A rename
         is atomic on the same filesystem, so readers always see either the old
         or the new complete thumbnail, never a partial one.
+
+        With *durable* the bytes are also fsynced before the rename, so a power
+        cut cannot leave an empty file in place of a good thumbnail. A new
+        picture's first thumbnail skips it, since the picture's own file is not
+        synced either. The thumbnail route builds an empty one again.
         """
         if not thumbnail:
             return None
         thumb_path = ImageUtils.get_thumbnail_path(image_root, file_path)
-        return ImageUtils._write_atomic(thumb_path, thumbnail)
+        return ImageUtils._write_atomic(thumb_path, thumbnail, durable=durable)
 
     @staticmethod
     def write_derived_media_bytes(
@@ -889,8 +897,12 @@ class ImageUtils:
         return ImageUtils._write_atomic(path, data)
 
     @staticmethod
-    def _write_atomic(path: Optional[str], data: bytes) -> Optional[str]:
+    def _write_atomic(
+        path: Optional[str], data: bytes, durable: bool = True
+    ) -> Optional[str]:
         """Write *data* to *path* through a temp file and ``os.replace``.
+
+        *durable* fsyncs the temp file before the rename.
 
         Returns the path, or ``None`` (logged) when the write failed.
         """
@@ -912,7 +924,8 @@ class ImageUtils:
                 tmp_path = handle.name
                 handle.write(data)
                 handle.flush()
-                os.fsync(handle.fileno())
+                if durable:
+                    os.fsync(handle.fileno())
             replace_file(tmp_path, path)
             return path
         except Exception as exc:
@@ -1826,7 +1839,7 @@ class ImageUtils:
 
         if thumbnail_bytes:
             saved_thumb = ImageUtils.write_thumbnail_bytes(
-                image_root_path, picture_file_path, thumbnail_bytes
+                image_root_path, picture_file_path, thumbnail_bytes, durable=False
             )
             if not saved_thumb:
                 logger.warning("Failed to persist thumbnail for %s", file_name)
