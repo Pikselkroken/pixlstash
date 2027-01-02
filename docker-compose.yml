@@ -8,6 +8,9 @@ services:
     image: pixlstash:latest
     container_name: pixlstash
     restart: unless-stopped
+    # Docker's 10 s default is shorter than the server's own shutdown, which
+    # waits up to a minute for running tasks and then for the database writer.
+    stop_grace_period: 90s
 
     ports:
       - "9537:9537"
