@@ -45,6 +45,7 @@ import { useInboxStore } from "../stores/useInboxStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { errorDetail } from "../utils/apiError";
+import { noteSearchWithoutModels } from "../utils/searchModelsNotice";
 import {
   ALL_PICTURES_ID,
   SCRAPHEAP_PICTURES_ID,
@@ -988,7 +989,13 @@ export function useGridFetch(
             ? cached.rows
             : null;
         if (!rows) {
-          const body = await searchPictures(searchText, { query: params });
+          const body = await searchPictures(searchText, {
+            query: params,
+            onWithoutModels: (state) => {
+              if (fetchAllGridImages.lastRequestId === requestId)
+                noteSearchWithoutModels(state);
+            },
+          });
           rows = Array.isArray(body) ? body : [];
           if (
             textSearchResults &&

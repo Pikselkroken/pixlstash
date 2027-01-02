@@ -55,6 +55,7 @@ vi.mock("../../api/projects", () => ({
 }));
 
 import PicturePicker from "./PicturePicker.vue";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 
 function batch(ids, { done = true } = {}) {
@@ -218,6 +219,46 @@ describe("search", () => {
     expect(text).toBe("red dress");
     expect(new URLSearchParams(query).get("character_id")).toBe("7");
     expect(w.findAll(".pp-cell")).toHaveLength(1);
+  });
+});
+
+describe("a search before the models are loaded", () => {
+  it("says so", async () => {
+    const w = await mountPicker();
+    searchPictures.mockImplementationOnce(async (_text, { onWithoutModels }) => {
+      onWithoutModels("loading");
+      return [];
+    });
+    await w.find(".pp-search input").setValue("red dress");
+    await w.find(".pp-search input").trigger("keydown", { key: "Enter" });
+    await flush(w);
+    expect(useNoticeStore().notices.map((n) => n.key)).toEqual([
+      "search-models",
+    ]);
+  });
+
+  it("stays quiet about a search a newer one replaced", async () => {
+    const w = await mountPicker();
+    let answerOld;
+    searchPictures.mockImplementationOnce(
+      (_text, { onWithoutModels }) =>
+        new Promise((resolve) => {
+          answerOld = () => {
+            onWithoutModels("loading");
+            resolve([]);
+          };
+        }),
+    );
+    const input = w.find(".pp-search input");
+    await input.setValue("red dress");
+    await input.trigger("keydown", { key: "Enter" });
+    searchPictures.mockResolvedValueOnce([]);
+    await input.setValue("blue dress");
+    await input.trigger("keydown", { key: "Enter" });
+    answerOld();
+    await flush(w);
+    expect(searchPictures).toHaveBeenCalledTimes(2);
+    expect(useNoticeStore().notices).toEqual([]);
   });
 });
 

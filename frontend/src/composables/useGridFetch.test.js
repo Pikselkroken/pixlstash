@@ -627,6 +627,44 @@ describe("useGridFetch text search: narrowing to text matches (#1197)", () => {
     expect(searchPictures).toHaveBeenCalledTimes(1);
   });
 
+  it("says so when the search ran before its models were loaded (#3960)", async () => {
+    const { grid, refs } = makeHarness();
+    useSearchStore().searchQuery = "coffee";
+    searchPictures.mockImplementation(async (_text, { onWithoutModels }) => {
+      onWithoutModels("loading");
+      return ROWS;
+    });
+    await grid.fetchAllGridImages({ force: true });
+    expect(refs.allGridImages.value).toHaveLength(3);
+    expect(useNoticeStore().notices.map((n) => n.key)).toEqual([
+      "search-models",
+    ]);
+  });
+
+  it("stays quiet about a search a newer one replaced (#3960)", async () => {
+    const { grid } = makeHarness();
+    useSearchStore().searchQuery = "coffee";
+    let answerOld;
+    searchPictures.mockImplementationOnce(
+      (_text, { onWithoutModels }) =>
+        new Promise((resolve) => {
+          answerOld = () => {
+            onWithoutModels("loading");
+            resolve(ROWS);
+          };
+        }),
+    );
+    const old = grid.fetchAllGridImages({ force: true });
+    await vi.waitFor(() => expect(answerOld).toBeTypeOf("function"));
+    searchPictures.mockResolvedValue(ROWS);
+    useSearchStore().searchQuery = "tea";
+    const newer = grid.fetchAllGridImages({ force: true });
+    answerOld();
+    await Promise.all([old, newer]);
+    expect(searchPictures).toHaveBeenCalledTimes(2);
+    expect(useNoticeStore().notices).toEqual([]);
+  });
+
   it("any other fetch searches again", async () => {
     const { grid } = makeHarness();
     useSearchStore().searchQuery = "coffee";
