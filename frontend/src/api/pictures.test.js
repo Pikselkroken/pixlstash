@@ -29,6 +29,8 @@ import {
   setPicturesProject,
   purgeScrapheap,
   restoreScrapheap,
+  clearImpossibleTags,
+  restoreImpossibleTags,
   startExport,
   getExportStatus,
   downloadExport,
@@ -296,6 +298,25 @@ describe("api/pictures", () => {
     expect(apiClient.post).toHaveBeenCalledWith(
       "/pictures/scrapheap/restore",
       { picture_ids: [3] },
+      { timeout: 0 },
+    );
+  });
+
+  // The undo needs the answer: a request given up early loses it, while the
+  // server goes on and removes the tags.
+  it("clearImpossibleTags and its undo wait for a large selection", async () => {
+    const removed = [{ picture_id: 3, tag: "smile" }];
+    apiClient.post.mockResolvedValue({ data: { count: 1, removed } });
+    expect(await clearImpossibleTags([3], ["no_face"])).toEqual({ count: 1, removed });
+    expect(apiClient.post).toHaveBeenLastCalledWith(
+      "/pictures/impossible-tags/clear",
+      { picture_ids: [3], filters: ["no_face"] },
+      { timeout: 0 },
+    );
+    await restoreImpossibleTags(removed);
+    expect(apiClient.post).toHaveBeenLastCalledWith(
+      "/pictures/impossible-tags/restore",
+      { pairs: removed },
       { timeout: 0 },
     );
   });

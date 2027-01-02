@@ -456,7 +456,7 @@ VAULT_PY = REPO_ROOT / "pixlstash" / "vault.py"
 _LABEL_SINK_RE = re.compile(
     r"(?:add\(Tag\("  # create a confirmed Tag row
     r"|delete\(Tag\)"  # delete confirmed Tag rows
-    r"|record_human_label(?:_if_relevant)?\("  # write the human POS/NEG ledger
+    r"|record_human_label(?:s|_if_relevant)?\("  # write the human POS/NEG ledger
     r"|clear_human_label\("  # clear a human ledger entry
     r"|\.deleted\s*=\s*True"  # soft-delete a picture
     r"|\.(?:description|score)\s*=\s(?!=))"  # overwrite description / user score

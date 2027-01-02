@@ -14,6 +14,7 @@ row ("model", "human" or None), so the undo puts back who added it.
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from sqlmodel import Session, select
@@ -24,7 +25,7 @@ from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.service.label_ledger import (
     NEG,
     clear_human_label,
-    record_human_label,
+    record_human_labels,
 )
 from pixlstash.utils.service.person_tags import tags_to_clear
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -102,6 +103,7 @@ def _clear_tags_in_session(
             ).all()
         )
 
+        cleared: list[tuple[int, str, str | None]] = []
         for pid in chunk:
             rows = tags_by_pic.get(pid, [])
             strip = tags_to_clear(
@@ -110,18 +112,28 @@ def _clear_tags_in_session(
                 has_real_face=pid in faced,
                 description=desc_by_pic.get(pid),
             )
-            if not strip:
-                continue
             for row in rows:
                 if row.tag in strip:
-                    # Record the human NEG before the delete so the reviewed negative
-                    # outlives the lost Tag row (mirrors the suggestion-accept path).
-                    record_human_label(session, pid, row.tag, NEG)
                     session.delete(row)
-                    removed.append((pid, row.tag, row.source))
-            session.flush()
-            recompute_anomaly_tag_uncertainty(session, pid)
+                    cleared.append((pid, row.tag, row.source))
+        # The reviewed negative outlives the lost Tag row (mirrors the
+        # suggestion-accept path).
+        record_human_labels(session, [(pid, tag) for pid, tag, _source in cleared], NEG)
+        _recompute_uncertainties(session, {pid for pid, _tag, _source in cleared})
+        removed.extend(cleared)
     return removed
+
+
+def _recompute_uncertainties(session: Session, picture_ids: Iterable[int]) -> None:
+    """Recompute the anomaly uncertainty of every changed picture. No commit.
+
+    Without autoflush: each flush rebuilds the metadata hash of the pictures in it
+    with its own queries, so a flush per picture makes a large selection slow.
+    """
+    session.flush()
+    with session.no_autoflush:
+        for pid in picture_ids:
+            recompute_anomaly_tag_uncertainty(session, pid)
 
 
 def restore_in_session(
@@ -141,15 +153,23 @@ def restore_in_session(
             sorted(locked),
         )
         pairs = [row for row in pairs if row[0] not in locked]
+    # Once per picture and tag, whatever sources the request gives: without
+    # autoflush the lookup below does not see a row this loop added.
+    sources: dict[tuple[int, str], str | None] = {}
+    for pid, tag, source in pairs:
+        sources.setdefault((pid, tag), source)
     touched: set[int] = set()
     # Clearing the ledger entries reverses the human NEGs the clear recorded, which
     # moves the scorer's anomaly inputs back - invalidate in one bulk UPDATE.
-    with invalidate_on_anomaly_change(
-        session,
-        [pid for pid, _tag, _source in pairs],
-        context="impossible-tag restore",
+    with (
+        invalidate_on_anomaly_change(
+            session,
+            [pid for pid, _tag, _source in pairs],
+            context="impossible-tag restore",
+        ),
+        session.no_autoflush,
     ):
-        for pid, tag, source in pairs:
+        for (pid, tag), source in sources.items():
             existing = session.exec(
                 select(Tag).where(Tag.picture_id == pid, Tag.tag == tag)
             ).first()
@@ -157,9 +177,7 @@ def restore_in_session(
                 session.add(Tag(picture_id=pid, tag=tag, source=source))
             clear_human_label(session, pid, tag)
             touched.add(pid)
-        for pid in touched:
-            session.flush()
-            recompute_anomaly_tag_uncertainty(session, pid)
+        _recompute_uncertainties(session, touched)
     session.commit()
     return sorted(touched)
 

@@ -1,3 +1,4 @@
+from collections import defaultdict
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
@@ -873,12 +874,11 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            tags_by_picture = defaultdict(list)
+            for pair in result["removed"]:
+                tags_by_picture[pair["picture_id"]].append(pair["tag"])
             for pid in touched:
-                _sync_sidecar(
-                    server,
-                    pid,
-                    [r["tag"] for r in result["removed"] if r["picture_id"] == pid],
-                )
+                _sync_sidecar(server, pid, tags_by_picture[pid])
         return {"status": "success", **result}
 
     @router.post(
@@ -912,8 +912,11 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            tags_by_picture = defaultdict(list)
+            for pid, tag, _source in pairs:
+                tags_by_picture[pid].append(tag)
             for pid in touched:
-                _sync_sidecar(server, pid, [t for p, t, _s in pairs if p == pid])
+                _sync_sidecar(server, pid, tags_by_picture[pid])
         return {"status": "success", "restored": result["restored"]}
 
     @router.get(

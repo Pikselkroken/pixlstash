@@ -843,6 +843,8 @@ export async function resetPicturesDescriptions(pictureIds, body = {}) {
 
 /**
  * Remove tags the model could not possibly be right about.
+ * The route answers only when it has finished, so the request has no client
+ * timeout: giving up early would report a failure and lose the undo.
  * @param {Array<number|string>} pictureIds
  * @param {Object} filters - the scope the caller is viewing.
  * @returns {Promise<Object>} the response body: `count` and the `removed`
@@ -852,11 +854,13 @@ export async function clearImpossibleTags(pictureIds, filters) {
   return unwrap(apiClient.post(
     `/pictures/impossible-tags/clear`,
     { picture_ids: pictureIds, filters },
+    { timeout: 0 },
   ));
 }
 
 /**
- * Put back the picture/tag pairs a previous clear removed.
+ * Put back the picture/tag pairs a previous clear removed. No client timeout,
+ * as for the clear.
  * @param {Array<Object>} pairs - as returned by {@link clearImpossibleTags}.
  * @returns {Promise<Object>} the response body.
  */
@@ -864,6 +868,7 @@ export async function restoreImpossibleTags(pairs) {
   return unwrap(apiClient.post(
     `/pictures/impossible-tags/restore`,
     { pairs },
+    { timeout: 0 },
   ));
 }
 
