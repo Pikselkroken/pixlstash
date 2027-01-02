@@ -888,8 +888,20 @@ class TaggingWorkflow:
         return max(1, int(wd14_batch))
 
     def effective_pixlstash_tagger_batch_size(self) -> int:
-        # WD14 is the conservative bound; both taggers share the same limit.
-        return self.effective_wd14_batch_size()
+        """Effective PixlStash tagger batch size subject to the VRAM budget.
+
+        Sized from the tagger's own memory model, as :meth:`suggested_task_size`
+        sizes its tasks, not from WD14's batch, which is one picture whenever
+        WD14 is not loaded. One picture on the CPU: a batch was slower per
+        picture there, needed far more memory, and a stop waits for all of it.
+        """
+        if not is_accelerated(self._engine.device):
+            return 1
+        base_mb, per_item_mb = self._pixlstash_tagger_memory_model()
+        return min(
+            max(1, int(self._max_concurrent_images())),
+            self._vram_limited_batch_cap(base_mb=base_mb, per_item_mb=per_item_mb),
+        )
 
     def _pixlstash_tagger_memory_model(self) -> tuple[int, int]:
         """Return ``(base_mb, per_item_mb)`` for the tagger on this device.
@@ -992,7 +1004,8 @@ class TaggingWorkflow:
             custom_batch = min(
                 self.effective_pixlstash_tagger_batch_size(), image_count
             )
-            candidates.append(700 + 90 * custom_batch)
+            base_mb, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(base_mb + per_item_mb * custom_batch)
         candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))
 
@@ -1010,7 +1023,8 @@ class TaggingWorkflow:
                 self.effective_pixlstash_tagger_batch_size(),
                 max(1, int(image_count or 1)),
             )
-            candidates.append(90 * custom_batch)
+            _, per_item_mb = self._pixlstash_tagger_memory_model()
+            candidates.append(per_item_mb * custom_batch)
         # A plugin's figure is its whole cost, weights included, so while its
         # model is resident this over-charges - the safe direction.
         candidates.append(self._active_extra_plugin_vram_mb(image_count))
