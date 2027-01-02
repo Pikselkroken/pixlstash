@@ -2,7 +2,8 @@ import time
 from collections import defaultdict
 
 import numpy as np
-from sqlmodel import select
+from sqlalchemy.orm import aliased
+from sqlmodel import exists, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture
@@ -20,6 +21,42 @@ def _cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a_norm, b_norm))
 
 
+def awaits_face_refresh():
+    """The pictures whose source is still to be read by their face model.
+
+    A picture made during a face refresh can have faces of the new model pack
+    while the named faces of its source all have the old one. Nothing compares
+    until the refresh reaches the source, so the picture waits for it. A WHERE
+    term on ``Picture``, for the finder and the task alike: a picture the task
+    leaves is not handed out again before this has changed.
+    """
+    target = aliased(Face)
+
+    def named_source_face(pack_matches):
+        source = aliased(Face)
+        return exists(
+            select(source.id)
+            .where(
+                source.picture_id == Picture.source_picture_id,
+                source.features.is_not(None),
+                source.character_id.is_not(None),
+                pack_matches(source.model_pack),
+            )
+            # Named: SQLAlchemy does not look past the enclosing query itself.
+            .correlate(Picture, target)
+        )
+
+    return exists(
+        select(target.id).where(
+            target.picture_id == Picture.id,
+            target.features.is_not(None),
+            target.character_id.is_(None),
+            named_source_face(lambda pack: pack != target.model_pack),
+            ~named_source_face(lambda pack: pack == target.model_pack),
+        )
+    )
+
+
 class SourceFaceLikenessTask(BaseTask):
     """Assign character IDs to generated images using face embedding similarity.
 
@@ -28,6 +65,7 @@ class SourceFaceLikenessTask(BaseTask):
     faces.  Characters are assigned where cosine similarity >=
     ``SIMILARITY_THRESHOLD``.  After processing (regardless of outcome),
     ``source_picture_id`` is cleared so the picture is not picked up again.
+    Only a picture that :func:`awaits_face_refresh` keeps it, for later.
 
     Attributes:
         BATCH_SIZE: Maximum number of pictures processed per task run.
@@ -41,7 +79,7 @@ class SourceFaceLikenessTask(BaseTask):
     def __init__(self, database, batch: list):
         super().__init__(
             task_type="SourceFaceLikenessTask",
-            params={"batch_size": len(batch)},
+            params={"picture_ids": list(batch), "batch_size": len(batch)},
         )
         self._db = database
         self._batch = batch  # list[int] of picture_ids
@@ -66,6 +104,12 @@ class SourceFaceLikenessTask(BaseTask):
             pic = session.get(Picture, picture_id)
             if pic is None or pic.source_picture_id is None:
                 return None, [], []
+            if session.exec(
+                select(Picture.id).where(
+                    Picture.id == picture_id, awaits_face_refresh()
+                )
+            ).first():
+                return None
             source_faces = session.exec(
                 select(Face).where(
                     Face.picture_id == pic.source_picture_id,
@@ -81,10 +125,11 @@ class SourceFaceLikenessTask(BaseTask):
             ).all()
             return pic.source_picture_id, list(source_faces), list(target_faces)
 
-        source_picture_id, source_faces, target_faces = (
-            self._db.run_immediate_read_task(fetch)
-        )
-        # Always clear the marker so the picture is not retried.
+        fetched = self._db.run_immediate_read_task(fetch)
+        if fetched is None:
+            return 0
+        source_picture_id, source_faces, target_faces = fetched
+        # Clear the marker whatever comes of it, so the picture is not retried.
         self._clear_source_picture_id(picture_id)
 
         if not source_faces or not target_faces:

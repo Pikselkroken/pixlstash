@@ -28,6 +28,9 @@ from pixlstash.scoring.character_likeness import count_pictures_by_character_lik
 from pixlstash.services import search_query_service
 from pixlstash.services.face_clusters import model_pack_of
 from pixlstash.tasks import SourceFaceLikenessTask, TaskType
+from pixlstash.tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from pixlstash.vault import Vault
 from tests.utils import (
     API_PREFIX,
@@ -2484,3 +2487,76 @@ def test_source_face_likeness_assigns_within_one_pack(tmp_path):
             ).all()
         )
         assert sorted(named) == [(2, None), (3, bob), (5, carol)]
+
+
+def test_a_picture_waits_for_its_source_during_a_face_refresh(tmp_path):
+    """A picture made during a face refresh has active-pack faces while its
+    source still has stale ones: nothing compares yet, so it keeps its marker,
+    is not handed out until the source is read again, and is named then. The
+    second picture, whose source is read already, is the control."""
+
+    def seed(session):
+        alice = Character(name="Alice")
+        pictures = [
+            Picture(file_path=f"{name}.png", format="png")
+            for name in ("stale", "waits", "fresh", "ready")
+        ]
+        session.add_all([alice, *pictures])
+        session.flush()
+        stale, waits, fresh, ready = pictures
+        waits.source_picture_id, ready.source_picture_id = stale.id, fresh.id
+        for picture, character, pack in (
+            (stale, alice.id, _STALE_PACK),
+            (waits, None, "buffalo_l"),
+            (fresh, alice.id, "buffalo_l"),
+            (ready, None, "buffalo_l"),
+        ):
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    face_index=0,
+                    character_id=character,
+                    features=_unit(_E1),
+                    model_pack=pack,
+                )
+            )
+        session.commit()
+        return alice.id, stale.id, waits.id, ready.id
+
+    def refresh(session, picture_id):
+        for face in session.exec(select(Face).where(Face.picture_id == picture_id)):
+            face.model_pack = "buffalo_l"
+            session.add(face)
+        session.commit()
+
+    def state(session, picture_id):
+        named = session.exec(
+            select(Face.character_id).where(Face.picture_id == picture_id)
+        ).one()
+        return named, session.get(Picture, picture_id).source_picture_id
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        alice, stale, waits, ready = vault.db.run_task(seed)
+        finder = MissingSourceFaceLikenessCharacterFinder(vault.db)
+
+        def read(picture_id):
+            return vault.db.run_immediate_read_task(state, picture_id)
+
+        def run(task):
+            task.run()
+            finder.on_task_complete(task, None)
+
+        run(finder.find_task())
+        assert (read(ready), read(waits)) == ((alice, None), (None, stale))
+        assert finder.find_task() is None
+
+        # Handed out before its source fell behind (a second change of model):
+        # the task leaves it as the finder does.
+        finder._claimed_picture_ids.add(waits)
+        run(SourceFaceLikenessTask(vault.db, [waits]))
+        assert read(waits) == (None, stale)
+        assert finder.find_task() is None
+
+        vault.db.run_task(refresh, stale)
+        run(finder.find_task())
+        assert read(waits) == (alice, None)

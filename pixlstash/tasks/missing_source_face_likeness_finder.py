@@ -4,7 +4,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Face, Picture
 from pixlstash.utils.service.scope_table import without_ids
 from .base_task_finder import SimpleMissingFinder
-from .source_face_likeness_task import SourceFaceLikenessTask
+from .source_face_likeness_task import SourceFaceLikenessTask, awaits_face_refresh
 
 
 class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
@@ -13,7 +13,8 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
     A picture is eligible once:
     - ``source_picture_id`` is not NULL (set during T2I import), and
     - at least one of its faces has a non-NULL ``features`` embedding (face
-      extraction has completed).
+      extraction has completed), and
+    - a face refresh is not still to read its source (``awaits_face_refresh``).
     """
 
     def finder_name(self) -> str:
@@ -34,6 +35,7 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
                     Face.features.is_not(None),
                 )
             ),
+            ~awaits_face_refresh(),
         )
 
     def _fetch_candidates(self, session: Session, limit: int) -> list:

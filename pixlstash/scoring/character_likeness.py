@@ -432,6 +432,7 @@ def find_pictures_by_character_likeness(
         logger.warning("No unassigned faces found")
         return []
 
+    # References that record no pack are compared with faces of the active pack too.
     character_likeness_map = compute_character_likeness_for_faces(
         reference_faces,
         [
