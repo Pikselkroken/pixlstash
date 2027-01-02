@@ -5246,9 +5246,12 @@ re-reads them without re-running the refinement.
 **A merged workflow is hidden only when everything merged into it was.** The
 carry writes the first old id's attributes onto an heir with none, its
 `hidden` flag included, so one hidden duplicate would take a workflow the
-owner never hid, and its pictures, off the grid. After the retirement the
-step clears `hidden` on any heir whose sources (the old ids, and the heir
-itself where it already existed) were not all hidden, and logs it.
+owner never hid, and its pictures, off the grid. After its carries every merge
+(data steps 6, 8, 10, 13 and 15, and the family pass, a split's copies
+included) clears `hidden` on any heir whose sources (the old ids, and the heir
+itself where it already existed) were not all hidden, and logs it
+(`_show_merged`). Each library's own answer (`workflow_group_hidden`) follows
+the same rule, a workflow without one counting as its machine-wide flag says.
 
 #### Converting cards to workflows (#1623)
 

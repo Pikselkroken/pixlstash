@@ -362,6 +362,17 @@ def dissolve_manual_groups(conn: sqlite3.Connection) -> int:
         if auto_id is not None:
             auto_of[card.workflow_key] = auto_id
         cards_on.setdefault(card.topology_hash, []).append(card)
+    before = _hide_answers(conn)
+    grouped = {
+        row[0]
+        for row in conn.execute("SELECT topology_hash FROM workflow_group_member")
+    }
+    existed = {
+        auto_of[card.workflow_key]
+        for card in cards
+        if card.workflow_key in auto_of and card.topology_hash not in grouped
+    }
+    heirs_of: dict[str, Counter] = {}
 
     for group in groups:
         topologies = [
@@ -378,6 +389,7 @@ def dissolve_manual_groups(conn: sqlite3.Connection) -> int:
                 if card.workflow_key in auto_of:
                     votes[auto_of[card.workflow_key]] += max(1, len(card.variants))
         heir = min(votes, key=lambda a: (-votes[a], a)) if votes else None
+        heirs_of[group] = votes
         conn.execute(
             "DELETE FROM workflow_group_member WHERE workflow_id = ?", (group,)
         )
@@ -422,6 +434,7 @@ def dissolve_manual_groups(conn: sqlite3.Connection) -> int:
             len(topologies),
             heir,
         )
+    _show_merged(conn, heirs_of, existed, before)
     return len(groups)
 
 
@@ -920,6 +933,8 @@ def rederive_cores(conn: sqlite3.Connection, include_uncached: bool = True) -> i
         return 0
     shelf: list = []  # one shelf index for the whole step
     saved = saved_over_ids(hub)
+    existed = {w.workflow_id for w in workflow_index(hub)}
+    before = _hide_answers(conn)
     *moved, kept_on = _move_topologies(
         conn,
         todo,
@@ -938,6 +953,7 @@ def rederive_cores(conn: sqlite3.Connection, include_uncached: bool = True) -> i
     heirs_of, labels_of = moved[0], moved[2]
     _rewrite_kept(conn, hub, kept_on, labels_of, moved[3])
     _retire_all(conn, hub, *moved)
+    _show_merged(conn, heirs_of, existed, before)
     logger.info(
         "Core rule v1 to %s: %d topologies re-derived; %d workflows become %d.",
         CORE_VERSION,
@@ -988,7 +1004,7 @@ def rederive_cores_from(conn: sqlite3.Connection, rule: str) -> int:
     for card in card_index(hub):
         if not card.manual and card.topology_hash in old_rows:
             cards_of.setdefault(card.topology_hash, []).append(card)
-    # Before anything moves: the workflows there are, and the hidden ones.
+    # Before anything moves: the workflows there are, and which are hidden.
     kept = kept_variants(hub)
     existed = {w.workflow_id for w in workflow_index(hub)} | {
         variant_workflow_id(kept.get(variant), old_rows[topology_hash], families)
@@ -998,12 +1014,7 @@ def rederive_cores_from(conn: sqlite3.Connection, rule: str) -> int:
         if families is not None
     }
     saved = saved_over_ids(hub)
-    hidden = {
-        row[0]
-        for row in conn.execute(
-            "SELECT workflow_id FROM workflow_group_attr WHERE hidden"
-        )
-    }
+    before = _hide_answers(conn)
     *moved, kept_on = _move_topologies(
         conn,
         old_rows,
@@ -1037,28 +1048,7 @@ def rederive_cores_from(conn: sqlite3.Connection, rule: str) -> int:
             dict(heirs_of.pop(old_id)),
         )
     _retire_all(conn, hub, *moved, own_slots=True)
-    merged_into: dict[str, set[str]] = {}
-    for old_id, heirs in heirs_of.items():
-        for heir in heirs:
-            merged_into.setdefault(heir, {heir} & existed).add(old_id)
-    # Only the machine-wide ``hidden`` is read here, so a per-library hide
-    # (#1869) on a merged-away id is not carried onto its heir. No hub can hold
-    # such a row when this runs today (a core-rule bump happens once per hub,
-    # and per-library rows postdate the last bump); a future bump must fold
-    # ``workflow_group_hidden`` into this rule too.
-    for heir, sources in sorted(merged_into.items()):
-        if sources & hidden and not sources <= hidden:
-            conn.execute(
-                "UPDATE workflow_group_attr SET hidden = 0 WHERE workflow_id = ?",
-                (heir,),
-            )
-            logger.info(
-                "Workflow %s merges hidden and visible workflows (%s hidden of "
-                "%s), so it is shown.",
-                heir,
-                sorted(sources & hidden),
-                sorted(sources),
-            )
+    _show_merged(conn, heirs_of, existed, before)
     logger.info(
         "Core rule %s to %s: %d topologies re-derived; %d workflows merge into %d.",
         rule,
@@ -1497,8 +1487,10 @@ def reidentify_families(hub) -> dict:
     renamed: dict[str, str] = {}
     saved = saved_over_ids(hub)
     kept = kept_variants(hub)
+    existed = {w.workflow_id for w in workflow_index(hub)}
     moved = 0
     with hub.transaction() as conn:
+        before = _hide_answers(conn)
         heirs_of: dict[str, Counter] = {}
         # Per old workflow, per card: where its moved variants went.
         cards_of: dict[str, dict[str, Counter]] = {}
@@ -1580,6 +1572,7 @@ def reidentify_families(hub) -> dict:
                 )
                 for heir in sorted(heirs):
                     _carry_group_state(conn, old_id, heir, keep=True)
+        _show_merged(conn, heirs_of, existed, before)
     logger.info(
         "Base-model families: %d variants moved to the workflow of the family "
         "now known for them; %d stay in a workflow the owner saved over.",
@@ -1680,6 +1673,65 @@ def _rewrite_addresses(
         "UPDATE workflow_group_pins SET pins = ? WHERE workflow_id = ?",
         (json.dumps(pins), workflow_id),
     )
+
+
+def _hide_answers(conn: sqlite3.Connection) -> dict[tuple[str, Optional[str]], bool]:
+    """``{(workflow id, library): hidden}``, library ``None`` machine-wide."""
+    return {
+        (workflow_id, library_uuid): bool(hidden)
+        for workflow_id, library_uuid, hidden in conn.execute(
+            "SELECT workflow_id, NULL, hidden FROM workflow_group_attr "
+            "UNION ALL "
+            "SELECT workflow_id, library_uuid, hidden FROM workflow_group_hidden"
+        )
+    }
+
+
+def _show_merged(
+    conn: sqlite3.Connection,
+    heirs_of: dict[str, Counter],
+    existed: set[str],
+    before: dict[tuple[str, Optional[str]], bool],
+) -> None:
+    """Show every merged workflow that not everything merged into it hid.
+
+    :func:`_carry_group_state` carries a hidden workflow's flag onto an heir
+    with none of its own, which would take a workflow the owner never hid, and
+    its pictures, off the grid. Run after the carries of *heirs_of* (``{old
+    id: its heirs}``); *existed* (the workflows there were) and *before*
+    (:func:`_hide_answers`) are read before them. A library with no answer of
+    its own for a workflow had the machine-wide one.
+    """
+    merged_into: dict[str, set[str]] = {}
+    for old_id, heirs in heirs_of.items():
+        for heir in heirs:
+            merged_into.setdefault(heir, {heir} & existed).add(old_id)
+    for (workflow_id, library_uuid), hidden in _hide_answers(conn).items():
+        shown = sorted(
+            source
+            for source in merged_into.get(workflow_id, ())
+            if not before.get((source, library_uuid), before.get((source, None), False))
+        )
+        if not hidden or not shown:
+            continue
+        if library_uuid is None:
+            conn.execute(
+                "UPDATE workflow_group_attr SET hidden = 0 WHERE workflow_id = ?",
+                (workflow_id,),
+            )
+        else:
+            conn.execute(
+                "UPDATE workflow_group_hidden SET hidden = 0 "
+                "WHERE workflow_id = ? AND library_uuid = ?",
+                (workflow_id, library_uuid),
+            )
+        logger.info(
+            "Workflow %s merges hidden and visible workflows (%s were visible "
+            "in %s), so it is shown.",
+            workflow_id,
+            shown,
+            library_uuid or "every library with no answer of its own",
+        )
 
 
 def _carry_group_state(

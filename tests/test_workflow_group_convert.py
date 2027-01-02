@@ -42,6 +42,7 @@ from pixlstash.hub.workflow_group_writes import (
     WAITING,
     create_manual_workflow,
     delete_manual_workflow,
+    set_group_hidden,
     write_changes,
 )
 import pixlstash.routes.comfyui as comfyui_routes
@@ -718,6 +719,11 @@ def _auto_of(hub, keys) -> str:
     return workflow_of_variant(hub, keys.structural_hash)
 
 
+def _hidden(hub, library=None) -> dict[str, bool]:
+    """``{workflow id: hidden}`` as the grid of *library* reads it."""
+    return {w.workflow_id: w.hidden for w in workflow_index(hub, library_uuid=library)}
+
+
 def _successor(hub, key) -> str:
     return hub.fetchone(
         "SELECT workflow_id FROM workflow_key_successor WHERE workflow_key = ?",
@@ -777,6 +783,25 @@ def test_step_six_puts_every_hand_made_group_back_in_its_automatic_workflow(worl
     assert row["notes"].endswith("\n\nAlso named: Preview")
     with hub.transaction() as conn:
         assert dissolve_manual_groups(conn) == 0
+
+
+def test_step_six_shows_a_workflow_unless_all_of_it_was_hidden(world):
+    """P, split out and hidden, goes back into S's workflow, which has no row
+    of its own and was shown. Both img2img groups were hidden, so theirs is."""
+    hub = world.hub
+    _convert(hub)
+    with hub.transaction() as conn:
+        conn.execute(
+            "DELETE FROM workflow_group_attr WHERE workflow_id = ?", (world.auto,)
+        )
+    for group in (MANUAL, MANUAL_TWO):
+        set_group_hidden(hub, group, True)
+    before = _hidden(hub)
+    assert before[world.split] and not before[world.auto]
+    with hub.transaction() as conn:
+        dissolve_manual_groups(conn)
+    after = _hidden(hub)
+    assert (after[world.auto], after[_auto_of(hub, world.i)]) == (False, True)
 
 
 def test_a_group_with_no_automatic_heir_keeps_its_successor_rows(world):
@@ -1046,6 +1071,20 @@ def test_step_8_moves_every_v1_workflow_and_its_state_onto_v2(step_8, caplog):
     with w.hub.transaction() as conn:
         assert rederive_cores(conn) == 0
     assert _step_8_rows(w.hub) == rows
+
+
+@pytest.mark.parametrize("library", [None, LIB], ids=["everywhere", "one-library"])
+def test_step_8_shows_a_workflow_unless_all_of_it_was_hidden(step_8, library):
+    w = step_8
+    for hidden_id in (w.plain_id, w.orphan_id):
+        set_group_hidden(w.hub, hidden_id, True, library)
+    with w.hub.transaction() as conn:
+        rederive_cores(conn)
+    after = _hidden(w.hub, library)
+    # The seed-variance run merged into the Flux one was shown. The Qwen one is
+    # split from the hidden plain one, and nothing else merged into it.
+    assert not after[_auto_of(w.hub, w.plain)]
+    assert after[_auto_of(w.hub, w.qwen)]
 
 
 def test_step_8_re_derives_the_type_so_a_wan_video_reads_video(tmp_path):
@@ -1437,9 +1476,9 @@ def test_step_10_merges_v2_workflows_and_carries_their_state(step_10):
         (w.v2_id[w.seed], merged),
         (w.v2_id[w.aura], merged),
     }
-    # The Seed twin's per-library hide moves to the heir under the same
-    # library, rather than being left on the retired id (or dropped).
-    assert rows["workflow_group_hidden"] == [(merged, LIB, 1)]
+    # The Seed twin's per-library answer moves to the heir under the same
+    # library, and says shown: the plain and Aura ones were not hidden there.
+    assert rows["workflow_group_hidden"] == [(merged, LIB, 0)]
 
     with w.hub.transaction() as conn:
         assert rederive_cores_from(conn, "v2") == 0
@@ -2984,6 +3023,77 @@ def test_a_stale_key_version_variant_does_not_keep_a_workflow_alive(run_env):
                 "UPDATE workflow_variant SET key_version = ? WHERE structural_hash = ?",
                 (WORKFLOW_KEY_VERSION, staying.structural_hash),
             )
+
+
+@pytest.mark.parametrize("library", [None, LIB], ids=["everywhere", "one-library"])
+@pytest.mark.parametrize(
+    "unknown_hidden, known_hidden, merged_hidden",
+    [
+        (True, False, False),
+        (False, True, False),
+        (True, True, True),
+        # No workflow of the known family yet: the unknown one's hide stands.
+        (True, None, True),
+    ],
+)
+def test_a_family_pass_shows_a_workflow_unless_all_of_it_was_hidden(
+    tmp_path, library, unknown_hidden, known_hidden, merged_hidden
+):
+    hub = HubDatabase(str(tmp_path / "hub.db"))
+    try:
+        unknown = record_api_graph(
+            hub, make_graph(ckpt="house-hidden-v1.safetensors", upscale=True), LIB
+        )
+        set_group_hidden(hub, _auto_of(hub, unknown), unknown_hidden, library)
+        if known_hidden is not None:
+            known = record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), LIB)
+            if known_hidden:
+                set_group_hidden(hub, _auto_of(hub, known), True, library)
+        _identify(hub, "house-hidden-v1.safetensors", "1849" + "a" * 60)
+        assert reidentify_families(hub)["moved"] == 1
+        merged = _auto_of(hub, unknown)
+        assert known_hidden is None or merged == _auto_of(hub, known)
+        assert _hidden(hub, library) == {merged: merged_hidden}
+    finally:
+        hub.close()
+
+
+def test_a_library_with_no_answer_of_its_own_had_the_machine_wide_one(tmp_path):
+    """One hidden everywhere, one only in LIB: LIB saw neither of them."""
+    hub = HubDatabase(str(tmp_path / "hub.db"))
+    try:
+        unknown = record_api_graph(
+            hub, make_graph(ckpt="house-hidden-v1.safetensors", upscale=True), LIB
+        )
+        known = record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), LIB)
+        set_group_hidden(hub, _auto_of(hub, unknown), True)
+        set_group_hidden(hub, _auto_of(hub, known), True, LIB)
+        _identify(hub, "house-hidden-v1.safetensors", "1849" + "a" * 60)
+        assert reidentify_families(hub)["moved"] == 1
+        merged = _auto_of(hub, known)
+        assert _hidden(hub, LIB) == {merged: True}
+        assert _hidden(hub) == {merged: False}
+    finally:
+        hub.close()
+
+
+@pytest.mark.parametrize("library", [None, LIB], ids=["everywhere", "one-library"])
+def test_a_hidden_workflow_that_lives_on_does_not_hide_the_one_it_splits_into(
+    tmp_path, library
+):
+    hub = HubDatabase(str(tmp_path / "hub.db"))
+    try:
+        known = record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), LIB)
+        moving, _staying, old_id = _share_an_unknown_workflow(
+            hub, LIB, "house-moving-v1.safetensors", "house-staying-v1.safetensors"
+        )
+        set_group_hidden(hub, old_id, True, library)
+        _identify(hub, "house-moving-v1.safetensors", "1849" + "a" * 60)
+        assert reidentify_families(hub)["renamed"] == {}
+        assert _auto_of(hub, moving) == _auto_of(hub, known)
+        assert _hidden(hub, library) == {_auto_of(hub, known): False, old_id: True}
+    finally:
+        hub.close()
 
 
 def test_a_failed_family_pass_waits_for_the_shelf_to_change(run_env):
