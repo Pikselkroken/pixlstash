@@ -34,6 +34,8 @@ vi.mock("vuetify/components", () => ({
 }));
 
 import LightboxDescriptionPanel from "./LightboxDescriptionPanel.vue";
+import FoldList from "../widgets/FoldList.vue";
+import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const IMAGE = { id: 7, description: "a quiet harbour" };
@@ -1040,5 +1042,40 @@ describe("LightboxDescriptionPanel - the head's title in the description", () =>
     expect(document.activeElement).toBe(area);
     expect([area.selectionStart, area.selectionEnd]).toEqual([4, 17]);
     w.unmount();
+  });
+});
+
+// Opening another section can fold this one while a save is out.
+describe("LightboxDescriptionPanel - folded while it saves", () => {
+  it("keeps the text of a refused save and opens again to say so", async () => {
+    resetFoldSections();
+    let refuse;
+    patchPicture.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+    const w = mount(
+      { components: { FoldList, LightboxDescriptionPanel }, data: () => ({ image: IMAGE }),
+        template: '<FoldList><LightboxDescriptionPanel :image="image" backend-url="http://b.test" /></FoldList>' },
+      { attachTo: document.body },
+    );
+    const area = w.find("textarea");
+    await area.trigger("focus");
+    await area.setValue("a louder harbour");
+    await area.trigger("keydown.enter");
+    const folded = () => w.find(".fold-section__clip").attributes("inert") !== undefined;
+    foldSection("description");
+    await w.vm.$nextTick();
+    expect(folded()).toBe(true);
+
+    refuse({
+      response: {
+        status: 409,
+        data: { detail: { code: "description_changed", message: "Changed.", description: "new" } },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(area.element.value).toBe("a louder harbour");
+    expect(w.find(".description-conflict").exists()).toBe(true);
+    expect(folded()).toBe(false);
+    w.unmount();
+    resetFoldSections();
   });
 });

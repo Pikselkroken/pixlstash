@@ -13,6 +13,8 @@ fast: a stubbed ``_init`` holds the lock the way a real load does.
 """
 
 import importlib
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -185,6 +187,82 @@ def test_every_tagger_service_serialises_unload_against_load(
 # lock, which another thread can see.
 
 
+def test_a_tagger_fetched_on_first_use_holds_up_no_other_model_load():
+    from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+
+    manager = ModelLifecycleManager("cpu")
+    downloading = threading.Event()
+    finish_download = threading.Event()
+    present = set()
+
+    class _Tagger:
+        def __init__(self, name):
+            self.name = name
+
+        def needs_download(self):
+            return self.name not in present
+
+        def download_if_due(self):
+            if self.needs_download():
+                self.download()
+
+        def download(self):
+            downloading.set()
+            finish_download.wait(5)
+            present.add(self.name)
+
+        def is_loaded(self):
+            return False
+
+        def init(self):
+            pass
+
+        def init_or_cpu_fallback(self):
+            return True
+
+    florence = SimpleNamespace(is_loaded=lambda: False, ensure_ready=lambda: None)
+    tagging = threading.Thread(
+        target=manager.ensure_tagging_ready,
+        args=(_Tagger("wd14"), _Tagger("pixlstash_tagger"), True, True),
+    )
+    tagging.start()
+    try:
+        assert downloading.wait(5), "the missing model was never fetched"
+        captioning = threading.Thread(
+            target=manager.ensure_captioning_ready, args=(florence,)
+        )
+        captioning.start()
+        captioning.join(2)
+        assert not captioning.is_alive(), "the caption model waited for the download"
+    finally:
+        finish_download.set()
+        tagging.join(5)
+
+    assert present == {"wd14", "pixlstash_tagger"}
+
+
+def test_a_loaded_tagger_is_not_fetched_again():
+    """Wrong if it is: offline, every tagging batch waits for the network."""
+    from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+
+    fetched = []
+
+    def _tagger(name):
+        return SimpleNamespace(
+            is_loaded=lambda: True,
+            needs_download=lambda: True,
+            download_if_due=lambda: fetched.append(name),
+            download=lambda: fetched.append(name),
+            init=lambda: None,
+        )
+
+    assert ModelLifecycleManager("cpu").ensure_tagging_ready(
+        _tagger("wd14"), _tagger("pixlstash_tagger"), True, True
+    )
+
+    assert fetched == []
+
+
 def _lock_held_by_another_thread() -> bool:
     """True if MODEL_CONSTRUCTION_LOCK cannot be taken from a fresh thread."""
     from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
@@ -288,6 +366,34 @@ def test_a_first_huggingface_download_does_not_hold_the_construction_lock(
     assert cached == ["example/model"]
 
 
+@pytest.mark.parametrize("owner_value, expected", [(None, "NO"), ("YES", "YES")])
+def test_a_cached_model_load_does_not_ask_the_hub_for_kernels(owner_value, expected):
+    """Wrong if it does: with no network, a downloaded model fails to load.
+
+    transformers replaces layers with compiled ones from the Hub unless this
+    variable says no. A value the owner set is kept. In a new process, because
+    the variable is set when the module is first imported.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "USE_HUB_KERNELS"}
+    if owner_value is not None:
+        env["USE_HUB_KERNELS"] = owner_value
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, pixlstash.utils.model_utils; print(os.environ.get('USE_HUB_KERNELS'))",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+
+    assert proc.stdout.split() == [expected]
+
+
 def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lock(
     monkeypatch,
 ):
@@ -345,7 +451,11 @@ def test_a_tagger_load_does_not_wait_for_a_florence_download():
 
     florence = SimpleNamespace(is_loaded=lambda: False, ensure_ready=_download)
     wd14_loaded = threading.Event()
-    wd14 = SimpleNamespace(init=wd14_loaded.set)
+    wd14 = SimpleNamespace(
+        is_loaded=lambda: False,
+        needs_download=lambda: False,
+        init=wd14_loaded.set,
+    )
     captioner = threading.Thread(
         target=lifecycle.ensure_captioning_ready, args=(florence,), daemon=True
     )

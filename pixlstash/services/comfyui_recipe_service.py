@@ -33,6 +33,8 @@ from typing import Any, Callable
 import requests
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import comfy_cloud
+from pixlstash.services.comfyui_ui_graph import control_by_name
 from pixlstash.services.workflow_hash import (
     MODEL_EXTENSIONS,
     SHELF_ID_FIELD,
@@ -64,6 +66,10 @@ _MAX_SEED_LINK_DEPTH = 4
 # randomize width/height primitives.
 SEED_PASSTHROUGH_CLASSES = frozenset({"PrimitiveInt", "SeedNode", "Seed"})
 
+# ComfyUI's nodes that write a picture. ``SaveImageWebsocket`` is not one: it
+# writes no file and leaves nothing in the prompt's history.
+PICTURE_SAVE_CLASSES = frozenset({"SaveImage", "SaveImageAdvanced"})
+
 # Nodes that write a video or an animation: ComfyUI's own four, and
 # VideoHelperSuite's combine. Each takes a ``filename_prefix`` and reports the
 # file it wrote in the prompt's history, as ``SaveImage`` does.
@@ -77,21 +83,19 @@ VIDEO_SAVE_CLASSES = frozenset(
     }
 )
 
+# The savers that write a file under their own ``filename_prefix`` and report
+# it in the prompt's history, for PixlStash to download.
+FILE_SAVE_NODE_CLASSES = PICTURE_SAVE_CLASSES | VIDEO_SAVE_CLASSES
+
 # Nodes that end a graph with a picture or video PixlStash can end up owning:
 # either a written file it collects from ComfyUI's history, or a
 # ComfyUI-PixlStash saver that uploads into the vault itself. A graph with none
-# of these produces no importable output no matter how long it runs.
-SAVE_IMAGE_CLASSES = (
-    frozenset(
-        {
-            "SaveImage",
-            "SaveImageWebsocket",
-            "PixlStashPictureSaver",
-            "PixlStashVideoSaver",
-        }
-    )
-    | VIDEO_SAVE_CLASSES
-)
+# of these produces no importable output no matter how long it runs. The one
+# list for "does this graph save anything" and "whose files are collected".
+SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | {
+    "PixlStashPictureSaver",
+    "PixlStashVideoSaver",
+}
 
 # Fields naming a file in ComfyUI's *input* directory rather than a model.
 # Kept separate from MODEL_FILENAME_FIELDS: ComfyUI validates these by file
@@ -284,10 +288,11 @@ def fetch_object_info(base_url: str) -> dict:
         if shared is None:
             mine = _object_info_inflight[base_url] = Future()
     if shared is not None:
-        text = shared.result()
+        text, own = shared.result()
     else:
         try:
             text = _get_object_info_text(base_url)
+            own = comfy_cloud.own_models() if comfy_cloud.is_cloud(base_url) else []
         except BaseException as exc:
             # Every waiter is released, but a shutdown signal is this thread's
             # own: the others are told the fetch failed, not interrupted.
@@ -296,7 +301,7 @@ def fetch_object_info(base_url: str) -> dict:
             )
             raise
         else:
-            mine.set_result(text)
+            mine.set_result((text, own))
         finally:
             with _object_info_inflight_lock:
                 _object_info_inflight.pop(base_url, None)
@@ -311,7 +316,36 @@ def fetch_object_info(base_url: str) -> dict:
             type(payload).__name__,
         )
         raise RuntimeError("ComfyUI returned an unexpected /object_info shape")
+    if own:
+        _list_own_models(payload, own)
     return payload
+
+
+def _list_own_models(object_info: dict, own: list[tuple[str, str]]) -> None:
+    """Add *own*, ``(folder, name)`` pairs, to each loader that reads the folder.
+
+    Comfy Cloud's map leaves out the models in the account's own library, and
+    everything that asks whether a model is there reads this map.
+    """
+    # Here, not at the top: workflow_run_service imports this module.
+    from pixlstash.services.workflow_run_service import model_folder
+
+    by_folder: dict[str, list[str]] = {}
+    for folder, name in own:
+        by_folder.setdefault(folder, []).append(name)
+    for class_type, spec in object_info.items():
+        declared = spec.get("input") if isinstance(spec, dict) else None
+        for group in ("required", "optional"):
+            fields = declared.get(group) if isinstance(declared, dict) else None
+            for field, entry in (fields if isinstance(fields, dict) else {}).items():
+                names = by_folder.get(model_folder(class_type, field))
+                if not names or not isinstance(entry, list) or not entry:
+                    continue
+                listed = entry[0]  # V1; V3 keeps the list in the options
+                if listed == "COMBO" and len(entry) > 1 and isinstance(entry[1], dict):
+                    listed = entry[1].get("options")
+                if isinstance(listed, list):
+                    listed += [name for name in names if name not in listed]
 
 
 def _get_object_info_text(base_url: str) -> str:
@@ -319,6 +353,8 @@ def _get_object_info_text(base_url: str) -> str:
     # Here, not at the top: comfyui_service imports this module.
     from pixlstash.services.comfyui_service import NO_PROXY
 
+    if comfy_cloud.is_cloud(base_url):
+        return comfy_cloud.object_info_text(OBJECT_INFO_TIMEOUT_S)
     url = f"{base_url}/object_info"
     try:
         response = requests.get(
@@ -614,7 +650,7 @@ def preflight_prompt(prompt_graph: dict, object_info: dict) -> dict:
         class_type = node.get("class_type")
         if not isinstance(class_type, str) or not class_type:
             continue
-        if class_type in SAVE_IMAGE_CLASSES:
+        if class_type in SAVE_NODE_CLASSES:
             has_save_image = True
 
         if class_type not in object_info:
@@ -1206,7 +1242,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
     covers core samplers and every custom node pack for free, with no list to
     maintain. Both serialisations count: legacy nodes emit ``true``, V3-schema
     nodes emit the string ``"fixed"`` / ``"randomize"``, so truthiness is the
-    test, not identity.
+    test, not identity. Most packs (Impact's ``FaceDetailer``, rgthree's
+    ``Seed``) declare no flag, and the frontend then goes by the input's name
+    (:func:`control_by_name`), so this does too.
 
     :data:`SEED_PASSTHROUGH_CLASSES` are the exception and are reached **only**
     by following a link from a real seed consumer. ``PrimitiveInt`` carries
@@ -1242,7 +1280,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
             type_field, opts = found
             if type_field != "INT":
                 continue
-            if not opts.get("control_after_generate"):
+            if not opts.get("control_after_generate") and not control_by_name(
+                field, type_field, opts
+            ):
                 continue
             if isinstance(value, bool):
                 continue
@@ -1411,6 +1451,11 @@ def _lora_strengths(inputs: dict, field: str) -> dict:
         if math.isfinite(value):
             strengths[key] = float(value)
     return strengths
+
+
+class AdapterNotThere(LookupError):
+    """The LoRA is on the shelf, and the ComfyUI asked neither lists it nor has
+    the ComfyUI-PixlStash loader that would fetch it."""
 
 
 def _shelf_name_in(filenames: list[str], options: list[str]) -> str | None:
@@ -1982,7 +2027,7 @@ def _inserted_loader(
         LookupError: When neither can load it, saying why the first could not.
     """
     core = "LoraLoader" if with_clip else "LoraLoaderModelOnly"
-    reason = f"This ComfyUI has no {core} node"
+    refusal, reason = LookupError, f"This ComfyUI has no {core} node"
     if core in object_info:
         options = _combo_options(object_info[core], "lora_name")
         if options is None:
@@ -1994,12 +2039,13 @@ def _inserted_loader(
                 logger.info("A LoRA name is ambiguous on this ComfyUI: %s", exc)
                 name, reason = None, str(exc).rstrip(".")
             else:
+                refusal = AdapterNotThere
                 reason = "That LoRA is on your shelf but not in this ComfyUI"
             if name is not None:
                 return core, "lora_name", name
     if PIXLSTASH_ADAPTER_LOADER in object_info:
         return PIXLSTASH_ADAPTER_LOADER, "adapter_sha256", adapter["sha256"]
-    raise LookupError(
+    raise refusal(
         f"{reason}, and ComfyUI-PixlStash, which could fetch it by its hash, is "
         f"not installed there. {PIXLSTASH_PACK_INSTALL_HINT}"
     )

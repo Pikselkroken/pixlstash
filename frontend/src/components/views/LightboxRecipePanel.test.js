@@ -36,6 +36,11 @@ vi.mock("../../api/modelShelf", () => ({ listAdapters }));
 const listWorkflowCards = vi.hoisted(() => vi.fn(async () => ({ cards: [] })));
 vi.mock("../../api/workflows", () => ({ listWorkflowCards }));
 
+import {
+  foldSection,
+  openSection,
+  resetFoldSections,
+} from "../../composables/useFoldSections";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 
 const RECIPE = {
@@ -151,6 +156,9 @@ function settingsOf(wrapper) {
     .map((row) => [row.find("dt").text(), row.find("dd").text()]);
 }
 
+const negativeOf = (wrapper) =>
+  wrapper.find('.recipe-negative').text();
+
 const GRAPH = { 4: { class_type: "CheckpointLoaderSimple" } };
 
 beforeEach(() => {
@@ -170,13 +178,14 @@ beforeEach(() => {
   listWorkflowCards.mockReset();
   listWorkflowCards.mockResolvedValue({ cards: [] });
   isReadOnly.value = false;
+  resetFoldSections();
 });
 
 /** Open the workflow box and let its lazy read land. */
 async function openGraph(wrapper) {
-  const box = wrapper.find(".recipe-details");
-  box.element.open = true;
-  await box.trigger("toggle");
+  const box = wrapper.find(".recipe-json");
+  const toggle = box.find(".section-head__chevron");
+  if (toggle.attributes("aria-expanded") === "false") await toggle.trigger("click");
   await flushPromises();
   return box;
 }
@@ -243,8 +252,7 @@ describe("LightboxRecipePanel", () => {
   it("copies the prompt from the Prompt heading", async () => {
     const wrapper = render();
     const promptHeading = wrapper
-      .findAll(".recipe-sec")
-      .find((sec) => sec.text().startsWith("Prompt"));
+      .find('section[aria-label="Prompt"]');
     await promptHeading.find(".recipe-sec-act").trigger("click");
     expect(copyText).toHaveBeenCalledWith(RECIPE.positive_prompt);
   });
@@ -267,8 +275,7 @@ describe("LightboxRecipePanel", () => {
     ]);
     expect(wrapper.text()).not.toContain('{"summary"');
     const promptHeading = wrapper
-      .findAll(".recipe-sec")
-      .find((sec) => sec.text().startsWith("Prompt"));
+      .find('section[aria-label="Prompt"]');
     await promptHeading.find(".recipe-sec-act").trigger("click");
     expect(copyText).toHaveBeenCalledWith(json);
   });
@@ -370,9 +377,29 @@ describe("LightboxRecipePanel", () => {
   // box's own title as its name, so it says which graph it holds.
   it("names the graph box by its title", async () => {
     const box = await openGraph(render());
-    const id = box.find("textarea").attributes("aria-labelledby");
-    expect(id).toBeTruthy();
-    expect(box.find(`[id="${id}"]`).text()).toBe("Workflow JSON");
+    expect(box.find("textarea").attributes("aria-label")).toBe("Workflow JSON");
+  });
+
+  it("reads the graph on mount when the section was left open", async () => {
+    openSection("recipe.json");
+    const wrapper = render();
+    await flushPromises();
+    expect(getPictureWorkflow).toHaveBeenCalledWith(7);
+    expect(wrapper.find(".recipe-json textarea").element.value).toBe(
+      JSON.stringify(GRAPH, null, 2),
+    );
+    // And on the next picture, without a press.
+    await wrapper.setProps({ pictureId: 8 });
+    await flushPromises();
+    expect(getPictureWorkflow).toHaveBeenLastCalledWith(8);
+  });
+
+  it("folds Settings to the seed when there is nothing else to say", async () => {
+    foldSection("recipe.settings");
+    const head = (recipe) =>
+      render({ recipe }).find('section[aria-label="Settings"] .section-head').text();
+    expect(head({ ...RECIPE, settings: {} })).toContain(`Seed ${RECIPE.seedText}`);
+    expect(head(RECIPE)).toContain("20 steps · CFG 2 · euler");
   });
 
   // The panel outlives a filmstrip step, and the Lightbox clears the recipe
@@ -397,9 +424,7 @@ describe("LightboxRecipePanel", () => {
           : Promise.resolve({ workflow: GRAPH_B, is_api_format: false }),
       );
       const wrapper = render();
-      const box = wrapper.find(".recipe-details");
-      box.element.open = true;
-      await box.trigger("toggle");
+      await wrapper.find(".recipe-json .section-head__chevron").trigger("click");
       await wrapper.setProps({ pictureId: 8, recipe: null });
       settle(firstRead);
       await flushPromises();
@@ -407,7 +432,7 @@ describe("LightboxRecipePanel", () => {
 
       await openGraph(wrapper);
       expect(getPictureWorkflow).toHaveBeenLastCalledWith(8);
-      expect(wrapper.find(".recipe-details textarea").element.value).toBe(
+      expect(wrapper.find(".recipe-json textarea").element.value).toBe(
         JSON.stringify(GRAPH_B, null, 2),
       );
     },
@@ -529,7 +554,7 @@ describe("LightboxRecipePanel", () => {
 
   it("writes the settings the way the design draws them", () => {
     // Sampler in the design's order, Size built from width and height, and
-    // Seed and Negative as rows of the same grid rather than sections.
+    // Seed as a row of the same grid. Negative is a section of its own.
     expect(settingsOf(render())).toEqual([
       ["Steps", "20"],
       ["CFG", "2"],
@@ -537,8 +562,8 @@ describe("LightboxRecipePanel", () => {
       ["Scheduler", "sgm_uniform"],
       ["Size", "832×1216"],
       ["Seed", RECIPE.seedText],
-      ["Negative", RECIPE.negativePrompt],
     ]);
+    expect(negativeOf(render())).toBe(RECIPE.negativePrompt);
   });
 
   // The same field carries A1111's own vocabulary for an A1111 picture, so the
@@ -576,21 +601,19 @@ describe("LightboxRecipePanel", () => {
   });
 
   it("says none for a seed or a negative prompt the recipe does not have", () => {
-    const rows = Object.fromEntries(
-      settingsOf(
-        render({ recipe: { ...RECIPE, seedText: null, negativePrompt: null } }),
-      ),
-    );
-    expect(rows.Seed).toBe("none");
-    expect(rows.Negative).toBe("none");
+    const wrapper = render({
+      recipe: { ...RECIPE, seedText: null, negativePrompt: null },
+    });
+    expect(Object.fromEntries(settingsOf(wrapper)).Seed).toBe("none");
+    expect(negativeOf(wrapper)).toBe("No negative prompt.");
   });
 
   it("leaves out a setting the graph never set", () => {
     const labels = settingsOf(
       render({ recipe: { ...RECIPE, settings: [] } }),
     ).map(([label]) => label);
-    // Only the two that always speak, because their absence is itself a fact.
-    expect(labels).toEqual(["Seed", "Negative"]);
+    // Only the one that always speaks, because its absence is itself a fact.
+    expect(labels).toEqual(["Seed"]);
   });
 
   it("shows a thumbnail per run input, and marks one that has left", () => {
@@ -675,7 +698,7 @@ describe("LightboxRecipePanel", () => {
       const wrapper = render({ comfyuiConfigured: true });
       const button = wrapper
         .findAll("button")
-        .find((b) => b.text().includes("Use as input for"));
+        .find((b) => b.text().includes("Use as input"));
       expect(button).toBeDefined();
       expect(button.attributes("aria-disabled")).toBe("true");
     } finally {
@@ -689,7 +712,7 @@ describe("LightboxRecipePanel", () => {
       const wrapper = render({ comfyuiConfigured: true });
       const button = wrapper
         .findAll("button")
-        .find((b) => b.text().includes("Use as input for"));
+        .find((b) => b.text().includes("Use as input"));
       await button.trigger("click");
       expect(wrapper.emitted("use-as-input")).toBeUndefined();
     } finally {
@@ -710,7 +733,7 @@ describe("LightboxRecipePanel", () => {
       const run = wrapper.find(".recipe-run");
       const input = wrapper
         .findAll("button")
-        .find((b) => b.text().includes("Use as input for"));
+        .find((b) => b.text().includes("Use as input"));
       const runDesc = run.attributes("aria-describedby");
       const inputDesc = input.attributes("aria-describedby");
       expect(runDesc).toBeTruthy();
@@ -731,7 +754,7 @@ describe("LightboxRecipePanel", () => {
       const wrapper = render({ comfyuiConfigured: true });
       const input = wrapper
         .findAll("button")
-        .find((b) => b.text().includes("Use as input for"));
+        .find((b) => b.text().includes("Use as input"));
       expect(input.attributes("aria-describedby")).toBe(
         wrapper.find(".recipe-run").attributes("aria-describedby"),
       );
@@ -746,7 +769,7 @@ describe("LightboxRecipePanel", () => {
     expect(
       wrapper
         .findAll("button")
-        .some((b) => b.text().includes("Use as input for")),
+        .some((b) => b.text().includes("Use as input")),
     ).toBe(false);
   });
 
@@ -878,17 +901,14 @@ describe("LightboxRecipePanel", () => {
     // "none" is a claim about the workflow. This workflow was not read, so
     // making it would be telling the reader something PixlStash does not know.
     const wrapper = render({ recipe: EDITOR_REFUSAL });
-    const negative = settingsOf(wrapper).find(([label]) => label === "Negative");
-    expect(negative).toBeDefined();
-    expect(negative[1]).toBe("not read");
+    expect(negativeOf(wrapper)).toMatch(/^Not read: PixlStash could not rebuild/);
   });
 
   it("still says none on a graph it DID read", () => {
     // The control: over-reporting "not read" would hide a real fact, which is
     // its own regression.
     const wrapper = render({ recipe: { ...RECIPE, negativePrompt: null } });
-    const negative = settingsOf(wrapper).find(([label]) => label === "Negative");
-    expect(negative[1]).toBe("none");
+    expect(negativeOf(wrapper)).toBe("No negative prompt.");
   });
 
   it("keeps the seed it did read off a refused editor graph", () => {
@@ -911,7 +931,7 @@ describe("LightboxRecipePanel", () => {
     });
     const useAsInput = wrapper
       .findAll("button")
-      .find((b) => b.text().includes("Use as input for"));
+      .find((b) => b.text().includes("Use as input"));
     expect(useAsInput).toBeDefined();
     await useAsInput.trigger("click");
     expect(wrapper.emitted("use-as-input")).toHaveLength(1);

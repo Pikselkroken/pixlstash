@@ -44,7 +44,7 @@ export const ROTATE_CCW = "ccw";
 export const ROTATE_OP_TYPE = "pictures.rotate";
 
 /** Formats whose bytes can carry a rotation the whole stack agrees on. */
-const IN_PLACE_ROTATABLE_FORMATS = new Set(["jpg", "jpeg", "png"]);
+const IN_PLACE_ROTATABLE_FORMATS = new Set(["jpg", "jpeg", "mpo", "png"]);
 
 /**
  * Why this picture cannot be rotated in place, worded for a tooltip.

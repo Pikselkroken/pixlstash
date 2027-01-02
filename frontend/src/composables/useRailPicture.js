@@ -77,6 +77,8 @@ export function fitWords(text, width, measure) {
 export function useRailPicture(pictureId) {
   const image = ref(null);
   const faces = ref([]);
+  /** Another picture's details are on their way; false again if they fail. */
+  const reading = ref(false);
   let request = null;
 
   async function load(id, { keep = false } = {}) {
@@ -87,6 +89,7 @@ export function useRailPicture(pictureId) {
     if (!keep) {
       image.value = null;
       faces.value = [];
+      reading.value = id != null;
     }
     if (id == null) return;
     const [meta, faceRows] = await Promise.all([
@@ -104,6 +107,7 @@ export function useRailPicture(pictureId) {
       }),
     ]);
     if (mine !== request) return;
+    reading.value = false;
     image.value = meta;
     const rows = Array.isArray(faceRows) ? faceRows : (faceRows?.faces ?? []);
     faces.value = dedupeDetections(rows).filter(
@@ -115,5 +119,5 @@ export function useRailPicture(pictureId) {
   watch(pictureId, (id) => load(id), { immediate: true });
   onScopeDispose(() => request?.abort());
 
-  return { image, faces, refresh: () => load(pictureId(), { keep: true }) };
+  return { image, faces, reading, refresh: () => load(pictureId(), { keep: true }) };
 }
