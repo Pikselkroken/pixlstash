@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { describe, it } from 'node:test';
@@ -26,6 +27,41 @@ describe('the startup screen’s verdict on a folder', () => {
     assert.equal(result.pictureBytes, 2000);
     assert.equal(result.truncated, false);
     assert.ok(result.freeBytes > 0, 'free space is what the empty case has to show');
+  });
+
+  it('counts every kind of video the library takes', async () => {
+    const dir = tempDir();
+    for (const name of ['a.mp4', 'b.webm', 'c.mov', 'd.avi', 'e.MKV']) {
+      writeFileSync(join(dir, name), Buffer.alloc(10));
+    }
+
+    const result = await inspectFolder(dir);
+
+    assert.equal(result.pictureCount, 5);
+  });
+
+  it('does not claim to have read a folder it could not open', async (t) => {
+    const dir = tempDir();
+    const lost = join(dir, '2014');
+    mkdirSync(lost);
+    const { opendir } = fsp;
+    t.mock.method(fsp, 'opendir', async (path: string) => {
+      if (path === lost) throw new Error('EIO: the drive went away');
+      return opendir(path);
+    });
+
+    const result = await inspectFolder(dir);
+
+    assert.deepEqual([result.pictureCount, result.truncated], [0, true]);
+  });
+
+  it('reads a folder with no pictures to the end', async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, '2014'));
+
+    const result = await inspectFolder(dir);
+
+    assert.deepEqual([result.pictureCount, result.truncated], [0, false]);
   });
 
   it('recognises a library PixlStash made before by its vault', async () => {

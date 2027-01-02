@@ -379,6 +379,18 @@ function renderVerdict() {
     return;
   }
 
+  // The check stopped before it saw a picture, so "none" is not known.
+  if (inspection.truncated && !inspection.library && !inspection.pictureCount) {
+    setVerdict({
+      tone: 'warn',
+      mark: '!',
+      title: 'Could not check the whole folder',
+      sub: 'It may be on a slow drive. Continue if this is where your pictures are.',
+      stats: free,
+    });
+    return;
+  }
+
   if (inspection.isLibrary) {
     // A vault.db proves a library was made here, not that anything is in it.
     // Prefer what the library itself says; fall back to the walk when it could
@@ -451,7 +463,14 @@ async function inspect(path) {
     inspection = result;
   } catch (e) {
     if (seq !== inspectSeq) return;
-    inspection = { exists: false, isLibrary: false, pictureCount: 0, pictureBytes: 0, freeBytes: 0 };
+    inspection = {
+      exists: false,
+      isLibrary: false,
+      pictureCount: 0,
+      pictureBytes: 0,
+      truncated: true,
+      freeBytes: 0,
+    };
     console.error('Failed to inspect the chosen folder:', e);
   }
   renderVerdict();

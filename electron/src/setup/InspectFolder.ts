@@ -21,7 +21,10 @@ export type FolderInspection = {
   isLibrary: boolean;
   pictureCount: number;
   pictureBytes: number;
-  /** True when the walk hit its cap, so the count is a floor, not a total. */
+  /**
+   * True when the walk hit its cap or could not open a folder, so the count is
+   * a floor, not a total.
+   */
   truncated: boolean;
   /** Free space on the drive the folder is (or would be) on. */
   freeBytes: number;
@@ -40,9 +43,8 @@ export type FolderInspection = {
  *
  * Deliberately a superset of nothing: this list only decides what the setup
  * screen SAYS is in a folder, never what the library imports. Keep it in step
- * with the backend's own reading (`workflow_hash.IMAGE_EXTENSIONS` and the
- * tagger tasks' `_IMAGE_EXTS`) so the number a person sees before they commit
- * matches the number they get after.
+ * with the backend's own list (`media_files.SUPPORTED_MEDIA_EXTS`) so the
+ * number a person sees before they commit matches the number they get after.
  */
 const PICTURE_EXTENSIONS = new Set([
   '.jpg',
@@ -60,6 +62,8 @@ const PICTURE_EXTENSIONS = new Set([
   '.mp4',
   '.webm',
   '.mov',
+  '.avi',
+  '.mkv',
 ]);
 
 /**
@@ -76,7 +80,7 @@ const LIBRARY_OWN_FOLDERS = new Set(['snapshots', 'tmp']);
 /**
  * Stop rather than crawl a whole disk. A person picking a folder wants to know
  * "are my pictures in here", and 20k files answers that; the exact total is the
- * import's job. Both caps are floors, and `truncated` says which one was hit.
+ * import's job. Both caps are floors, and `truncated` says one was hit.
  */
 const MAX_FILES = 20_000;
 const MAX_MS = 2_500;
@@ -183,6 +187,8 @@ export async function inspectFolder(
       entries = await opendir(current);
     } catch (e) {
       console.warn(`setup: skipping unreadable folder ${current}:`, e);
+      // Its pictures are not in the count, so "none" would be a guess.
+      result.truncated = true;
       continue;
     }
     for await (const entry of entries) {
