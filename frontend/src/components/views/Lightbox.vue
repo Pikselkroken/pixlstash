@@ -2483,6 +2483,8 @@ function setLightboxImageById(nextId) {
     const existingOrientation = image.value?.orientation;
     const existingPixelSha = image.value?.pixel_sha;
     const existingDuration = image.value?.duration_seconds;
+    const existingSize = image.value?.size_bytes;
+    const existingModels = image.value?.comfyui_models;
     image.value = {
       ...target,
       // Preserve the existing description when re-setting the same image from filmstrip
@@ -2501,6 +2503,13 @@ function setLightboxImageById(nextId) {
       // metadata read too, and that read does not run again for the same id.
       ...(isSameImage && existingDuration != null
         ? { duration_seconds: existingDuration }
+        : {}),
+      // The size and the model that Info shows likewise.
+      ...(isSameImage && existingSize != null
+        ? { size_bytes: existingSize }
+        : {}),
+      ...(isSameImage && existingModels != null
+        ? { comfyui_models: existingModels }
         : {}),
       // Preserve the locally-edited score. `target` here is the frozen navigation
       // snapshot captured on open; the score/heart write-back watcher keeps it
@@ -8095,12 +8104,17 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     // `<img>` has already decoded. An in-place rotate moves it
     // and nothing else, which is exactly the case a local-wins merge would
     // swallow whole.
+    // `size_bytes` and `comfyui_models` are not in the grid projection: a card
+    // from the grid carries them as null placeholders, which would otherwise
+    // hide the real values and leave Info without its Size and Model rows.
     for (const field of [
       "pixel_sha",
       "orientation",
       "frame_count",
       "duration_seconds",
       "file_path",
+      "size_bytes",
+      "comfyui_models",
     ]) {
       if (data[field] !== undefined && data[field] !== null) {
         merged[field] = data[field];
