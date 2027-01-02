@@ -1697,6 +1697,12 @@ def fetch_workflow_sets(hub, vault) -> dict:
         and no run-only combination; only the hand-made sets' base reads it.
         ``recipe_models`` is each recipe's resolved model ids, which only the
         sets' check reads (:mod:`pixlstash.services.workflow_set_verdicts`).
+
+        With *vault* ``None`` no picture is read, for a caller that only asks
+        which models a hand-made set holds. ``hub_combinations`` then has the
+        same models, ``combinations`` only what ComfyUI ran, and everything
+        that comes from pictures is 0, empty or ``None``, as are the
+        ``workflow_ids`` of ``missing``.
     """
     index = recipe_asset_index(hub)
     recipe_models, ambiguous, unresolved, namesakes = resolve_recipe_models(hub, index)
@@ -1713,13 +1719,16 @@ def fetch_workflow_sets(hub, vault) -> dict:
     )
 
     live = run_filed_workflow_ids(hub)
-    filed, latest_rows, candidates = vault.db.run_immediate_read_task(
-        lambda session: (
-            recipe_filed_pictures(session, live),
-            recipe_latest_pictures(session, SET_LATEST_DEPTH),
-            variant_cover_candidates(session, SET_COVER_DEPTH),
+    if vault is None:
+        filed, latest_rows, candidates, missing_workflows = (), (), (), {}
+    else:
+        filed, latest_rows, candidates = vault.db.run_immediate_read_task(
+            lambda session: (
+                recipe_filed_pictures(session, live),
+                recipe_latest_pictures(session, SET_LATEST_DEPTH),
+                variant_cover_candidates(session, SET_COVER_DEPTH),
+            )
         )
-    )
     # The recipe's count is the sum of its filed rows: the same predicates as
     # `recipe_picture_counts`, so the workflows below always add up to it.
     counts: dict[str, int] = {}
@@ -1743,7 +1752,8 @@ def fetch_workflow_sets(hub, vault) -> dict:
     for recipe, picture_id, used_at in latest_rows:
         latest_by_recipe.setdefault(recipe, []).append((picture_id, used_at))
     # A workflow's name is the owner's, else its base card's, else its id.
-    cards = card_index(hub)
+    # Only one with pictures is named below.
+    cards = card_index(hub) if filed else []
     card_by_key = {card.workflow_key: card for card in cards}
     workflow_names: dict[str, str] = {}
     for workflow in workflow_index(hub, cards=cards):
