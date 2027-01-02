@@ -721,8 +721,8 @@ defineExpose({
   tagsEditing: computed(() => Boolean(tagsRef.value?.editing)),
   /** Ctrl+V: the copied tags onto this picture. */
   pasteTags: () => tagsRef.value?.pasteClipboard(),
-  /** Q and R: switch the key's tag on a picture, or choose one for the key. */
-  switchTag: (pictureId, tag) => tagsRef.value?.switchTag(pictureId, tag),
+  /** Q and R: switch the key's tags on a picture, or choose one for the key. */
+  switchTag: (pictureId, tags) => tagsRef.value?.switchTag(pictureId, tags),
   chooseKeyTag: (index, pictureId) =>
     tagsRef.value?.chooseKeyTag(index, pictureId),
   focusPencil: () => pencilRef.value?.focus(),

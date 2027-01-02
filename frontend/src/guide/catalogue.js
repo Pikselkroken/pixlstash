@@ -1171,22 +1171,22 @@ export const CONCEPTS = [
       "generate", "generation", "create", "make", "render", "new picture", "AI art", "AI image",
       "image generation", "txt2img", "text to image", "img2img", "image to image", "prompt",
       "prompting", "Stable Diffusion", "SD", "SDXL", "Flux", "diffusion", "ComfyUI", "Comfy",
-      "connect", "connection", "server", "host", "URL", "address", "remote GPU", "second GPU",
-      "batch", "variations", "more like this", "same style", "template", "starter workflow",
-      "blank", "from scratch", "queue", "open in ComfyUI", "send to ComfyUI", "Lightning",
-      "speed LoRA", "fast", "few steps", "missing model", "model not found", "replacement model",
+      "connect", "connection", "server", "host", "URL", "address", "batch",
+      "variations", "more like this", "same style", "template", "starter workflow", "blank",
+      "from scratch", "queue", "open in ComfyUI", "send to ComfyUI", "Lightning", "speed LoRA",
+      "fast", "few steps", "missing model", "model not found", "replacement model",
     ],
     illustration: "the Generate menu over three selected pictures, with Make more like these….",
     tasks: [
       {
         id: "connect-comfyui",
         name: "Connect ComfyUI",
-        sentence: "Tell PixlStash where ComfyUI is running so it can make pictures.",
+        sentence: "Tell PixlStash where ComfyUI runs on this computer so it can make pictures.",
         entry: "Settings › ComfyUI; the Workflows sidebar's Set up ComfyUI row",
         needs: [],
         unstable: false,
         steps: [
-          { go: "settings:comfyui", say: "Enter the address where ComfyUI runs, then check the connection." },
+          { go: "settings:comfyui", say: "ComfyUI must run on the same computer as PixlStash. Enter its address, then check the connection." },
         ],
       },
       {
@@ -1241,7 +1241,7 @@ export const CONCEPTS = [
       {
         id: "several-comfyui-connections",
         name: "Several ComfyUI connections",
-        sentence: "Add a second ComfyUI and choose which one runs your workflows.",
+        sentence: "Add a second ComfyUI on this computer, or Comfy Cloud, and choose which one runs your workflows.",
         entry: "Settings › ComfyUI › Connections › Add connection",
         needs: [],
         unstable: false,
