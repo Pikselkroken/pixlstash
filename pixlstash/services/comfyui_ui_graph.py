@@ -493,15 +493,16 @@ def _constant_name(node: dict) -> str | None:
 
 # A value a subgraph instance supplies for an inner widget, keyed by widget name.
 # Set by `inline_subgraphs` on the inner node; `_node_inputs` prefers it to the
-# node's own `widgets_values`, which hold the definition's default.
-_WIDGET_OVERRIDES = "_pixlstash_widget_overrides"
+# node's own `widgets_values`, which hold the definition's default. A tuple,
+# because a file's keys are strings: none can set one itself.
+_WIDGET_OVERRIDES = ("widget overrides",)
 
 # On an inlined node's socket: the inner widget whose value it takes.
-_SHARED_WIDGET = "_pixlstash_shared_widget"
+_SHARED_WIDGET = ("shared widget",)
 
 
 class _InnerWidget(NamedTuple):
-    """A widget inside an expanded subgraph. No file can hold one."""
+    """A widget inside an expanded subgraph."""
 
     node: object
     name: str
@@ -537,6 +538,8 @@ class _Inliner:
         self.nodes: dict = {}
         # (target key, target slot) -> (origin key, origin slot)
         self.edges: dict = {}
+        # id of a definition -> its `_widget_slots`
+        self._slots: dict = {}
         self._flatten(workflow.get("nodes"), workflow.get("links"), "", 0)
 
     @staticmethod
@@ -624,10 +627,13 @@ class _Inliner:
         Each with the first such widget, ``(node id, input name)``: the one the
         instance shows, and whose value it has while it keeps none of its own.
         """
+        if id(definition) in self._slots:
+            return self._slots[id(definition)]
         inner = {
             n.get("id"): n for n in definition.get("nodes") or () if isinstance(n, dict)
         }
         slots: dict[int, tuple] = {}
+        self._slots[id(definition)] = slots
         for origin, origin_slot, target, target_slot in _normalized_ui_links(
             definition.get("links")
         ):
@@ -1128,10 +1134,7 @@ class _Converter:
             if isinstance(entry, dict)
         }
         widget_values = node.get("widgets_values")
-        overrides = node.get(_WIDGET_OVERRIDES)
-        if not isinstance(overrides, dict):
-            # None, or a key a file wrote itself.
-            overrides = {}
+        overrides = node.get(_WIDGET_OVERRIDES) or {}
         by_name = isinstance(widget_values, dict)
         positional = widget_values if isinstance(widget_values, list) else []
         named = node.get(_NAMED_VALUES)
@@ -1295,15 +1298,15 @@ class _Converter:
                 return None
             if resolved is not None:
                 inputs[name] = resolved
-        # So is a value a subgraph holds for a plain socket of this node, where
-        # no widget above has taken it.
+        # So is a value a subgraph holds for a plain socket of this node. A
+        # widget was read above, unless this ComfyUI's node no longer has it.
         for entry in node.get("inputs") or []:
             name = entry.get("name") if isinstance(entry, dict) else None
-            if name is None or name in widget_names or entry.get("widget"):
+            if name is None or entry.get("widget"):
                 continue
             if name in overrides:
                 inputs[name] = _prompt_value(overrides[name])
-            elif isinstance(entry.get(_SHARED_WIDGET), _InnerWidget):
+            elif _SHARED_WIDGET in entry:
                 self.shared.append((inputs, name, entry[_SHARED_WIDGET]))
         if by_name:
             unknown = sorted(k for k in widget_values if k not in declared_names)

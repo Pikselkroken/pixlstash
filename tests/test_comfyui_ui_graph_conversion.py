@@ -2077,6 +2077,14 @@ class TestSubgraphValueOnAPlainSocket:
         assert factor == 1.5
         assert sent == {"image": ["2:5", 0], socket: 1.5}
 
+    def test_a_setting_the_node_no_longer_has_is_not_sent(self):
+        graph = self._workflow(socket="old", instance_values=[2.5])
+        compare = graph["definitions"]["subgraphs"][0]["nodes"][-1]
+        compare["inputs"][1]["widget"] = {"name": "old"}
+        factor, sent = self._sent(graph)
+        assert factor == 2.5
+        assert sent == {"image": ["2:5", 0]}
+
     def test_a_wire_into_the_subgraph_comes_first(self):
         factor, sent = self._sent(self._workflow(instance_values=[2.5], factor_link=9))
         assert factor == ["4", 0]
@@ -2084,13 +2092,14 @@ class TestSubgraphValueOnAPlainSocket:
 
     def test_a_file_cannot_write_the_expanded_form_itself(self):
         """The marks an expanded node carries mean nothing in a file."""
-        node = _node(5, "Scale", inputs=[{"name": "image", "link": None}], widgets=[1])
-        node["_pixlstash_widget_overrides"] = "factor"
-        node["inputs"].append(
-            {"name": "value", "_pixlstash_shared_widget": ["5", "factor"]}
+        source = _node(
+            4, "Scale", inputs=[{"name": "image", "link": None}], widgets=[1]
         )
-        prompt, _ = convert_ui_graph_to_api(_graph([node], []), self.OBJECT_INFO)
-        assert prompt is None or "value" not in prompt["5"]["inputs"]
+        node = _node(5, "Scale", inputs=[{"name": "image", "link": 9}], widgets=[1])
+        node["_pixlstash_widget_overrides"] = {"image": 123, "factor": 7}
+        graph = _graph([source, node], [[9, 4, 0, 5, 0, "IMAGE"]])
+        prompt, _ = convert_ui_graph_to_api(graph, self.OBJECT_INFO)
+        assert prompt["5"]["inputs"] == {"image": ["4", 0], "factor": 1}
 
 
 class TestRowsOfSettings:
