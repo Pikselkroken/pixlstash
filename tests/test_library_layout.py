@@ -37,6 +37,7 @@ from pixlstash.services import layout_migration_service as migration
 from pixlstash.services import layout_move_service as engine
 from pixlstash.services import move_reconciliation_service as reconciliation
 from pixlstash.services import picture_changes_service as changes
+from pixlstash.services import smart_sets
 from pixlstash.db_models.operation import Operation
 from pixlstash.services.operation_log_service import (
     FACET_LOCATION,
@@ -2555,6 +2556,49 @@ def test_add_and_remove_set_membership(library):
         )
     ).all()
     assert members == []
+
+
+def test_a_move_out_of_or_into_a_smart_sets_folder_is_the_owners_edit(library):
+    """The set's rule neither puts back what a move took out, nor takes out what
+    a move put in."""
+    session = library["session"]
+    rated = PictureSet(name="Rated", smart=smart_sets.new_smart("min_score=4"))
+    session.add(rated)
+    session.commit()
+    folder_id, root = _reference_folder(library)
+    inside, outside = f"{root}/Rated/smart.png", f"{root}/2024 Shoots/smart.png"
+    picture_id = _reference_picture(library, folder_id, inside)
+
+    def refresh(*matches):
+        smart_sets.apply_members_in_session(session, rated.id, matches, [])
+        return [
+            (row.picture_id, row.smart_auto)
+            for row in session.exec(
+                select(PictureSetMember).where(PictureSetMember.set_id == rated.id)
+            ).all()
+        ]
+
+    def move(old_path, new_path):
+        reconciliation.record_pending_reviews(
+            session, [(picture_id, old_path, new_path)]
+        )
+        session.commit()
+        waiting = session.exec(select(ExternalMoveReview.id)).all()
+        changed, skipped = reconciliation._apply_or_dismiss(
+            session, waiting, apply_changes=True
+        )
+        session.commit()
+        assert (changed, skipped) == ([picture_id], [])
+
+    assert refresh(picture_id) == [(picture_id, True)], "the rule's own row"
+
+    move(inside, outside)
+    assert refresh(picture_id) == []
+    assert rated.smart["removed"] == [picture_id]
+
+    move(outside, inside)
+    assert refresh() == [(picture_id, False)]
+    assert rated.smart["removed"] == []
 
 
 # ---------------------------------------------------------------------------

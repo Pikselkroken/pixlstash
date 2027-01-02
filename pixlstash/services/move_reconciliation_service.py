@@ -44,6 +44,7 @@ from pixlstash.db_models.project import Project
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import layout_move_service, operation_log_service
 from pixlstash.services.set_lock_service import locked_set_ids
+from pixlstash.services.smart_sets import record_hand_edit
 from pixlstash.utils.library_layout import (
     Facet,
     MoveOutcome,
@@ -385,6 +386,8 @@ def _remove_set(session: Session, picture: Picture, set_id: int) -> bool:
     if member is None:
         return False
     session.delete(member)
+    # A smart set keeps the owner's removal over its filter, as in the grid.
+    record_hand_edit(session.get(PictureSet, set_id), removed=[picture.id])
     return True
 
 
@@ -398,6 +401,7 @@ def _add_set(session: Session, picture: Picture, set_id: int) -> bool:
     if member is not None:
         return False
     session.add(PictureSetMember(picture_id=picture.id, set_id=set_id))
+    record_hand_edit(session.get(PictureSet, set_id), added=[picture.id])
     return True
 
 

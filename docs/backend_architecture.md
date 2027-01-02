@@ -10898,7 +10898,9 @@ chose.
   and each is reconciled on its own — stack coherence falls out of the
   per-picture trigger rather than needing code of its own.
 - **Set** is a plain `PictureSetMember` insert/delete; there is no primary set
-  to maintain.
+  to maintain. A smart set also records the change as a hand edit
+  (`smart_sets.record_hand_edit`), as the grid does, so its next refresh neither
+  puts the picture back nor takes it out.
 - **Person** reuses the two mechanisms `POST /characters/{id}/faces` already
   has: assign the picture's largest **unassigned** real face (`Face.find`,
   area-ranked, no likeness comparison — a folder move is not the manual
