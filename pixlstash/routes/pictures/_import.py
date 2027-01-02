@@ -64,7 +64,10 @@ from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_i
 from pixlstash.services.library_settings_service import caption_read_plan
 from pixlstash.utils.caption_file_utils import _decode_caption
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
-from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
+from pixlstash.utils.service.caption_utils import (
+    replace_tags_from_caption_file,
+    sync_picture_sidecars,
+)
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -1051,7 +1054,7 @@ def register_routes(router, server):
                         replace_ids: set[int],
                     ):
                         if not mapping:
-                            return []
+                            return {}, None
                         # A picture in a locked set keeps its tags.
                         locked = locked_picture_ids(session, mapping.keys())
                         pics = session.exec(
@@ -1059,7 +1062,7 @@ def register_routes(router, server):
                             .where(Picture.id.in_(list(mapping.keys() - locked)))
                             .where(Picture.deleted.is_(False))
                         ).all()
-                        changed_ids = []
+                        edited_tags = {}
                         replaced_ids = []
                         with invalidate_on_anomaly_change(
                             session,
@@ -1127,18 +1130,33 @@ def register_routes(router, server):
                                         )
                                         changed = True
                                 if changed:
-                                    changed_ids.append(pic.id)
+                                    edited_tags[pic.id] = (
+                                        tag_values | existing_values
+                                        if pic.id in replace_ids
+                                        else tag_values
+                                    )
                         session.commit()
                         vault.db.tag_resets.mark_reset(replaced_ids)
-                        return changed_ids
+                        # Past this import's own reset: only a later one
+                        # holds the caption files back.
+                        return edited_tags, vault.db.tag_resets.current()
 
-                    tagged_ids = vault.db.run_task(
+                    edited_tags, reset_generation = vault.db.run_task(
                         apply_sidecar_tags,
                         picture_id_sidecar_tags,
                         duplicate_picture_id_set,
                     )
-                    if tagged_ids:
-                        vault.notify(EventType.CHANGED_TAGS, tagged_ids)
+                    if edited_tags:
+                        vault.notify(EventType.CHANGED_TAGS, list(edited_tags))
+                        # The vault this import runs on, not the server's
+                        # current one: they differ after a library switch.
+                        sync_picture_sidecars(
+                            SimpleNamespace(
+                                vault=vault, path_mapper=server.path_mapper
+                            ),
+                            edited_tags,
+                            reset_generation=reset_generation,
+                        )
 
                 if all_imported_ids:
                     _mark_stage("finalizing_import_context")

@@ -88,6 +88,7 @@ from pixlstash.services.set_lock_service import (
     drop_locked_set_ids,
     locked_picture_ids,
 )
+from pixlstash.utils.service.caption_utils import sync_picture_sidecars
 from pixlstash.utils.service.label_ledger import POS, record_human_labels
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -1189,7 +1190,7 @@ def _link_pictures(
     root_path: str,
     image_root: str,
     result: CommitResult,
-) -> None:
+) -> dict[int, list[str]]:
     """Create the accepted entities and link *pictures* to them.
 
     Shared by `apply_mapping` (a reference folder's indexed set, absolute
@@ -1201,6 +1202,10 @@ def _link_pictures(
     `ImageUtils.resolve_picture_path` normalises either `file_path` shape to
     an absolute path before the folder grouping below, which is the only
     place the two callers' pictures actually differ.
+
+    Returns:
+        The tags added to each picture, by picture id. The caller writes the
+        caption files from them after its commit.
     """
     by_path = {a.relative_path: a for a in assignments}
 
@@ -1417,6 +1422,7 @@ def _link_pictures(
         POS,
     )
 
+    added_tags: dict[int, list[str]] = {}
     for folder_relpath, folder_pictures in by_folder.items():
         project_id, character_id, set_id, tag_names = resolved[folder_relpath]
         for pic in folder_pictures:
@@ -1446,7 +1452,9 @@ def _link_pictures(
                 session.add(
                     Tag(picture_id=pic.id, tag=tag_name, source=TAG_SOURCE_HUMAN)
                 )
+                added_tags.setdefault(pic.id, []).append(tag_name)
             session.add(pic)
+    return added_tags
 
 
 def apply_mapping(
@@ -1473,6 +1481,7 @@ def apply_mapping(
     image_root = os.path.normpath(server.vault.image_root)
 
     linked_ids: list[int] = []
+    added_tags: dict[int, list[str]] = {}
 
     def commit(session: Session) -> CommitResult:
         pictures = session.exec(
@@ -1486,8 +1495,10 @@ def apply_mapping(
         with invalidate_on_anomaly_change(
             session, [pic.id for pic in pictures], context="folder mapping tags"
         ):
-            _link_pictures(
-                session, pictures, assignments, root_path, image_root, result
+            added_tags.update(
+                _link_pictures(
+                    session, pictures, assignments, root_path, image_root, result
+                )
             )
         linked_ids.extend(int(pic.id) for pic in pictures)
         if task_id:
@@ -1495,8 +1506,10 @@ def apply_mapping(
         session.commit()
         return result
 
+    reset_generation = server.vault.db.tag_resets.current()
     result = server.vault.db.run_task(commit, priority=DBPriority.IMMEDIATE)
     resolve_pending_people_with_faces(server, linked_ids)
+    sync_picture_sidecars(server, added_tags, reset_generation=reset_generation)
     return result
 
 
@@ -1517,6 +1530,8 @@ def apply_local_mapping(
     """
     image_root = os.path.normpath(server.vault.image_root)
 
+    added_tags: dict[int, list[str]] = {}
+
     def commit(session: Session) -> CommitResult:
         # Chunked for the same reason `local_import_pictures` chunks its own
         # load: this id list is the whole import.
@@ -1533,16 +1548,20 @@ def apply_local_mapping(
         with invalidate_on_anomaly_change(
             session, picture_ids, context="folder mapping tags"
         ):
-            _link_pictures(
-                session, pictures, assignments, root_path, image_root, result
+            added_tags.update(
+                _link_pictures(
+                    session, pictures, assignments, root_path, image_root, result
+                )
             )
         if task_id:
             _settle_in_session(session, task_id, STATE_DONE)
         session.commit()
         return result
 
+    reset_generation = server.vault.db.tag_resets.current()
     result = server.vault.db.run_task(commit, priority=DBPriority.IMMEDIATE)
     resolve_pending_people_with_faces(server, picture_ids)
+    sync_picture_sidecars(server, added_tags, reset_generation=reset_generation)
     return result
 
 

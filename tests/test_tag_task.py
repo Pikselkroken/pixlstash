@@ -373,6 +373,7 @@ def _prediction_task(db, workflow, pictures):
     task._pictures = pictures
     task._tagging_workflow = workflow
     task._engine_override = None
+    task._reset_generation = None
     task._cpu_spillover_enabled = False
     task._preload_thread = None
     task._preload_started_at = None

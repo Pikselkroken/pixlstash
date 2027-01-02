@@ -220,6 +220,8 @@ class VerdictResult:
             stack in touches siblings the group never named), for keep-separate
             the group's members. Deliberately NOT part of :meth:`as_dict`: it is
             broadcast plumbing, not response contract.
+        gained_tags: The tags the union added to each picture, by picture id,
+            for writing their caption files. Not in :meth:`as_dict` either.
     """
 
     signature: str
@@ -232,6 +234,7 @@ class VerdictResult:
     metadata_union: dict[str, Any]
     skipped: list[dict[str, Any]] = field(default_factory=list)
     event_picture_ids: list[int] = field(default_factory=list)
+    gained_tags: dict[int, list[str]] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -407,14 +410,21 @@ def apply_metadata_union_in_session(
         origin_client_id: The asking tab, recorded with each such member.
 
     Returns:
-        A summary of what changed, for the action receipt.
+        A summary of what changed, for the action receipt, plus
+        ``gained_tags``: the tags added to each picture, by picture id. The
+        caller takes that out and writes the caption files after its commit.
     """
     # Imported locally: set_lock_service imports stack_membership, so a
     # module-level import here would be circular.
     from pixlstash.services.set_lock_service import enforce_pictures_not_locked
 
     if len(picture_ids) < 2:
-        return {"tags_added": 0, "scores_lifted": 0, "characters_pending": 0}
+        return {
+            "tags_added": 0,
+            "scores_lifted": 0,
+            "characters_pending": 0,
+            "gained_tags": {},
+        }
 
     # The union writes tags and scores, which are curation state. A picture
     # frozen by a locked set must not have either changed behind the user's
@@ -443,6 +453,7 @@ def apply_metadata_union_in_session(
         if source_of.get(str(tag)) != TAG_SOURCE_HUMAN:
             source_of[str(tag)] = source
     tags_added = 0
+    gained_tags: dict[int, list[str]] = {}
     # A copied flaw tag lets the scorer charge that member's prediction for it.
     with invalidate_on_anomaly_change(
         session,
@@ -454,6 +465,7 @@ def apply_metadata_union_in_session(
         for picture_id in picture_ids:
             for tag in sorted(union - tags_by_picture.get(picture_id, set())):
                 session.add(Tag(picture_id=picture_id, tag=tag, source=source_of[tag]))
+                gained_tags.setdefault(picture_id, []).append(tag)
                 tags_added += 1
 
     # --- Score: lift every member to the highest rating in the group ---
@@ -526,6 +538,7 @@ def apply_metadata_union_in_session(
         "characters_pending": characters_pending,
         "membership_changed": bool(membership_changed),
         "best_score": best_score,
+        "gained_tags": gained_tags,
     }
 
 
@@ -1029,6 +1042,7 @@ def apply_stack_verdict_in_session(
     union = apply_metadata_union_in_session(
         session, included, stack_id, staged, origin_client_id
     )
+    gained_tags = union.pop("gained_tags")
     _upsert_verdict(
         session,
         signature=signature,
@@ -1084,6 +1098,7 @@ def apply_stack_verdict_in_session(
         # The stack-expanded set: the fold and the renumber touch siblings the
         # group never named, and the WS announcement must cover them too.
         event_picture_ids=sorted(undo_targets),
+        gained_tags=gained_tags,
     )
 
 
@@ -1956,6 +1971,7 @@ def bulk_auto_stack_in_session(
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     event_picture_ids: set[int] = set()
+    gained_tags: dict[int, list[str]] = {}
     for group in groups:
         if not _still_poses_a_decision(session, int(group.id)):
             logger.info(
@@ -2019,6 +2035,8 @@ def bulk_auto_stack_in_session(
         # stack reparents and renumbers every sibling, so aggregate the verdict's
         # complete affected set rather than reconstructing it from picture_ids.
         event_picture_ids.update(result.event_picture_ids)
+        for picture_id, tags in result.gained_tags.items():
+            gained_tags.setdefault(picture_id, []).extend(tags)
     prune_stale_groups_in_session(session)
     logger.info(
         "[dedup-verdict] auto-stacked %d exact group(s) under batch %s "
@@ -2042,6 +2060,8 @@ def bulk_auto_stack_in_session(
         "failed": sum(1 for f in failures if f["outcome"] == BULK_REASON_FAILED),
         # Wrapper-only broadcast plumbing; removed before the API response.
         "event_picture_ids": sorted(event_picture_ids),
+        # For the caption files; the route takes it out of the response.
+        "gained_tags": gained_tags,
     }
 
 
@@ -2170,6 +2190,7 @@ def apply_verdict_batch_in_session(
     batch_id = batch_id or new_batch_id()
     results: list[VerdictResult] = []
     event_picture_ids: set[int] = set()
+    gained_tags: dict[int, list[str]] = {}
     # The union records a member whose score it clears before the commit. A
     # later refused action rolls that score back, and nothing would then take
     # the member out of the registry, so the actions record into a staging
@@ -2205,6 +2226,8 @@ def apply_verdict_batch_in_session(
                 raise DedupVerdictError(f"unknown verdict {verdict!r}")
             results.append(result)
             event_picture_ids.update(result.event_picture_ids)
+            for picture_id, tags in result.gained_tags.items():
+                gained_tags.setdefault(picture_id, []).extend(tags)
         session.commit()
     except Exception:
         session.rollback()
@@ -2216,6 +2239,8 @@ def apply_verdict_batch_in_session(
         "batch_id": batch_id,
         "results": [result.as_dict() for result in results],
         "event_picture_ids": sorted(event_picture_ids),
+        # For the caption files; the route takes it out of the response.
+        "gained_tags": gained_tags,
     }
 
 

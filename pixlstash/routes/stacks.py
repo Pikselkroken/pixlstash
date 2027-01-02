@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException, Request, Query
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case
 
@@ -47,6 +47,7 @@ from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.request_origin import require_client_batch_id
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.caption_utils import sync_picture_sidecars
 from pixlstash.utils.service.filter_helpers import (
     attach_picture_set_ids,
     fetch_scope_allowed_picture_ids,
@@ -1795,6 +1796,7 @@ def create_router(server) -> APIRouter:
     )
     def post_keep_cover_only(
         request: Request,
+        background_tasks: BackgroundTasks,
         payload: Optional[KeepCoverOnlyRequest] = Body(default=None),
     ):
         _ensure_secure_when_required(request)
@@ -1837,6 +1839,7 @@ def create_router(server) -> APIRouter:
                     "consented in the dialog, before anything moved"
                 )
 
+        reset_generation = server.vault.db.tag_resets.current()
         try:
             result = keep_cover_only_service.keep_cover_only(
                 server.vault,
@@ -1853,6 +1856,12 @@ def create_router(server) -> APIRouter:
         except keep_cover_only_service.KeepCoverOnlyPlanGrew as exc:
             logger.info("[keep-cover-only] refused: %s", exc)
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        background_tasks.add_task(
+            sync_picture_sidecars,
+            server,
+            result.pop("gained_tags"),
+            reset_generation=reset_generation,
+        )
         if recipes is not None:
             result["ghost_retention"] = server.vault.ghost_retention
         return result

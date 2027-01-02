@@ -49,7 +49,7 @@ owner-only, and the verdict routes mutate stacks across arbitrary pictures.
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -96,6 +96,7 @@ from pixlstash.services.dedup_sweep_service import (
     SweepVerdict,
 )
 from pixlstash.utils.request_origin import require_client_batch_id
+from pixlstash.utils.service.caption_utils import sync_picture_sidecars
 
 logger = get_logger(__name__)
 
@@ -2262,7 +2263,11 @@ def create_router(server) -> APIRouter:
         ),
         response_model=VerdictResponse,
     )
-    def post_stack_verdict(request: Request, payload: StackVerdictRequestModel):
+    def post_stack_verdict(
+        request: Request,
+        payload: StackVerdictRequestModel,
+        background_tasks: BackgroundTasks,
+    ):
         # §21 origin discipline: actor / source / origin_client_id are read from
         # the request HERE, on the request's own task, and passed down
         # explicitly. The contextvar is dead on the DB worker thread, so the
@@ -2272,6 +2277,7 @@ def create_router(server) -> APIRouter:
         # request_context. Precedence: an explicit body batch_id wins over the
         # ambient header; the service mints srv- when both are absent.
         header_batch_id = context.pop("batch_id", None)
+        reset_generation = server.vault.db.tag_resets.current()
         try:
             result = dedup_verdict_service.apply_stack_verdict(
                 server.vault,
@@ -2284,6 +2290,12 @@ def create_router(server) -> APIRouter:
         except DedupVerdictError as exc:
             logger.info("[dedup] stack verdict rejected: %s", exc)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        background_tasks.add_task(
+            sync_picture_sidecars,
+            server,
+            result.gained_tags,
+            reset_generation=reset_generation,
+        )
         return result.as_dict()
 
     @router.post(
@@ -2332,7 +2344,11 @@ def create_router(server) -> APIRouter:
         ),
         response_model=VerdictBatchResponse,
     )
-    def post_verdict_batch(request: Request, payload: VerdictBatchRequestModel):
+    def post_verdict_batch(
+        request: Request,
+        payload: VerdictBatchRequestModel,
+        background_tasks: BackgroundTasks,
+    ):
         context = operation_log_service.request_context(request)
         header_batch_id = context.pop("batch_id", None)
         actions = [
@@ -2344,8 +2360,9 @@ def create_router(server) -> APIRouter:
             }
             for action in payload.actions
         ]
+        reset_generation = server.vault.db.tag_resets.current()
         try:
-            return dedup_verdict_service.apply_verdict_batch(
+            report = dedup_verdict_service.apply_verdict_batch(
                 server.vault,
                 actions,
                 _batch_id(payload.batch_id) or header_batch_id,
@@ -2354,6 +2371,13 @@ def create_router(server) -> APIRouter:
         except DedupVerdictError as exc:
             logger.info("[dedup] verdict batch rejected: %s", exc)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        background_tasks.add_task(
+            sync_picture_sidecars,
+            server,
+            report.pop("gained_tags"),
+            reset_generation=reset_generation,
+        )
+        return report
 
     @router.post(
         "/dedup/verdicts/reopen",
@@ -2411,6 +2435,7 @@ def create_router(server) -> APIRouter:
     )
     def post_auto_stack(
         request: Request,
+        background_tasks: BackgroundTasks,
         payload: Optional[AutoStackRequestModel] = Body(default=None),
     ):
         request_model = payload or AutoStackRequestModel()
@@ -2422,7 +2447,8 @@ def create_router(server) -> APIRouter:
         # Body batch_id wins over the ambient gesture header (see
         # post_stack_verdict); the service mints srv- when both are absent.
         header_batch_id = context.pop("batch_id", None)
-        return dedup_verdict_service.bulk_auto_stack(
+        reset_generation = server.vault.db.tag_resets.current()
+        report = dedup_verdict_service.bulk_auto_stack(
             server.vault,
             scope,
             _batch_id(request_model.batch_id) or header_batch_id,
@@ -2431,6 +2457,14 @@ def create_router(server) -> APIRouter:
             skip_signatures=request_model.skip_signatures,
             **context,
         )
+        if not request_model.dry_run:
+            background_tasks.add_task(
+                sync_picture_sidecars,
+                server,
+                report.pop("gained_tags"),
+                reset_generation=reset_generation,
+            )
+        return report
 
     @router.get(
         "/dedup/sweep/policy",

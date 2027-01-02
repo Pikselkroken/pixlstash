@@ -10,7 +10,8 @@ import numpy as np
 
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO, Callable, Collection, Optional
+from types import SimpleNamespace
+from typing import BinaryIO, Callable, Collection, Mapping, Optional
 from concurrent.futures import Future
 
 from platformdirs import user_config_dir, user_data_dir
@@ -72,6 +73,7 @@ from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
 from pixlstash.event_types import EventType
+from pixlstash.utils.service.caption_utils import sync_picture_sidecars
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from pixlstash.tagger_plugins.registry import (
@@ -2837,6 +2839,29 @@ class Vault:
         if task.type == "PictureImportTask":
             task.release_library_lease()
 
+    def _write_caption_files(
+        self,
+        edited_tags: Mapping[int, Collection[str]],
+        reset_generation: int | None = None,
+    ):
+        """Write the caption files of the pictures a model just answered for.
+
+        Args:
+            edited_tags: The tags the model gave each picture, by picture id.
+            reset_generation: The tag reset the answers were made after. A
+                picture reset since then waits for its next answer.
+        """
+        from pixlstash.utils.path_mapper import PathMapper
+
+        effective_mapper = (
+            self._path_mapper if self._path_mapper is not None else PathMapper()
+        )
+        sync_picture_sidecars(
+            SimpleNamespace(vault=self, path_mapper=effective_mapper),
+            edited_tags,
+            reset_generation=reset_generation,
+        )
+
     def _on_task_completed(self, task, error):
         if error is not None or task.status != TaskStatus.COMPLETED:
             return
@@ -3066,6 +3091,10 @@ class Vault:
             return
 
         if task.type == "TagTask":
+            self._write_caption_files(
+                {pic_id: tags for _, pic_id, _, tags in changed},
+                result.get("reset_generation"),
+            )
             self._notify_worker_ids_processed(TaskType.TAGGER, changed)
             picture_ids = [pic_id for _, pic_id, _, _ in changed]
             if picture_ids:
@@ -3113,6 +3142,10 @@ class Vault:
             return
 
         if task.type == "DescriptionTask":
+            # A picture the captioner gave no text keeps the old text in its file.
+            self._write_caption_files(
+                {pic_id: () for _, pic_id, _, text in changed if text}
+            )
             self._notify_worker_ids_processed(TaskType.DESCRIPTION, changed)
             picture_ids = [pic_id for _, pic_id, _, _ in changed]
             self.notify(

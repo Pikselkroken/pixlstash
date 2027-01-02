@@ -1045,7 +1045,9 @@ def keep_cover_only_in_session(
 
     Returns:
         The response body documented on ``POST /api/v1/stacks/keep-cover-only``,
-        plus ``event_picture_ids`` for the vault wrapper's announcement.
+        plus ``event_picture_ids`` for the vault wrapper's announcement and
+        ``gained_tags``, the tags the union added to each picture, from which
+        the route writes the caption files.
     """
     plan = plan_in_session(session, stack_ids, picture_ids, recipes)
     eligible = plan.eligible
@@ -1094,6 +1096,7 @@ def keep_cover_only_in_session(
         ),
         "batch_id": None,
         "event_picture_ids": [],
+        "gained_tags": {},
     }
     if not eligible:
         logger.info(
@@ -1156,6 +1159,8 @@ def keep_cover_only_in_session(
         )
         tags_added += int(union.get("tags_added") or 0)
         scores_lifted += int(union.get("scores_lifted") or 0)
+        # A picture is in one stack, so no id comes twice.
+        result["gained_tags"].update(union["gained_tags"])
         if row.gains_tags or row.gains_score:
             covers_gaining_metadata += 1
         session.flush()

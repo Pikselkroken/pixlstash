@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 from sqlalchemy import delete
 from sqlmodel import Session, select
@@ -14,6 +14,7 @@ from pixlstash.db_models.tag import (
     TAG_SOURCE_HUMAN,
     Tag,
     description_caption_content,
+    is_description_sentinel,
     is_tag_sentinel,
 )
 from pixlstash.pixl_logging import get_logger
@@ -32,6 +33,7 @@ from pixlstash.utils.caption_file_utils import (
     writeback_target,
 )
 from pixlstash.utils.path_utils import lexically_within
+from pixlstash.utils.sql_chunking import chunked
 
 _logger = get_logger(__name__)
 
@@ -365,7 +367,12 @@ def read_in_outside_description(server, pic_id: int) -> bool:
 
 
 def sync_picture_sidecar(
-    server, pic_id: int, *, edited_tags: Collection[str] = ()
+    server,
+    pic_id: int,
+    *,
+    edited_tags: Collection[str] = (),
+    description_edited: bool = False,
+    reset_generation: int | None = None,
 ) -> list[dict]:
     """Write current tags and description back to their sidecar files.
 
@@ -385,9 +392,15 @@ def sync_picture_sidecar(
       since it was last read or written: the scan reads that edit in. When
       the caller edited tags, such a tags file is read in first, as the scan
       reads it, and the edit is applied over it: the *edited_tags* follow the
-      picture, every other tag follows the file.
+      picture, every other tag follows the file. A picture that waits for the
+      tagger goes on waiting.
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
+    - While a model has yet to fill in a cleared kind, its file is left alone.
+      The task that stores the answer writes it; if none comes, the file
+      still holds the old text rather than nothing.
+    - Only an edit of the description empties its file. A picture the captioner
+      gave no text has an empty one too, and the file may hold the last copy.
 
     A reference picture follows its folder's toggles and suffixes; a managed
     picture follows the library's own (`LibrarySettings`). Early-exits when
@@ -397,6 +410,12 @@ def sync_picture_sidecar(
         server: The Server instance providing vault/db access.
         pic_id: Primary key of the Picture.
         edited_tags: The tags the caller added to or removed from the picture.
+        description_edited: Whether the caller wrote or cleared the
+            description. Asking for a new one is neither.
+        reset_generation: ``tag_resets.current()`` as it was when the caller
+            changed the tags. A picture cleared for the tagger since then can
+            have lost that change, so its tags file waits. Read it before the
+            change, or after a reset of the caller's own. The default is "now".
 
     Returns:
         List of ``{"id": ..., "tag": ...}`` dicts for all non-sentinel tags.
@@ -407,6 +426,10 @@ def sync_picture_sidecar(
     from pixlstash.utils.service.smart_score_invalidation import (
         invalidate_on_anomaly_change,
     )
+
+    tag_resets = server.vault.db.tag_resets
+    if reset_generation is None:
+        reset_generation = tag_resets.current()
 
     def _read_tags(session: Session, _pic_id: int) -> tuple[list, list[dict]]:
         # Fetch tags via explicit query - avoids triggering the lazy relationship
@@ -433,9 +456,15 @@ def sync_picture_sidecar(
 
         dirty = False
 
+        # A retag clears all tags but those a person added, or only those of the
+        # face crops. A caller that edited tags has them written all the same,
+        # unless the retag came after that edit.
+        tags_pending = any(is_tag_sentinel(row.tag) for row in tag_rows) and (
+            not edited_tags or bool(tag_resets.reset_since([_pic_id], reset_generation))
+        )
         # The picture's recorded file wins while it exists; the configured
         # suffix only names a file that has to be created (`writeback_target`).
-        if rf.sync_tags:
+        if rf.sync_tags and not tags_pending:
             recorded = recorded_sidecar(image_path, pic_db.tags_file)
             if (
                 edited_tags
@@ -456,15 +485,12 @@ def sync_picture_sidecar(
                             merged.setdefault(normalise_tag(t), t)
                     present = {normalise_tag(t) for t in current_tags}
                     added = [t for key, t in merged.items() if key not in present]
-                    # The empty-tag sentinel goes only when tags remain.
+                    # A picture that waits for the tagger goes on waiting.
                     gone = [
                         row
                         for row in tag_rows
-                        if (
-                            merged
-                            if is_tag_sentinel(row.tag)
-                            else normalise_tag(row.tag) not in merged
-                        )
+                        if not is_tag_sentinel(row.tag)
+                        and normalise_tag(row.tag) not in merged
                     ]
                     if added or gone:
                         _logger.info(
@@ -473,7 +499,7 @@ def sync_picture_sidecar(
                             _pic_id,
                             recorded,
                             added,
-                            [row.tag for row in gone if not is_tag_sentinel(row.tag)],
+                            [row.tag for row in gone],
                         )
                         with invalidate_on_anomaly_change(
                             session, [_pic_id], context="sidecar tag merge"
@@ -513,8 +539,12 @@ def sync_picture_sidecar(
                 pic_db.tags_file_mtime = new_mtime
                 dirty = True
 
-        if rf.sync_descriptions:
-            description = description_caption_content(pic_db.description)
+        description = description_caption_content(pic_db.description)
+        if (
+            rf.sync_descriptions
+            and not is_description_sentinel(pic_db.description)
+            and (description or description_edited)
+        ):
             target = writeback_target(
                 image_path,
                 SIDECAR_TYPE_DESCRIPTION,
@@ -544,3 +574,74 @@ def sync_picture_sidecar(
     except Exception as exc:
         _logger.warning("Sidecar write-back failed for picture %d: %s", pic_id, exc)
         return []
+
+
+def sync_picture_sidecars(
+    server,
+    edited_tags: Mapping[int, Collection[str]],
+    *,
+    reset_generation: int | None = None,
+) -> None:
+    """Write the sidecars of every picture a bulk change touched.
+
+    One read beside the writer leaves out the pictures whose owner syncs
+    neither kind, so with sync off, as it is by default, no writer task runs.
+    The others take one writer task each: other writes get their turn in
+    between, and one that fails does not stop the rest. With sync on, a large
+    change takes long, so it is best run after the response.
+
+    Args:
+        server: The Server instance providing vault/db access.
+        edited_tags: The tags added to or removed from each picture, by
+            picture id.
+        reset_generation: As for `sync_picture_sidecar`. The default, "now",
+            also covers a retag that lands while the files are being written.
+    """
+    from pixlstash.db_models import Picture
+    from pixlstash.db_models.library_settings import LibrarySettings
+    from pixlstash.db_models.reference_folder import ReferenceFolder
+
+    if reset_generation is None:
+        reset_generation = server.vault.db.tag_resets.current()
+
+    def _synced_ids(session: Session) -> list[int]:
+        synced_folders = set(
+            session.exec(
+                select(ReferenceFolder.id).where(
+                    ReferenceFolder.sync_tags.is_(True)
+                    | ReferenceFolder.sync_descriptions.is_(True)
+                )
+            ).all()
+        )
+        # A managed picture has no reference folder: ``None`` is the library.
+        library = session.exec(select(LibrarySettings)).first()
+        if library is not None and (library.sync_tags or library.sync_descriptions):
+            synced_folders.add(None)
+        if not synced_folders:
+            return []
+        return [
+            pic_id
+            for chunk in chunked(list(edited_tags))
+            for pic_id, folder_id in session.exec(
+                select(Picture.id, Picture.reference_folder_id).where(
+                    Picture.id.in_(chunk)
+                )
+            ).all()
+            if folder_id in synced_folders
+        ]
+
+    try:
+        synced_ids = server.vault.db.run_immediate_read_task(_synced_ids)
+    except Exception as exc:
+        # The change itself is committed, so it is not reported as failed.
+        _logger.warning(
+            "Sidecar write-back failed for %d pictures: %s", len(edited_tags), exc
+        )
+        return
+    for pic_id in synced_ids:
+        sync_picture_sidecar(
+            server,
+            pic_id,
+            edited_tags=edited_tags[pic_id],
+            reset_generation=reset_generation,
+        )
