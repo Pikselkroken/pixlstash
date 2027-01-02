@@ -7,6 +7,7 @@
       >
         <v-switch
           v-model="checkForUpdatesModel"
+          aria-label="Check for updates"
           color="primary"
           density="compact"
           hide-details
@@ -22,6 +23,7 @@
       >
         <v-switch
           v-model="installIdModel"
+          aria-label="Send an anonymous install ID"
           color="primary"
           density="compact"
           hide-details

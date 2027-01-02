@@ -610,6 +610,7 @@ watch(
                   density="compact"
                   hide-details
                   class="account-token-wm-switch"
+                  :aria-label="`${token.description || 'Token'} adds a watermark`"
                   :disabled="
                     tokensLoading ||
                     watermarkUpdating.has(token.id) ||

@@ -84,6 +84,19 @@ beforeEach(() => {
 });
 
 describe("SmartScoreSection: Penalised Tags edits", () => {
+  it("names each importance select after its tag for a screen reader", async () => {
+    getUserConfig.mockResolvedValueOnce(config({ "test-a": 3, "test-b": 4 }));
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const selects = wrapper.findAllComponents({ name: "AppSelect" });
+    expect(selects.map((select) => select.props("label"))).toEqual([
+      "Importance of test-a",
+      "Importance of test-b",
+    ]);
+    expect(selects.every((select) => select.props("hideLabel"))).toBe(true);
+  });
+
   it("a second quick removal sends the list the first one left", async () => {
     getUserConfig.mockResolvedValueOnce(
       config({ "test-a": 3, "test-b": 4, "test-c": 2 }),
