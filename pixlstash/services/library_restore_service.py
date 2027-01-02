@@ -52,6 +52,8 @@ from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESE
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
+    BackupError,
+    _required_internal_files,
     human_bytes,
 )
 from pixlstash.utils.atomic_write import replace_file, write_json_atomic
@@ -419,6 +421,24 @@ def _read_manifest(scratch: str, archive: str) -> dict:
             "whole number of zero or more."
         )
     return manifest
+
+
+def _lacks_a_catalogued_file(scratch: str) -> bool:
+    """Whether the unpacked ``vault.db`` names a library file that was not unpacked."""
+    staged = os.path.join(scratch, "library")
+    vault = os.path.join(scratch, VAULT_FILENAME)
+    try:
+        conn = sqlite3.connect(
+            sqlite_file_uri(vault, read_only=True), uri=True, timeout=5
+        )
+        try:
+            required = _required_internal_files(conn, staged)
+        finally:
+            conn.close()
+    # UnicodeDecodeError: see `_count_other_libraries`.
+    except (BackupError, sqlite3.Error, UnicodeDecodeError) as exc:
+        raise RestoreError(f"The archived library is not readable: {exc}") from exc
+    return not all(os.path.isfile(path) for path in required)
 
 
 def _require_extracted_members(scratch: str, archive: str) -> None:
@@ -926,15 +946,24 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     """
     _announce_start(plan)
     file_count = _extract(plan.archive, scratch)
-    # A plain tar whose tail was overwritten with zeros, no more than the
-    # end-of-archive padding, reads as a complete archive with fewer files.
-    if plan.file_count is not None and file_count < plan.file_count:
-        raise RestoreError(
-            f"Could not read the archive {plan.archive}: it is damaged or cut "
-            f"short ({file_count} of the {plan.file_count} file(s) its manifest "
-            "lists were read)."
-        )
     _require_extracted_members(scratch, plan.archive)
+    # A plain tar whose tail was overwritten with zeros, no more than the
+    # end-of-archive padding, reads as a complete archive with fewer files. So
+    # does a good backup PixlStash removed one of its own files from meanwhile.
+    if plan.file_count is not None and file_count < plan.file_count:
+        if _lacks_a_catalogued_file(scratch):
+            raise RestoreError(
+                f"Could not read the archive {plan.archive}: it is damaged or cut "
+                f"short ({file_count} of the {plan.file_count} file(s) its manifest "
+                "lists were read)."
+            )
+        logger.warning(
+            "%s holds %d of the %d file(s) its manifest lists. Every picture and "
+            "project attachment is there, so the restore goes on.",
+            plan.archive,
+            file_count,
+            plan.file_count,
+        )
 
     staged_library = os.path.join(scratch, "library")
     os.replace(

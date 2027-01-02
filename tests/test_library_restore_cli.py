@@ -46,6 +46,7 @@ from pixlstash.services.library_restore_service import (
     _safe_member_target,
     plan_restore,
 )
+from pixlstash.services import library_backup_service as backup_module
 from pixlstash.services.snapshot_service import _copy_skin_detail_maps
 from pixlstash.utils.service.share_copies import make_share_copies, share_links_root
 
@@ -84,6 +85,22 @@ def _make_library(folder: str, *, pictures: int, revision: str) -> str:
     finally:
         conn.close()
     return library_uuid
+
+
+def _add_project_upload(library_dir: str) -> None:
+    """Put one file in a project's folder and name it in the catalogue."""
+    name = "projects/3/attachments/brief.pdf"
+    path = os.path.join(library_dir, *name.split("/"))
+    os.makedirs(os.path.dirname(path))
+    with open(path, "wb") as handle:
+        handle.write(b"%PDF-")
+    conn = sqlite3.connect(os.path.join(library_dir, VAULT_FILENAME))
+    try:
+        conn.execute("CREATE TABLE projectattachment (stored_path TEXT)")
+        conn.execute("INSERT INTO projectattachment VALUES (?)", (name,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _current_revision() -> str:
@@ -557,7 +574,14 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
 
 @pytest.mark.parametrize(
     "damage",
-    ["bad-header", "cut-short", "zeroed-header", "zeroed-tail", "zeroed-last-record"],
+    [
+        "bad-header",
+        "cut-short",
+        "zeroed-header",
+        "zeroed-tail",
+        "zeroed-last-record",
+        "zeroed-last-upload",
+    ],
 )
 def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     temp_root, capsys, damage
@@ -567,14 +591,18 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     block, which it reads as the end-of-archive marker. Taken for the end of
     the archive, that restored the pictures before it and exited 0. A zeroed
     tail no longer than one record reads exactly like the marker and its
-    padding; the file count in the manifest tells the two apart."""
+    padding; the file count in the manifest and the files the catalogue names
+    tell the two apart."""
     source = _install(temp_root, f"damaged-{damage}")
+    if damage == "zeroed-last-upload":
+        # A file uploaded to a project, in a folder the backup reads last.
+        _add_project_upload(source["library_dir"])
     archive = os.path.join(temp_root, f"damaged-{damage}.tar")
     argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
     assert main([*argv, archive, "--no-compress"]) == 0
     with tarfile.open(archive) as tar:
-        pictures = [m for m in tar.getmembers() if m.name.startswith("images/")]
-    offset = pictures[-1].offset  # where the last picture's header starts
+        files = [m for m in tar.getmembers() if m.name.startswith("images/")]
+    offset = files[-1].offset  # where the last library file's header starts
     with open(archive, "r+b") as handle:
         if damage == "bad-header":
             handle.seek(offset + 148)  # the header's checksum field
@@ -586,7 +614,7 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
         elif damage == "zeroed-header":
             handle.seek(offset)
             handle.write(bytes(tarfile.BLOCKSIZE))
-        elif damage == "zeroed-last-record":
+        elif damage in ("zeroed-last-record", "zeroed-last-upload"):
             handle.seek(offset)
             handle.write(bytes(tarfile.RECORDSIZE))
             handle.truncate()
@@ -883,6 +911,36 @@ def test_a_backup_whose_manifest_has_no_file_count_restores(temp_root):
     assert sorted(
         name for name in os.listdir(destination) if name.startswith("picture-")
     ) == ["picture-0.jpg", "picture-1.jpg", "picture-2.jpg"]
+
+
+def test_a_backup_that_left_out_a_removed_file_restores(temp_root, monkeypatch, caplog):
+    """The manifest is written before the files are read, so it counts a snapshot
+    PixlStash prunes in between. Such a backup is whole all the same."""
+    source = _install(temp_root, "pruned-meanwhile")
+    _add_project_upload(source["library_dir"])
+    snapshot = os.path.join(source["library_dir"], "snapshots", "old.sqlite.zst")
+    os.makedirs(os.path.dirname(snapshot))
+    with open(snapshot, "wb") as handle:
+        handle.write(b"an old snapshot")
+    real_write = backup_module._write_archive
+
+    def prune_then_write(*args):
+        os.remove(snapshot)
+        return real_write(*args)
+
+    monkeypatch.setattr(backup_module, "_write_archive", prune_then_write)
+    archive = os.path.join(temp_root, "pruned-meanwhile.tar.zst")
+    assert _backup(source, archive) == 0
+
+    destination = os.path.join(temp_root, "pruned-meanwhile-restored")
+    with caplog.at_level(logging.WARNING):
+        assert _restore(source, archive, destination) == 0
+    # The manifest, the two databases, three pictures and the upload, of eight.
+    assert "holds 7 of the 8 file(s)" in caplog.text
+    assert os.path.isfile(os.path.join(destination, "picture-2.jpg"))
+    assert os.path.isfile(
+        os.path.join(destination, "projects", "3", "attachments", "brief.pdf")
+    )
 
 
 def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(

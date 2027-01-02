@@ -3485,6 +3485,16 @@ would let SQLite consume a pre-positioned `-wal` sidecar that `_open_guarded_sou
 exists to refuse. A scrub that fails aborts the backup rather than writing a
 tarball holding credentials.
 
+**A file that disappears while `create_backup` runs is judged by the copied
+catalogue.** An open library keeps pruning snapshots, dropping cached renders and
+renaming its temporary files. `_skip_removed_entry` logs such a file and goes on.
+It still refuses a picture or a project attachment the copied `vault.db` names,
+also when the whole folder went, and any file once the library's own `vault.db`
+is gone too, since that is a disconnected drive. The manifest's `file_count` is
+written before the files are read, so such a backup holds fewer. `perform_restore`
+therefore refuses a short count only when a file the unpacked `vault.db` names is
+missing, and logs it otherwise.
+
 **A backup stores every file in full, under each of its names.** A snapshot
 hard-links the live freckle maps (`_copy_skin_detail_maps`), and tar by default
 stores a file's second name as a link. `_write_archive` opens the tar with
