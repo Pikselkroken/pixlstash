@@ -253,12 +253,13 @@ class MissingFilePurgeTask(BaseTask):
 
         * a journal row whose other end **is** a file on disk - repaired here,
           the row repointed, nothing lost;
-        * a journal row whose other end is not - left alone for a later pass,
-          because an operation still in flight must not be read as a deletion.
-          The journal expires after ``RETENTION_S``, so this defers rather than
-          exempts;
-        * no journal row at all - handed back, and purged unless its location
-          is unreachable.
+        * a journal row whose other end is not, and whose move the picture has
+          not followed yet - left alone for a later pass, because an operation
+          still in flight must not be read as a deletion. The journal expires
+          after ``RETENTION_S``, so this defers rather than exempts;
+        * no journal row at all, or one whose move the picture has followed:
+          that move is over, and a file at neither end was removed since -
+          handed back, and purged unless its location is unreachable.
 
         Returns ``(repairs, deferred_count, still_missing)``, each repair a
         ``(picture_id, landed_path, came_back_to_our_source)`` triple - the flag
@@ -328,6 +329,11 @@ class MissingFilePurgeTask(BaseTask):
                 continue
             if os.path.isfile(landed):
                 repairs.append((pic.id, landed_path, pic.id in came_back))
+                continue
+            if pic.id in came_back:
+                # The picture already names where the move put its file, and a
+                # move leaves the file at one end or the other throughout.
+                still_missing.append(pic)
                 continue
             deferred += 1
             logger.warning(

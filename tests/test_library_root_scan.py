@@ -1296,6 +1296,41 @@ def test_an_owner_move_back_the_journal_catches_is_still_queued_for_review(serve
     ], "the owner's move must reach the review queue, not only the repoint"
 
 
+def test_a_filed_picture_the_owner_deletes_goes_to_the_scrapheap(server):
+    """The journal keeps a finished move for days. A file deleted after the move
+    is a deletion like any other, not a move the scan has to wait for."""
+    root = server.vault.image_root
+    filed = _make_image(os.path.join(root, "filed-gone", "filed.png"), (61, 62, 63))
+    _make_image(os.path.join(root, "filed-gone", "keeper.png"), (64, 65, 66))
+    _run_root_scan(server)
+    picture = next(
+        p
+        for p in _managed(server, "filed-gone/")
+        if p.file_path == "filed-gone/filed.png"
+    )
+
+    def _journal(session: Session):
+        session.add(
+            PictureMove(
+                picture_id=picture.id,
+                old_path="Unassigned/filed.png",
+                new_path="filed-gone/filed.png",
+                moved_at=datetime.now(timezone.utc),
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_journal)
+    os.remove(filed)
+    _settle_root(root)
+
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _live_managed(server, "filed-gone/")] == [
+        "filed-gone/keeper.png"
+    ]
+
+
 def test_one_unhashed_scrapheap_row_does_not_block_every_rename(server):
     """MissingPixelShaFinder skips deleted rows, so a scrapheap row with a NULL
     pixel_sha never gets one. Refusing every move while any unhashed file sits
