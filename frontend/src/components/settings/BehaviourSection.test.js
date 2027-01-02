@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mount, flushPromises } from "@vue/test-utils";
+import { enableAutoUnmount, mount, flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 
@@ -74,6 +74,10 @@ function mountPane(stubOverrides = {}, props = { open: true }) {
     },
   });
 }
+
+// A pane left open still sends its delayed saves, and they use up the answers
+// that a later test has prepared.
+enableAutoUnmount(afterEach);
 
 beforeEach(() => {
   vi.clearAllMocks();

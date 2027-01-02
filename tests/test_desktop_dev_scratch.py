@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -203,10 +204,18 @@ def test_refresh_migrates_a_copy_from_a_newer_branch_back_down(tmp_path):
 
 
 def _sleeper(**env):
-    return subprocess.Popen(
+    process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
         env={**os.environ, **env},
     )
+    # For a moment after the start, Linux still shows an empty environment.
+    environ = f"/proc/{process.pid}/environ"
+    deadline = time.monotonic() + 10
+    while os.path.exists(environ) and time.monotonic() < deadline:
+        with open(environ, "rb") as f:
+            if f.read(1):
+                break
+    return process
 
 
 def test_refresh_refuses_while_a_dev_run_holds_the_copy(tmp_path):

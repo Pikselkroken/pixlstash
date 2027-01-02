@@ -31,6 +31,9 @@ const COVER_IMAGE = resolve(
 );
 
 const deleteDialog = (page, title) => page.getByRole("dialog", { name: title });
+/** The dialog closes before the save has answered; the view says "Renamed to …" after it. */
+const renamed = (page, name) =>
+  expect(page.getByRole("status").filter({ hasText: `Renamed to ${name}` })).toHaveCount(1);
 const selectedKeys = (page) =>
   page
     .locator('.wfv-row[aria-selected="true"]')
@@ -183,6 +186,7 @@ test("Rename, by F2 and from the menu, survives a reload", async ({ page, apiCon
   await rename.getByRole("textbox", { name: "Name" }).fill(byKey);
   await rename.getByRole("textbox", { name: "Name" }).press("Enter");
   await expect(rename).toBeHidden();
+  await renamed(page, byKey);
   await page.reload();
   await expect(workflows.card(id)).toHaveAccessibleName(new RegExp(byKey), { timeout: 15_000 });
   expect((await workflow(apiContext, id)).card.name).toBe(byKey);
@@ -193,6 +197,7 @@ test("Rename, by F2 and from the menu, survives a reload", async ({ page, apiCon
   await rename.getByRole("textbox", { name: "Name" }).fill(byMenu);
   await rename.getByRole("button", { name: "Rename" }).click();
   await expect(rename).toBeHidden();
+  await renamed(page, byMenu);
   await page.reload();
   await expect(workflows.card(id)).toHaveAccessibleName(new RegExp(byMenu), { timeout: 15_000 });
   expect((await workflow(apiContext, id)).card.name).toBe(byMenu);
@@ -249,6 +254,7 @@ test("Duplicate makes a card of its own, renamed without touching the original",
   await rename.getByRole("textbox", { name: "Name" }).fill(name);
   await rename.getByRole("textbox", { name: "Name" }).press("Enter");
   await expect(rename).toBeHidden();
+  await renamed(page, name);
   await page.reload();
   await expect(workflows.card(copy)).toHaveAccessibleName(new RegExp(name), { timeout: 15_000 });
   expect((await workflow(apiContext, copy)).card.name).toBe(name);
