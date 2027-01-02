@@ -659,7 +659,9 @@ watch(
 
 /* A pane of stacked sections where one of them takes the height the others
    leave (__grow: Recovery's snapshot list), or keeps its own height and gives
-   way only when the pane runs out (__shrink: the library and tag lists). */
+   way only when the pane runs out (__shrink: the library and tag lists).
+   __grow stops at the height of its content: below that it would cover the
+   next section, so the pane scrolls instead. */
 .settings-pane--stack {
   display: flex;
   flex-direction: column;
@@ -671,7 +673,7 @@ watch(
 
 .settings-pane--stack > .settings-pane__grow {
   flex: 1 1 0;
-  min-height: 0;
+  min-height: min-content;
 }
 
 .settings-pane--stack > .settings-pane__shrink {

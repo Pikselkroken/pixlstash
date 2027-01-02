@@ -1,0 +1,1 @@
+- Fixed: in a small window, the Ghosts settings covered part of the snapshot list in Settings → Recovery.
