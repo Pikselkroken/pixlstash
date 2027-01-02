@@ -526,6 +526,23 @@ describe("SearchTokenField", () => {
     expect(wrapper.find("button.stf-clear").exists()).toBe(false);
   });
 
+  it("puts focus back in the input when a token's × goes with its token", async () => {
+    useFilterStore().tagFilter = ["rain", "umbrella"];
+    wrapper = mount(SearchTokenField, {
+      attachTo: document.body,
+      global: { stubs: { "v-icon": true, Tooltip: true } },
+    });
+    await wrapper.vm.focus();
+    await flushPromises();
+    // As a keyboard press leaves it: focus on the ×, not the input.
+    const x = wrapper.find('button.stf-token-x');
+    x.element.focus();
+    await x.trigger("click");
+    await flushPromises();
+    expect(useFilterStore().tagFilter).toEqual(["umbrella"]);
+    expect(document.activeElement).toBe(input().element);
+  });
+
   it("picks a colour from the swatch row, as a token at the shared amount", async () => {
     await mountField();
     const filters = useFilterStore();

@@ -16,7 +16,10 @@
           class="tbm-ghost"
           type="button"
           :disabled="!store.activeCount"
-          @click="store.resetFilters()"
+          @click="
+            store.resetFilters();
+            keepFocusAfterClear($event.currentTarget);
+          "
         >
           <v-icon size="16">mdi-close-circle-outline</v-icon>
           Reset
@@ -150,7 +153,10 @@
             class="tbm-ghost"
             type="button"
             :disabled="!filters[NESTED[sub].field].length"
-            @click="store.setFilters({ [NESTED[sub].field]: [] })"
+            @click="
+              store.setFilters({ [NESTED[sub].field]: [] });
+              keepFocusAfterClear($event.currentTarget);
+            "
           >
             Clear
           </button>
@@ -257,6 +263,7 @@ import { useCascadeMenu } from "../../composables/useCascadeMenu";
 import { adapterKindLabel, capabilityLabel } from "../../utils/modelShelf";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import { isImeKey } from "../../utils/keyboard";
+import { keepFocusAfterClear } from "../../utils/dom";
 
 const props = defineProps({
   // The v-menu keeps its content mounted, so a closed menu says so here and

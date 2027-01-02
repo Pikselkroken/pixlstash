@@ -7,7 +7,10 @@
         class="tbm-ghost"
         type="button"
         :disabled="!clearable"
-        @click="emit('clear')"
+        @click="
+          emit('clear');
+          keepFocusAfterClear($event.currentTarget);
+        "
       >
         Clear
       </button>
@@ -96,6 +99,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { formatCount } from "../../utils/filterChips";
 import KeyCap from "../widgets/KeyCap.vue";
 import { isImeKey } from "../../utils/keyboard";
+import { keepFocusAfterClear } from "../../utils/dom";
 
 const MAX_SHOWN = 50;
 

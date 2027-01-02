@@ -263,6 +263,54 @@ describe("FilterMenu", () => {
     ).toBeDefined();
   });
 
+  it("names the one-star rows in the singular", async () => {
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Score");
+    const labels = wrapper
+      .findAll('.fm-sub [role="radio"]')
+      .map((r) => r.attributes("aria-label"));
+    expect(labels).toContain("At least 1 star");
+    expect(labels).toContain("At most 1 star");
+    expect(labels).toContain("At least 2 stars");
+    expect(labels).not.toContain("At least 1 stars");
+  });
+
+  // A Clear disables itself once it has cleared, and a disabled button cannot
+  // hold focus: without a hand-off a keyboard user lands on the page.
+  it("moves focus into the menu's body when a Clear disables itself", async () => {
+    const store = useFilterStore();
+    store.noCharacterFilter = true;
+    const wrapper = mount(FilterMenu, {
+      props: { countBaseQuery: "set_id=4", open: true },
+      attachTo: document.body,
+      global: { stubs: { "v-icon": true, Tooltip: true } },
+    });
+    await flushPromises();
+    await openKind(wrapper, "Problems");
+
+    const clear = wrapper.find(".fm-sub .tbm-ghost");
+    clear.element.focus();
+    await clear.trigger("click");
+    await flushPromises();
+    expect(store.noCharacterFilter).toBe(false);
+    expect(clear.attributes("disabled")).toBeDefined();
+    expect(document.activeElement).toBe(
+      wrapper.find(".fm-sub .tbm-section input").element,
+    );
+
+    store.favouriteOnlyFilter = true;
+    await flushPromises();
+    const clearAll = wrapper.find(".fm-root .tbm-ghost");
+    clearAll.element.focus();
+    await clearAll.trigger("click");
+    await flushPromises();
+    expect(store.favouriteOnlyFilter).toBe(false);
+    expect(document.activeElement).toBe(
+      wrapper.find(".fm-root .tbm-section input").element,
+    );
+    wrapper.unmount();
+  });
+
   it("keeps one confidence chip per tag: its % or the other kind moves it", async () => {
     const store = useFilterStore();
     const wrapper = await mountMenu();

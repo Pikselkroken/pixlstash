@@ -1,13 +1,18 @@
 <template>
   <div
     v-if="chips.length"
+    ref="rootEl"
     class="filter-strip"
     :class="{ 'filter-strip--inline': inline }"
     role="region"
     aria-label="Active filters"
   >
     <div class="filter-strip-chips">
-      <span v-for="chip in chips" :key="chip.key" class="filter-chip">
+      <span
+        v-for="(chip, index) in chips"
+        :key="chip.key"
+        class="filter-chip"
+      >
         <span class="filter-chip-text"
           ><span class="filter-chip-kind">{{ chip.kind }}</span>
           <span
@@ -22,7 +27,7 @@
           class="filter-chip-x"
           type="button"
           :aria-label="`Remove filter: ${chip.kind} ${chip.value}`"
-          @click="chip.remove()"
+          @click="keepFocus(() => chip.remove(), index)"
         >
           <v-icon size="14">mdi-close</v-icon>
         </button>
@@ -54,7 +59,7 @@
         class="filter-strip-clear"
         type="button"
         :aria-keyshortcuts="ownsEscape ? 'Escape' : undefined"
-        @click="clearAll"
+        @click="keepFocus(clearAll)"
       >
         Clear all
         <Tooltip
@@ -80,7 +85,7 @@
  * needs is in the chip - a `kind`, a `value` and its own `remove` - so nothing
  * here knows which screen it is on.
  */
-import { computed } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { useFilterCounts } from "../../composables/useFilterCounts";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useGridStore } from "../../stores/useGridStore";
@@ -113,6 +118,7 @@ const props = defineProps({
 
 const store = useFilterStore();
 const gridStore = useGridStore();
+const rootEl = ref(null);
 
 const chips = computed(
   () =>
@@ -135,6 +141,41 @@ const ofLabel = computed(() => {
   const n = countUnknown.value ? "" : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
+
+/**
+ * Run a removal without dropping keyboard focus to the page.
+ *
+ * A removed chip takes its focused × with it, and the last one (or Clear all)
+ * takes the whole strip. Focus goes to the chip now in the removed one's
+ * place, else the one before it, else the screen's Filters button, as the
+ * reviews inspector hands focus on after a delete.
+ *
+ * @param {() => void} remove
+ * @param {number} [index=0] - the removed chip's place in the row.
+ */
+async function keepFocus(remove, index = 0) {
+  const root = rootEl.value;
+  const hadFocus = root?.contains(document.activeElement);
+  // Read before the removal: once the strip unmounts it has no parent.
+  const host = root?.parentElement;
+  remove();
+  if (!hadFocus) return;
+  await nextTick();
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected) return;
+  const xs = rootEl.value?.querySelectorAll(".filter-chip-x") ?? [];
+  if (xs.length) {
+    xs[Math.min(index, xs.length - 1)].focus();
+    return;
+  }
+  for (let el = host; el; el = el.parentElement) {
+    const button = el.querySelector("[data-filters-button]");
+    if (button) {
+      button.focus();
+      return;
+    }
+  }
+}
 
 function clearAll() {
   if (props.onClearAll) {

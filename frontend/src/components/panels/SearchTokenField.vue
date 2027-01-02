@@ -641,8 +641,12 @@ function addTag(kind, tag) {
   }
 }
 
+// The × goes with its token, so focus goes back to the input, as Clear's does:
+// a keyboard press on it would otherwise drop focus to the body. Tokens are
+// only drawn while the field is open, so the input is there.
 function removeToken(token) {
   token.remove();
+  nextTick(focusInput);
 }
 
 /** The ×: drop the words, the committed search and every filter at once. */

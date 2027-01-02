@@ -7,7 +7,10 @@
         class="tbm-ghost"
         type="button"
         :disabled="!hasChips"
-        @click="emit('clear')"
+        @click="
+          emit('clear');
+          keepFocusAfterClear($event.currentTarget);
+        "
       >
         Clear
       </button>
@@ -189,6 +192,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { groupToken, useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { formatCount, percent } from "../../utils/filterChips";
 import { isImeKey } from "../../utils/keyboard";
+import { keepFocusAfterClear } from "../../utils/dom";
 import KeyCap from "../widgets/KeyCap.vue";
 
 const MAX_SUGGESTIONS = 4;

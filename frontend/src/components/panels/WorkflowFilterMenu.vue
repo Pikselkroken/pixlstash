@@ -16,7 +16,10 @@
           class="tbm-ghost"
           type="button"
           :disabled="!store.filterChips.length"
-          @click="store.clearFilters()"
+          @click="
+            store.clearFilters();
+            keepFocusAfterClear($event.currentTarget);
+          "
         >
           Clear all
         </button>
@@ -169,6 +172,8 @@ import { useCascadeMenu } from "../../composables/useCascadeMenu";
 import OptionRows from "../widgets/OptionRows.vue";
 import NameFilterField from "../widgets/NameFilterField.vue";
 import { isImeKey } from "../../utils/keyboard";
+import { keepFocusAfterClear } from "../../utils/dom";
+import { plural } from "../../utils/lockedDelete";
 
 const props = defineProps({
   // The v-menu keeps its content mounted, so a closed menu says so here and
@@ -276,7 +281,7 @@ function rows(kind) {
         { id: null, label: "Any", ariaLabel: "Any rating", count: total },
         ...opts.ratings.map((r) => ({
           ...r,
-          ariaLabel: `At least ${r.id} stars`,
+          ariaLabel: `At least ${r.id} ${plural(r.id, "star", "stars")}`,
         })),
       ];
     case "hideOneOffs":

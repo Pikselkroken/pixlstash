@@ -227,6 +227,7 @@
               tooltip="Filters"
               aria-label="Filters"
               data-guide="filters-smart-sets.filter-grid"
+              data-filters-button
               ><span class="tb-label">Filter</span></AppBarButton
             >
           </template>
