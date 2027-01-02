@@ -624,7 +624,6 @@ class FaceExtractionTask(BaseTask):
     SLOW_BATCH_LOG_S = 5.0
 
     _IMAGE_EXTS = SUPPORTED_IMAGE_EXTS
-    _VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
     # Minimum pixel dimension (width or height) required for InsightFace to run
     # without triggering an internal cv2.resize assertion failure.  RetinaFace
     # computes new_width = int(det_size / aspect_ratio); if aspect_ratio > 256
@@ -644,11 +643,10 @@ class FaceExtractionTask(BaseTask):
     # recognition calls but longer gaps between visible DB progress ticks.
     _FLUSH_CHUNK_SIZE = 100
 
-    @classmethod
-    def _is_multiframe(cls, file_path: str) -> bool:
+    @staticmethod
+    def _is_multiframe(file_path: str) -> bool:
         """True when faces are sampled across frames: a video or an animated GIF."""
-        ext = os.path.splitext(file_path)[1].lower()
-        return ext in cls._VIDEO_EXTS or VideoUtils.is_animated_gif(file_path)
+        return VideoUtils.is_multiframe_file(file_path)
 
     @staticmethod
     def _sampled_video_frames(

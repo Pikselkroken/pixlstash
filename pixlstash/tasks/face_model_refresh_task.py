@@ -118,7 +118,6 @@ class FaceModelRefreshTask(BaseTask):
     """
 
     _IMAGE_EXTS = FaceExtractionTask._IMAGE_EXTS
-    _VIDEO_EXTS = FaceExtractionTask._VIDEO_EXTS
     # Upper bound on frames fed to one batched detect+recognise call. Bounds peak
     # memory (loaded frames held at once) while still batching the recognition
     # pass across many faces in a single ONNX call.

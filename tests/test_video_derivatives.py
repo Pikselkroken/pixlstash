@@ -59,6 +59,9 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.unprocessable_image_registry import (
+    UnprocessableImageRegistry,
+)
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from pixlstash.vault import Vault
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
@@ -1363,6 +1366,52 @@ def test_a_long_clip_without_frame_times_gets_no_storyboard(monkeypatch, caplog)
     )
     assert VideoUtils.extract_storyboard_frames("untimed.mp4", STORYBOARD_FRAMES) == []
     assert "untimed.mp4: its frames carry no usable times" in caplog.text
+
+
+def _write_clip_named(tmp_path, extension) -> Path:
+    """A 12-frame clip under *extension*; OpenCV opens a clip by its content."""
+    path = tmp_path / f"clip{extension}"
+    os.replace(_write_clip(str(tmp_path / "written.mp4"), 12), path)
+    return path
+
+
+@pytest.mark.parametrize("extension", VIDEO_EXTENSIONS)
+def test_every_kind_of_video_is_searched_for_faces(tmp_path, monkeypatch, extension):
+    """A clip whose frames are not read is stored as having no face for good."""
+    path = _write_clip_named(tmp_path, extension)
+    searched = []
+
+    def detect(_app, images, **_kwargs):
+        searched.append(len(images))
+        return [[] for _ in images]
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(detect)
+    )
+    monkeypatch.setattr(FaceExtractionTask, "_init_insightface_app", lambda self: None)
+    database = SimpleNamespace(
+        image_root=str(tmp_path),
+        run_immediate_read_task=lambda _fetch: False,
+        unprocessable_images=UnprocessableImageRegistry(),
+    )
+    picture = SimpleNamespace(id=1, file_path=path.name, description="")
+    extraction = FaceExtractionTask(
+        database=database, engine=SimpleNamespace(), pictures=[picture]
+    )
+    refresh = FaceModelRefreshTask(database=database, engine=None, pictures=[])
+
+    extraction._extract_features([picture])
+    units = refresh._load_detection_units(picture)
+
+    assert (searched, [index for index, *_ in units]) == ([3], [0, 4, 8])
+
+
+@pytest.mark.parametrize("extension", VIDEO_EXTENSIONS)
+def test_every_kind_of_video_is_prepared_for_tagging(tmp_path, extension):
+    path = _write_clip_named(tmp_path, extension)
+
+    prepared = ImageLoadingDatasetPrepper([str(path)])[0]
+    assert prepared is not None and [name for _, name in prepared] == [f"{path}#frame0"]
 
 
 def test_a_clip_that_does_not_say_how_long_it_is_is_prepared_for_tagging(tmp_path):

@@ -33,7 +33,7 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
                 logger.error(f"Could not load image path: {img_path}, error: {e}")
                 return None
             return (image, img_path)
-        if ext in [".mp4", ".avi", ".mov", ".mkv"]:
+        if VideoUtils.is_video_file(img_path):
             # Extract only the first frame from video and treat it as one image
             try:
                 import cv2

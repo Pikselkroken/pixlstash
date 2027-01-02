@@ -3866,7 +3866,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3875,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
@@ -3909,3 +3908,43 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
                 "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
             ).fetchall()
         assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_hands_back_only_webm_clips_stored_as_having_no_face():
+    """Only the "no face" marker of a WebM clip goes, so the face finder, which
+    selects pictures without a face row, takes the clip again. A face drawn on
+    a clip, and the marker of any other picture, stay."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        no_face = dict(frame_index=0, face_index=-1)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for picture_id, (path, face) in enumerate(
+                [
+                    ("a/clip.webm", no_face),
+                    ("a/LOUD.WEBM", no_face),
+                    ("a/drawn.webm", dict(face_index=0, bbox="[1, 2, 3, 4]")),
+                    ("a/clip.mp4", no_face),
+                    ("a/webm.png", no_face),
+                ],
+                start=1,
+            ):
+                insert_minimal_row(conn, "picture", id=picture_id, file_path=path)
+                insert_minimal_row(conn, "face", picture_id=picture_id, **face)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0180_merge_reference_sets_and_face_frame_time'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            kept = conn.execute(
+                "SELECT file_path FROM face JOIN picture "
+                "ON picture.id = face.picture_id ORDER BY picture.id"
+            ).fetchall()
+        assert kept == [("a/drawn.webm",), ("a/clip.mp4",), ("a/webm.png",)]
