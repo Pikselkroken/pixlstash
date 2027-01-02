@@ -125,7 +125,7 @@
           density="compact"
           hide-details
         />
-        <!-- Off: a stack exports its cover alone. -->
+        <!-- Off: a stack exports its cover, or the members picked from it. -->
         <v-switch
           v-model="exportStore.exportIncludeStackMembers"
           class="tb-export-whole-stacks"
@@ -175,7 +175,6 @@
 
     <FolderBrowser
       :open="folderBrowserOpen"
-      allow-create-folder
       @select="onFolderSelected"
       @close="folderBrowserOpen = false"
     />

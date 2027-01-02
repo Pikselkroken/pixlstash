@@ -84,7 +84,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete window.pixlstashDesktop;
   vi.useRealTimers();
 });
 
@@ -108,7 +107,7 @@ describe("ComfyuiLinkDialog", () => {
 
     // Not while the link is not made: there is no key to widen.
     comfyui.linkComfyuiConnection.mockResolvedValue(
-      replyWith(step("link", "needs_you", { reason: "https_off" })),
+      replyWith(step("link", "failed", { reason: "write_failed" })),
     );
     expect(byTestId(await openDialog(), "comfyui-link-every-library").exists()).toBe(
       false,
@@ -152,16 +151,8 @@ describe("ComfyuiLinkDialog", () => {
     expect(notice.text()).toContain(
       "Other computers can use PixlStash through ComfyUI",
     );
-    expect(notice.text()).toContain("restart it without --listen");
-
-    comfyui.linkComfyuiConnection.mockResolvedValue({
-      ...replyWith(step("link", "done")),
-      exposure: "other_computer",
-    });
-    const elsewhere = await openDialog();
-    expect(byTestId(elsewhere, "comfyui-exposure-notice").text()).toContain(
-      "Link it only on a network you trust",
-    );
+    expect(notice.text()).toContain("Restart ComfyUI without --listen");
+    expect(notice.text()).not.toContain("firewall");
 
     comfyui.linkComfyuiConnection.mockResolvedValue({
       ...replyWith(step("link", "done")),
@@ -210,64 +201,31 @@ describe("ComfyuiLinkDialog", () => {
     expect(comfyui.linkComfyuiConnection).toHaveBeenCalledTimes(2);
   });
 
-  const remoteOff = () =>
-    replyWith(
-      step("link", "needs_you", {
-        reason: "remote_access_off",
-        detail: "ComfyUI is on another computer. Remote access is off.",
-      }),
-    );
-
-  it("remote_access_off on the desktop turns on remote access with HTTPS", async () => {
-    const desktop = {
-      getServerSettings: vi.fn(async () => ({
-        enabled: false,
-        port: 9600,
-        ssl: false,
-      })),
-      setServerSettings: vi.fn(async () => {}),
-    };
-    window.pixlstashDesktop = desktop;
-    comfyui.linkComfyuiConnection.mockResolvedValue(remoteOff());
-    const wrapper = await openDialog();
-    const fix = byTestId(wrapper, "comfyui-link-fix-remote_access_off");
-    expect(wrapper.text()).toContain("Remote access is off.");
-    expect(fix.text()).not.toContain("in PixlStash's server settings");
-    const btn = byTestId(wrapper, "comfyui-link-remote-https");
-    expect(btn.classes()).toContain("app-btn--primary");
-    await btn.trigger("click");
-    await flushPromises();
-    expect(desktop.setServerSettings).toHaveBeenCalledWith({
-      enabled: true,
-      port: 9600,
-      ssl: true,
+  it("a ComfyUI on another computer shows the server's reason at reach", async () => {
+    const why = "PixlStash only works with a ComfyUI on this computer.";
+    comfyui.linkComfyuiConnection.mockResolvedValue({
+      linked: false,
+      link: {},
+      exposure: null,
+      steps: [
+        step("reach", "failed", { reason: "other_computer", detail: why }),
+        step("nodes", "not_run"),
+        step("link", "not_run"),
+        step("check", "not_run"),
+      ],
     });
-  });
-
-  it("remote_access_off outside the desktop says where to turn it on", async () => {
-    comfyui.linkComfyuiConnection.mockResolvedValue(remoteOff());
-    const wrapper = await openDialog();
-    expect(byTestId(wrapper, "comfyui-link-remote-https").exists()).toBe(false);
-    const fix = byTestId(wrapper, "comfyui-link-fix-remote_access_off");
-    expect(fix.text()).toContain(
-      "Turn on remote access with HTTPS in PixlStash's server settings, then try again.",
-    );
-    expect(byTestId(wrapper, "comfyui-link-retry").exists()).toBe(true);
-  });
-
-  it("password_missing points at Account", async () => {
-    comfyui.linkComfyuiConnection.mockResolvedValue(
-      replyWith(
-        step("link", "needs_you", {
-          reason: "password_missing",
-          detail: "Remote access needs an owner password.",
-        }),
-      ),
-    );
-    const wrapper = await openDialog();
-    expect(
-      byTestId(wrapper, "comfyui-link-fix-password_missing").text(),
-    ).toContain("Set an owner password under Account first.");
+    const wrapper = mount(ComfyuiLinkDialog, {
+      props: { open: true, connection: STUDIO },
+    });
+    await flushPromises();
+    // No question first: the link is asked for, and the server refuses it.
+    expect(comfyui.linkComfyuiConnection).toHaveBeenCalledWith("st");
+    expect(stateOf(wrapper, "reach")).toBe("failed");
+    expect(byTestId(wrapper, "comfyui-link-step-reach").text()).toContain(why);
+    expect(byTestId(wrapper, "comfyui-link-fix-other_computer").exists()).toBe(true);
+    // Trying again cannot help; only editing or removing the connection can.
+    expect(byTestId(wrapper, "comfyui-link-retry").exists()).toBe(false);
+    expect(byTestId(wrapper, "comfyui-exposure-notice").exists()).toBe(false);
   });
 
   it("a failed request says why and offers Try again", async () => {
@@ -455,35 +413,7 @@ describe("ComfyuiLinkDialog: one connection (#2194)", () => {
     comfyui.linkComfyuiConnection.mockResolvedValue(replyWith(step("link", "done")));
     const wrapper = await openDialog();
     expect(comfyui.linkComfyuiConnection).toHaveBeenCalledWith("pc");
-    expect(byTestId(wrapper, "comfyui-link-confirm").exists()).toBe(false);
-  });
-
-  it("asks first for a ComfyUI on another computer, with the exposure notice", async () => {
-    comfyui.linkComfyuiConnection.mockResolvedValue(replyWith(step("link", "done")));
-    const wrapper = mount(ComfyuiLinkDialog, {
-      props: { open: true, connection: STUDIO },
-    });
-    await flushPromises();
-    expect(byTestId(wrapper, "comfyui-link-confirm").text()).toContain(
-      "Studio gets its own key",
-    );
-    expect(byTestId(wrapper, "comfyui-exposure-notice").exists()).toBe(true);
-    expect(comfyui.linkComfyuiConnection).not.toHaveBeenCalled();
-
-    await byTestId(wrapper, "comfyui-link-confirm-link").trigger("click");
-    await flushPromises();
-    expect(comfyui.linkComfyuiConnection).toHaveBeenCalledWith("st");
     expect(byTestId(wrapper, "comfyui-link-steps").exists()).toBe(true);
-  });
-
-  it("Cancel on the question links nothing", async () => {
-    const wrapper = mount(ComfyuiLinkDialog, {
-      props: { open: true, connection: STUDIO },
-    });
-    await flushPromises();
-    await byTestId(wrapper, "comfyui-link-close").trigger("click");
-    expect(wrapper.emitted("close")).toHaveLength(1);
-    expect(comfyui.linkComfyuiConnection).not.toHaveBeenCalled();
   });
 
   it("installs into that connection and probes its own address for the nodes", async () => {

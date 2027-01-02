@@ -61,13 +61,16 @@ from pixlstash.services.model_mover import (
     MoveRefused,
     copy_and_digest,
     discard_partial,
+    discard_publication,
     file_digest,
     file_signature,
+    make_folders,
     publish_no_clobber,
     require_as_planned,
     require_space,
     unlink_source,
 )
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.adapter_header import FILE_ADAPTER, describe_adapter
 from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.training_run_folder import Checkpoint, read_run
@@ -201,7 +204,7 @@ class RunImporter:
             # Containment was checked against the destination above, so this
             # cannot create a folder outside it. Made only after every check has
             # passed, so a refused batch leaves nothing behind.
-            os.makedirs(os.path.join(destination, subfolder), exist_ok=True)
+            make_folders(os.path.join(destination, subfolder), run_dir)
 
         report = ImportReport(run_name=run.name)
         report.stack_id = stack_id or self._create_stack(run.name)
@@ -393,7 +396,13 @@ class RunImporter:
             # ComfyUI or a trainer is under no lock of ours. A symlink that
             # appeared at the name is refused too: publication never replaces an
             # existing name, whatever kind of thing is standing at it.
+            published = os.lstat(partial)
             publish_no_clobber(partial, target)
+            try:
+                _fsync_directory(os.path.dirname(target))
+            except OSError:
+                discard_publication(target, published)
+                raise
         except (OSError, ValueError) as exc:
             discard_partial(partial)
             logger.error(

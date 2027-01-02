@@ -365,6 +365,7 @@ test.describe('lightbox editing', () => {
       await expect(lightbox.descriptionField).toHaveValue(original)
 
       const edited = `e2e edited description ${Date.now()}`
+      await lightbox.openSection('Description')
       await lightbox.descriptionField.click()
       await lightbox.descriptionField.fill(edited)
       const saved = page.waitForResponse(
@@ -521,6 +522,7 @@ test.describe('lightbox editing', () => {
       await lightbox.tagInput.fill('')
       await page.keyboard.press('Escape')
 
+      await lightbox.openSection('Description')
       await lightbox.descriptionField.click()
       await page.keyboard.press('Control+End')
       await page.keyboard.type(' [x]')

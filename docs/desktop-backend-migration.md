@@ -45,10 +45,18 @@ elevation. So GPU wheels must land in a **writable overlay under `userData/`**.
 <bundled python> -m pip install --no-cache-dir \
     --target <userData>/backends/<accel> \
     torch==<bundled-ver> torchvision==<bundled-ver> --index-url <accel index> \
-    onnxruntime-gpu==<pinned>
+    onnxruntime-gpu[cuda]==<pinned>
 # launch: PYTHONPATH=<userData>/backends/<accel> prepended so the GPU torch
 # shadows the bundled CPU torch (PYTHONPATH precedes base site-packages).
 ```
+On Windows the launch also prepends the overlay's CUDA DLL folders to `PATH`
+(`ServerProcess.overlayDllDirs`). From 2.16 torch's Windows wheel leaves the CUDA
+DLLs to the `nvidia-*` wheels and finds them through cuda-pathfinder, which
+searches the interpreter's own site-packages and `PATH` but not `PYTHONPATH`.
+The `[cuda]` extra brings the libraries only ONNX Runtime needs
+(`nvidia-curand` on Linux). ONNX Runtime does not look for them itself, so
+`onnx_execution_providers` loads them before a CUDA session.
+
 `--target` is chosen over `python -m venv --system-site-packages` because it has
 **no hard-coded path to the base interpreter**, so it survives app updates/moves
 without re-downloading multi-GB torch. (venv is the fallback if `--target` shadowing
@@ -120,9 +128,12 @@ replaces the "move it manually + symlink" workaround users were doing. The chose
 persisted to `userData/backends-location.json`; when it equals the computed default the
 override is cleared, so the default keeps tracking the install dir across updates.
 
-> Caveat: on Windows an in-place app update runs the NSIS uninstaller, which can remove
-> files under `<installDir>`. If that wipes an overlay the marker disappears and the user
-> re-installs it (no data loss — model weights and the library live elsewhere). Users who
+> Caveat: on Windows an in-place app update runs the NSIS uninstaller, which removes the
+> app's own entries under `<installDir>`, the overlays in `backends` included. The marker
+> goes with the overlay and the user re-installs it. Anything else in `<installDir>` stays,
+> such as a library kept there; the list is `pixlForEachAppEntry` in
+> `electron/assets/installer.nsh`. A folder link (junction) in place of one of those
+> entries, or inside one, is removed as a link; the folder it leads to stays. Users who
 > want update-proof overlays can point the location at a folder outside the install dir.
 
 ## Code changes
@@ -189,6 +200,15 @@ two ephemeral signals come from the launcher:
 - `PIXLSTASH_DEFAULT_DEVICE` — the device the *active runtime* provides (CPU bundle vs
   GPU overlay), so the config's `default_device` can't request a device this runtime
   lacks. (The earlier shared-config + force-SSL-off approach is dropped.)
+
+`image_root` in this file is the library the first run chose, not the library open
+now: switching library in the app changes the hub's active library and leaves the
+file alone. So anything that needs the open library asks the running server.
+Settings → Open library folder reads `GET /api/v1/libraries` with the session
+cookie the window holds at that moment (a password change ends the seeded
+session, and signing in again replaces the cookie), and opens the active entry's `path`, or `importing_path` while a
+first import runs, the same rule the sidebar uses
+(`electron/src/backend/ActiveLibraryFolder.ts`).
 
 Dev (`PIXLSTASH_DESKTOP_DEV=1`) runs the checkout's interpreter against the same
 userData config as a packaged run. With no `server-config.json` it shows first-run
@@ -307,10 +327,12 @@ sentence of consequence, one decision — and it names what starting over costs
 stops somebody deleting it themselves. Accepting relaunches with
 `PIXLSTASH_RECREATE_VAULT=1`; the backend does the renaming, so a dismissed
 dialog changes nothing on disk. The decline button differs by where it happens:
-from setup it is **Choose Another Folder** and returns to the picker, from
-`boot()` there is no picker to return to, so it is **Quit**. Neither path falls
-back to the CPU overlay first — the database has nothing to do with the
-accelerator, and retrying there would throw the typed error away.
+from setup it is **Choose Another Folder** and returns to the picker (the
+backend has taken the failed folder's registration back, so the next start reads
+the new choice from the config), from `boot()` there is no picker to return to,
+so it is **Quit**. Neither path falls back to the CPU overlay first — the
+database has nothing to do with the accelerator, and retrying there would throw
+the typed error away.
 
 **The third is an active library that will not open at all** (#2637): its
 folder is gone, its `vault.db` is gone, it cannot be read, or it is a different
@@ -353,7 +375,9 @@ Quit stops the backend and exits. A start that runs out of time with no upgrade
 running fails with `StartupTimeoutError`, and with a GPU overlay active it
 falls back to the CPU like a crash, because a GPU runtime that hangs looks
 exactly like that. Only the three typed errors above skip the fallback
-(`overlayMayBeAtFault`).
+(`overlayMayBeAtFault`). The overlay is turned off, and the owner told, only
+after the CPU start worked. When that start fails too, the overlay stays chosen
+and the error shown is the CPU start's (`launchWithOverlayFallback`).
 
 Subsequent launches see the config exists → no steps to run → straight into the
 library.
@@ -377,6 +401,12 @@ cert we already generate in `_ensure_ssl_certificates`. Rationale (see design di
   bound to `0.0.0.0`. A fixed port can collide (e.g. a pip/Docker PixlStash already on 9537),
   so a bind failure on the LAN listener must surface as a clear "port in use" message and must
   **not** take down the loopback window — the app still opens, only LAN sharing is unavailable.
+  So `_bind_external_listener` (`pixlstash/listeners.py`) opens the port before either listener
+  serves. When it can't, it logs why, leaves that listener out and prints
+  `PIXLSTASH_REMOTE_ACCESS_OFF=<error code>` on stderr. `ServerProcess` keeps the code
+  (`remoteAccessError`), `server:getSettings` returns it as `portError`, and the Server pane
+  says why remote access is off. Only the desktop does this: pip and Docker have no other port
+  to serve, so a held port still stops them (`_check_port_bindable`).
 
 Backend change is swapping the blocking `uvicorn.run(...)` for the programmatic
 `Server`/`gather` form. Wizard gains a Network step (Local only / Local network → SSL
