@@ -223,6 +223,9 @@ const title = computed(() => {
   font-weight: var(--weight-semibold);
   line-height: var(--leading-snug);
   font-variant-numeric: tabular-nums;
+  /* On a narrow tile at Large text "1 / 4" broke at its spaces, and the second
+     line ran under the star strip. */
+  white-space: nowrap;
 }
 
 /* Layered as an image so the scrim underneath is preserved: a `background`

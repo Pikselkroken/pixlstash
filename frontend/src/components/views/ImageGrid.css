@@ -1186,8 +1186,8 @@
 /* An open stack's move bar, on hover or focus: the member's place and the
    moves, on the strong photo scrim so it reads on any picture. The bar spans
    the tile so it can be a size container: a narrow tile keeps the stack glyph
-   and drops the words, and a narrower one drops the place too, rather than
-   spilling past its edges. */
+   and drops the words, a narrower one drops the place too, and one too narrow
+   for the buttons shows no bar, rather than spilling past its edges. */
 .stack-order-bar {
   position: absolute;
   left: 0;
@@ -1198,6 +1198,12 @@
   container-type: inline-size;
   z-index: var(--z-dropdown);
   pointer-events: none;
+}
+
+/* Beside the picture's set tabs, down the right edge, never over them. The
+   widest, "+N", is 21px. */
+.stack-order-bar:has(~ .set-tabs) {
+  right: var(--space-6);
 }
 
 .stack-order-track {
@@ -1217,7 +1223,9 @@
   pointer-events: auto;
 }
 
-@container (max-width: 180px) {
+/* The cut-offs grow with the Font size setting, as the text does. They never go
+   under their Medium size, because the 16px icons do not shrink. */
+@container (max-width: max(180px, 11.25rem)) {
   .stack-order-btn__label {
     display: none;
   }
@@ -1238,8 +1246,17 @@
 }
 
 /* After the base rule: a container query adds no specificity. */
-@container (max-width: 140px) {
+@container (max-width: max(140px, 8.75rem)) {
   .stack-order-place {
+    display: none;
+  }
+}
+
+/* No room for the three buttons, with the gaps and the padding around them:
+   --control-h and --space-1 written out, as a query reads no custom property.
+   The moves stay in the stack menu and on the keys. */
+@container (width < calc(3 * round(1.75rem, 4px) + 4 * round(0.125rem, 2px))) {
+  .stack-order-track {
     display: none;
   }
 }
@@ -1313,6 +1330,31 @@
      this column is later in the template, so it wins the tie. */
   z-index: var(--z-dropdown);
   pointer-events: none;
+}
+
+/* The short strip is 2em and 26px wide. On a tile too narrow for it beside
+   the widest stack tab (an open stack's "12 / 15", 71px), it drops below the
+   tab, so the tab stays the thing under the pointer: the strip shows on hover,
+   so it is drawn as the pointer reaches the tab. */
+@container score-strip (max-width: calc(2em + 97px)) {
+  .thumbnail-top-left-badges:has(> .sbadge) ~ .thumbnail-top-right-badges > .star-overlay {
+    margin-top: calc(var(--badge-size) + var(--space-2));
+  }
+}
+
+/* A stack's set tabs start below the strip at its lowest, dropped below the
+   stack tab, so on a narrow tile the strip never lies over the first set tab.
+   The set tabs are not in the strip's container, so they cannot ask how wide
+   the tile is: they sit this low on every stacked tile. The sum is the
+   column's top, the drop, the strip (its star and padding) and a gap; at the
+   smallest star it is the 40px the set tabs start at on any tile. SetTabs has
+   two roots (its shelf is teleported), so this scope's id is not on it and
+   the rule must reach it with :deep(). */
+.thumbnail-top-left-badges:has(> .sbadge) ~ :deep(.set-tabs) {
+  top: calc(
+    var(--space-1) + var(--badge-size) + var(--space-2) + var(--star-size) + 2 *
+      var(--space-1) + var(--space-2)
+  );
 }
 
 /* Hover-only, except a favourite's strip, which stays drawn at rest, and a
