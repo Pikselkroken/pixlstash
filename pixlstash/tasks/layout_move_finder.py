@@ -37,7 +37,7 @@ class LayoutMoveFinder(SimpleMissingFinder):
             session,
             limit,
             time.time(),
-            self._db.unprocessable_images.active_suppressed_ids(),
+            self._suppressed_ids,
         )
 
     def _create_task(self, pictures: list):

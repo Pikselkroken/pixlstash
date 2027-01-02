@@ -42,6 +42,7 @@ from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.services import scrapheap_service
 from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.base_task_finder import SimpleMissingFinder
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
@@ -1092,7 +1093,7 @@ def test_a_failed_load_holds_the_picture_only_when_the_file_can_be_read(
         assert (finder.find_task() is None) is held
 
 
-def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
+def test_the_picture_finders_build_the_suppressed_set_outside_the_read(
     tmp_path, monkeypatch
 ):
     """Building the set stats every held file, which on a dropped network share
@@ -1101,7 +1102,7 @@ def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
         db = vault.db
         registry = db.unprocessable_images
         reading = []
-        built_while_reading = []
+        built_while_reading = {}
         real_read = db.run_immediate_read_task
         real_build = registry.active_suppressed_ids
 
@@ -1113,15 +1114,23 @@ def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
                 reading.pop()
 
         def _build():
-            built_while_reading.append(bool(reading))
+            built_while_reading.setdefault(name, []).append(bool(reading))
             return real_build()
 
         monkeypatch.setattr(db, "run_immediate_read_task", _read)
         monkeypatch.setattr(registry, "active_suppressed_ids", _build)
 
-        MissingPixelShaFinder(db).find_task()
+        finders = {
+            finder.finder_name(): finder
+            for finder in vault._planner_work_finders.values()
+            if isinstance(finder, SimpleMissingFinder)
+        }
+        for name, finder in finders.items():
+            monkeypatch.setattr(finder, "_guard", lambda: True)
+            finder.find_task()
 
-        assert built_while_reading == [False]
+        assert "MissingPixelShaFinder" in finders
+        assert built_while_reading == {name: [False] for name in finders}
 
 
 def test_the_progress_counts_build_the_suppressed_set_outside_the_read(
@@ -1172,6 +1181,12 @@ def _await_tagging(session, picture_id):
 
 def _give_a_text_score(session, picture_id):
     session.get(Picture, picture_id).text_score = 0.5
+
+
+def _held_out(finder, held):
+    """*finder* as its ``find_task`` leaves it for the query, holding *held*."""
+    finder._suppressed_ids = held
+    return finder
 
 
 # Each query that leaves out the held set, with what a picture needs to be its
@@ -1231,9 +1246,9 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: MissingOrientationFinder(vault.db)._fetch_candidates(
-            session, 10
-        ),
+        lambda vault, session, held: _held_out(
+            MissingOrientationFinder(vault.db), held
+        )._fetch_candidates(session, 10),
         id="orientation",
     ),
     pytest.param(
@@ -1305,8 +1320,8 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: MissingComfyUIExtractionFinder(
-            vault.db, vault.image_root
+        lambda vault, session, held: _held_out(
+            MissingComfyUIExtractionFinder(vault.db, vault.image_root), held
         )._fetch_candidates(session, 10),
         id="comfyui",
     ),
@@ -1319,8 +1334,8 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_text_score,
-        lambda vault, session, _: MissingOcrFinder(
-            vault.db, engine_getter=object
+        lambda vault, session, held: _held_out(
+            MissingOcrFinder(vault.db, engine_getter=object), held
         )._fetch_candidates(session, 10),
         id="ocr",
     ),

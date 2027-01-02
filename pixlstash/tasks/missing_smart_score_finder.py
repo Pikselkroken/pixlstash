@@ -30,7 +30,7 @@ class MissingSmartScoreFinder(SimpleMissingFinder):
 
     def _fetch_candidates(self, session, limit: int) -> list:
         return SmartScoreTask.find_pictures_missing_smart_score(
-            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+            session, limit, self._suppressed_ids
         )
 
     def _create_task(self, pictures: list):

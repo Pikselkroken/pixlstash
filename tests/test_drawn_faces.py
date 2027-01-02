@@ -333,9 +333,11 @@ def test_an_unreadable_picture_is_left_unchecked_and_suppressed(server, pictures
     assert after["checked"] is None
     assert server.vault.db.unprocessable_images.is_suppressed(pictures["broken"])
     # Still unchecked, so only the held set keeps it out of the finder's query.
-    finder = MissingDrawnFaceFinder(server.vault.db, lambda: None)
+    held = server.vault.db.unprocessable_images.active_suppressed_ids()
     offered = server.vault.db.run_immediate_read_task(
-        lambda session: {p.id for p in finder._fetch_candidates(session, 1000)}
+        lambda session: {
+            p.id for p in MissingDrawnFaceFinder.fetch_missing(session, 1000, held)
+        }
     )
     assert pictures["broken"] not in offered
 

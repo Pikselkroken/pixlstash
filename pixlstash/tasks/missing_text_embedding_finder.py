@@ -85,8 +85,7 @@ class MissingTextEmbeddingFinder(SimpleMissingFinder, BaseDeferringFinder):
             )
         # A held picture (an unplugged drive) must not fill the window ahead
         # of ones that can be embedded now.
-        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
-        query = without_ids(query, session, suppressed_ids, Picture.id)
+        query = without_ids(query, session, self._suppressed_ids, Picture.id)
         query = query.order_by(Picture.id)
         query = query.limit(limit + len(self._deferred))
         return [

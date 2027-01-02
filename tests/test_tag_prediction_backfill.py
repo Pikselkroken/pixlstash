@@ -360,6 +360,7 @@ def test_finder_captures_the_reset_generation_before_reading():
 
     class _Db:
         tag_resets = registry
+        unprocessable_images = UnprocessableImageRegistry()
 
         def run_immediate_read_task(self, fn, *args):
             registry.mark_reset([picture.id])
@@ -745,6 +746,7 @@ def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
 
     class _Db:
         tag_resets = TagResetRegistry()
+        unprocessable_images = UnprocessableImageRegistry()
 
         def run_immediate_read_task(self, fn, *args):
             return [picture]

@@ -163,13 +163,15 @@ class SimpleMissingFinder(BaseTaskFinder, ABC):
     - ``_batch_size() -> int`` - number of pictures per task.
     - ``_fetch_candidates(session, limit: int) -> list`` - DB query; called as
       a bound method so it receives ``session`` as the first argument when
-      invoked through ``run_immediate_read_task``.
+      invoked through ``run_immediate_read_task``. It leaves out
+      ``_suppressed_ids``, the held pictures.
     - ``_create_task(pictures: list)`` - construct and return the task.
     """
 
     def __init__(self, database):
         super().__init__()
         self._db = database
+        self._suppressed_ids: set[int] = set()
 
     @abstractmethod
     def _batch_size(self) -> int:
@@ -192,6 +194,9 @@ class SimpleMissingFinder(BaseTaskFinder, ABC):
             return None
         batch = self._batch_size()
         limit = batch * (max(1, self.max_inflight_tasks()) + 1)
+        # Built before the read: on a cache miss it stats every held file, which
+        # on a dropped network share waits for the mount to time out.
+        self._suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
         pictures = self._db.run_immediate_read_task(self._fetch_candidates, limit)
         if not pictures:
             return None
