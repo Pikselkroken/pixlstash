@@ -833,7 +833,7 @@ def create_router(server) -> APIRouter:
     @router.get(
         "/projects/{project_id}/export",
         summary="Export project as ZIP",
-        description="Download a ZIP archive of the project: metadata, attachment files, and optionally all pictures belonging to its characters and picture sets.",
+        description="Download a ZIP archive of the project: metadata, attachment files, and optionally all pictures of its characters and picture sets, and those filed directly in the project.",
         response_class=StreamingResponse,
         responses={200: {"content": {"application/zip": {}}}},
     )
@@ -967,7 +967,9 @@ def create_router(server) -> APIRouter:
 
             char_pictures: dict = {}
             set_pictures: dict = {}
+            direct_pictures: list[str] = []
             if include_pictures:
+                exported: set[int] = set()
                 for char in characters_data:
                     pic_ids = session.exec(
                         select(Face.picture_id)
@@ -981,6 +983,7 @@ def create_router(server) -> APIRouter:
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)
+                            exported.add(pid_inner)
                     char_pictures[char["id"]] = paths
 
                 for pset in picture_sets_data:
@@ -996,7 +999,28 @@ def create_router(server) -> APIRouter:
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)
+                            exported.add(pid_inner)
                     set_pictures[pset["id"]] = paths
+
+                # Those the project holds that no person or set above brought.
+                direct_pictures = [
+                    file_path
+                    for picture_id, file_path in session.exec(
+                        select(Picture.id, Picture.file_path)
+                        .join(
+                            PictureProjectMember,
+                            PictureProjectMember.picture_id == Picture.id,
+                        )
+                        .where(
+                            PictureProjectMember.project_id == pid,
+                            Picture.deleted.is_(False),
+                        )
+                        .order_by(Picture.id)
+                    ).all()
+                    if file_path
+                    and picture_id not in exported
+                    and (scope_allowed is None or picture_id in scope_allowed)
+                ]
 
             return (
                 project_data,
@@ -1005,6 +1029,7 @@ def create_router(server) -> APIRouter:
                 attachments_data,
                 char_pictures,
                 set_pictures,
+                direct_pictures,
             )
 
         (
@@ -1014,6 +1039,7 @@ def create_router(server) -> APIRouter:
             attachments_data,
             char_pictures,
             set_pictures,
+            direct_pictures,
         ) = server.vault.db.run_immediate_read_task(gather, project_id)
 
         root = _safe(project_data["name"])
@@ -1089,6 +1115,12 @@ def create_router(server) -> APIRouter:
                             file_path,
                             f"{set_dir}/pictures/{set_slug}_{i:03d}",
                         )
+
+            # Pictures filed directly in the project
+            for i, file_path in enumerate(direct_pictures, start=1):
+                _write_picture(
+                    pictures_sink, file_path, f"{root}/pictures/{root}_{i:03d}"
+                )
 
             # Attachments
             if include_attachments:

@@ -3564,6 +3564,90 @@ def test_a_share_recipients_project_export_leaves_out_a_file_a_link_leads_to_out
     assert owned == sorted([*targets.values(), plain.read_bytes()])
 
 
+def test_a_project_export_holds_the_pictures_filed_directly_in_the_project(
+    server, tmp_path
+):
+    """The ZIP holds what the project shows: beside the pictures of its persons
+    and sets, the ones filed in the project itself, each once and never from the
+    Scrapheap. A project share link's ZIP holds them too, and not the picture of
+    a set of the project that is itself outside the project."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    rf_id = _add_reference_folder(server, str(folder))
+    names = ("direct", "of_person", "in_set", "scrapheap", "set_only", "unfiled")
+    ids = {}
+    for shade, name in enumerate(names):
+        Image.new("RGB", (8, 8), (shade, 60, 90)).save(folder / f"{name}.png")
+        ids[name] = _add_picture(
+            server,
+            str(folder / f"{name}.png"),
+            rf_id,
+            deleted=name == "scrapheap",
+        )
+
+    def _file(session):
+        project = Project(name="Summer/26")
+        person = Character(name="Ada")
+        picture_set = PictureSet(name="Best")
+        session.add_all([project, person, picture_set])
+        session.flush()
+        session.add_all(
+            [
+                CharacterProjectMember(character_id=person.id, project_id=project.id),
+                PictureSetProjectMember(set_id=picture_set.id, project_id=project.id),
+                Face(picture_id=ids["of_person"], face_index=0, character_id=person.id),
+                PictureSetMember(set_id=picture_set.id, picture_id=ids["in_set"]),
+                PictureSetMember(set_id=picture_set.id, picture_id=ids["set_only"]),
+            ]
+        )
+        for name in ("direct", "of_person", "in_set", "scrapheap"):
+            session.add(
+                PictureProjectMember(picture_id=ids[name], project_id=project.id)
+            )
+        session.commit()
+        return project.id
+
+    project_id = server.vault.db.run_task(_file)
+
+    def _exported(client):
+        resp = client.get(f"/projects/{project_id}/export")
+        assert resp.status_code == 200, resp.text
+        by_bytes = {(folder / f"{name}.png").read_bytes(): name for name in names}
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            return sorted(
+                (n, by_bytes[zf.read(n)]) for n in zf.namelist() if "/pictures/" in n
+            )
+
+    owner = _log_in(server)
+    try:
+        token = mint_read_token(
+            owner,
+            "project link",
+            resource_type="project",
+            resource_id=project_id,
+            watermark=False,
+            strip_metadata=False,
+        )
+        recipient = bearer_client(server, token)
+        try:
+            shared = _exported(recipient)
+        finally:
+            recipient.close()
+        owned = _exported(owner)
+    finally:
+        owner.close()
+
+    in_scope = [
+        ("Summer_26/characters/Ada/pictures/Ada_001.png", "of_person"),
+        ("Summer_26/picture_sets/Best/pictures/Best_001.png", "in_set"),
+        ("Summer_26/pictures/Summer_26_001.png", "direct"),
+    ]
+    assert shared == in_scope
+    assert owned == sorted(
+        [*in_scope, ("Summer_26/picture_sets/Best/pictures/Best_002.png", "set_only")]
+    )
+
+
 def test_a_project_export_logs_missing_files_in_one_line(server, tmp_path, caplog):
     """An unplugged reference drive is one line per export, and a picture outside
     the library is logged once, with the reason."""
