@@ -4,6 +4,7 @@ import errno
 import logging
 import os
 import sqlite3
+import sys
 
 import pytest
 
@@ -22,6 +23,7 @@ from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.tasks import downloads_intake_finder
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
+from pixlstash.tasks.downloads_intake_task import DownloadsIntakeTask
 from pixlstash.utils import reference_folder_validator
 from tests.utils import (
     insert_model_folder,
@@ -140,6 +142,21 @@ def test_a_name_taken_in_the_default_folder_leaves_the_download_alone(hub, folde
     assert os.path.exists(source)
     assert (default / "Taken.safetensors").read_bytes() == b"the owner's own file"
     assert _located(hub, default_id) == set()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_download_whose_name_cannot_be_stored_does_not_hold_up_the_rest(hub, folders):
+    """One such name used to fail the task, before the files that came after it."""
+    downloads, _, default_id = folders
+    odd = write_complete_adapter(downloads / os.fsdecode(b"caf\xe9.safetensors"))
+    real = write_complete_adapter(downloads / "real.safetensors")
+
+    task = DownloadsIntakeTask(hub, [odd, real])
+    result = task._run_task()
+
+    assert len(result["moved"]) == 1 and result["retry"] == []
+    assert os.path.exists(odd)
+    assert _located(hub, default_id) == {"real.safetensors"}
 
 
 def test_a_file_that_is_not_a_model_goes_back_to_downloads(hub, folders):

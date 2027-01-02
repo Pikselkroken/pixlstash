@@ -5086,6 +5086,21 @@ def test_the_workflow_list_says_which_files_have_a_lora_loader(
     assert slots["plain.json"] == []
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_workflow_whose_name_cannot_be_stored_is_left_out_of_the_list(
+    workflow_env, loaderless_workflow, tmp_path
+):
+    """One such name used to fail the whole list."""
+    odd = os.path.join(os.fsencode(tmp_path), b"caf\xe9.json")
+    with open(odd, "wb") as handle:
+        handle.write((tmp_path / "plain.json").read_bytes())
+    r = workflow_env.owner.get(f"{API}/comfyui/workflows")
+    assert r.status_code == 200, r.text
+    names = [w["name"] for w in r.json()["workflows"]]
+    assert "plain.json" in names
+    assert not [name for name in names if name.startswith("caf")]
+
+
 def test_the_workflow_list_is_the_owners_alone(
     workflow_env, lora_workflow, monkeypatch
 ):

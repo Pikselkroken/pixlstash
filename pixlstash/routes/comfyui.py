@@ -126,6 +126,7 @@ from pixlstash.services.workflow_io import (
     with_converted_graph,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import is_storable_name, warn_unstorable
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
@@ -2923,7 +2924,9 @@ def create_router(server) -> APIRouter:
         for source, folder in _workflow_dirs():
             if not os.path.isdir(folder):
                 continue
-            for entry in sorted(os.listdir(folder)):
+            entries = sorted(os.listdir(folder))
+            warn_unstorable(folder, [e for e in entries if not is_storable_name(e)])
+            for entry in filter(is_storable_name, entries):
                 if not entry.lower().endswith(".json"):
                     continue
                 if entry in seen:

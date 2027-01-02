@@ -273,10 +273,11 @@ def walk_storable(
 ) -> Iterator[tuple[str, list[str], list[str]]]:
     """``os.walk`` without the entries whose names cannot be stored.
 
-    For every walk of a picture folder, so one odd name costs that file (or that
-    folder) and not the whole walk. A picture renamed to such a name reads as
-    gone: the scan moves it to the Scrapheap, and only a step that deletes rows
-    for good holds back (``scrapheap_service.unstorable_rename_check``).
+    For every walk whose names are stored or sent, so one odd name costs that
+    file (or that folder) and not the whole walk. A picture renamed to such a
+    name reads as gone: the scan moves it to the Scrapheap, and only a step that
+    deletes rows for good holds back
+    (``scrapheap_service.unstorable_rename_check``).
     """
     for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         unstorable = [n for n in dirnames + filenames if not is_storable_name(n)]

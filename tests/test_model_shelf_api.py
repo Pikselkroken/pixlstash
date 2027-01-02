@@ -12331,6 +12331,22 @@ def test_dot_dirs_symlinks_and_files_are_not_offered(shelf_env, tmp_path):
     assert [entry["name"] for entry in body["dirs"]] == ["real", "style"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_directory_whose_name_cannot_be_stored_is_not_offered(shelf_env, tmp_path):
+    """One such name used to fail the listing of everything beside it."""
+    root = tmp_path / "loras"
+    (root / "real").mkdir(parents=True)
+    os.mkdir(os.path.join(os.fsencode(root), b"caf\xe9"))
+    os.mkdir(os.path.join(os.fsencode(root), b"real", b"\xe9t\xe9"))
+    _seeded_folder_at(shelf_env.server, str(root))
+
+    listing = _listing(shelf_env)
+    assert listing.status_code == 200, listing.text
+    dirs = _by_name(listing.json())
+    assert list(dirs) == ["real"]
+    assert dirs["real"]["has_dirs"] is False
+
+
 def test_a_samples_directory_is_hidden_beside_its_model_and_shown_without_one(
     shelf_env, tmp_path
 ):

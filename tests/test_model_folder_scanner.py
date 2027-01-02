@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import struct
+import sys
 import time
 
 import pytest
@@ -1007,6 +1008,28 @@ class TestUnreadableFiles:
         assert result.unreadable == 1
         assert models(hub) == {}
         assert located(hub) == {}
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+    def test_a_name_that_cannot_be_stored_is_left_out_of_the_scan(
+        self, hub, scanner, tmp_path
+    ):
+        """One such name used to stop the scan, so no model was listed."""
+        folder = tmp_path / "loras"
+        (folder / "odd").mkdir(parents=True)
+        write_adapter(folder / "real.safetensors")
+        write_adapter(folder / "odd" / "below.safetensors")
+        raw = os.fsencode(folder)
+        write_adapter(folder / "file.safetensors")
+        os.rename(
+            os.path.join(raw, b"file.safetensors"),
+            os.path.join(raw, b"caf\xe9.safetensors"),
+        )
+        os.rename(os.path.join(raw, b"odd"), os.path.join(raw, b"\xe9t\xe9"))
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"real.safetensors"}
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
     def test_a_named_pipe_with_a_model_name_is_not_opened(self, hub, scanner, tmp_path):

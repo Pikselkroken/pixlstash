@@ -127,6 +127,7 @@ from pixlstash.utils.adapter_header import FILE_ENGINE
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.library_layout import refusal_for_folder_name
 from pixlstash.utils.host_path_utils import is_absolute_host_path, normalize_host_path
+from pixlstash.utils.media_files import is_storable_name
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.reference_folder_validator import (
     data_folder_conflict_detail,
@@ -799,9 +800,10 @@ def _offered_dir(entry: os.DirEntry, sample_stems: set[str]) -> bool:
     mount is a directory to every API here and is offered, as the scanner walks
     it. A ``<stem>_samples`` directory is
     hidden beside a model whose filename stem is ``<stem>``: its previews belong
-    to that model and are not a folder of their own.
+    to that model and are not a folder of their own. A name that cannot be stored
+    is left out, as the scan leaves it out and logs it.
     """
-    if entry.name.startswith("."):
+    if entry.name.startswith(".") or not is_storable_name(entry.name):
         return False
     if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
         return False

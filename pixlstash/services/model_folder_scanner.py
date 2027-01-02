@@ -660,6 +660,8 @@ class ModelFolderScanner:
 
         A skipped link also goes into *skipped_links*, for the scan to count.
         """
+        # Local: media_files imports model_mover, which imports this module.
+        from pixlstash.utils.media_files import walk_storable
 
         def on_error(exc: OSError) -> None:
             failed = exc.filename or root
@@ -671,7 +673,7 @@ class ModelFolderScanner:
             )
             blocked.add(os.path.relpath(failed, root))
 
-        for directory, _dirs, files in os.walk(root, onerror=on_error):
+        for directory, _dirs, files in walk_storable(root, onerror=on_error):
             for name in sorted(files):
                 if not name.lower().endswith(SHELF_MODEL_SUFFIXES):
                     continue

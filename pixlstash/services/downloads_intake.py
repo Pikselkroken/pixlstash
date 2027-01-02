@@ -67,6 +67,7 @@ from pixlstash.services.model_mover import (
     unlink_source,
 )
 from pixlstash.services.portable_identity import _fsync_directory
+from pixlstash.utils.media_files import is_storable_name, warn_unstorable
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 
 logger = get_logger(__name__)
@@ -235,6 +236,9 @@ def take_in(hub: HubDatabase, source_path: str) -> tuple[str, Optional[int]]:
         )
     _holding.clear()
     relpath = os.path.basename(source_path)
+    if not is_storable_name(relpath):
+        warn_unstorable(os.path.dirname(source_path), [relpath])
+        return OUTCOME_LEFT, None
     try:
         target = resolve_path_within(folder_path, relpath)
     except ValueError as exc:
