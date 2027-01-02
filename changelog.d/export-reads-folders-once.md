@@ -1,0 +1,1 @@
+- Changed: an export no longer waits for changes that are still being saved.

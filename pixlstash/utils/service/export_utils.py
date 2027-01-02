@@ -885,7 +885,7 @@ class ExportUtils:
             return found
 
         members: dict = {}
-        for pic in server.vault.db.run_task(fetch):
+        for pic in server.vault.db.run_immediate_read_task(fetch):
             if pic.stack_id is not None:
                 members.setdefault((pic.stack_id, bool(pic.deleted)), []).append(pic)
         for stack in members.values():
@@ -958,7 +958,7 @@ class ExportUtils:
         if picture_ids:
             # Named pictures, in or out of the Scrapheap: a selection's ``id=``
             # parameters come without the Scrapheap view's ``character_id``.
-            pics = server.vault.db.run_task(
+            pics = server.vault.db.run_immediate_read_task(
                 Picture.find,
                 id=picture_ids,
                 select_fields=select_fields,
@@ -1040,7 +1040,7 @@ class ExportUtils:
                 exclude_query_params=EXPORT_OPTION_PARAMS,
             )
             if ordered_ids:
-                pics = server.vault.db.run_task(
+                pics = server.vault.db.run_immediate_read_task(
                     Picture.find,
                     id=ordered_ids,
                     select_fields=select_fields,
@@ -1113,7 +1113,7 @@ class ExportUtils:
                     grouped.setdefault(det.picture_id, []).append(det)
                 return grouped
 
-            detections_by_pic = server.vault.db.run_task(
+            detections_by_pic = server.vault.db.run_immediate_read_task(
                 fetch_detections, [pic.id for pic in pics]
             )
 
@@ -1123,7 +1123,7 @@ class ExportUtils:
                 _,
                 face_tags_by_face,
                 _,
-            ) = server.vault.db.run_task(
+            ) = server.vault.db.run_immediate_read_task(
                 Picture.fetch_features,
                 [pic.id for pic in pics],
             )
@@ -1853,7 +1853,7 @@ class ExportUtils:
                 def get_set(session, set_id):
                     return session.get(PictureSet, set_id)
 
-                picture_set = server.vault.db.run_task(get_set, set_id)
+                picture_set = server.vault.db.run_immediate_read_task(get_set, set_id)
                 if picture_set:
                     filename_parts.append(picture_set.name.replace(" ", "_"))
             if query:

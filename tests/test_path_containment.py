@@ -43,6 +43,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
+from sqlalchemy import event
 from sqlmodel import delete, select
 
 import pixlstash.vault as vault_module
@@ -55,6 +56,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
+    PictureStack,
 )
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
@@ -92,6 +94,7 @@ from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.utils.path_utils import (
     lexically_within,
     path_is_within,
@@ -2484,6 +2487,65 @@ def test_a_cached_bitmap_of_an_outside_file_is_never_served(server, tmp_path):
     assert board.status_code == 404
     assert served.status_code == 200
     assert served.content == cached
+
+
+def test_an_export_reads_nothing_on_the_writer_thread(server, tmp_path):
+    """No read of an export waits behind a queued write, or holds one up."""
+    folder = tmp_path / "refs"
+    rf_id = _add_reference_folder(server, str(folder))
+    ids = []
+    for i in range(3):
+        _write_png(str(folder / f"{i}.png"))
+        ids.append(_add_picture(server, str(folder / f"{i}.png"), rf_id))
+
+    def _group(session):
+        stack, members = PictureStack(), PictureSet(name="Export")
+        session.add_all([stack, members])
+        session.flush()
+        for position, pid in enumerate(ids[:2]):
+            pic = session.get(Picture, pid)
+            pic.stack_id, pic.stack_position = stack.id, position
+        for pid in ids:
+            session.add(PictureSetMember(set_id=members.id, picture_id=pid))
+        session.commit()
+        return members.id
+
+    set_id = server.vault.db.run_task(_group)
+
+    def _drop_set(session):
+        # The stack goes with its pictures, which `clean_db` deletes.
+        session.exec(delete(PictureSetMember).where(PictureSetMember.set_id == set_id))
+        session.exec(delete(PictureSet).where(PictureSet.id == set_id))
+        session.commit()
+
+    writer_reads = []
+
+    def _record(_conn, _cursor, statement, _params, _context, _many):
+        if threading.current_thread() is server.vault.db._task_worker:
+            writer_reads.append(statement)
+
+    exports = {
+        "view": {"bbox_mode": "coco-json", "include_stack_members": True},
+        "faces": {"export_type": "face"},
+        "named": {"id": ids},
+        "set": {"set_id": set_id},
+    }
+    owner = _log_in(server)
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        for name, params in exports.items():
+            task_id = owner.get("/pictures/export", params=params).json()["task_id"]
+            status = owner.get("/pictures/export/status", params={"task_id": task_id})
+            assert status.json()["status"] == "completed", (name, status.text)
+        # The stack counts as its cover alone.
+        assert ExportUtils.count_training_pictures(server, set_id=set_id) == 2
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+        owner.close()
+        server.vault.db.run_task(_drop_set)
+
+    assert writer_reads == []
 
 
 def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
