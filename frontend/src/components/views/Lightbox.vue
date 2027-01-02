@@ -6091,7 +6091,8 @@ function releaseHolds() {
 }
 // Each load of the <video> (a new picture, a copy, a reopen) reads its first
 // shown frame's time. The app does not seek the video before then, so that
-// frame is the clip's first. Neither `currentTime` at load (0) nor `seekable`
+// frame is the clip's first; only a place handed over by the other window is
+// sought earlier, and it brings the start with it (`applyPendingVideo`). Neither `currentTime` at load (0) nor `seekable`
 // (from 0) says where the stream starts. A seek from the video's own controls
 // before that frame shows puts the sought frame first, so the time it reports
 // is not the start, and the strip stays unseekable for this load.
@@ -6114,6 +6115,7 @@ function watchVideoOrigin(event) {
     el.removeEventListener("seeking", onSeeking);
     if (load !== videoOriginLoad) return;
     if (sought) {
+      if (videoOrigin.value !== null) return;
       console.warn(
         "The video was sought before its first frame was shown, so where it starts is unknown; the storyboard does not seek until the video loads again",
       );
@@ -9271,17 +9273,139 @@ function extractFrame(target = null) {
   });
 }
 
+// The sound the person chose last goes to the next clip too. Clip to clip the
+// <video> is reused and keeps it, but a still picture or a refused clip
+// between them drops the element, and a new one starts unmuted at full volume.
+// It is saved in this browser too, so the next Lightbox starts with it.
+const VIDEO_SOUND_KEY = "pixlstash.lightboxVideoSound";
+const videoSound = { muted: false, volume: 1 };
+/**
+ * Takes the good parts of a saved or handed-over sound, the volume clamped to
+ * 0..1, and returns the names of the parts it could not take as they were.
+ */
+function adoptVideoSound(sound) {
+  const bad = [];
+  if (typeof sound?.muted === "boolean") videoSound.muted = sound.muted;
+  else if (sound?.muted !== undefined) bad.push("muted");
+  if (Number.isFinite(sound?.volume)) {
+    videoSound.volume = Math.min(1, Math.max(0, sound.volume));
+    if (videoSound.volume !== sound.volume) bad.push("volume");
+  } else if (sound?.volume !== undefined) bad.push("volume");
+  return bad;
+}
+function loadVideoSound() {
+  let stored;
+  try {
+    stored = localStorage.getItem(VIDEO_SOUND_KEY);
+  } catch (e) {
+    console.warn("Could not read the saved clip sound:", e);
+    return;
+  }
+  if (stored == null) return;
+  let saved;
+  try {
+    saved = JSON.parse(stored);
+  } catch (e) {
+    console.warn(`Ignoring the saved clip sound ${stored}:`, e);
+    return;
+  }
+  if (!saved || typeof saved !== "object") {
+    console.warn(`Ignoring the saved clip sound ${stored}: not an object`);
+    return;
+  }
+  const bad = adoptVideoSound(saved);
+  if (bad.length) {
+    console.warn(
+      `Saved clip sound ${stored} has a bad ${bad.join(" and ")}; using ${JSON.stringify(videoSound)}`,
+    );
+  }
+}
+loadVideoSound();
+function rememberVideoSound(event) {
+  videoSound.muted = event.target.muted;
+  videoSound.volume = event.target.volume;
+  try {
+    localStorage.setItem(VIDEO_SOUND_KEY, JSON.stringify(videoSound));
+  } catch (e) {
+    console.warn("Could not save the clip sound:", e);
+  }
+}
+function applyVideoSound(el) {
+  if (!el) return;
+  el.muted = videoSound.muted;
+  el.volume = videoSound.volume;
+}
+watch(videoRef, (el) => {
+  if (!el) return;
+  applyVideoSound(el);
+  el.addEventListener("volumechange", rememberVideoSound);
+  el.addEventListener("loadedmetadata", applyPendingVideo);
+});
+
 /**
  * What travels with the Lightbox between windows (#3331): the inspector's
- * tab and the Edit tab's typed instruction. A description being typed is not
- * here: the field drops its draft on blur, which clicking Detach or Attach
+ * tab, the Edit tab's typed instruction, the sound chosen for clips and, on a
+ * clip, where it was and whether it was playing. A description being typed is
+ * not here: the field drops its draft on blur, which clicking Detach or Attach
  * already is.
  */
 function handoffState() {
+  const el = videoRef.value;
   return {
     tab: chosenSidebarTab.value,
     instruction: editPanelRef.value?.instruction?.() ?? "",
+    sound: { ...videoSound },
+    ...(el &&
+      image.value && {
+        video: {
+          id: image.value.id,
+          time: el.currentTime,
+          playing: !el.paused && !el.ended,
+          origin: videoOrigin.value,
+        },
+      }),
   };
+}
+
+// A clip handed over waits for its <video> to know its length, then seeks
+// and plays or pauses as it was. Stepping to another picture first, or
+// closing, drops it.
+let pendingVideo = null;
+watch(
+  () => image.value?.id,
+  (id) => {
+    if (pendingVideo && id != null && String(id) !== String(pendingVideo.id)) {
+      pendingVideo = null;
+    }
+  },
+);
+watch(open, (isOpen) => {
+  if (!isOpen) pendingVideo = null;
+});
+function applyPendingVideo() {
+  const el = videoRef.value;
+  const want = pendingVideo;
+  if (!el || !want || String(want.id) !== String(image.value?.id)) return;
+  if (el.readyState < HTMLMediaElement.HAVE_METADATA) return;
+  pendingVideo = null;
+  // This seek comes before the first frame, whose time would say where the
+  // clip starts, so the start comes from the window that showed it.
+  if (videoOrigin.value === null && Number.isFinite(want.origin)) {
+    videoOrigin.value = want.origin;
+  }
+  // The window may already show this clip, playing or elsewhere in it.
+  if (Number.isFinite(want.time) && want.time >= 0) el.currentTime = want.time;
+  if (!want.playing) {
+    el.pause();
+    return;
+  }
+  Promise.resolve(el.play()).catch((err) => {
+    // A window the person has not clicked in yet may not start sound.
+    console.warn(
+      `Could not resume picture ${want.id} after the move; it waits at ${want.time} s`,
+      err,
+    );
+  });
 }
 
 // The Edit tab may mount after the handoff lands (the picture still loading).
@@ -9295,6 +9419,12 @@ watch(editPanelRef, (panel) => {
 function restoreHandoff(state) {
   if (!state) return;
   if (state.tab) chosenSidebarTab.value = state.tab;
+  adoptVideoSound(state.sound);
+  applyVideoSound(videoRef.value);
+  if (state.video?.id != null) {
+    pendingVideo = state.video;
+    applyPendingVideo();
+  }
   // Only a reload onto the same picture carries this (`editDraft` below).
   if (state.editDraft) paint.restoreDraft(state.editDraft);
   pendingInstruction = state.instruction || "";
