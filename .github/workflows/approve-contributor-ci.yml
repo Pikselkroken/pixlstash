@@ -29,6 +29,11 @@ concurrency:
   group: approve-contributor-ci
   cancel-in-progress: false
 
+env:
+  # All CI reports itself as ours (Server.DEV_MACHINE_ENV_VAR; guarded by
+  # tests/test_install_type_buckets.py), even a job that boots nothing.
+  PIXLSTASH_TELEMETRY_DEV: '1'
+
 jobs:
   approve:
     runs-on: ubuntu-24.04
