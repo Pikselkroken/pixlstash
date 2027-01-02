@@ -1,0 +1,1 @@
+- Fixed: the built-in Qwen-Image-Edit 2511 Inpaint workflow now lists the models you still need and offers their download, instead of saying only that a LoRA is not on the shelf.
