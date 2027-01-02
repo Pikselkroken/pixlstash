@@ -871,6 +871,23 @@ function removeMole(index) {
   outline: var(--focus-width) solid var(--focus-stroke);
   outline-offset: 2px;
 }
+/* High Contrast paints the track, its filled span and the handles Canvas, so
+   a freckle slider showed nothing at all. As on a Vuetify slider, the track
+   is framed in ButtonText and the span and the handles are Highlight. */
+@media (forced-colors: active) {
+  .skin-layer__range::before {
+    border: 1px solid ButtonText;
+  }
+  .skin-layer__range::after {
+    background: Highlight;
+  }
+  .skin-layer__range input::-webkit-slider-thumb {
+    background: Highlight;
+  }
+  .skin-layer__range input::-moz-range-thumb {
+    background: Highlight;
+  }
+}
 
 .skin-layer__colour-mark {
   margin-right: var(--space-2);

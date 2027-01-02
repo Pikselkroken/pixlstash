@@ -518,6 +518,25 @@ button:disabled {
   }
 }
 
+/* High Contrast replaced a Vuetify slider's filled track, the theme colour
+   that `color="primary"` sets with `!important`, with Canvas. The Size slider
+   and the settings sliders showed an empty frame, so nothing said how far
+   each was set. As on a native slider, the filled part is Highlight and the
+   rest Canvas, and a disabled slider is GrayText. `!important` beats the
+   theme class and an inline `track-color`. */
+@media (forced-colors: active) {
+  .v-slider .v-slider-track__background {
+    background-color: Canvas !important;
+  }
+  .v-slider .v-slider-track__fill {
+    background-color: Highlight !important;
+  }
+  .v-slider.v-input--disabled .v-slider-track__fill,
+  .v-slider.v-input--disabled .v-slider-thumb__surface {
+    background-color: GrayText !important;
+  }
+}
+
 /* The sidebar, toolbar and title bar each paint from their OWN theme token
    (`sidebar`, `toolbar`, `toolbar` respectively) and the grid canvas from
    `background`. Want them to read as one continuous chrome strip? Set those tokens

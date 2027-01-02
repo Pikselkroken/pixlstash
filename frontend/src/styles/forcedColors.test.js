@@ -96,6 +96,89 @@ describe("forced colors", () => {
     }
   });
 
+  // Forced colors paints a slider's filled track, drawn as a background or a
+  // gradient, in Canvas, so the View options Size slider showed an empty frame.
+  it("fills a slider's track up to its thumb in Highlight", () => {
+    // Vuetify's `color="primary"` sets the fill with `!important`.
+    expect(
+      forcedRule("../style.css", ".v-slider .v-slider-track__fill"),
+    ).toContain("background-color: Highlight !important");
+    expect(
+      forcedRule("../style.css", ".v-slider .v-slider-track__background"),
+    ).toContain("background-color: Canvas !important");
+    expect(
+      forcedRule(
+        "../style.css",
+        ".v-slider.v-input--disabled .v-slider-track__fill, .v-slider.v-input--disabled .v-slider-thumb__surface",
+      ),
+    ).toContain("background-color: GrayText !important");
+
+    // Gradients are dropped, so the face cut's track opts out and draws its
+    // gradient in system colours; the thumb opts back in.
+    const face = "../components/io/FaceClustersDialog.vue";
+    for (const track of [
+      ".fc-slider::-webkit-slider-runnable-track",
+      ".fc-slider::-moz-range-track",
+    ]) {
+      const rule = forcedRule(face, track);
+      expect(rule, track).toContain("forced-color-adjust: none");
+      expect(rule, track).toContain(
+        "linear-gradient( 90deg, Canvas var(--fc-cut), Highlight var(--fc-cut) )",
+      );
+    }
+    for (const thumb of [
+      ".fc-slider::-webkit-slider-thumb",
+      ".fc-slider::-moz-range-thumb",
+    ]) {
+      const rule = forcedRule(face, thumb);
+      expect(rule, thumb).toContain("forced-color-adjust: auto");
+      expect(rule, thumb).toContain("background: Highlight");
+    }
+
+    // The drawn sliders: the fill, each thumb and the playhead.
+    for (const [path, selector] of [
+      [
+        "../components/skinDetail/SkinDetailLayerEditor.vue",
+        ".skin-layer__range::after",
+      ],
+      [
+        "../components/skinDetail/SkinDetailLayerEditor.vue",
+        ".skin-layer__range input::-webkit-slider-thumb",
+      ],
+      [
+        "../components/skinDetail/SkinDetailLayerEditor.vue",
+        ".skin-layer__range input::-moz-range-thumb",
+      ],
+      ["../components/views/TrainingSetBuild.vue", ".cts-range__fill"],
+      [
+        "../components/views/TrainingSetBuild.vue",
+        ".cts-range--kept .cts-range__input::-webkit-slider-thumb",
+      ],
+      [
+        "../components/views/TrainingSetBuild.vue",
+        ".cts-range--kept .cts-range__input::-moz-range-thumb",
+      ],
+      [
+        "../components/widgets/VideoStoryboard.vue",
+        ".storyboard-playhead, .storyboard-playhead::before",
+      ],
+    ]) {
+      expect(forcedRule(path, selector), `${path} ${selector}`).toContain(
+        "background: Highlight",
+      );
+    }
+    // The freckle track has no frame of its own, so it gets one.
+    expect(
+      forcedRule(
+        "../components/skinDetail/SkinDetailLayerEditor.vue",
+        ".skin-layer__range::before",
+      ),
+    ).toContain("border: 1px solid ButtonText");
+    expect(
+      forcedRule("../components/views/TrainingSetBuild.vue", ".cts-range__cap"),
+    ).toContain("background: GrayText");
+  });
+
   it("hides the resting rail and paints the active one", () => {
     expect(
       forcedRule(
