@@ -25,6 +25,7 @@ from pixlstash.utils.comfyui_utilities import (
     find_comfy_workflow,
     loaded_model_widgets,
 )
+from tests.workflow_graphs import advanced_sampler, make_graph, make_node, sampler_fed
 
 WORKFLOWS_DIR = pathlib.Path(__file__).parent / "comfyui_workflows"
 EXPECTED_CSV = WORKFLOWS_DIR / "expected_results.csv"
@@ -1046,3 +1047,499 @@ def test_a_sampler_node_names_the_sampler_in_the_recipe_settings():
     # And wins over a sampler node that comes before it in the graph.
     graph = {"0": {"class_type": "SamplerLCM", "inputs": {}}, **graph}
     assert extract_recipe_extras(graph)["settings"]["sampler_name"] == "euler"
+
+
+# ── what ComfyUI's own templates put between the words and the encoder ────────
+
+_WORDS = "a red fox in fresh snow"
+# The pieces those templates are built of, by the ids the cases below link to.
+_TEMPLATE_NODES = {
+    "words": make_node("PrimitiveStringMultiline", value=_WORDS),
+    "style": make_node("PrimitiveStringMultiline", value="Pixel art,"),
+    "system": make_node("PrimitiveStringMultiline", value="You rewrite a prompt."),
+    "on": make_node("PrimitiveBoolean", value=True),
+    "off": make_node("PrimitiveBoolean", value=False),
+    # The words as they are, and inside the enhancer's instructions.
+    "rewrite": make_node(
+        "TextGenerateV2", prompt=["words", 0], system_prompt=["system", 0]
+    ),
+    "instructions": make_node(
+        "StringReplace",
+        string="Rewrite this: {prompt}",
+        find="{prompt}",
+        replace=["words", 0],
+    ),
+    "instructed": make_node("TextGenerate", prompt=["instructions", 0]),
+    "joined": make_node(
+        "StringConcatenate",
+        string_a=["system", 0],
+        string_b=["words", 0],
+        delimiter=" ",
+    ),
+    "rewrite-joined": make_node("TextGenerate", prompt=["joined", 0]),
+    "rewrite-nothing": make_node("TextGenerateV2", prompt="", image=["10", 0]),
+    "styled": make_node(
+        "StringConcatenate",
+        string_a=["style", 0],
+        string_b=["words", 0],
+        delimiter=" ",
+    ),
+    "picked-line": make_node(
+        "RegexExtract", string="You are one.\nYou are two.", regex_pattern="two"
+    ),
+    # What a model says of the picture, tidied as the face detailers do.
+    "describe": make_node("TextGenerateV2", prompt="Describe it.", image=["10", 0]),
+    "field": make_node("JsonExtractString", json_string=["describe", 0], key="a"),
+    "lowered": make_node("CaseConverter", string=["field", 0], mode="lowercase"),
+    "trimmed": make_node("StringTrim", string=["lowered", 0], mode="Both"),
+    "reworded": make_node(
+        "RegexReplace", string=["trimmed", 0], regex_pattern="her", replace="their"
+    ),
+}
+
+
+def _switch(switch, on_true: str, on_false: str, kind="ComfySwitchNode") -> dict:
+    return make_node(kind, switch=switch, on_true=[on_true, 0], on_false=[on_false, 0])
+
+
+def _styled(half: str) -> dict:
+    return make_node(
+        "StringConcatenate",
+        string_a=["style", 0],
+        string_b=[half, 0],
+        delimiter=" ",
+    )
+
+
+@pytest.mark.parametrize(
+    "nodes, prompt",
+    [
+        pytest.param(
+            {"text": make_node("PreviewAny", source=["words", 0])}, _WORDS, id="preview"
+        ),
+        pytest.param(
+            {"text": _switch(True, "styled", "words")},
+            f"Pixel art, {_WORDS}",
+            id="style-joined-on",
+        ),
+        pytest.param(
+            {"text": _switch(["off", 0], "styled", "words")}, _WORDS, id="switch-off"
+        ),
+        pytest.param(
+            {"text": _switch(False, "style", "words", "ComfySoftSwitchNode")},
+            _WORDS,
+            id="soft-switch",
+        ),
+        # An enhancer that is on: the words, not its instructions.
+        pytest.param(
+            {
+                "text": make_node("PreviewAny", source=["switch", 0]),
+                "switch": _switch(["on", 0], "rewrite", "words"),
+            },
+            _WORDS,
+            id="enhancer-on",
+        ),
+        pytest.param(
+            {"text": _switch(True, "instructed", "words")}, _WORDS, id="instructed"
+        ),
+        pytest.param(
+            {"text": _switch(True, "rewrite-joined", "words")},
+            _WORDS,
+            id="instructions-joined-on",
+        ),
+        # No side to tell the words from the instructions, or no words at all.
+        pytest.param(
+            {"text": make_node("PreviewAny", source=["rewrite-joined", 0])},
+            None,
+            id="instructions-alone",
+        ),
+        pytest.param(
+            {
+                "text": make_node("TextGenerate", prompt=["shown", 0]),
+                "shown": make_node("PreviewAny", source=["joined", 0]),
+            },
+            None,
+            id="instructions-behind-a-preview",
+        ),
+        pytest.param(
+            {"text": _switch(True, "rewrite-nothing", "words")},
+            None,
+            id="enhancer-without-words",
+        ),
+        # A switch the file does not say the state of: only where both agree.
+        pytest.param(
+            {"text": _switch(["6", 0], "rewrite", "words")}, _WORDS, id="both-agree"
+        ),
+        pytest.param(
+            {"text": _switch(["6", 0], "style", "words")}, None, id="sides-differ"
+        ),
+        # The words with a text the file does not hold: the words alone.
+        pytest.param(
+            {
+                "text": make_node(
+                    "StringConcatenate",
+                    string_a=["picked-line", 0],
+                    string_b=["words", 0],
+                )
+            },
+            _WORDS,
+            id="joined-to-a-regex-result",
+        ),
+        pytest.param(
+            {"text": _styled("reworded")}, "Pixel art,", id="joined-to-a-description"
+        ),
+        pytest.param(
+            {
+                "text": _styled("firm"),
+                "firm": _switch(True, "reworded", "trimmed"),
+            },
+            "Pixel art,",
+            id="joined-to-either-description",
+        ),
+        # No model on either side: what the switch turned on changes the words.
+        pytest.param(
+            {
+                "text": _switch(True, "painted", "words"),
+                "painted": make_node(
+                    "StringReplace", string=["words", 0], find="red", replace="blue"
+                ),
+            },
+            _WORDS.replace("red", "blue"),
+            id="switched-to-a-replacement",
+        ),
+        # A model on one side only is an enhancer, and the words are the text.
+        pytest.param(
+            {"text": _styled("either"), "either": _switch(True, "rewrite", "words")},
+            f"Pixel art, {_WORDS}",
+            id="joined-to-enhanced-words",
+        ),
+        pytest.param(
+            {
+                "text": make_node(
+                    "StringReplace",
+                    string="a <animal> in fresh snow",
+                    find="<animal>",
+                    replace="red fox",
+                )
+            },
+            _WORDS,
+            id="replace",
+        ),
+    ],
+)
+def test_the_prompt_is_read_through_what_comfyui_templates_wire_it_with(nodes, prompt):
+    """ComfyUI's templates put a switch and a preview between the words and the
+    encoder, for a prompt enhancer that can be turned on and off. The recipe
+    shows the person's words, never the enhancer's instructions."""
+    encoder = make_node("CLIPTextEncode", text=["text", 0], clip=["1", 1])
+    graph = make_graph(extra={**_TEMPLATE_NODES, **nodes, "2": encoder})
+    assert extract_generation_info(graph)["positive_prompt"] == prompt
+
+
+@pytest.mark.parametrize(
+    "extra, seed",
+    [
+        pytest.param(sampler_fed("seed", "90", node), 7, id=node["class_type"])
+        for node in (
+            make_node("PrimitiveInt", value=7),
+            make_node("SeedNode", seed=7),
+            make_node("Seed (rgthree)", seed=7),
+            make_node("easy seed", seed=7),
+        )
+    ]
+    + [
+        # What a calculation makes of a number is not in the file.
+        pytest.param(
+            sampler_fed("seed", "90", make_node("ComfyMathExpression", value=7)),
+            None,
+            id="calculated",
+        ),
+        pytest.param(
+            {"5": advanced_sampler(noise_seed=7) | {"class_type": "SamplerCustom"}},
+            7,
+            id="SamplerCustom",
+        ),
+        # Wan 2.2: two samplers, and the one that goes on from the other's
+        # latent comes first in the file.
+        pytest.param(
+            {
+                "5": advanced_sampler(
+                    add_noise="disable", noise_seed=0, latent_image=["70", 0]
+                ),
+                "70": advanced_sampler(noise_seed=7),
+            },
+            7,
+            id="second-sampler-first",
+        ),
+        # LTX-2: an upscale pass of its own, with noise and a fixed seed.
+        pytest.param(
+            {
+                "5": make_node(
+                    "SamplerCustomAdvanced", noise=["71", 0], latent_image=["72", 0]
+                ),
+                "71": make_node("RandomNoise", noise_seed=42),
+                "72": make_node("LTXVLatentUpsampler", samples=["73", 0]),
+                "73": make_node("SamplerCustomAdvanced", noise=["74", 0]),
+                "74": make_node("RandomNoise", noise_seed=7),
+            },
+            7,
+            id="upscale-noise-first",
+        ),
+        # The first sampler takes its noise from elsewhere: the second's seed.
+        pytest.param(
+            {
+                "5": advanced_sampler(noise_seed=7, latent_image=["70", 0]),
+                "70": make_node("SamplerCustomAdvanced", noise=["71", 0]),
+                "71": make_node("DisableNoise"),
+            },
+            7,
+            id="only-the-second-has-a-seed",
+        ),
+    ],
+)
+def test_the_seed_is_the_one_the_picture_was_made_with(extra, seed):
+    """A seed can be wired in from a seed node, and a sampler that goes on from
+    another one's latent holds a seed nothing was made with."""
+    assert extract_generation_info(make_graph(extra=extra))["seed"] == seed
+
+
+def _paid(**inputs) -> dict:
+    """A paid node that turns words into a picture, and the node that saves it."""
+    return {
+        "1": {"class_type": "GeminiNanoBanana2V2", "inputs": inputs},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+    }
+
+
+_LOADED = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
+
+
+@pytest.mark.parametrize(
+    "graph, prompt, seed",
+    [
+        (_paid(prompt="a red kite", seed=7), "a red kite", 7),
+        (
+            _paid(**{"model": "m", "model.prompt": "a red kite", "model.seed": 7}),
+            "a red kite",
+            7,
+        ),
+        # Instructions for the picture model are not the prompt.
+        (_paid(prompt="a red kite", system_prompt="be bold"), "a red kite", None),
+        # The saved picture is also compared with the one it was made from.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "images.image_1": ["2", 0]}),
+                "2": _paid(prompt="a plain sky")["1"],
+                "3": {
+                    "class_type": "ImageCompare",
+                    "inputs": {"image_a": ["2", 0], "image_b": ["9", 0]},
+                },
+            },
+            "a red kite",
+            None,
+        ),
+        # A picture node before it only made its reference.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["2", 0]}),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+            },
+            "a red kite",
+            7,
+        ),
+        # Resized on the way to the save node, and a video.
+        (
+            {
+                "1": _paid(prompt="a red kite", seed=7)["1"],
+                "2": {"class_type": "ImageScaleBy", "inputs": {"image": ["1", 0]}},
+                "3": {"class_type": "CreateVideo", "inputs": {"images": ["2", 0]}},
+                "9": {"class_type": "SaveVideo", "inputs": {"video": ["3", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Nothing is saved: the picture shown is the one, and a text about it
+        # is none.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7),
+                "9": {"class_type": "PreviewImage", "inputs": {"images": ["1", 0]}},
+                "3": {"class_type": "ClaudeNode", "inputs": {"image": ["1", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Shown on the way, which is not the picture that is saved.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["2", 0]}),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "3": {"class_type": "PreviewImage", "inputs": {"images": ["2", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # The same, resized before it is shown.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["2", 0]}),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "3": {"class_type": "ImageScaleBy", "inputs": {"image": ["2", 0]}},
+                "4": {"class_type": "PreviewImage", "inputs": {"images": ["3", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Made as large as another picture, which gives it only its size.
+        (
+            {
+                "1": _paid(prompt="a red kite", seed=7)["1"],
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "3": {"class_type": "GetImageSize", "inputs": {"image": ["2", 0]}},
+                "4": {
+                    "class_type": "ImageScale",
+                    "inputs": {"image": ["1", 0], "width": ["3", 0], "height": 512},
+                },
+                "9": {"class_type": "SaveImage", "inputs": {"images": ["4", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # A pack's size node gives the size and the picture itself.
+        (
+            {
+                "1": _paid(prompt="a red kite", seed=7)["1"],
+                "2": {
+                    "class_type": "GetImageSizeAndCount",
+                    "inputs": {"image": ["1", 0]},
+                },
+                "9": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Nothing is saved, and a size nobody asks for is no picture either.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7),
+                "9": {"class_type": "PreviewImage", "inputs": {"images": ["1", 0]}},
+                "3": {"class_type": "GetImageSize", "inputs": {"image": ["1", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Two pictures from two prompts: the file does not say which it is.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "8": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+            },
+            None,
+            None,
+        ),
+        # The same, where the first save node hands its picture on.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["8", 0]}),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "8": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+            },
+            None,
+            None,
+        ),
+        # A sampler made the picture, and its words are not in the file.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7, image=["2", 0]),
+                "2": {"class_type": "KSampler", "inputs": {"positive": ["5", 0]}},
+            },
+            None,
+            None,
+        ),
+    ],
+    ids=[
+        "prompt",
+        "model-prompt",
+        "instructions",
+        "compared",
+        "reference",
+        "video",
+        "only-shown",
+        "shown-on-the-way",
+        "shown-after-a-resize",
+        "size-of-another",
+        "size-and-picture",
+        "shown-and-measured",
+        "two-pictures",
+        "saved-on-the-way",
+        "sampler",
+    ],
+)
+def test_a_paid_node_s_own_prompt_and_seed_are_the_picture_s(graph, prompt, seed):
+    info = extract_generation_info(graph)
+    assert (info["positive_prompt"], info["seed"]) == (prompt, seed)
+
+
+@pytest.mark.parametrize(
+    "asked, prompt",
+    [
+        ({"prompt": "a kite", "system_prompt": "Write a prompt."}, "a kite"),
+        (
+            {"model.prompt": "a kite", "model.system_prompt": "Write a prompt."},
+            "a kite",
+        ),
+        # With no instructions beside it the prompt can hold them.
+        ({"prompt": "Write a prompt about a kite.", "system_prompt": ""}, None),
+        ({"prompt": "Write a prompt about a kite."}, None),
+    ],
+)
+@pytest.mark.parametrize("writer", ["ClaudeNode", "GeminiNodeV3", "OpenAIChatNodeV2"])
+def test_what_a_paid_language_model_is_told_is_not_the_prompt(writer, asked, prompt):
+    graph = _paid(prompt=["2", 0])
+    graph["2"] = {"class_type": writer, "inputs": {**asked, "image": ["3", 0]}}
+    graph["3"] = _LOADED
+    # Its answer is also shown, and the answer is no picture.
+    graph["4"] = {"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}}
+    assert extract_generation_info(graph)["positive_prompt"] == prompt
+
+    # Put behind typed words, those are what the file says.
+    graph["1"]["inputs"]["prompt"] = ["5", 0]
+    graph["5"] = {
+        "class_type": "StringConcatenate",
+        "inputs": {"string_a": "a red kite", "string_b": ["2", 0], "delimiter": ", "},
+    }
+    assert extract_generation_info(graph)["positive_prompt"] == "a red kite"
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [("add_noise", "noise_seed"), ("noise_seed",), ()],
+    ids=["declared", "seed-declared", "bare-array"],
+)
+def test_the_editor_view_skips_the_seed_of_a_sampler_that_adds_no_noise(declared):
+    def sampler(node_id: int, add_noise: str, seed: int) -> dict:
+        return {
+            "id": node_id,
+            "type": "KSamplerAdvanced",
+            "inputs": [{"name": n, "widget": {"name": n}} for n in declared],
+            "widgets_values": [add_noise, seed, "fixed", 20],
+        }
+
+    nodes = [sampler(1, "disable", 0), sampler(2, "enable", 7)]
+    graph = {"nodes": nodes, "links": []}
+    assert extract_generation_info(graph)["seed"] == 7
+    # With no other sampler its seed is all there is to show.
+    lone = {"nodes": [sampler(1, "disable", 3)], "links": []}
+    assert extract_generation_info(lone)["seed"] == 3
+
+
+def test_the_editor_view_reads_the_picture_s_sampler_before_a_decoder_s():
+    seed = {"name": "seed", "widget": {"name": "seed"}}
+    nodes = [
+        {"id": 1, "type": "SamplerCustom", "widgets_values": [True, 3, "fixed", 1]},
+        {"id": 2, "type": "KSampler", "inputs": [seed], "widgets_values": [7]},
+    ]
+    assert extract_generation_info({"nodes": nodes, "links": []})["seed"] == 7
+    # On its own it is the picture's.
+    assert extract_generation_info({"nodes": nodes[:1], "links": []})["seed"] == 3

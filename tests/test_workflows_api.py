@@ -215,6 +215,7 @@ from tests.authz_guard import (  # noqa: F401
 )
 from tests.network_vectors import LAN_IPV4, PRIVATE_172_IPV4
 from tests.utils import bearer_client, mint_read_token, quiesce_background_work
+from tests.workflow_graphs import make_node
 from pixlstash.db_models.adapter_attachment import AdapterAttachment
 from pixlstash.services.comfyui_recipe_service import detect_lora_targets
 from pixlstash.services.comfyui_service import (
@@ -18376,6 +18377,26 @@ def test_an_untouched_run_keeps_the_prompt_builder_wired():
     graph["68"]["inputs"].update(text="a ui prompt", value="an api prompt")
     assert prompt_text_target(graph, "91", "a ui prompt") is None
     assert prompt_text_target(graph, "91", "an api prompt") is None
+
+
+def test_an_untouched_run_keeps_the_prompt_enhancer_behind_a_switch():
+    """ComfyUI's templates switch their enhancer on in front of a preview. The
+    recipe shows the words behind it, and sending those back is no new prompt."""
+    graph = {
+        "1": make_node("PrimitiveStringMultiline", value="a red bicycle"),
+        "2": make_node("TextGenerateV2", prompt=["1", 0], clip=["9", 1]),
+        "3": make_node(
+            "ComfySwitchNode", switch=True, on_false=["1", 0], on_true=["2", 0]
+        ),
+        "4": make_node("PreviewAny", source=["3", 0]),
+        "91": make_node("CLIPTextEncode", text=["4", 0]),
+    }
+    assert prompt_text_target(graph, "91", "a red bicycle") is None
+    assert prompt_text_target(graph, "91", "a blue car") == ("91", "text")
+    # Asked to leave the enhancer out, the words go to the encoder as they are.
+    graph["5"] = make_node("KSampler", positive=["91", 0])
+    run_service.apply_prompts(graph, "a red bicycle", None, enhance=False)
+    assert graph["91"]["inputs"]["text"] == "a red bicycle"
 
 
 def _encoder_graph(class_type: str, **texts) -> dict:

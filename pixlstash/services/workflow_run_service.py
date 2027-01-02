@@ -88,6 +88,7 @@ from pixlstash.utils.comfyui_utilities import (
     NEGATIVE_FIELDS,
     PROMPT_ASSIST_META,
     PROMPT_FIELDS,
+    _resolve_text_api,
     blank_picture_inputs,
     collect_seed_inputs,
     iter_model_fields_api,
@@ -291,6 +292,7 @@ def prompt_text_target(
     node_id: str,
     prompt: Optional[str],
     fields: tuple[str, ...] = PROMPT_FIELDS,
+    enhance: Optional[bool] = None,
 ) -> Optional[tuple[str, str]]:
     """Where a detected prompt node's text literally lives, as ``(node, field)``.
 
@@ -309,8 +311,10 @@ def prompt_text_target(
     Except when *prompt* is a string a recipe reads from the wired node: the
     picture's recipe echoed back by an untouched Run popup (a builder's recipe
     prompt is read from its widgets), and cutting the wire would generate from
-    the builder's template instead of what it builds. ``None`` also when the
-    encoder has no string or linked text field.
+    the builder's template instead of what it builds, or from the words without
+    the prompt enhancer that a switch turned on. With *enhance* ``False`` the
+    literal replaces that enhancer. ``None`` also when the encoder has no
+    string or linked text field.
     """
     inputs = (graph.get(node_id) or {}).get("inputs")
     if not isinstance(inputs, dict):
@@ -334,6 +338,8 @@ def prompt_text_target(
         if isinstance(source_inputs.get(key), str) and source_inputs[key].strip()
     }
     recipe_texts.add(max(strings, key=len, default=""))
+    if enhance is not False:
+        recipe_texts.add((_resolve_text_api(text, graph) or "").strip())
     recipe_texts.discard("")
     if prompt and prompt.strip() in recipe_texts:
         logger.info(
@@ -441,7 +447,11 @@ def apply_prompts(
         targets = (
             {
                 node_id: prompt_text_target(
-                    graph, node_id, text, _side_fields(detected, side, node_id)
+                    graph,
+                    node_id,
+                    text,
+                    _side_fields(detected, side, node_id),
+                    enhance,
                 )
                 for node_id in node_ids
             }
