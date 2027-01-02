@@ -5968,7 +5968,7 @@ def create_router(server) -> APIRouter:
             404: {"description": "This machine has no such workflow."},
         },
     )
-    async def upload_thumbnail(
+    def upload_thumbnail(
         request: Request, workflow_id: str, file: UploadFile = File(...)
     ):
         server.auth.ensure_secure_when_required(request)
@@ -5976,7 +5976,7 @@ def create_router(server) -> APIRouter:
         workflow_id = _require_workflow(hub, workflow_id).workflow_id
         try:
             # One byte past the cap is enough for store_icon to refuse it.
-            digest = store_icon(hub.path, await file.read(MAX_ICON_BYTES + 1))
+            digest = store_icon(hub.path, file.file.read(MAX_ICON_BYTES + 1))
         except IconRefused as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         workflow_thumbnails.set_thumbnail(hub, workflow_id, digest, pinned=True)

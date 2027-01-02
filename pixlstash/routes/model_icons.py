@@ -116,15 +116,13 @@ def create_router(server) -> APIRouter:
         tags=["model_shelf"],
         response_model=IconSetResponse,
     )
-    async def set_model_icon(
-        model_id: int, request: Request, file: UploadFile = File(...)
-    ):
+    def set_model_icon(model_id: int, request: Request, file: UploadFile = File(...)):
         server.auth.ensure_secure_when_required(request)
         row = server.hub.fetchone("SELECT id FROM model WHERE id = ?", (model_id,))
         if row is None:
             raise HTTPException(status_code=404, detail="No such model.")
 
-        data = await file.read()
+        data = file.file.read()
         try:
             digest = store_icon(server.hub.path, data)
         except IconRefused as exc:

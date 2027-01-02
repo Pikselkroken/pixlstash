@@ -1201,14 +1201,14 @@ def create_router(server) -> APIRouter:
         response_model=WatermarkUploadResponse,
         description="Uploads a PNG/JPEG/WebP image to use as the user's watermark.",
     )
-    async def post_me_watermark(file: UploadFile, request: Request):
+    def post_me_watermark(file: UploadFile, request: Request):
         _ensure_secure_when_required(request)
         user_id = server.auth.require_user_id(request)
         if file.content_type not in ("image/png", "image/jpeg", "image/webp"):
             raise HTTPException(
                 status_code=400, detail="Only PNG, JPEG, or WebP images are accepted"
             )
-        data = await file.read()
+        data = file.file.read()
         if len(data) > 4 * 1024 * 1024:
             raise HTTPException(
                 status_code=400, detail="Watermark image must be under 4 MB"
