@@ -1221,6 +1221,14 @@ const notice = computed(() => {
     const title = isQueuedBehindRun(run.waiting) ? `${WAITING_BEHIND_RUN}.` : "Waiting for the GPU.";
     return { kind: "info", icon: "mdi-information-outline", title, text: run.waiting.text || "" };
   }
+  if (run.held) {
+    return {
+      kind: "warn",
+      icon: "mdi-alert",
+      title: "The trained LoRA is still on the rented machine.",
+      text: `${run.held} The machine is stopped, so you only pay for its storage. PixlStash tries again by itself. Stop gives the LoRA up.`,
+    };
+  }
   if (run.telemetry.paging) {
     return {
       kind: "warn",
@@ -1469,11 +1477,12 @@ async function useStep(step) {
 async function stop() {
   // The same confirmation as Settings' Cancel: a stopped run cannot resume.
   // Skip previews (a trained run) keeps the model, so it does not ask.
+  const kept = live.value?.held
+    ? "The LoRA is still on the rented machine and is deleted with it."
+    : "The checkpoints it saved are kept.";
   if (
     live.value?.status !== "completed" &&
-    !window.confirm(
-      `Stop training "${live.value?.name}"? The checkpoints it saved are kept.`,
-    )
+    !window.confirm(`Stop training "${live.value?.name}"? ${kept}`)
   ) {
     return;
   }

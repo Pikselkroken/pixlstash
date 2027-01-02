@@ -8,7 +8,7 @@ a PixlStash restart.
 1. **Rent** the quoted offer with Ostris's ai-toolkit image. Its start-up
    script sets the UI's password (:data:`AUTH_ENV`), a fresh secret for this
    run, starts the UI, and arms the idle watchdog: when PixlStash has not been
-   heard from for the owner's timeout, the machine destroys itself with the
+   heard from for the owner's timeout, the machine stops itself with the
    per-instance key Vast gives it, never the owner's.
 2. **Connect** through an SSH tunnel to the UI's port, with a key pair made
    for this run and attached to this machine only. The UI's port is never
@@ -19,9 +19,11 @@ a PixlStash restart.
    create the job from the config PixlStash rendered, start it, and mirror
    its status, log, loss log, checkpoints and samples into the run's local
    files.
-4. **Destroy** the machine, always: on success, failure, Stop, a signal, or a
-   run far past its estimate. A stopped machine still bills storage, so it is
-   never only stopped.
+4. **Destroy** the machine: on success, failure, Stop, or a run far past its
+   estimate. A stopped machine still bills storage, so none is left behind.
+   Two cases keep it for a while. A finished LoRA that could not be brought
+   back is held on the stopped machine (:meth:`Link.rest`) and collected later.
+   A signal (this computer shuts down) leaves the machine to the next runner.
 
 The runner's own log goes to its stdout (``trainer_output.log``). The secret,
 the private key, the Vast key and the HuggingFace token never reach it.
@@ -105,11 +107,22 @@ BEAT_EVERY_S = 30.0
 # before the run is given up: the window results wait on a stopped machine.
 RECONNECT_GIVE_UP_S = 7 * 86400
 RECONNECT_WAIT_S = 60.0
+# How long Stop still waits for a machine out of reach that has checkpoints to
+# bring back: longer than a blip or a boot.
+STOP_REACH_S = 10 * 60
 DESTROY_TRIES = 20
 # Final collection passes, and the wait between them, for a result listed
 # before it can be downloaded.
 COLLECT_TRIES = 3
 COLLECT_WAIT_S = 10.0
+# Dropped connections while collecting before the machine is stopped for a while.
+COLLECT_DROPS = 5
+# A finished LoRA that could not be saved here waits on the stopped machine:
+# how often this computer's disk is looked at, and the wait before a held
+# machine is started again, which doubles up to the last.
+HOLD_POLL_S = 60.0
+HOLD_WAIT_S = 10 * 60
+HOLD_WAIT_MAX_S = 24 * 3600
 # Reconnects while the dataset goes up before the run is given up.
 SETUP_TRIES = 5
 # One preview round's worth of files: more than this in one pass is a catch-up
@@ -118,12 +131,25 @@ QUIET_FETCHES = 4
 # The info line while files come back; :func:`fetch_progress` reads it.
 FETCH_INFO = "Bringing back files from the rented machine: {done} of {total}"
 _FETCH_RE = re.compile(r"^Bringing back files from the rented machine: (\d+) of (\d+)$")
+# The info line while the machine is held; :func:`holding` reads the reason.
+HOLD_INFO = "Kept on the stopped machine: "
 
 _stopping = False
 
 
 class RunFailed(Exception):
     """The run cannot go on; the text is the run's error for the owner."""
+
+
+class Stopped(RunFailed):
+    """The owner stopped the run, or a signal ended this runner."""
+
+    def __init__(self) -> None:
+        super().__init__("Stopped.")
+
+
+class NotStarted(RunFailed):
+    """The machine is not up, so it bills no GPU time while it is waited for."""
 
 
 # ── Files in the work dir ────────────────────────────────────────────────────
@@ -162,6 +188,15 @@ def _save_state(work_dir: str, state: dict) -> None:
     _write_private_json(os.path.join(work_dir, STATE_FILENAME), state)
 
 
+def _note_state(work_dir: str, state: dict) -> None:
+    """Save the state of a run already on its machine, where a full disk here
+    must not end it: what is noted only helps a later runner."""
+    try:
+        _save_state(work_dir, state)
+    except OSError as exc:
+        logger.warning("Could not save the run's state in %s: %s", work_dir, exc)
+
+
 def _set_job(sqlite_db_path: str, job_id: str, **fields) -> None:
     """Write the local ``Job`` row the run's progress is read from."""
     if not fields:
@@ -186,6 +221,12 @@ def fetch_progress(info: str | None) -> dict | None:
     if match is None:
         return None
     return {"done": int(match.group(1)), "total": int(match.group(2))}
+
+
+def holding(info: str | None) -> str | None:
+    """Why the finished LoRA waits on the stopped machine; None: it does not."""
+    text = (info or "").strip()
+    return text[len(HOLD_INFO) :] if text.startswith(HOLD_INFO) else None
 
 
 def _stop_requested(sqlite_db_path: str, job_id: str) -> bool:
@@ -290,38 +331,59 @@ def onstart_script(
 def destroy_leftover(work_dir: str) -> None:
     """Destroy the machine a run's state names, if it was never destroyed.
 
-    For a runner that died without its own cleanup. Logged, never raised.
+    For a runner that died without its own cleanup, also while it rented: its
+    machine is then only known by its label. Logged, never raised.
     """
     state = _load_state(work_dir)
-    if not state.get("instance_id") or state.get("destroyed"):
+    if not state or state.get("destroyed"):
         return
     try:
         order = _read_json(os.path.join(work_dir, ORDER_FILENAME))
-        _destroy(order, state, work_dir)
+        if state.get("instance_id"):
+            _destroy(order, state, work_dir)
+        else:
+            _destroy_labelled(_vast_key(order), _label(order["handle"]))
     except Exception:
         logging.getLogger(__name__).exception(
             "The Vast.ai machine %s of %s could not be destroyed; destroy it on "
             "Vast.ai's Instances page.",
-            state.get("instance_id"),
+            state.get("instance_id", "(rented, not recorded)"),
             work_dir,
         )
 
 
-def _destroy_labelled(key: str, label: str, tries: int = 3) -> None:
-    """Destroy any machine of this run that a lost answer left unrecorded."""
+def _label(handle: dict) -> str:
+    """What the run's machine is called on Vast.ai."""
+    return f"PixlStash {handle['job_id']}"
+
+
+def _destroy_labelled(key: str, label: str, tries: int = 3, late: bool = False) -> bool:
+    """Destroy any machine of this run that a lost answer left unrecorded.
+
+    With *late* one may still appear, so an empty list is asked for again.
+    Answers False when Vast.ai would not say, so one may be left.
+    """
+    sure = False
     for attempt in range(tries):
+        if attempt:
+            time.sleep(15 * attempt)
         try:
-            for instance_id in vast_ai.instances_labelled(key, label):
+            found = vast_ai.instances_labelled(key, label)
+            for instance_id in found:
                 logger.warning("Destroying machine %s, rented unanswered.", instance_id)
                 vast_ai.destroy_instance(key, instance_id)
-            return
+            sure = True
+            if found or not late:
+                break
         except vast_ai.VastRefused as exc:
+            sure = False
             logger.warning("Looking for machines labelled %r failed: %s", label, exc)
-            if attempt + 1 < tries:
-                time.sleep(15 * (attempt + 1))
-    logger.error(
-        "A machine labelled %r may be rented; check Vast.ai's Instances page.", label
-    )
+    if not sure:
+        logger.error(
+            "A machine labelled %r may be rented; check Vast.ai's Instances page.",
+            label,
+        )
+    return sure
 
 
 def _hf_token(order: dict) -> str | None:
@@ -352,11 +414,30 @@ def _vast_key(order: dict) -> str:
     return key
 
 
+def _newer_key(key: str, instance_id: int) -> str | None:
+    """The stored key, when the owner replaced the refused *key* with one that
+    knows the run's machine; None otherwise, also for another account's key."""
+    stored = vast_ai.read_key()
+    if stored is None or stored == key:
+        return None
+    for attempt in range(3):
+        if attempt:
+            time.sleep(15 * attempt)
+        try:
+            return stored if vast_ai.instance(stored, instance_id) else None
+        except vast_ai.VastRefused as exc:
+            logger.info("The new Vast.ai key got no machine %s: %s", instance_id, exc)
+            if exc.status in (401, 403, 404):
+                break
+    return None
+
+
 def _destroy(order: dict, state: dict, work_dir: str, key: str | None = None) -> None:
     """Destroy the run's machine with *key*, the one it was rented with.
 
-    The stored key is read only when none is given (a leftover from a dead
-    runner): one deleted or replaced since must not keep a machine alive.
+    The stored key is read when none is given (a leftover from a dead runner)
+    or when Vast.ai refuses *key*: one deleted or replaced since must not keep
+    a machine alive.
     """
     instance_id = state.get("instance_id")
     if not instance_id or state.get("destroyed"):
@@ -373,6 +454,11 @@ def _destroy(order: dict, state: dict, work_dir: str, key: str | None = None) ->
                 attempt + 1,
                 exc,
             )
+            if exc.status in (401, 403):
+                newer = _newer_key(key, instance_id)
+                if newer is not None:
+                    key = newer
+                    continue
             # Longer each time: a laptop that slept has no network for a while.
             time.sleep(min(30 * (attempt + 1), 600))
     else:
@@ -387,6 +473,7 @@ def _destroy(order: dict, state: dict, work_dir: str, key: str | None = None) ->
 
 def _wait_running(key: str, instance_id: int, set_info) -> dict:
     deadline = time.monotonic() + BOOT_TIMEOUT_S
+    status = None
     while time.monotonic() < deadline:
         _check_signal()
         try:
@@ -396,18 +483,21 @@ def _wait_running(key: str, instance_id: int, set_info) -> dict:
                 raise
             # A blip in a boot that can take half an hour is not the end.
             logger.info("Vast.ai did not answer about machine %s: %s", instance_id, exc)
+            set_info("Waiting for Vast.ai to answer…")
             time.sleep(POLL_S)
             continue
         if found is None:
-            raise RunFailed("The rented machine disappeared while it started.")
+            raise NotStarted("The rented machine disappeared while it started.")
         status = found.get("actual_status")
         if status == "running" and vast_ai.ssh_endpoint(found):
             return found
         if status in ("exited", "offline"):
-            raise RunFailed(f"The rented machine stopped while it started ({status}).")
+            raise NotStarted(f"The rented machine stopped while it started ({status}).")
         set_info(f"Starting the machine on Vast.ai ({status or 'waiting'})…")
         time.sleep(POLL_S)
-    raise RunFailed("The rented machine did not start within 30 minutes.")
+    # One that runs without a way in bills like any other.
+    failed = RunFailed if status == "running" else NotStarted
+    raise failed("The rented machine did not start within 30 minutes.")
 
 
 # ── The tunnel ───────────────────────────────────────────────────────────────
@@ -616,10 +706,16 @@ class Toolkit:
             timeout=HTTP_TIMEOUT_S,
         ) as response:
             response.raise_for_status()
-            with open(staged, "wb") as handle:
-                for chunk in response.iter_content(1 << 20):
-                    handle.write(chunk)
-        os.replace(staged, local_path)
+            try:
+                with open(staged, "wb") as handle:
+                    for chunk in response.iter_content(1 << 20):
+                        handle.write(chunk)
+                os.replace(staged, local_path)
+            except BaseException:
+                # Half a checkpoint would keep a full disk full.
+                with contextlib.suppress(OSError):
+                    os.unlink(staged)
+                raise
 
 
 def _wait_for_ui(toolkit: Toolkit, tunnel: Tunnel, set_info) -> None:
@@ -687,7 +783,9 @@ class Link:
 
     A lost connection is not a failed run: the machine trains on without
     PixlStash. :meth:`reconnect` waits for the network and Vast, starts the
-    machine again if its watchdog stopped it, and reopens the tunnel.
+    machine again if it was stopped, and reopens the tunnel. The owner's Stop
+    ends the waiting (:meth:`_waiting`). A machine with nothing left to train
+    is stopped while PixlStash cannot get at it (:meth:`rest`).
     """
 
     def __init__(self, order: dict, state: dict, work_dir: str, key: str, set_job):
@@ -698,14 +796,11 @@ class Link:
         self.set_job = set_job
         self.tunnel: Tunnel | None = None
         self.toolkit: Toolkit | None = None
+        self.lost_at = time.monotonic()
 
     def connect(self) -> None:
         self.tunnel = _connect(
-            self.order,
-            self.state,
-            self.work_dir,
-            self.key,
-            lambda text: self.set_job(info=text),
+            self.order, self.state, self.work_dir, self.key, self._waiting
         )
         self.toolkit = Toolkit(self.tunnel.local_port, self.state["secret"])
 
@@ -714,17 +809,104 @@ class Link:
             self.tunnel.close()
             self.tunnel = None
 
+    def _waiting(self, text: str) -> None:
+        """Say what is waited for, after a try that failed; Stop ends the wait.
+
+        A run already on its machine has checkpoints to bring back, so Stop
+        gives a machine out of reach :data:`STOP_REACH_S` to answer first.
+
+        Raises:
+            Stopped: the owner stopped the run.
+        """
+        self.set_job(info=text)
+        handle = self.order["handle"]
+        if not _stop_requested(handle["sqlite_db_path"], handle["job_id"]):
+            return
+        out_for = time.monotonic() - self.lost_at
+        if self.state.get("remote_job_id") and out_for < STOP_REACH_S:
+            return
+        logger.info("Stopped while waiting for the machine (%s).", text)
+        raise Stopped
+
+    def _renew_key(self, refused: vast_ai.VastRefused) -> None:
+        """Go on with the stored key, when the owner replaced the refused one.
+
+        Raises:
+            RunFailed: there is no other key that reaches the machine.
+        """
+        newer = _newer_key(self.key, self.state["instance_id"])
+        if newer is None:
+            raise RunFailed(str(refused)) from refused
+        logger.info("The Vast.ai key was replaced; going on with the new one.")
+        self.key = newer
+
+    def rest(self, reason: str, ready=None) -> None:
+        """Stop the machine, and wait until it is worth another try.
+
+        For a machine with nothing left to train, which bills only its storage
+        once stopped. Another try is worth it when *ready* answers true or,
+        without *ready*, after a wait that grows with the time held.
+
+        Raises:
+            Stopped: the owner stopped the run, or a signal came.
+            RunFailed: the key was refused, the machine is gone, or it was
+                held for :data:`RECONNECT_GIVE_UP_S`.
+        """
+        handle, instance_id = self.order["handle"], self.state["instance_id"]
+        self.close()
+        # Only a machine with a job has a LoRA to hold.
+        self.set_job(
+            info=HOLD_INFO + reason
+            if self.state.get("remote_job_id")
+            else f"{reason} It is stopped, and PixlStash tries again by itself."
+        )
+        now = time.time()
+        # Kept with the run, so a new runner neither starts the seven days
+        # again nor goes back to the first, short wait.
+        since = float(self.state.setdefault("held_since", now))
+        _note_state(self.work_dir, self.state)
+        try_at = now + min(max(now - since, HOLD_WAIT_S), HOLD_WAIT_MAX_S)
+        stopped = False
+        while time.time() - since < RECONNECT_GIVE_UP_S:
+            _check_signal()
+            if _stop_requested(handle["sqlite_db_path"], handle["job_id"]):
+                raise Stopped
+            if not stopped:
+                try:
+                    vast_ai.stop_instance(self.key, instance_id)
+                    stopped = True
+                except vast_ai.VastRefused as exc:
+                    logger.warning("Stopping machine %s failed: %s", instance_id, exc)
+                    if exc.status in (401, 403):
+                        self._renew_key(exc)
+                        continue
+                    if exc.status == 404:
+                        raise RunFailed(str(exc)) from exc
+            if ready() if ready is not None else time.time() >= try_at:
+                return
+            time.sleep(HOLD_POLL_S)
+        raise RunFailed(
+            "PixlStash could not bring the LoRA back from the rented machine for "
+            f"7 days, so it gave the run up. {reason}"
+        )
+
     def reconnect(self) -> None:
         """Reach the machine again, however long that takes.
 
+        One that was started again and still cannot be reached is stopped
+        between the tries: its training is over, so it would only bill.
+
         Raises:
+            Stopped: the owner stopped the run, or a signal came.
             RunFailed: the machine is gone, the key was refused, or it stayed
                 out of reach for :data:`RECONNECT_GIVE_UP_S`.
         """
         self.close()
+        self.lost_at = time.monotonic()
         instance_id = self.state["instance_id"]
         logger.info("Lost the connection to machine %s; reconnecting.", instance_id)
-        self.set_job(info="Reconnecting to the rented machine…")
+        reconnecting = "Reconnecting to the rented machine…"
+        self.set_job(info=reconnecting)
         deadline = time.time() + RECONNECT_GIVE_UP_S
         while time.time() < deadline:
             _check_signal()
@@ -732,8 +914,10 @@ class Link:
                 found = vast_ai.instance(self.key, instance_id)
             except vast_ai.VastRefused as exc:
                 if exc.status in (401, 403):
-                    raise RunFailed(str(exc)) from exc
+                    self._renew_key(exc)
+                    continue
                 logger.info("Vast.ai is out of reach (%s); waiting.", exc)
+                self._waiting(reconnecting)
                 time.sleep(RECONNECT_WAIT_S)
                 continue
             if found is None:
@@ -746,15 +930,17 @@ class Link:
             ) in ("exited", "stopped")
             if stopped:
                 logger.info("Machine %s was stopped; starting it again.", instance_id)
-                self.set_job(info="Starting the rented machine again to collect…")
+                starting = "Starting the rented machine again to collect…"
+                self.set_job(info=starting)
                 try:
                     vast_ai.start_instance(self.key, instance_id)
                 except vast_ai.VastRefused as exc:
                     logger.warning("Starting machine %s failed: %s", instance_id, exc)
+                    self._waiting(starting)
                     time.sleep(RECONNECT_WAIT_S)
                     continue
                 self.state["restarted"] = True
-                _save_state(self.work_dir, self.state)
+                _note_state(self.work_dir, self.state)
                 # A restarted machine may come back with new host keys.
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(os.path.join(self.work_dir, KNOWN_HOSTS_FILENAME))
@@ -765,12 +951,18 @@ class Link:
                 # Attaching the key again goes through Vast.ai too: a blip
                 # there is waited out like any other.
                 if exc.status in (401, 403):
-                    raise RunFailed(str(exc)) from exc
+                    self._renew_key(exc)
+                    continue
                 logger.info("Vast.ai is out of reach (%s); waiting.", exc)
-                time.sleep(RECONNECT_WAIT_S)
+            except Stopped:
+                raise
             except RunFailed as exc:
                 logger.info("Machine %s not reachable yet: %s", instance_id, exc)
-                time.sleep(RECONNECT_WAIT_S)
+                if self.state.get("restarted") and not isinstance(exc, NotStarted):
+                    self.rest("PixlStash could not reach the machine.")
+                    continue
+            self._waiting(reconnecting)
+            time.sleep(RECONNECT_WAIT_S)
         raise RunFailed(
             "PixlStash could not reach the rented machine for 7 days, so it gave "
             "the run up."
@@ -830,8 +1022,10 @@ class Mirror:
         self.log_path = handle["log_path"]
         self.log_offset: int | None = None
         self.fetched: dict[str, int] = {}
-        # Checkpoints the last pass could not download.
-        self.missed: list[str] = []
+        # Checkpoints the last pass could not bring back, and their sizes.
+        self.missed: dict[str, int] = {}
+        # Why this computer could not save a file in the last pass; "": it could.
+        self.save_error = ""
 
     def log(self) -> None:
         params = {} if self.log_offset is None else {"offset": self.log_offset}
@@ -839,9 +1033,14 @@ class Mirror:
         text = answer.get("log") or ""
         mode = "w" if answer.get("reset") else "a"
         if text or mode == "w":
-            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
-            with open(self.log_path, mode, encoding="utf-8") as handle:
-                handle.write(text)
+            try:
+                os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+                with open(self.log_path, mode, encoding="utf-8") as handle:
+                    handle.write(text)
+            except OSError as exc:
+                # Read again from the same place on the next poll.
+                logger.warning("Could not write the log %s: %s", self.log_path, exc)
+                return
         self.log_offset = answer.get("offset")
 
     def files(self, final: bool = False, progress=None) -> None:
@@ -880,7 +1079,8 @@ class Mirror:
         ]
         counted = sum(mark is not None for _, _, mark in todo)
         done = 0
-        self.missed = []
+        self.missed = {}
+        self.save_error = ""
         for path, required, mark in todo:
             if progress is not None and mark is not None:
                 progress(done, counted)
@@ -890,7 +1090,7 @@ class Mirror:
                     self.fetched[path] = mark
             elif path.endswith(".safetensors"):
                 logger.warning("Checkpoint %s did not come back yet.", path)
-                self.missed.append(path)
+                self.missed[path] = mark or 0
         if progress is not None:
             progress(counted, counted)
 
@@ -910,6 +1110,14 @@ class Mirror:
             if required:
                 raise
             logger.debug("%s is not there yet: %s", remote_path, exc)
+            return False
+        except (requests.RequestException, ConnectionError):
+            # OSErrors too, but the connection's: _train reconnects.
+            raise
+        except OSError as exc:
+            if not self.save_error:
+                logger.warning("Could not save %s: %s", local, exc)
+            self.save_error = exc.strerror or type(exc).__name__
             return False
         return True
 
@@ -934,7 +1142,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
             # Stop between reconnects; a first pass goes on to the job, which
             # the loop below stops cleanly.
             if attempt and _stop_requested(handle["sqlite_db_path"], handle["job_id"]):
-                raise RunFailed("Stopped.")
+                raise Stopped
             try:
                 link.tunnel.put(TRAINER_HOOK, REMOTE_HOOK_DIR)
                 dataset = _upload(
@@ -967,8 +1175,9 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
                 logger.warning("The connection dropped while setting up: %s", exc)
                 link.reconnect()
         # A restart while setting up came before training: it is no sign that
-        # the watchdog stopped a run.
+        # the watchdog stopped a run, and a rest then held no LoRA.
         state.pop("restarted", None)
+        state.pop("held_since", None)
         state["remote_job_id"] = job["id"]
         state["train_started_at"] = time.time()
         _save_state(work_dir, state)
@@ -1003,6 +1212,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
             keep_up(FETCH_INFO.format(done=done, total=total))
 
     while True:
+        _check_signal()
         try:
             if state.get("restarted"):
                 return _collect_after_restart(link, mirror, name, handle, set_job)
@@ -1011,7 +1221,12 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
             if status in ("completed", "error", "stopped"):
                 set_job(info="Collecting the results from the rented machine…")
                 got_lora = _collect(
-                    mirror, name, handle, set_job, expect_lora=status == "completed"
+                    link,
+                    mirror,
+                    name,
+                    handle,
+                    set_job,
+                    expect_lora=status == "completed",
                 )
                 if status == "error":
                     return f"error:{row.get('info') or _last_line(handle['log_path'])}"
@@ -1025,16 +1240,12 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
                 mirror.files(progress=told)
                 files_at = time.monotonic()
             overdue = time.time() - started > float(order["max_seconds"])
-            if (
-                overdue
-                or _stopping
-                or _stop_requested(handle["sqlite_db_path"], handle["job_id"])
-            ):
+            if overdue or _stop_requested(handle["sqlite_db_path"], handle["job_id"]):
                 set_job(info="Stopping: the rented machine is saving what it has…")
                 link.toolkit.get(f"/api/jobs/{job_id}/stop")
                 _wait_stopped(link.toolkit, job_id, link.tunnel)
                 set_job(info="Collecting the results from the rented machine…")
-                _collect(mirror, name, handle, set_job, expect_lora=False)
+                _collect(link, mirror, name, handle, set_job, expect_lora=False)
                 if overdue:
                     return (
                         "error:The run reached its limit, so PixlStash stopped it. "
@@ -1052,7 +1263,7 @@ def _train(order: dict, state: dict, work_dir: str, link: Link, set_job) -> str:
 def _collect_after_restart(link: Link, mirror, name: str, handle: dict, set_job) -> str:
     """Collect from a machine its watchdog stopped; answer the outcome."""
     set_job(info="Collecting the results from the rented machine…")
-    if _collect(mirror, name, handle, set_job):
+    if _collect(link, mirror, name, handle, set_job):
         return "completed"
     return (
         "error:The rented machine stopped before the run finished: it reached "
@@ -1061,22 +1272,88 @@ def _collect_after_restart(link: Link, mirror, name: str, handle: dict, set_job)
     )
 
 
-def _collect(mirror, name: str, handle: dict, set_job, expect_lora=True) -> bool:
+def _collect(
+    link: Link, mirror, name: str, handle: dict, set_job, expect_lora=True
+) -> bool:
     """Bring every result back; answer whether the final LoRA came.
 
     A checkpoint listed a moment before it can be downloaded is tried again a
     few times, and so is the final LoRA when *expect_lora* (a run that
-    finished; a stopped one may have saved none).
+    finished; a stopped one may have saved none). What still did not come is
+    lost with the machine, so the machine is held (:func:`_hold`) and tried
+    again when this computer could not save a file, or when the run would be
+    left without its final LoRA. It is also stopped for a while when the
+    connection keeps dropping: nothing trains on it any more.
+
+    Raises:
+        Stopped: the owner stopped the run while the machine was held, or a
+            signal came.
+        RunFailed: the machine was held for too long, or is gone.
     """
     final = os.path.join(handle["save_root"], f"{name}.safetensors")
-    for attempt in range(COLLECT_TRIES):
-        mirror.files(final=True, progress=_telling(set_job))
-        if not mirror.missed and (os.path.exists(final) or not expect_lora):
-            break
-        if attempt + 1 < COLLECT_TRIES:
-            time.sleep(COLLECT_WAIT_S)
-    mirror.log()
-    return os.path.exists(final)
+    drops = 0
+    while True:
+        try:
+            for attempt in range(COLLECT_TRIES):
+                mirror.files(final=True, progress=_telling(set_job))
+                if not mirror.missed and (os.path.exists(final) or not expect_lora):
+                    break
+                if attempt + 1 < COLLECT_TRIES:
+                    time.sleep(COLLECT_WAIT_S)
+            mirror.log()
+            if (
+                not mirror.missed
+                or (os.path.exists(final) and not mirror.save_error)
+                or _stop_requested(handle["sqlite_db_path"], handle["job_id"])
+            ):
+                return os.path.exists(final)
+            _hold(link, mirror)
+        except (requests.RequestException, ConnectionError) as exc:
+            drops += 1
+            logger.warning("The connection dropped while collecting: %s", exc)
+            if drops % COLLECT_DROPS == 0:
+                link.rest("The connection to the machine kept dropping.")
+        link.reconnect()
+        mirror.toolkit = link.toolkit
+        set_job(info="Collecting the results from the rented machine…")
+
+
+def _hold(link: Link, mirror) -> None:
+    """Keep what did not come back on the stopped machine (:meth:`Link.rest`)
+    until this computer has room for it or, when room was not what was
+    missing, for a while."""
+    needed = sum(mirror.missed.values())
+    full = not _has_room(mirror.save_root, needed)
+    if full:
+        reason = f"This computer has no room for it. It needs {_size(needed)}."
+    elif mirror.save_error:
+        reason = f"This computer could not save it ({mirror.save_error})."
+    else:
+        reason = "The machine did not send it."
+    logger.warning(
+        "Holding machine %s with %s on it: %s",
+        link.state["instance_id"],
+        ", ".join(sorted(os.path.basename(path) for path in mirror.missed)),
+        reason,
+    )
+    link.rest(
+        reason, ready=(lambda: _has_room(mirror.save_root, needed)) if full else None
+    )
+
+
+def _has_room(folder: str, needed: int) -> bool:
+    try:
+        return shutil.disk_usage(folder).free > needed
+    except OSError as exc:
+        # An unplugged drive has no room either.
+        logger.warning("Could not read the free space of %s: %s", folder, exc)
+        return False
+
+
+def _size(count: int) -> str:
+    if count >= 10**9:
+        return f"{count / 10**9:.1f} GB"
+    return f"{max(count / 10**6, 1):.0f} MB"
 
 
 def _last_line(log_path: str) -> str:
@@ -1125,7 +1402,7 @@ def _wait_stopped(toolkit: Toolkit, job_id: str, tunnel: Tunnel) -> None:
 
 def _check_signal() -> None:
     if _stopping:
-        raise RunFailed("Stopped.")
+        raise Stopped
 
 
 def _on_signal(signum, frame) -> None:
@@ -1170,7 +1447,7 @@ def run(config_path: str) -> int:
         state = {"secret": secrets.token_hex(24), "public_key": _new_ssh_key(work_dir)}
         _save_state(work_dir, state)
         set_job(info="Renting a machine on Vast.ai…")
-        label = f"PixlStash {handle['job_id']}"
+        label = _label(handle)
         # One a runner rented and died before recording is this run's too.
         # Asked once: the run is not held up by a slow list.
         _destroy_labelled(key, label, tries=1)
@@ -1188,9 +1465,15 @@ def run(config_path: str) -> int:
                 label=label,
             )
         except vast_ai.VastRefused as exc:
-            if exc.status is None:
-                # No answer: Vast may have rented it anyway.
-                _destroy_labelled(key, label)
+            # No answer, or one that went wrong at Vast.ai: it may have rented
+            # the machine anyway.
+            unsure = exc.status is None or exc.status >= 500
+            if unsure and not _destroy_labelled(key, label, late=True):
+                raise RunFailed(
+                    "Vast.ai did not say if it rented a machine. Look on its "
+                    "Instances page and destroy any for this run, or it keeps "
+                    "billing."
+                ) from exc
             raise
         _save_state(work_dir, state)
         logger.info(
@@ -1199,14 +1482,33 @@ def run(config_path: str) -> int:
         link = Link(order, state, work_dir, key, set_job)
         link.connect()
         outcome = _train(order, state, work_dir, link, set_job)
+    except Stopped:
+        if _stopping and state.get("remote_job_id"):
+            return _leave(link)
+        outcome = "stopped"
     except RunFailed as exc:
         outcome = "stopped" if _stopping else f"error:{exc}"
     except vast_ai.VastRefused as exc:
         outcome = f"error:{exc}"
     except Exception as exc:
         logger.exception("The rented run failed.")
+        if state.get("remote_job_id"):
+            return _leave(link)
         outcome = f"error:The rented run failed ({type(exc).__name__})."
     return _finish(order, state, work_dir, key, link, outcome, set_job)
+
+
+def _leave(link: Link | None) -> int:
+    """End this runner only; the process's exit code.
+
+    A signal is this computer shutting down, not the owner's Stop, and a
+    fault here is no reason to lose what the machine made. The machine and
+    the run's state stay as they are, and the next runner picks the run up.
+    """
+    if link is not None:
+        link.close()
+    logger.info("The machine keeps the run; the next runner picks it up.")
+    return 1
 
 
 def _finish(order, state, work_dir, key, link, outcome: str, set_job) -> int:

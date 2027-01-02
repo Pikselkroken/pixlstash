@@ -336,6 +336,11 @@ class TrainerBackend(ABC):
         return None
 
     @staticmethod
+    def holding(info: str | None) -> str | None:
+        """Why a run's finished files wait on another computer, else None."""
+        return None
+
+    @staticmethod
     def downloading(log_path: str) -> bool:
         """Whether the trainer is fetching a model, from its log."""
         return False
@@ -466,6 +471,18 @@ class TrainerBackend(ABC):
             A :class:`TrainingProgress` snapshot reflecting reconciled state.
         """
         raise NotImplementedError
+
+    def resume(self, handle: TrainingHandle) -> bool:
+        """Watch a run again whose process died but which goes on elsewhere.
+
+        Args:
+            handle: The job handle; its pid is the new process's afterwards.
+
+        Returns:
+            Whether a new process watches the run. False: the run ended with
+            its process.
+        """
+        return False
 
     @abstractmethod
     def is_alive(self, handle: TrainingHandle) -> bool:

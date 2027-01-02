@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -49,7 +50,12 @@ from pixlstash.services.downloads_intake import safetensors_complete
 from pixlstash.services.model_mover import file_digest
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
 from pixlstash.training import live_view, measurements, presets, registry
-from pixlstash.training.backend import TrainerBackend, TrainingProgress, TrainingSpec
+from pixlstash.training.backend import (
+    TrainerBackend,
+    TrainingHandle,
+    TrainingProgress,
+    TrainingSpec,
+)
 from pixlstash.training.config_render import deep_merge
 from pixlstash.training_plugins.vast_ai.plugin import VastAiToolkitPlugin
 from pixlstash.utils.atomic_write import write_json_atomic
@@ -80,6 +86,9 @@ RAM_GUARD_MB = 1024
 RELEASE_GRACE_S = 10.0
 # How often a probe or an after-training preview pass is polled.
 _SHORT_POLL_S = 1.0
+# How often a run whose process died is picked up again before it is let go.
+_MAX_RESUMES = 3
+_RESUMES_WITHIN_S = 3600.0
 # A checkpoint's step: ``<stem>_<step:09d>.safetensors``.
 _CHECKPOINT_STEP_RE = re.compile(r"_(\d{4,})\.safetensors$")
 
@@ -907,11 +916,14 @@ class TrainingService:
             self._unreachable(info, exc)
             return
         handle = self._handle_for_job(backend, info)
-        if _rented(info) and not backend.is_alive(handle) and backend.resume(handle):
-            # Its machine trained on without PixlStash; a new runner picks
-            # it up and the run is watched as a live one from here (#4581).
-            self._update_job(info["uuid"], pid=handle.pid)
-        if backend.is_alive(handle):
+        # Its machine trained on without PixlStash; a new runner picks it up and
+        # the run is watched as a live one from here (#4581).
+        picked_up = (
+            _rented(info)
+            and not backend.is_alive(handle)
+            and self._resumed(backend, handle, info["uuid"], [])
+        )
+        if picked_up or backend.is_alive(handle):
             logger.info(
                 "reconcile: job %s still alive (pid=%s); re-attaching.",
                 info["uuid"],
@@ -1397,6 +1409,7 @@ class TrainingService:
         deferred = bool(self._resolution(job_uuid).get("previews_deferred"))
         trainer = self._trainer(job_uuid)
         progress = backend.progress(handle)
+        resumed_at: list[float] = []
         while not self._stop.is_set():
             self._persist_progress(job_uuid, progress, handle)
             phase = live_view.phase_of(
@@ -1419,7 +1432,11 @@ class TrainingService:
             terminal = progress.status in _TERMINAL_PROGRESS_STATUSES
             if not alive and terminal:
                 break
-            if not alive and not terminal:
+            if (
+                not alive
+                and not terminal
+                and not self._resumed(backend, handle, job_uuid, resumed_at)
+            ):
                 # Process gone but status not terminal; let the adapter reconcile
                 # the real end state (interrupted → error), then stop.
                 progress = backend.reconcile(handle)
@@ -1428,6 +1445,44 @@ class TrainingService:
             self._stop.wait(self.poll_interval_s)
             progress = backend.progress(handle)
         return progress
+
+    def _resumed(
+        self,
+        backend: TrainerBackend,
+        handle: TrainingHandle,
+        job_uuid: str,
+        resumed_at: list[float],
+    ) -> bool:
+        """Whether a run whose process died is still to be watched.
+
+        A rented run trains on without its runner (#4581), so a new one picks it
+        up. One that keeps dying is let go after :data:`_MAX_RESUMES` in
+        :data:`_RESUMES_WITHIN_S`; *resumed_at* holds when each was started. A
+        runner that would not start counts too, and the next poll tries again:
+        letting go ends the machine and what it trained.
+        """
+        now = time.monotonic()
+        recent = [at for at in resumed_at if now - at < _RESUMES_WITHIN_S]
+        if len(recent) >= _MAX_RESUMES:
+            logger.error(
+                "Job %s: its process died %d times in a short while; giving up.",
+                job_uuid,
+                len(recent) + 1,
+            )
+            return False
+        try:
+            if not backend.resume(handle):
+                return False
+        except (OSError, subprocess.SubprocessError):
+            logger.exception("Job %s: no new process would start.", job_uuid)
+            resumed_at.append(now)
+            return True
+        logger.warning(
+            "Job %s: its process died; picked up again (pid=%s).", job_uuid, handle.pid
+        )
+        resumed_at.append(now)
+        self._update_job(job_uuid, pid=handle.pid)
+        return True
 
     # ------------------------------------------------------------------
     # Memory and speed (#2120)

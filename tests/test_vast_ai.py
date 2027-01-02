@@ -599,6 +599,17 @@ def test_machines_are_found_by_label_across_the_v1_pages(monkeypatch):
     assert "after_token=%22t1%22" in asked[1]
 
 
+@pytest.mark.parametrize(
+    "change, state",
+    [(vast_ai.stop_instance, "stopped"), (vast_ai.start_instance, "running")],
+)
+def test_a_machine_is_stopped_and_started_through_its_state(monkeypatch, change, state):
+    asked = []
+    monkeypatch.setattr(vast_ai, "_call", lambda *args: asked.append(args))
+    change("test-key", 7)
+    assert asked == [("PUT", "/api/v0/instances/7/", "test-key", {"state": state})]
+
+
 def test_a_rented_card_is_sized_to_the_memory_a_run_can_use():
     # An L4 is listed as 23034 MB; CUDA sees 22.06 GiB, less its own context.
     usable = rented_quote.usable_vram_mb(23034)
