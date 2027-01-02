@@ -106,6 +106,12 @@ describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
     ]);
   });
 
+  it("lists full screen and hiding the controls", () => {
+    const rows = lightboxRows();
+    expect(rows).toContainEqual(["F", "Toggle full screen"]);
+    expect(rows).toContainEqual(["Space", "Hide or show the controls"]);
+  });
+
   it("names every tag of a key that holds several", () => {
     const rows = lightboxRows([["portfolio", "hero"], ""]);
     expect(rows).toContainEqual(["Q", "Add or remove the tags “portfolio”, “hero”"]);
