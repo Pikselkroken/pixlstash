@@ -68,6 +68,7 @@ from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
+from pixlstash.utils.system_utils import space_shortfall
 
 from ._helpers import (
     _create_picture_imports,
@@ -308,6 +309,12 @@ class StagingOpenRequest(BaseModel):
     caption ``.txt`` files not counted. Over ``_STAGING_MAX_FILES`` the open is
     refused (413); otherwise a hint for the progress UI / safe threshold, and
     the actual import uses whatever was streamed before commit."""
+
+    total_bytes: Optional[int] = Field(None, ge=0)
+    """Client-declared size of the files it will stream, a zip at its own
+    size. With less free space on the library volume than this and a tenth
+    more, the open is refused (507). A zip can unpack to more than its size,
+    so an import that passes can still run out of room later."""
 
 
 class StagingOpenResponse(BaseModel):
@@ -1464,6 +1471,21 @@ def register_routes(router, server):
                     f"An import of {payload.total_files:,} files exceeds the "
                     f"maximum of {_STAGING_MAX_FILES:,} files"
                 ),
+            )
+        shortfall = space_shortfall(server.vault.image_root, payload.total_bytes or 0)
+        if shortfall is not None:
+            required_bytes, free_bytes = shortfall
+            raise HTTPException(
+                status_code=507,
+                detail={
+                    "code": "insufficient_storage",
+                    "message": (
+                        "Not enough disk space for this import: it needs "
+                        f"{required_bytes / 1024**3:.2f} GB on the library "
+                        f"volume and {free_bytes / 1024**3:.2f} GB is free."
+                    ),
+                    "free_bytes": free_bytes,
+                },
             )
 
         staging_id = str(uuid.uuid4())

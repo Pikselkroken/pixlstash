@@ -18,6 +18,7 @@ import io
 import logging
 import os
 import queue
+import shutil
 import tempfile
 import threading
 import time
@@ -1741,6 +1742,32 @@ def test_an_open_declaring_more_files_than_the_cap_is_refused(
     assert r.status_code == 413, r.text
     assert set(srv.staging_sessions) == sessions_before
     r = client.post(f"{API}/pictures/import/staging", json={"total_files": 3})
+    assert r.status_code == 200, r.text
+    client.delete(f"{API}/pictures/import/staging/{r.json()['staging_id']}")
+
+
+def test_an_open_declaring_more_bytes_than_the_library_volume_holds_is_refused(
+    owner_server, monkeypatch
+):
+    """The files and a tenth more must fit, and the refusal comes before any
+    file is sent and opens nothing."""
+    srv, client = owner_server
+    real_disk_usage = shutil.disk_usage
+
+    def free_1100_bytes(path):
+        usage = real_disk_usage(path)
+        return usage._replace(free=1100) if path == srv.vault.image_root else usage
+
+    monkeypatch.setattr(shutil, "disk_usage", free_1100_bytes)
+    sessions_before = set(srv.staging_sessions)
+
+    r = client.post(f"{API}/pictures/import/staging", json={"total_bytes": 1001})
+
+    assert r.status_code == 507, r.text
+    assert r.json()["detail"]["code"] == "insufficient_storage"
+    assert r.json()["detail"]["free_bytes"] == 1100
+    assert set(srv.staging_sessions) == sessions_before
+    r = client.post(f"{API}/pictures/import/staging", json={"total_bytes": 1000})
     assert r.status_code == 200, r.text
     client.delete(f"{API}/pictures/import/staging/{r.json()['staging_id']}")
 

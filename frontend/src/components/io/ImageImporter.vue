@@ -426,6 +426,7 @@ async function startImport(files, options = {}) {
       characterId: options.characterId ?? null,
       // The server's file cap counts pictures and archives, not captions.
       totalFiles: files.filter((f) => !isSupportedCaptionFile(f)).length,
+      totalBytes,
     });
     if (!session.stagingId) {
       finalizeError("Could not open an import staging session.");
@@ -900,8 +901,11 @@ async function startImport(files, options = {}) {
     });
   } catch (error) {
     // The server's reason first: opening the session onto a locked set answers
-    // 409 with why, and axios's own message says only the status code.
-    const message = errorMessage(error, String(error));
+    // 409 with why, onto a disk without room 507 with a message, and axios's
+    // own message says only the status code.
+    const message =
+      error?.response?.data?.detail?.message ||
+      errorMessage(error, String(error));
     finalizeError(message);
     logImportTrace("Import failed", { message });
   }

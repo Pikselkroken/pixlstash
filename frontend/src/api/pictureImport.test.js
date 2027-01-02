@@ -11,6 +11,7 @@ import { apiClient } from "../utils/apiClient";
 import {
   fetchStagingStatus,
   IMPORT_ENDPOINTS,
+  openStagingSession,
   stageFiles,
 } from "./pictureImport";
 
@@ -102,6 +103,17 @@ describe("api/pictureImport: staging status buckets", () => {
       { params: { outcomes_from: 1 } },
     );
     expect(status.outcomes).toEqual(outcomes);
+  });
+});
+
+describe("api/pictureImport: opening a session", () => {
+  it("declares the import's size as total_bytes", async () => {
+    apiClient.post.mockResolvedValue({ data: { staging_id: "s1" } });
+    await openStagingSession({ backendUrl: "/be", totalBytes: 3000 });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      IMPORT_ENDPOINTS.openStaging("/be"),
+      expect.objectContaining({ total_bytes: 3000 }),
+    );
   });
 });
 
