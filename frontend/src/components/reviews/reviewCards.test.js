@@ -207,20 +207,17 @@ describe("ReviewBinaryCard", () => {
 
   // The batch read's `?v=` changes when a picture is turned; the plain URL
   // lets the browser keep showing the thumbnail from before the turn.
-  it("takes the neighbour and extension-less thumbnails from the batch read", async () => {
-    apiClient.post.mockResolvedValue({
-      data: {
-        10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" },
-        11: { thumbnail: "/pictures/thumbnails/11.webp?v=b" },
-        12: { thumbnail: null },
-        13: { thumbnail: "/pictures/thumbnails/13.webp?v=c" },
-      },
-    });
+  it("takes the neighbour and extension-less thumbnails from the batch read", () => {
+    const thumbs = {
+      10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" },
+      11: { thumbnail: "/pictures/thumbnails/11.webp?v=b" },
+      12: { thumbnail: null },
+      13: { thumbnail: "/pictures/thumbnails/13.webp?v=c" },
+    };
     const w = mount(ReviewBinaryCard, {
-      props: { item: binaryItem({ picture_ext: null }) },
+      props: { item: binaryItem({ picture_ext: null }), thumbs },
       global: globalOpts,
     });
-    await flushPromises();
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
       "http://backend.test/pictures/thumbnails/10.webp?v=a",
     );
@@ -232,49 +229,39 @@ describe("ReviewBinaryCard", () => {
   });
 
   it("falls back to the batch read's thumbnail when the full image fails before the read lands", async () => {
-    let answer;
-    apiClient.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     const w = mount(ReviewBinaryCard, { props: { item: binaryItem() }, global: globalOpts });
     expect(w.find(".rs-bin-img").attributes("src")).toBe("/api/v1/pictures/10.jpg");
     await w.find(".rs-bin-img").trigger("error");
-    answer({ data: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } } });
-    await flushPromises();
+    await w.setProps({ thumbs: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } } });
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
       "http://backend.test/pictures/thumbnails/10.webp?v=a",
     );
   });
 
-  it("keeps the last thumbnails on screen while the next batch read is pending", async () => {
-    apiClient.post.mockResolvedValueOnce({
-      data: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } },
-    });
+  it("shows the plain thumbnail for a failed read and none before its answer", () => {
+    // 11's read failed (null); 12 and 13 have no answer yet.
     const w = mount(ReviewBinaryCard, {
-      props: { item: binaryItem({ picture_ext: null }) },
+      props: { item: binaryItem(), thumbs: { 11: null } },
       global: globalOpts,
     });
-    await flushPromises();
-    apiClient.post.mockReturnValueOnce(new Promise(() => {}));
-    await w.setProps({
-      item: binaryItem({ id: 2, picture_ext: null, neighbors: [{ picture_id: 31, has: false }] }),
-    });
-    // Same picture, the read for the new neighbours still out: no blank flash.
-    expect(w.find(".rs-bin-img").attributes("src")).toBe(
-      "http://backend.test/pictures/thumbnails/10.webp?v=a",
-    );
+    expect(w.findAll(".rs-thumb-img").map((img) => img.attributes("src"))).toEqual([
+      "http://backend.test/pictures/thumbnails/11.webp",
+      "",
+      "",
+    ]);
   });
 
   it("puts the share token on the card's image and thumbnail URLs", async () => {
     appendShareToken.mockImplementation((url) =>
       url.includes("?") ? `${url}&token=t` : `${url}?token=t`,
     );
-    apiClient.post.mockResolvedValueOnce({
-      data: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } },
-    });
     const w = mount(ReviewBinaryCard, {
-      props: { item: binaryItem() },
+      props: {
+        item: binaryItem(),
+        thumbs: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" }, 11: null },
+      },
       global: globalOpts,
     });
-    await flushPromises();
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
       "/api/v1/pictures/10.jpg?token=t",
     );
@@ -283,26 +270,13 @@ describe("ReviewBinaryCard", () => {
     );
   });
 
-  it("keeps the plain thumbnail URLs when the batch read fails", async () => {
-    apiClient.post.mockRejectedValue(new Error("thumbnail batch failed"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const w = mount(ReviewBinaryCard, { props: { item: binaryItem() }, global: globalOpts });
-    await flushPromises();
-    expect(w.findAll(".rs-thumb-img").map((img) => img.attributes("src"))).toEqual([
-      "http://backend.test/pictures/thumbnails/11.webp",
-      "http://backend.test/pictures/thumbnails/12.webp",
-      "http://backend.test/pictures/thumbnails/13.webp",
-    ]);
-    warn.mockRestore();
-  });
-
   it("puts the share token on the picture and thumbnail URLs", async () => {
     appendShareToken.mockImplementation(withToken);
-    apiClient.post.mockResolvedValue({
-      data: { 11: { thumbnail: "/pictures/thumbnails/11.webp?v=b" } },
+    const thumbs = { 11: { thumbnail: "/pictures/thumbnails/11.webp?v=b" }, 12: null, 13: null };
+    const w = mount(ReviewBinaryCard, {
+      props: { item: binaryItem(), thumbs },
+      global: globalOpts,
     });
-    const w = mount(ReviewBinaryCard, { props: { item: binaryItem() }, global: globalOpts });
-    await flushPromises();
     expect(w.find(".rs-bin-img").attributes("src")).toBe(
       "/api/v1/pictures/10.jpg?token=t",
     );
@@ -366,29 +340,15 @@ describe("ReviewPairCard", () => {
     expect(w.find(".rs-lock-badge").exists()).toBe(false);
   });
 
-  it("asks for no thumbnail of a missing twin", async () => {
-    apiClient.post.mockClear();
-    mount(ReviewPairCard, {
-      props: { item: pairItem({ twin_picture_id: null, twin_ext: null }) },
-      global: globalOpts,
-    });
-    await flushPromises();
-    expect(apiClient.post).toHaveBeenCalledTimes(1);
-    expect(apiClient.post.mock.calls[0][1]).toEqual({ ids: [20] });
-  });
-
   it("takes a pane's thumbnail from the batch read", async () => {
-    apiClient.post.mockResolvedValue({
-      data: {
-        20: { thumbnail: "/pictures/thumbnails/20.webp?v=a" },
-        21: { thumbnail: "/pictures/thumbnails/21.webp?v=b" },
-      },
-    });
+    const thumbs = {
+      20: { thumbnail: "/pictures/thumbnails/20.webp?v=a" },
+      21: { thumbnail: "/pictures/thumbnails/21.webp?v=b" },
+    };
     const w = mount(ReviewPairCard, {
-      props: { item: pairItem({ twin_ext: null }) },
+      props: { item: pairItem({ twin_ext: null }), thumbs },
       global: globalOpts,
     });
-    await flushPromises();
     // A remove suggestion puts the suspect (20) left and the twin (21) right.
     const [suspect, twin] = w.findAll(".rs-pair-img");
     expect(twin.attributes("src")).toBe("http://backend.test/pictures/thumbnails/21.webp?v=b");
@@ -398,16 +358,15 @@ describe("ReviewPairCard", () => {
     );
   });
 
-  it("puts the share token on both panes' URLs", async () => {
+  it("puts the share token on both panes' URLs", () => {
     appendShareToken.mockImplementation(withToken);
-    apiClient.post.mockResolvedValue({
-      data: { 21: { thumbnail: "/pictures/thumbnails/21.webp?v=b" } },
-    });
     const w = mount(ReviewPairCard, {
-      props: { item: pairItem({ twin_ext: null }) },
+      props: {
+        item: pairItem({ twin_ext: null }),
+        thumbs: { 21: { thumbnail: "/pictures/thumbnails/21.webp?v=b" } },
+      },
       global: globalOpts,
     });
-    await flushPromises();
     const [suspect, twin] = w.findAll(".rs-pair-img");
     expect(suspect.attributes("src")).toBe("/api/v1/pictures/20.jpg?token=t");
     expect(twin.attributes("src")).toBe(
@@ -677,7 +636,7 @@ describe("ReviewSessionView", () => {
     lockPictures("Frozen eval", [10]);
     const w = mount(ReviewSessionView, { props: { session }, global: globalOpts });
     await nextTick();
-    // The card reads its thumbnails on mount; only the click's requests count.
+    // The view reads the cards' thumbnails on mount; only the click's requests count.
     apiClient.post.mockClear();
     const tallyBefore = JSON.stringify(store.activeTally);
 
@@ -786,6 +745,76 @@ describe("ReviewSessionView", () => {
     expect(w.find('[aria-live="assertive"]').text()).toContain("Can't undo");
     // The undo stack is untouched - nothing was optimistically reversed.
     expect(store.undoStacks.sess1).toHaveLength(1);
+  });
+
+  it("shows the next card's thumbnails at once after a decision", async () => {
+    let thumbnailReads = 0;
+    apiClient.post.mockImplementation((url, body) => {
+      if (url !== "/pictures/thumbnails") return Promise.resolve({ data: {} });
+      thumbnailReads += 1;
+      // Only the first read ever answers.
+      if (thumbnailReads > 1) return new Promise(() => {});
+      return Promise.resolve({
+        data: Object.fromEntries(
+          body.ids.map((id) => [id, { thumbnail: `/pictures/thumbnails/${id}.webp?v=r` }]),
+        ),
+      });
+    });
+    const store = useReviewSessionsStore();
+    seed(store, {
+      items: [
+        binaryItem({ id: 1, picture_id: 10 }),
+        binaryItem({
+          id: 2,
+          picture_id: 20,
+          neighbors: [
+            { picture_id: 21, has: true },
+            { picture_id: 22, has: false },
+          ],
+        }),
+        binaryItem({ id: 3, picture_id: 30, neighbors: [{ picture_id: 31, has: true }] }),
+      ],
+      loading: false,
+      error: null,
+    });
+    const w = mount(ReviewSessionView, { props: { session }, global: globalOpts });
+    await flushPromises();
+
+    await w.find(".rs-decide-btn--yes").trigger("click");
+    await nextTick();
+
+    expect(w.findAll(".rs-thumb-img").map((img) => img.attributes("src"))).toEqual([
+      "http://backend.test/pictures/thumbnails/21.webp?v=r",
+      "http://backend.test/pictures/thumbnails/22.webp?v=r",
+    ]);
+  });
+
+  it("keeps the plain thumbnail URLs when the batch read fails", async () => {
+    apiClient.post.mockRejectedValue(new Error("thumbnail batch failed"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = useReviewSessionsStore();
+    seed(store, { items: [binaryItem({ id: 1 })], loading: false, error: null });
+    const w = mount(ReviewSessionView, { props: { session }, global: globalOpts });
+    await flushPromises();
+    expect(w.findAll(".rs-thumb-img").map((img) => img.attributes("src"))).toEqual([
+      "http://backend.test/pictures/thumbnails/11.webp",
+      "http://backend.test/pictures/thumbnails/12.webp",
+      "http://backend.test/pictures/thumbnails/13.webp",
+    ]);
+    warn.mockRestore();
+  });
+
+  it("asks for no thumbnail of a missing twin", async () => {
+    const store = useReviewSessionsStore();
+    seed(store, {
+      items: [pairItem({ id: 2, twin_picture_id: null, twin_ext: null })],
+      loading: false,
+      error: null,
+    });
+    mount(ReviewSessionView, { props: { session }, global: globalOpts });
+    await flushPromises();
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    expect(apiClient.post.mock.calls[0][1]).toEqual({ ids: [20] });
   });
 
   it("renders store.error (the 423 that previously had no renderer)", async () => {

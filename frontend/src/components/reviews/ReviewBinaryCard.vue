@@ -195,7 +195,7 @@
 // and persisted (same preference key as the old overlay).
 import { withRef } from "../../utils/withRef.js";
 import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
-import { getThumbnails, pictureMediaUrl } from "../../api/pictures";
+import { pictureMediaUrl } from "../../api/pictures";
 import { appendShareToken } from "../../utils/apiClient";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import {
@@ -206,6 +206,8 @@ import Tooltip from "../widgets/Tooltip.vue";
 
 const props = defineProps({
   item: { type: Object, required: true },
+  // Picture id -> batch thumbnail record, or null when the read failed.
+  thumbs: { type: Object, default: () => ({}) },
 });
 
 const store = useReviewSessionsStore();
@@ -277,31 +279,6 @@ const taggerText = computed(() => {
     : `tagger: ${100 - pct}% sure it isn’t`;
 });
 
-// Thumbnail URLs come from the batch thumbnail read, whose `?v=` cache-buster
-// changes when a thumbnail is made again or its picture turned, so the browser
-// fetches the new bitmap instead of showing its cached one. A thumbnail has no
-// src until the first read lands; an id it has no URL for (a per-picture read
-// error, or the whole batch failing) keeps the plain one. A later read keeps
-// the last answer on screen until it lands, so a Y/N never blanks the card.
-const thumbs = ref(null);
-let thumbsRead = 0;
-watch(
-  () =>
-    [props.item.picture_id, ...neighbors.value.map((n) => n.picture_id)].join(
-      ",",
-    ),
-  async (key) => {
-    const read = ++thumbsRead;
-    const ids = key.split(",").map(Number);
-    const answer = await getThumbnails(ids).catch((e) => {
-      console.warn("Couldn't read the review thumbnails", ids, e);
-      return {};
-    });
-    if (read === thumbsRead) thumbs.value = answer;
-  },
-  { immediate: true },
-);
-
 // Pictures whose full-size image failed to load (e.g. an unusual extension);
 // each shows its thumbnail instead.
 const fellBack = reactive(new Set());
@@ -312,10 +289,15 @@ function imgSrc(id, ext) {
   return thumbSrc(id);
 }
 
+// Thumbnail URLs come from the session view's batch read, whose `?v=`
+// cache-buster changes when a thumbnail is made again or its picture turned, so
+// the browser fetches the new bitmap instead of showing its cached one. A
+// thumbnail has no src until its answer lands; an answer with no URL (a
+// per-picture read error, or the whole batch failing) keeps the plain one.
 function thumbSrc(id) {
-  if (!backendUrl || !thumbs.value) return "";
+  if (!backendUrl || !(String(id) in props.thumbs)) return "";
   const url =
-    thumbs.value[String(id)]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`;
+    props.thumbs[String(id)]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`;
   return appendShareToken(`${backendUrl}${url}`);
 }
 

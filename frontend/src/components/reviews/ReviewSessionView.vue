@@ -207,8 +207,8 @@
         tabindex="-1"
         :aria-label="questionLabel"
       >
-        <ReviewPairCard v-if="current.kind === 'pair'" :item="current" />
-        <ReviewBinaryCard v-else :item="current" />
+        <ReviewPairCard v-if="current.kind === 'pair'" :item="current" :thumbs="thumbs" />
+        <ReviewBinaryCard v-else :item="current" :thumbs="thumbs" />
       </div>
 
       <!-- Live consistency guard: shown only when the staged decision
@@ -267,6 +267,7 @@
 
 <script setup>
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { getThumbnails } from "../../api/pictures";
 import {
   useReviewSessionsStore,
   binaryAction,
@@ -305,6 +306,55 @@ const userPrefs = useUserPrefsStore();
 const noticeStore = useNoticeStore();
 
 const current = computed(() => store.current);
+
+// --- Card thumbnails ------------------------------------------------------------
+//
+// Every Y/N mounts a fresh card (it is re-keyed per card), so the view reads the
+// thumbnails of the head card and the next two ahead and hands the answers down:
+// the next card has its thumbnails the moment it mounts. `thumbs` maps a picture
+// id to its batch-read record, or to null when the read failed (the card then
+// shows the plain URL); an id not in it has no answer yet.
+const thumbs = ref({});
+const thumbsReading = new Set();
+
+function cardPictureIds(item) {
+  if (item.kind === "pair") {
+    // A missing twin is no id at all, not picture 0.
+    return [item.picture_id, item.twin_picture_id].filter((id) => id != null);
+  }
+  const neighbors = Array.isArray(item.neighbors) ? item.neighbors : [];
+  return [item.picture_id, ...neighbors.map((n) => n.picture_id)];
+}
+
+const aheadPictureIds = computed(() => [
+  ...new Set(store.activeQueue.slice(0, 3).flatMap(cardPictureIds).map(String)),
+]);
+
+watch(
+  () => aheadPictureIds.value.join(","),
+  async () => {
+    const wanted = aheadPictureIds.value;
+    thumbs.value = Object.fromEntries(
+      wanted.filter((id) => id in thumbs.value).map((id) => [id, thumbs.value[id]]),
+    );
+    const unread = wanted.filter((id) => !(id in thumbs.value) && !thumbsReading.has(id));
+    if (!unread.length) return;
+    unread.forEach((id) => thumbsReading.add(id));
+    const answer = await getThumbnails(unread.map(Number)).catch((e) => {
+      console.warn("Couldn't read the review thumbnails", unread, e);
+      return {};
+    });
+    unread.forEach((id) => thumbsReading.delete(id));
+    const still = new Set(aheadPictureIds.value);
+    thumbs.value = {
+      ...thumbs.value,
+      ...Object.fromEntries(
+        unread.filter((id) => still.has(id)).map((id) => [id, answer[id] ?? null]),
+      ),
+    };
+  },
+  { immediate: true },
+);
 
 // --- Lock gating ---------------------------------------------------------------
 //
