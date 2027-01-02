@@ -772,6 +772,24 @@ def test_two_saves_of_one_picture_share_one_upscale():
     assert [n["class_type"] for n in graph.values()].count("UpscaleModelLoader") == 1
 
 
+def test_a_save_another_save_reads_from_keeps_its_one_x():
+    """A save node can hand its picture on. One upscale stands in such a
+    chain, in front of its last save, so nothing is upscaled twice."""
+    graph = _base()
+    graph["10"] = {
+        "class_type": "SaveImageAdvanced",
+        "inputs": {"filename_prefix": "first", "images": ["8", 0]},
+    }
+    graph["9"]["inputs"]["images"] = ["10", 0]
+
+    assert add_upscale(graph, 2.0, None) == ["9"]
+
+    assert graph["10"]["inputs"]["images"] == ["8", 0]
+    resize = graph[graph["9"]["inputs"]["images"][0]]
+    assert resize["inputs"]["image"] == ["10", 0]
+    assert [n["class_type"] for n in graph.values()].count("ImageScaleBy") == 1
+
+
 def test_a_video_save_is_left_alone():
     graph = _base()
     graph["9"]["class_type"] = "VHS_VideoCombine"

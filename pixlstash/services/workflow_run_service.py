@@ -2380,14 +2380,16 @@ def add_upscale(graph: dict, factor: float, model: Optional[str]) -> list[str]:
     ``ImageUpscaleWithModel``), then a Lanczos resize to *factor*; with no
     model, the resize alone. Saves of one picture share one chain. An
     intermediate save (the picture before a second pass) keeps its 1x: only
-    the graph's results are upscaled. A video save is left alone: a model pass
-    over every frame is not what the stage offers. Nothing is added for a graph
-    that saves no picture.
+    the graph's results are upscaled. So does a save that hands its picture on
+    to another one here, or that one would be upscaled twice. A video save is
+    left alone: a model pass over every frame is not what the stage offers.
+    Nothing is added for a graph that saves no picture.
 
     Returns:
         The ids of the saves now fed by the upscale.
     """
-    staged = intermediate_saves(reduce_api_graph(graph))
+    nodes = reduce_api_graph(graph)
+    staged = intermediate_saves(nodes)
     saves = [
         node_id
         for node_id, node in graph.items()
@@ -2397,6 +2399,17 @@ def add_upscale(graph: dict, factor: float, model: Optional[str]) -> list[str]:
         and is_link((node.get("inputs") or {}).get("images"))
         and node_id not in staged
     ]
+    # Every node the saved pictures are made from: a save among them stands in
+    # front of another one.
+    read: set[str] = set()
+    stack = [str(graph[node_id]["inputs"]["images"][0]) for node_id in saves]
+    while stack:
+        current = stack.pop()
+        if current in read or current not in nodes:
+            continue
+        read.add(current)
+        stack.extend(source for _, source, _ in nodes[current].inputs)
+    saves = [node_id for node_id in saves if node_id not in read]
     next_id = max((int(k) for k in graph if str(k).isdigit()), default=0) + 1
 
     def add(class_type: str, inputs: dict) -> list:
