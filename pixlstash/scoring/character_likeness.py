@@ -301,6 +301,8 @@ def match_faces_to_characters(
     session: Session,
     faces: list[Face],
     character_ids: list[int],
+    *,
+    take_named: bool = False,
 ) -> dict[int, int]:
     """Say which of one picture's *faces* is which of *character_ids*.
 
@@ -321,13 +323,15 @@ def match_faces_to_characters(
         session: Database session to read reference faces with.
         faces: The picture's real faces (no ``face_index == -1`` sentinel).
         character_ids: The people the picture is of.
+        take_named: Also score faces that name somebody else, for when the
+            owner says who this is.
 
     Returns:
         face id -> character id, for the faces to assign.
     """
     named = {face.character_id for face in faces if face.character_id is not None}
     people = [cid for cid in dict.fromkeys(character_ids) if cid not in named]
-    free = [face for face in faces if face.character_id is None]
+    free = [face for face in faces if take_named or face.character_id is None]
     candidates = [face for face in free if face.features]
     scored = []
     for character_id in people:

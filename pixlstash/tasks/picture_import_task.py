@@ -11,11 +11,19 @@ from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.character import Character
+from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.db_models.project import Project
+from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import import_dedup_service, scrapheap_service
+from pixlstash.scoring import match_faces_to_characters
+from pixlstash.services import (
+    import_dedup_service,
+    operation_log_service,
+    scrapheap_service,
+)
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.services.project_membership_service import (
@@ -24,8 +32,11 @@ from pixlstash.services.project_membership_service import (
     reconcile_entity_projects_change,
 )
 from pixlstash.services.set_lock_service import locked_set_ids
+from pixlstash.services.smart_sets import claim_rows_in_session, record_hand_edit
+from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 
 logger = get_logger(__name__)
@@ -129,6 +140,9 @@ class PictureImportTask(BaseTask):
             staged_files: Sequence of ``{"file_path", "original_file_name"}``
                 dicts for each staged media file on disk.
             project_id: Optional project id to add every imported picture to.
+                This and the two targets below also apply to live pictures the
+                library already had, but not to ones restored from the
+                Scrapheap.
             set_id: Optional picture-set id every imported picture is added to
                 (a drop-to-set target).
             character_id: Optional character id every imported picture is
@@ -149,7 +163,8 @@ class PictureImportTask(BaseTask):
             origin_client_id: Originating tab's client id for origin-stamped
                 events, or ``None`` for an external client.
             restore_context: ``operation_log_service.request_context`` of the
-                commit request, recorded on the restore of any Scrapheap match.
+                commit request, recorded when known pictures join the target
+                and on the restore of any Scrapheap match.
             library_lease_release: Gives back the library read lease the
                 commit took for this import.
         """
@@ -274,6 +289,9 @@ class PictureImportTask(BaseTask):
         # arithmetic): several staged copies of one content name one id once.
         scrapheaped_picture_ids: list[int] = []
         seen_scrapheaped_ids: set[int] = set()
+        # Live pictures the staged files matched: not imported again, but they
+        # join the drop target like the new ones.
+        known_ids: set[int] = set()
         # Content hashes already accepted this run. The DB dedupe below only
         # catches files already committed; pictures are saved in batches, so two
         # byte-identical staged files in one batch would both pass the DB check.
@@ -405,6 +423,8 @@ class PictureImportTask(BaseTask):
                     file_path,
                 )
                 duplicate_count += 1
+                if match is not None:
+                    known_ids.add(match.id)
                 self._record_outcome(
                     entry, "duplicate", match.id if match is not None else None
                 )
@@ -453,6 +473,7 @@ class PictureImportTask(BaseTask):
             imported_ids.extend(self._insert_batch(pending))
 
         import_dedup_service.save_full_shas(self._db, learned)
+        self._join_known_pictures(known_ids)
 
         if scrapheaped_picture_ids:
             matched_ids = scrapheaped_picture_ids
@@ -612,143 +633,238 @@ class PictureImportTask(BaseTask):
             [pic for pic, _folder in pictures],
             priority=DBPriority.IMMEDIATE,
         )
-        if ids:
-            self._apply_project(ids)
-            self._apply_set(ids)
-            self._apply_character(ids)
+        if ids and self._has_target:
+
+            def apply_targets(session: Session, new_ids: list[int]) -> None:
+                self._apply_targets(session, new_ids)
+                session.commit()
+
+            self._db.run_task(apply_targets, ids, priority=DBPriority.IMMEDIATE)
         return ids
 
-    def _apply_project(self, imported_ids: list[int]) -> None:
-        """Add imported pictures to the drop target project (mirrors the
-        one-shot import's ``apply_import_context``)."""
-        if self._project_id is None:
-            return
-
-        def apply_project(session: Session, ids: list[int], project_id_value: int):
-            for pic in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
-                member = session.exec(
-                    select(PictureProjectMember).where(
-                        PictureProjectMember.picture_id == pic.id,
-                        PictureProjectMember.project_id == project_id_value,
-                    )
-                ).first()
-                if member is None:
-                    session.add(
-                        PictureProjectMember(
-                            picture_id=pic.id, project_id=project_id_value
-                        )
-                    )
-                pic.project_id = project_id_value
-                session.add(pic)
-            session.commit()
-
-        self._db.run_task(
-            apply_project,
-            imported_ids,
-            self._project_id,
-            priority=DBPriority.IMMEDIATE,
+    @property
+    def _has_target(self) -> bool:
+        """Whether the files were dropped on a project, a set or a person."""
+        return any(
+            target is not None
+            for target in (self._project_id, self._set_id, self._character_id)
         )
 
-    def _apply_set(self, imported_ids: list[int]) -> None:
-        """Add imported pictures to the drop target set (mirrors
+    def _join_known_pictures(self, picture_ids: set[int]) -> None:
+        """Give the drop targets to live pictures the library already had.
+
+        The same as adding them by hand: whole stacks join, it is one undo
+        step, and the other tabs are told.
+
+        Args:
+            picture_ids: The live pictures this import's files matched.
+        """
+        if not picture_ids or not self._has_target:
+            return
+        if self._set_id is not None:
+            op_type = "picture_sets.members.add"
+        elif self._character_id is not None:
+            op_type = "characters.assign"
+        else:
+            op_type = "pictures.project"
+
+        def join(session: Session) -> None:
+            self._apply_targets(
+                session, expand_picture_ids_to_stacks(session, picture_ids)
+            )
+
+        def summary(_before: dict, after: dict) -> str:
+            n = len(after)
+            return f"Added {n} picture{'' if n == 1 else 's'} already in the library"
+
+        _, operation = operation_log_service.run_recorded_metadata_task(
+            self._vault,
+            join,
+            op_type=op_type,
+            picture_ids=picture_ids,
+            expand_stacks=True,
+            summary=summary,
+            **self._restore_context,
+        )
+        if operation is None:
+            return
+        origin = {"origin_client_id": self._origin_client_id}
+        event = {
+            "picture_ids": operation["target_ids"],
+            "change_kind": "updated",
+            **origin,
+        }
+        self._vault.notify(EventType.CHANGED_PICTURES, event)
+        if self._set_id is not None:
+            # A card's set tabs are re-read only for an event that names them.
+            self._vault.notify(
+                EventType.CHANGED_PICTURES, {**event, "fields": ["set_ids"]}
+            )
+        if self._character_id is not None:
+            self._vault.notify(EventType.CHANGED_CHARACTERS, origin)
+            self._vault.notify(EventType.CHANGED_FACES, origin)
+
+    def _apply_targets(self, session: Session, picture_ids: list[int]) -> None:
+        """Add live pictures to the project, set and person the files were
+        dropped on. The caller commits."""
+        scope = scope_id_subquery(
+            session, picture_ids, name="_pixlstash_import_target_ids"
+        )
+        pictures = session.exec(
+            select(Picture)
+            .where(Picture.id.in_(scope), Picture.deleted.is_(False))
+            .order_by(Picture.id)
+        ).all()
+        self._apply_project(session, pictures)
+        self._apply_set(session, pictures)
+        self._apply_character(session, pictures)
+
+    def _apply_project(self, session: Session, pictures: list[Picture]) -> None:
+        """Add pictures to the drop target project (mirrors the one-shot
+        import's ``apply_import_context``)."""
+        if self._project_id is None:
+            return
+        if session.get(Project, self._project_id) is None:
+            logger.error(
+                "PictureImportTask: project %s vanished before association "
+                "(staging_id=%s)",
+                self._project_id,
+                self._staging_id,
+            )
+            return
+        for pic in pictures:
+            member = session.exec(
+                select(PictureProjectMember).where(
+                    PictureProjectMember.picture_id == pic.id,
+                    PictureProjectMember.project_id == self._project_id,
+                )
+            ).first()
+            if member is None:
+                session.add(
+                    PictureProjectMember(picture_id=pic.id, project_id=self._project_id)
+                )
+            pic.project_id = self._project_id
+            session.add(pic)
+
+    def _apply_set(self, session: Session, pictures: list[Picture]) -> None:
+        """Add pictures to the drop target set (mirrors
         ``picture_sets.add_picture_to_set``: ``PictureSetMember`` + project
         reconciliation when the set belongs to a project)."""
         if self._set_id is None:
             return
-
-        def apply_set(session: Session, ids: list[int], set_id_value: int):
-            picture_set = session.get(PictureSet, set_id_value)
-            if picture_set is None:
-                # Validated at commit; a race that deletes it here is logged, not
-                # silently ignored, and does not fail the (already-done) import.
-                logger.error(
-                    "PictureImportTask: set %s vanished before association "
-                    "(staging_id=%s)",
-                    set_id_value,
-                    self._staging_id,
-                )
-                return
-            if set_id_value in locked_set_ids(session, [set_id_value]):
-                # Checked at commit too, but the set can be locked while the
-                # files import, and a locked set's membership cannot change.
-                logger.warning(
-                    "PictureImportTask: set %s was locked before association; "
-                    "the imported pictures stay out of it (staging_id=%s)",
-                    set_id_value,
-                    self._staging_id,
-                )
-                return
-            member_ids: list[int] = []
-            for pic in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
-                exists = session.exec(
-                    select(PictureSetMember).where(
-                        PictureSetMember.set_id == set_id_value,
-                        PictureSetMember.picture_id == pic.id,
-                    )
-                ).first()
-                if exists is None:
-                    session.add(
-                        PictureSetMember(set_id=set_id_value, picture_id=pic.id)
-                    )
-                member_ids.append(int(pic.id))
-            # Issue #125: the set may belong to several projects, so the imported
-            # pictures join *all* of them, not just the primary FK.
-            reconcile_entity_projects_change(
-                session,
-                picture_ids=member_ids,
-                ensure_project_ids=picture_set_project_ids(session, set_id_value),
-                remove_project_ids=[],
+        picture_set = session.get(PictureSet, self._set_id)
+        if picture_set is None:
+            # Validated at commit; a race that deletes it here is logged, not
+            # silently ignored, and does not fail the (already-done) import.
+            logger.error(
+                "PictureImportTask: set %s vanished before association (staging_id=%s)",
+                self._set_id,
+                self._staging_id,
             )
-            session.commit()
-
-        self._db.run_task(
-            apply_set,
-            imported_ids,
-            self._set_id,
-            priority=DBPriority.IMMEDIATE,
+            return
+        if self._set_id in locked_set_ids(session, [self._set_id]):
+            # Checked at commit too, but the set can be locked while the
+            # files import, and a locked set's membership cannot change.
+            logger.warning(
+                "PictureImportTask: set %s was locked before association; "
+                "the imported pictures stay out of it (staging_id=%s)",
+                self._set_id,
+                self._staging_id,
+            )
+            return
+        member_ids = [int(pic.id) for pic in pictures]
+        for picture_id in member_ids:
+            exists = session.exec(
+                select(PictureSetMember).where(
+                    PictureSetMember.set_id == self._set_id,
+                    PictureSetMember.picture_id == picture_id,
+                )
+            ).first()
+            if exists is None:
+                session.add(
+                    PictureSetMember(set_id=self._set_id, picture_id=picture_id)
+                )
+        # A smart set keeps the owner's add over its filter.
+        record_hand_edit(picture_set, added=member_ids)
+        claim_rows_in_session(session, picture_set, member_ids)
+        session.add(picture_set)
+        # Issue #125: the set may belong to several projects, so the imported
+        # pictures join *all* of them, not just the primary FK.
+        reconcile_entity_projects_change(
+            session,
+            picture_ids=member_ids,
+            ensure_project_ids=picture_set_project_ids(session, self._set_id),
+            remove_project_ids=[],
         )
 
-    def _apply_character(self, imported_ids: list[int]) -> None:
-        """Associate imported pictures with the drop target character.
+    def _apply_character(self, session: Session, pictures: list[Picture]) -> None:
+        """Associate pictures with the drop target character.
 
-        Fresh imports have no faces yet, so this uses the same deferral the
-        ``POST /characters/{id}/faces`` handler uses for face-less pictures:
-        set ``Picture.pending_character_id`` (consumed by
+        Follows ``POST /characters/{id}/faces``. A picture whose faces are not
+        extracted yet, as every fresh import, gets
+        ``Picture.pending_character_id`` (consumed by
         ``Vault._process_pending_character_assignments`` once face extraction
-        runs), plus project reconciliation when the character has a project."""
+        runs). Where the faces are in, nothing reads that id any more, so the
+        best face takes the character now. Plus project reconciliation when
+        the character has a project."""
         if self._character_id is None:
             return
-
-        def apply_character(session: Session, ids: list[int], character_id_value: int):
-            character = session.get(Character, character_id_value)
-            if character is None:
-                logger.error(
-                    "PictureImportTask: character %s vanished before association "
-                    "(staging_id=%s)",
-                    character_id_value,
+        character = session.get(Character, self._character_id)
+        if character is None:
+            logger.error(
+                "PictureImportTask: character %s vanished before association "
+                "(staging_id=%s)",
+                self._character_id,
+                self._staging_id,
+            )
+            return
+        joined_ids: list[int] = []
+        portraits: list[tuple[Picture, list[Face]]] = []
+        group_shots: list[tuple[Picture, list[Face]]] = []
+        for pic in pictures:
+            faces = Face.find(session, picture_id=pic.id)
+            if faces:
+                (portraits if len(faces) == 1 else group_shots).append((pic, faces))
+            elif session.exec(
+                select(Face.id).where(Face.picture_id == pic.id).limit(1)
+            ).first():
+                # Only the "no face found" row: there is nothing to name.
+                logger.warning(
+                    "PictureImportTask: no face was found in picture %s, so it "
+                    "cannot join character %s (staging_id=%s)",
+                    pic.id,
+                    self._character_id,
                     self._staging_id,
                 )
-                return
-            pending_ids: list[int] = []
-            for pic in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
-                pic.pending_character_id = character_id_value
+                continue
+            else:
+                pic.pending_character_id = self._character_id
                 session.add(pic)
-                pending_ids.append(int(pic.id))
-            # Issue #125: the character may belong to several projects, so the
-            # imported pictures join *all* of them, not just the primary FK.
-            reconcile_entity_projects_change(
-                session,
-                picture_ids=pending_ids,
-                ensure_project_ids=character_project_ids(session, character_id_value),
-                remove_project_ids=[],
-            )
-            session.commit()
-
-        self._db.run_task(
-            apply_character,
-            imported_ids,
-            self._character_id,
-            priority=DBPriority.IMMEDIATE,
+            joined_ids.append(int(pic.id))
+        # Portraits first: for a person without reference faces they are what
+        # the faces of a group shot are compared with.
+        for batch in (portraits, group_shots):
+            matches = [
+                match_faces_to_characters(
+                    session, faces, [self._character_id], take_named=True
+                )
+                for _pic, faces in batch
+            ]
+            for (pic, faces), match in zip(batch, matches, strict=True):
+                for face in faces:
+                    if face.id in match:
+                        face.character_id = self._character_id
+                        session.add(face)
+                        # The embedded text names the people in the picture.
+                        pic.text_embedding = None
+                        session.add(pic)
+        # Issue #125: the character may belong to several projects, so the
+        # imported pictures join *all* of them, not just the primary FK.
+        reconcile_entity_projects_change(
+            session,
+            picture_ids=joined_ids,
+            ensure_project_ids=character_project_ids(session, self._character_id),
+            remove_project_ids=[],
         )
 
     def _cleanup_staging_dir(self) -> None:

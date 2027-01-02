@@ -29,7 +29,16 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import select
 
-from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
+from pixlstash.db_models import (
+    Character,
+    Face,
+    Picture,
+    PictureProjectMember,
+    PictureSet,
+    PictureSetMember,
+    PictureStack,
+    Tag,
+)
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.routes.pictures import _import as import_routes
@@ -40,6 +49,7 @@ from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
@@ -150,6 +160,19 @@ def _wait_for_stage(client, staging_id, target=("completed", "failed"), timeout_
             return last
         time.sleep(0.1)
     raise AssertionError(f"Staging {staging_id} did not reach {target}: {last}")
+
+
+def _wait_for_import(client, task_id, timeout_s=30):
+    """Poll a one-shot import until it ends; it must end as completed."""
+    deadline = time.time() + timeout_s
+    last = None
+    while time.time() < deadline:
+        r = client.get(f"{API}/pictures/import/status", params={"task_id": task_id})
+        last = r.json()
+        if last.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert last.get("status") == "completed", last
 
 
 def test_staging_import_happy_path(owner_server):
@@ -897,6 +920,55 @@ def test_a_set_locked_during_the_import_gains_no_members(owner_server, monkeypat
     assert (imported is not None, _set_member_ids(srv, set_id)) == (True, set())
 
 
+@pytest.mark.parametrize(
+    "one_shot, creates_with",
+    [(False, "create_picture_from_file"), (True, "create_picture_from_bytes")],
+)
+def test_a_project_deleted_during_the_import_does_not_stop_it(
+    owner_server, monkeypatch, one_shot, creates_with
+):
+    """The project is checked before the files are read, but it can be deleted
+    while they import: every picture is still imported, outside the project."""
+    srv, client = owner_server
+    project_id = srv.vault.db.run_task(_make_project)
+    create_picture = getattr(ImageUtils, creates_with)
+    deletions = []
+
+    def delete_the_project_then_create(*args, **kwargs):
+        if not deletions:
+            deletions.append(client.delete(f"{API}/projects/{project_id}").status_code)
+        return create_picture(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ImageUtils, creates_with, staticmethod(delete_the_project_then_create)
+    )
+    # One database write per picture, so that files are left when it is gone.
+    monkeypatch.setattr(picture_import_task, "_INSERT_BATCH", 1)
+    files = [
+        ("file", (f"p{n}.png", _png_bytes((n, n, 90)), "image/png")) for n in range(3)
+    ]
+    if one_shot:
+        r = client.post(
+            f"{API}/pictures/import",
+            files=files,
+            data={"project_id": str(project_id)},
+        )
+        assert r.status_code == 200, r.text
+        _wait_for_import(client, r.json()["task_id"])
+    else:
+        staging = f"{API}/pictures/import/staging"
+        r = client.post(staging, json={"project_id": project_id})
+        staging = f"{staging}/{r.json()['staging_id']}"
+        assert client.post(f"{staging}/files", files=files).status_code == 200
+        assert client.post(f"{staging}/commit").status_code == 200
+        status = _wait_for_stage(client, r.json()["staging_id"])
+        assert status["stage"] == "completed", status
+
+    assert deletions == [200]
+    projects = srv.vault.db.run_task(lambda s: s.exec(select(Picture.project_id)).all())
+    assert projects == [None] * 3
+
+
 def test_project_id_still_associates(owner_server):
     srv, client = owner_server
     project_id = srv.vault.db.run_task(_make_project)
@@ -905,6 +977,117 @@ def test_project_id_still_associates(owner_server):
     assert (
         srv.vault.db.run_task(lambda s: s.get(Picture, pic_id).project_id) == project_id
     )
+
+
+def _picture_ids(srv) -> list[int]:
+    return srv.vault.db.run_task(
+        lambda s: s.exec(select(Picture.id).order_by(Picture.id)).all()
+    )
+
+
+def test_a_known_file_joins_the_target_it_is_dropped_on(owner_server):
+    """A file the library already has joins the set and the project like a new
+    one, with its whole stack, and one Undo takes all of them out again."""
+    srv, client = owner_server
+    _import_one(client, {}, data=_png_bytes((10, 20, 30)))
+    _import_one(client, {}, data=_png_bytes((30, 20, 10)))
+    known, stack_mate = _picture_ids(srv)
+
+    def stack_them(session):
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        for position, picture_id in enumerate((known, stack_mate)):
+            picture = session.get(Picture, picture_id)
+            picture.stack_id = stack.id
+            picture.stack_position = position
+        session.commit()
+
+    srv.vault.db.run_task(stack_them)
+    set_id = _make_set(srv)
+    project_id = srv.vault.db.run_task(_make_project)
+
+    def project_members():
+        return sorted(
+            srv.vault.db.run_task(
+                lambda s: s.exec(
+                    select(PictureProjectMember.picture_id).where(
+                        PictureProjectMember.project_id == project_id
+                    )
+                ).all()
+            )
+        )
+
+    target = {"set_id": set_id, "project_id": project_id}
+    for _again in range(2):
+        _import_one(client, target, data=_png_bytes((10, 20, 30)))
+        assert _picture_ids(srv) == [known, stack_mate]
+        assert _set_member_ids(srv, set_id) == {known, stack_mate}
+        assert project_members() == [known, stack_mate]
+
+    r = client.post(f"{API}/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _set_member_ids(srv, set_id) == set()
+    assert project_members() == []
+
+
+def test_a_known_file_joins_the_person_it_is_dropped_on(owner_server, monkeypatch):
+    """Nothing reads the pending id of a picture whose faces are already in, so
+    its face takes the person during the import, whoever it named. Undo gives
+    the face back."""
+    srv, client = owner_server
+    # The finder has to stay registered, or the import is refused. It only must
+    # not look at this test's pictures.
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    _import_one(client, {}, data=_png_bytes((10, 20, 30)))
+    _import_one(client, {}, data=_png_bytes((30, 20, 10)))
+    extracted, waiting = _picture_ids(srv)
+    other = _make_character(srv, "somebody-else")
+    person = _make_character(srv)
+
+    def add_face(session):
+        session.add(
+            Face(
+                picture_id=extracted,
+                face_index=0,
+                character_id=other,
+                bbox=[0, 0, 10, 10],
+            )
+        )
+        session.commit()
+
+    srv.vault.db.run_task(add_face)
+
+    def people():
+        def read(session):
+            face = session.exec(
+                select(Face.character_id).where(Face.picture_id == extracted)
+            ).one()
+            return (
+                face,
+                session.get(Picture, extracted).pending_character_id,
+                session.get(Picture, waiting).pending_character_id,
+            )
+
+        return srv.vault.db.run_task(read)
+
+    staging_id = client.post(
+        f"{API}/pictures/import/staging", json={"character_id": person}
+    ).json()["staging_id"]
+    for name, color in (("a.png", (10, 20, 30)), ("b.png", (30, 20, 10))):
+        r = client.post(
+            f"{API}/pictures/import/staging/{staging_id}/files",
+            files=[("file", (name, _png_bytes(color), "image/png"))],
+        )
+        assert r.status_code == 200, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    _wait_for_stage(client, staging_id, target=("completed",))
+    assert people() == (person, None, person)
+
+    r = client.post(f"{API}/operations/undo")
+    assert r.status_code == 200, r.text
+    assert people() == (other, None, None)
 
 
 def _make_project(session):
