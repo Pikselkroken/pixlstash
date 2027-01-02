@@ -539,7 +539,7 @@ class WsBroadcasterMixin:
                 stale.append(client)
                 continue
             # The expiry timer can run late, as after the machine slept, so a
-            # socket whose token has expired by the wall clock is closed
+            # socket whose credential has expired by the wall clock is closed
             # instead of sent to. Its handler can take a while to end, and other
             # broadcasts can start meanwhile, so it leaves the list here and only
             # the broadcast that removed it closes it.

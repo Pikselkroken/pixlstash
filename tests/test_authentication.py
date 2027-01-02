@@ -745,6 +745,62 @@ def test_a_token_removed_mid_lookup_cannot_mint_a_replacement(server, monkeypatc
             assert len(owner.get(f"{API_PREFIX}/users/me/token").json()) == 0
 
 
+def test_a_session_ends_30_days_after_sign_in(server, monkeypatch):
+    """A password session, and sessions signed in with a token that never
+    expires and with one that expires later, work until 30 days after sign-in
+    and are refused from then on. A session nobody presents again is
+    forgotten at the next sign-in. The seeded desktop session has no end."""
+    monkeypatch.setenv(server.auth.DESKTOP_SESSION_ENV, DESKTOP_TOKEN)
+
+    class _Clock(datetime):
+        at = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    signed_in_at = _Clock.at
+    monkeypatch.setattr(auth_module, "datetime", _Clock)
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        lasting = _create_token(owner, description="lasting", scope="ALL")
+        later = _create_token(
+            owner,
+            description="later",
+            scope="ALL",
+            expires_at=(signed_in_at + timedelta(days=90)).isoformat(),
+        )
+        signed_in = [owner]
+        for created in (lasting, later):
+            client = TestClient(server.api)
+            response = client.post(
+                f"{API_PREFIX}/login", json={"token": created["token"]}
+            )
+            assert response.status_code == 200, response.text
+            signed_in.append(client)
+        abandoned = TestClient(server.api)
+        _claim_owner(abandoned)
+        (abandoned_id,) = abandoned.cookies.values()
+        assert abandoned_id in server.auth.active_session_ids
+        assert server.auth.seed_desktop_session() == DESKTOP_TOKEN
+        desktop = TestClient(server.api)
+        desktop.cookies.set("session_id", DESKTOP_TOKEN)
+
+        _Clock.at = signed_in_at + timedelta(days=30) - timedelta(seconds=1)
+        for client in signed_in:
+            assert client.get(f"{API_PREFIX}/protected").status_code == 200
+
+        _Clock.at = signed_in_at + timedelta(days=30)
+        for client in signed_in:
+            assert client.get(f"{API_PREFIX}/protected").status_code == 401
+
+        with TestClient(server.api) as fresh:
+            _claim_owner(fresh)
+            assert fresh.get(f"{API_PREFIX}/protected").status_code == 200
+        assert abandoned_id not in server.auth.active_session_ids
+        assert desktop.get(f"{API_PREFIX}/protected").status_code == 200
+
+
 # --- Seamless desktop (Electron) loopback session ---------------------------
 
 DESKTOP_TOKEN = "desktop-session-token-0123456789abcdef"

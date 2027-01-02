@@ -793,7 +793,8 @@ class WebSocketAuth:
         library_uuid: The library the credential is pinned to, if any.
         session_id: The cookie session that opened the socket, if it was one.
         token_public_id: The token that opened the socket, if it was one.
-        expires_at: When that token expires, if it does.
+        expires_at: When the credential that opened the socket expires, if
+            it does.
     """
 
     user_id: int
@@ -900,9 +901,11 @@ class AuthService:
         # Token-derived cookie sessions keep the token's library pin. Password
         # and ordinary browser/desktop sessions are absent and follow switches.
         self._library_uuid_by_session: dict[str, str] = {}
-        # Token-derived sessions also keep the token's expiry, so the session
-        # ends when its credential would have. See _live_session.
+        # Every signed-in session but the seeded desktop one ends
+        # _SESSION_MAX_AGE after sign-in, or when the token it was signed in
+        # with expires if that is sooner. See _live_session.
         self._expires_at_by_session: dict[str, datetime] = {}
+        self._SESSION_MAX_AGE = timedelta(days=30)
         self._session_lock = threading.Lock()
         # The pre-authenticated Electron desktop owner session, if seeded (see
         # seed_desktop_session). It grants full owner access and is therefore
@@ -1075,7 +1078,7 @@ class AuthService:
     def check_websocket_expiry(
         self, lease: int, *, now: Optional[datetime] = None, rearm: bool = False
     ) -> None:
-        """Close the socket if its token has expired by the wall clock.
+        """Close the socket if its credential has expired by the wall clock.
 
         Args:
             lease: The socket's admission lease.
@@ -1460,7 +1463,7 @@ class AuthService:
         user_id: int,
         token_public_id: Optional[str] = None,
         token_library_uuid: Optional[str] = None,
-        token_expires_at: Optional[datetime] = None,
+        expires_at: Optional[datetime] = None,
     ) -> None:
         """Record an authenticated session and the token that created it.
 
@@ -1468,7 +1471,10 @@ class AuthService:
         :meth:`_drop_sessions_for_tokens` can end it if the token is later
         removed, keeping a session's lifetime within its credential's. A
         password login and the seeded desktop session pass ``None`` and are
-        unaffected by token removal.
+        unaffected by token removal. *expires_at* ends the session at that
+        moment, as :meth:`_live_session` reads it; the desktop session
+        passes ``None`` and has no end. Sessions already past their end are
+        forgotten here, so the map does not keep every abandoned sign-in.
 
         The link is made on ``UserToken.public_id`` rather than on the integer
         primary key, because the key has to stay meaningful for as long as the
@@ -1476,7 +1482,15 @@ class AuthService:
         created (issue #666).
         """
         with self._session_lock:
+            now = datetime.now(timezone.utc)
+            expired = [
+                expired_id
+                for expired_id, ends_at in self._expires_at_by_session.items()
+                if ends_at <= now
+            ]
             self.active_session_ids[session_id] = user_id
+            if expires_at is not None:
+                self._expires_at_by_session[session_id] = expires_at
             if token_public_id is not None:
                 self._sessions_by_token_public_id.setdefault(
                     token_public_id, set()
@@ -1484,8 +1498,8 @@ class AuthService:
                 self._token_public_id_by_session[session_id] = token_public_id
                 if token_library_uuid is not None:
                     self._library_uuid_by_session[session_id] = token_library_uuid
-                if token_expires_at is not None:
-                    self._expires_at_by_session[session_id] = token_expires_at
+        for expired_id in expired:
+            self._forget_session(expired_id)
 
     def _session_user_id(self, session_id: Optional[str]) -> Optional[int]:
         """The user a session cookie authenticates, or None."""
@@ -1496,8 +1510,8 @@ class AuthService:
         """The live session a cookie names, or None.
 
         The one read of the session table for authentication: HTTP, the
-        WebSocket handshake and check-session all ask it, so a session made
-        from an expiring token stops working everywhere at once. An expired
+        WebSocket handshake and check-session all ask it, so a session stops
+        working everywhere at once when it expires. An expired
         session is forgotten here, which also closes any socket it opened that
         its expiry timer has not.
 
@@ -1517,9 +1531,9 @@ class AuthService:
         if expires_at is None or expires_at > datetime.now(timezone.utc):
             return LiveSession(user_id, token_public_id, library_uuid)
         self._logger.info(
-            "Session from token %s ended: the token expired at %s.",
-            token_public_id,
+            "Session ended: it expired at %s (token %s).",
             expires_at,
+            token_public_id,
         )
         self._forget_session(session_id)
         return None
@@ -2683,8 +2697,8 @@ class AuthService:
                 library_uuid = self._library_uuid_by_session.get(session_id)
                 if library_uuid not in (None, self.active_library_uuid()):
                     return None
-                # A session made from an expiring token closes its socket
-                # when the token expires, as the token's own socket does.
+                # A session closes its socket when it expires, as an
+                # expiring token's own socket does.
                 with self._session_lock:
                     expires_at = self._expires_at_by_session.get(session_id)
                 return WebSocketAuth(
@@ -3829,7 +3843,7 @@ class AuthService:
 
         session_token_public_id: Optional[str] = None
         session_library_uuid: Optional[str] = None
-        session_expires_at: Optional[datetime] = None
+        token_expires_at: Optional[datetime] = None
         if request.token:
             user = self.get_user()
             if not user:
@@ -3880,7 +3894,7 @@ class AuthService:
                 )
                 raise HTTPException(status_code=401, detail="Invalid token")
             session_token_public_id = matched_token.public_id
-            session_expires_at = matched_token.expires_at
+            token_expires_at = matched_token.expires_at
             if not token_covers_library(matched_token, self.active_library_uuid()):
                 raise HTTPException(
                     status_code=403,
@@ -3946,12 +3960,15 @@ class AuthService:
         session_id = str(uuid.uuid4())
         if not user or user.id is None:
             raise HTTPException(status_code=500, detail="User not found")
+        session_expires_at = datetime.now(timezone.utc) + self._SESSION_MAX_AGE
+        if token_expires_at is not None:
+            session_expires_at = min(session_expires_at, token_expires_at)
         self._register_session(
             session_id,
             user.id,
             token_public_id=session_token_public_id,
             token_library_uuid=session_library_uuid,
-            token_expires_at=session_expires_at,
+            expires_at=session_expires_at,
         )
         if session_token_public_id is not None:
             self._confirm_session_token_still_exists(
