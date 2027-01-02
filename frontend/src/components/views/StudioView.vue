@@ -353,6 +353,7 @@
         <AppInput
           v-model="newName"
           label="Name"
+          maxlength="200"
           placeholder="Rain at the taxi rank"
           autofocus
           data-testid="studio-new-name"

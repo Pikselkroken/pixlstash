@@ -48,11 +48,20 @@ export function duplicateReason(card) {
     : "";
 }
 
-/** A name not among `taken`: "Pub copy", then "Pub copy 2", … */
-export function copyName(name, taken) {
+/** The most characters the server keeps in a scene name. */
+const SCENE_NAME_MAX = 200;
+
+/**
+ * A name not among `taken`: "Pub copy", then "Pub copy 2", … The name is cut
+ * so the copy has at most `maxLength` characters, counted by code point as the
+ * server counts them.
+ */
+export function copyName(name, taken, maxLength = Infinity) {
   const used = new Set(taken);
+  const chars = Array.from(name);
   for (let n = 1; ; n += 1) {
-    const candidate = n === 1 ? `${name} copy` : `${name} copy ${n}`;
+    const suffix = n === 1 ? " copy" : ` copy ${n}`;
+    const candidate = chars.slice(0, maxLength - suffix.length).join("") + suffix;
     if (!used.has(candidate)) return candidate;
   }
 }
@@ -64,7 +73,7 @@ export function copyName(name, taken) {
  * kind. Returns the copy's `{ id, name }`.
  */
 export async function duplicateCard(card, takenNames) {
-  const name = copyName(card.name, takenNames);
+  const name = copyName(card.name, takenNames, card.kind === "scene" ? SCENE_NAME_MAX : Infinity);
   if (card.kind === "scene") {
     const scene = await getScene(card.id);
     const made = await createScene({

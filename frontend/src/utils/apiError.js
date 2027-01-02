@@ -27,6 +27,7 @@ import { isLockedRefusal, lockedSetsSentence } from "./dedup";
  */
 export function errorDetail(err) {
   const detail = err?.response?.data?.detail;
+  if (Array.isArray(detail)) return tooLongSentence(detail);
   if (typeof detail === "string") return detail.trim();
   if (isLockedRefusal(err)) return lockedSetsSentence(detail?.sets);
   if (typeof detail?.message === "string") return detail.message.trim();
@@ -46,6 +47,23 @@ export function errorDetail(err) {
  */
 export function errorMessage(err, fallback) {
   return errorDetail(err) || err?.message || fallback;
+}
+
+/**
+ * The sentence for a text field over the server's length limit, or "".
+ *
+ * FastAPI refuses a request with a list of `{type, loc, msg}`. The other types
+ * mostly name a mistake in the request itself, which nobody can fix by typing.
+ *
+ * @param {Array<{type: string, loc: Array, msg: string}>} errors
+ * @returns {string}
+ */
+function tooLongSentence(errors) {
+  const error = errors.find((entry) => entry?.type === "string_too_long");
+  const limit = error?.msg?.match(/\d+/)?.[0];
+  const field = error?.loc?.findLast((part) => typeof part === "string");
+  if (!limit || !field) return "";
+  return `Too long: the ${field.replaceAll("_", " ")} can have at most ${limit} characters.`;
 }
 
 /**
