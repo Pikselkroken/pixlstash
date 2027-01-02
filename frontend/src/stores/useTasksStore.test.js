@@ -81,6 +81,65 @@ describe("a credential change", () => {
   });
 });
 
+describe("the poll cadence", () => {
+  // A face pass mid-library: background work, shown only in the task list.
+  const WORKERS = {
+    FaceExtractionTask: {
+      label: "faces_extracted",
+      current: 100,
+      total: 12085,
+      remaining: 11985,
+      status: "running",
+      running: true,
+      active: true,
+    },
+  };
+
+  it("keeps the idle rate for background work with the task list closed", async () => {
+    vi.useFakeTimers();
+    const store = useTasksStore();
+    getWorkerProgress.mockResolvedValue({ ...answer(), workers: WORKERS });
+    store.startPolling();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.hasActiveTasks).toBe(true);
+      expect(getWorkerProgress).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(getWorkerProgress).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getWorkerProgress).toHaveBeenCalledTimes(2);
+
+      // The open list still gets the fast rate.
+      store.setTasksTabOpen(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getWorkerProgress).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(getWorkerProgress).toHaveBeenCalledTimes(4);
+    } finally {
+      store.setTasksTabOpen(false);
+      store.stopPolling();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the fast rate for a run the user started", async () => {
+    vi.useFakeTimers();
+    const store = useTasksStore();
+    getWorkerProgress.mockResolvedValue(answer([RUN]));
+    store.startPolling();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getWorkerProgress).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(getWorkerProgress).toHaveBeenCalledTimes(2);
+    } finally {
+      store.stopPolling();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("the runs in flight", () => {
   it("are read from the poll, and gone when the poll stops listing them", async () => {
     const store = useTasksStore();
