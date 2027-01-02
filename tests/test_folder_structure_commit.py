@@ -2015,6 +2015,15 @@ def test_a_reference_commit_refuses_a_root_that_swallows_another(owner_env):
         )
 
 
+def test_a_reference_commit_refuses_the_folder_that_holds_every_share(owner_env):
+    """Wrong if a reference-mode commit takes a root the "add a reference folder"
+    route refuses: every scan then refuses the row it made."""
+    from pixlstash.services import folder_structure_commit_service as svc
+
+    with pytest.raises(svc.CommitError, match="Choose one share"):
+        svc.register_reference_folder(owner_env["server"], "/run/user/1000/gvfs")
+
+
 def test_a_reference_commit_refuses_a_symlink_to_a_registered_root(owner_env):
     """The conflict check is a string comparison, and two names for one
     directory do not compare equal. The "add a reference folder" route stores

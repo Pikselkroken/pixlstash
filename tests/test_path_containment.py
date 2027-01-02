@@ -382,6 +382,20 @@ def test_blocklist_allows_a_removable_drive_under_run_media():
     assert validate_reference_folder_path("/run/mediax") is not None
 
 
+def test_blocklist_allows_gvfs_shares_and_the_document_portal_under_run_user():
+    """GVFS mounts network shares in `/run/user/<uid>/gvfs` and Flatpak's
+    document portal serves files from `/run/user/<uid>/doc`, so a folder on
+    either is accepted. The rest of `/run/user/<uid>` holds sockets and runtime
+    state, such as GVFS's own `gvfsd`, and still refuses.
+    """
+    share = "/run/user/1000/gvfs/smb-share:server=nas,share=photos"
+    assert validate_reference_folder_path(share) is None
+    assert validate_reference_folder_path("/run/user/1000/doc/1a2b3c4d") is None
+
+    assert validate_reference_folder_path("/run/user/1000/gvfsd") is not None
+    assert validate_reference_folder_path("/run/user/1000/systemd") is not None
+
+
 def test_macos_private_prefix_blocks_system_paths_but_not_the_temp_aliases(
     monkeypatch,
 ):
@@ -1492,6 +1506,21 @@ def test_reference_root_refuses_the_filesystem_root_and_account_containers():
     # the wider one, and it must keep answering for them.
     assert validate_reference_folder_path("/") is None
     assert validate_reference_folder_path("/home") is None
+
+
+@pytest.mark.parametrize("place", ["/run/user/1000/gvfs", "/run/user/1000/doc"])
+def test_reference_root_takes_a_share_but_not_the_folder_that_holds_them_all(place):
+    """Wrong if the folder of every share can be scanned as one: a disconnected
+    share is only a missing folder in it, and its pictures' rows were removed."""
+    refusal = validate_reference_root(place)
+    assert refusal is not None and "Choose one share" in refusal
+    assert validate_reference_root(place + "/") == refusal
+
+    share = place + "/smb-share:server=nas,share=photos"
+    assert validate_reference_root(share) is None
+    assert validate_reference_root(share + "/2024") is None
+    # Browsing walks through it to reach a share.
+    assert validate_reference_folder_path(place) is None
 
 
 def test_reference_root_still_accepts_an_ordinary_folder_and_its_children(tmp_path):

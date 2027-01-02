@@ -3,6 +3,7 @@
 import ipaddress
 import ntpath
 import os
+import re
 import socket
 import sys
 from functools import cache
@@ -82,10 +83,15 @@ _RESOLVED_ALIASES: frozenset[str] = frozenset(
     ]
 )
 
-# udisks2 mounts removable drives under `/run/media/<user>` on Fedora, Arch and
-# openSUSE. Debian and Ubuntu mount them under `/media/<user>`, which no entry
-# blocks. The rest of `/run` is runtime state and stays blocked.
-_REMOVABLE_MEDIA = "/run/media"
+# The user mounts under `/run`: udisks2's removable drives in
+# `/run/media/<user>` on Fedora, Arch and openSUSE (Debian and Ubuntu use
+# `/media/<user>`, which no entry blocks), and GVFS network shares and Flatpak's
+# document portal in `/run/user/<uid>/gvfs` and `/run/user/<uid>/doc`. The rest
+# of `/run` is runtime state and stays blocked.
+_USER_MOUNTS_UNDER_RUN = re.compile(r"/run/(media|user/\d+/(gvfs|doc))(/|\Z)")
+# The two that hold every share and document as a plain folder, not as a mount
+# point of its own, so a scan cannot tell a disconnected one from a deleted one.
+_HOLDS_EVERY_SHARE = re.compile(r"/run/user/\d+/(gvfs|doc)")
 
 _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
     [
@@ -98,11 +104,7 @@ _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
 
 # Every folder named above, for `folder_holding`, which looks each up once.
 _SYSTEM_FOLDERS: frozenset[str] = (
-    _LINUX_BLOCKLIST
-    | _MACOS_BLOCKLIST
-    | _WINDOWS_BLOCKLIST
-    | _RESOLVED_ALIASES
-    | {_REMOVABLE_MEDIA}
+    _LINUX_BLOCKLIST | _MACOS_BLOCKLIST | _WINDOWS_BLOCKLIST | _RESOLVED_ALIASES
 )
 
 NUL_PATH_ERROR = "Path must not contain a NUL character."
@@ -249,9 +251,12 @@ def validate_reference_folder_path(path: str) -> str | None:
     # rather than at each call site, which is how seven of them came to be
     # missing it. An unmounted or not-yet-created path resolves as far as it
     # exists, which keeps the Docker pending-mount callers working.
-    allowed = (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA)
-    held = folder_holding(path, (*allowed, *_get_blocklist()))
-    if held is None or held[0] in allowed:
+    held = folder_holding(path, (*_RESOLVED_ALIASES, *_get_blocklist()))
+    if held is None or held[0] in _RESOLVED_ALIASES:
+        return None
+    if held[0] == "/run" and _USER_MOUNTS_UNDER_RUN.match(
+        os.path.realpath(os.path.normpath(path))
+    ):
         return None
     return f"Path is in a restricted system directory: {held[0]}"
 
@@ -267,6 +272,10 @@ _ROOT_REFUSAL = (
 _CONTAINER_REFUSAL = (
     "A folder holding every user's files cannot be a reference folder. "
     "Choose one folder inside it."
+)
+_EVERY_SHARE_REFUSAL = (
+    "A folder holding every network share or shared document cannot be a "
+    "reference folder. Choose one share or folder inside it."
 )
 
 
@@ -343,7 +352,9 @@ def validate_reference_root(path: str) -> str | None:
     through, so they stay allowed there. A reference folder is indexed and, on
     a scrapheap purge, deleted from, so it must be one directory the owner
     chose: the filesystem root or ``/home`` (``/Users``, ``C:\\Users``) would make
-    the whole disk or every account's files the library's. This is the check
+    the whole disk or every account's files the library's. The folder that holds
+    every GVFS share is refused too: once one share is disconnected, a scan would
+    remove its pictures from the library. This is the check
     every path that *becomes* a reference root goes through, and the one a
     stored row is checked against before it is used.
 
@@ -353,7 +364,10 @@ def validate_reference_root(path: str) -> str | None:
     error = validate_reference_folder_path(path)
     if error:
         return error
-    return whole_disk_refusal(os.path.realpath(os.path.normpath(path)))
+    resolved = os.path.realpath(os.path.normpath(path))
+    if _HOLDS_EVERY_SHARE.fullmatch(resolved):
+        return _EVERY_SHARE_REFUSAL
+    return whole_disk_refusal(resolved)
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:

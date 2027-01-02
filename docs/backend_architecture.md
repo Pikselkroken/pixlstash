@@ -9928,10 +9928,12 @@ of the owner's folder names, tree shape and picture counts — so polling must n
 be a lower bar than starting.
 
 Creating or repointing a reference folder (`POST` and `PATCH
-/reference-folders`) runs `validate_reference_root`, which also refuses the
-filesystem root and the account containers, and every consumer re-checks the
-stored row. The read here stays on the wider check, because it only walks a
-folder the owner named.
+/reference-folders`, and a commit with `mode=reference`) runs
+`validate_reference_root`, which also refuses the filesystem root, the account
+containers and the folders that hold every GVFS share or portal document
+(`/run/user/<uid>/gvfs` and `doc`; a share inside is accepted), and every
+consumer re-checks the stored row. The read here stays on the wider check,
+because it only walks a folder the owner named.
 
 `POST` runs `validate_reference_folder_path` on the **realpath**, which is
 deliberately stricter than `GET /filesystem/browse`, which validates the raw
