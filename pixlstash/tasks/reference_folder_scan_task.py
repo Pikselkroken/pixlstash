@@ -62,6 +62,7 @@ from pixlstash.utils.caption_file_utils import (
     writeback_target,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_EXTENSION
+from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import (
     has_hidden_component,
@@ -1666,10 +1667,10 @@ class ReferenceFolderScanTask(BaseTask):
         disk_paths: set[str],
         unscanned_roots: list[str],
     ) -> frozenset[str]:
-        """Store the current ``pixel_sha`` and ``size_bytes`` of the indexed
-        files the watcher reported as changed, and return the ones it could not
-        read or that lie under a subtree this scan did not enter, for the
-        folder's next scan.
+        """Store the current ``pixel_sha``, ``size_bytes`` and picture size of
+        the indexed files the watcher reported as changed, and return the ones
+        it could not read or that lie under a subtree this scan did not enter,
+        for the folder's next scan.
 
         A rename is paired with its row by those two columns
         (:meth:`_match_moved_paths`), so a file saved over after it was indexed
@@ -1678,11 +1679,16 @@ class ReferenceFolderScanTask(BaseTask):
         reads at most 128 KiB of a file. An edit made while nothing was
         watching is not reported, and is not seen here.
 
+        The edit may have turned or cropped the picture. The tile is laid out
+        from the stored width, height and orientation, so they are read again,
+        and the thumbnail finder renders the new pixels.
+
         A picture in the scrapheap keeps the hash it was binned with: Delete
         forever removes a reference-folder file only while its content still
         matches that hash, so a file saved over a binned one is kept.
         """
         found: list[tuple[Picture, str, int]] = []
+        shapes: dict[int, tuple[int, int, int]] = {}
         unread: set[str] = set()
         for path in sorted(self.changed_paths):
             picture = existing_by_path.get(path)
@@ -1707,6 +1713,10 @@ class ReferenceFolderScanTask(BaseTask):
                 continue
             if (pixel_sha, size_bytes) != (picture.pixel_sha, picture.size_bytes):
                 found.append((picture, pixel_sha, size_bytes))
+                shape = ImageUtils.load_metadata(path)  # logs its own failure
+                if shape is not None:
+                    height, width, _channels = shape
+                    shapes[picture.id] = (width, height, read_orientation(path))
         if not found:
             return frozenset(unread)
 
@@ -1720,6 +1730,14 @@ class ReferenceFolderScanTask(BaseTask):
                     continue
                 pic.pixel_sha = pixel_sha
                 pic.size_bytes = size_bytes
+                if pic_id in shapes:
+                    pic.width, pic.height, orientation = shapes[pic_id]
+                    # A row without one waits for OrientationTask, which turns
+                    # its Segment boxes too.
+                    if pic.orientation is not None:
+                        pic.orientation = orientation
+                pic.thumbnail_width = None
+                pic.thumbnail_height = None
                 session.add(pic)
                 stored.add(pic_id)
             session.commit()

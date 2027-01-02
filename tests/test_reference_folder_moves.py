@@ -491,6 +491,44 @@ def test_a_file_saved_over_after_indexing_keeps_its_picture_when_moved(
     assert after.file_path == moved_to
 
 
+def test_a_picture_turned_in_another_program_gets_its_new_size(server, tmp_path):
+    """An editor that turns a picture saves the pixels upright and drops the
+    orientation tag, so the row's width, height and orientation are all old."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = os.path.join(folder_dir, "turned.jpg")
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 40), (10, 20, 30)).save(path, exif=exif)
+    os.utime(path, (time.time() - 600,) * 2)
+    _run_scan(server, folder_id, folder_dir)
+    [indexed] = _pictures(server, folder_dir)
+    assert (indexed.width, indexed.height) == (80, 40)
+    assert indexed.thumbnail_width
+
+    def store_orientation(session):
+        session.get(Picture, indexed.id).orientation = 6
+        session.commit()
+
+    server.vault.db.run_task(store_orientation)
+
+    Image.new("RGB", (40, 80), (10, 20, 30)).save(path)
+    ReferenceFolderScanTask(
+        database=server.vault.db,
+        folder_id=folder_id,
+        folder_path=folder_dir,
+        resolved_path=folder_dir,
+        changed_paths=frozenset({path}),
+    )._run_task()
+
+    [after] = _pictures(server, folder_dir)
+    assert after.id == indexed.id
+    assert (after.width, after.height, after.orientation) == (40, 80, 1)
+    assert (after.thumbnail_width, after.thumbnail_height) == (None, None), (
+        "the thumbnail of the old pixels still counts as current"
+    )
+
+
 def test_changed_files_a_scan_did_not_read_go_to_the_next_scan(
     server, monkeypatch, tmp_path
 ):
