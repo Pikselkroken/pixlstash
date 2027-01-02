@@ -566,12 +566,7 @@ async function startImport(files, options = {}) {
               reportUpload();
             },
           });
-          arrivals.markSkipped(
-            importRunId,
-            batchKeys,
-            batch,
-            stagedBatch.skipped,
-          );
+          arrivals.markSkipped(importRunId, stagedBatch.refused);
           clearInterval(noProgressTimer);
           clearTimeout(timeout);
           if (controller === currentImportController.value) {

@@ -3022,9 +3022,20 @@ order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` 
 picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
 entries share the zip's key; a cancelled run's unreached files have no entry.
 
+**Why staging refused a file.** The `POST .../staging/{id}/files` answer names each file it did not stage in
+`skipped[]` and, in the same order, gives `refused[]`: `{name, key, reason}` per file, `key` the form field sent
+with it. `reason` is `unsupported` (not a picture, video, caption or zip, or a zip with no picture or video in it),
+`empty` (no bytes), `unreadable` (a damaged zip, a zip none of whose pictures or videos could be staged, a caption
+or file the server could not read or store) or
+`cancelled` (the session stopped while a zip was unpacked). The arriving tiles show `empty` as "Empty file",
+`unreadable` as "Could not be read" (both in the failed state, counted as could not be read) and `unsupported` as
+"Not a supported format". `refused[]` is additive: `skipped[]` keeps its
+shape for older clients.
+
 **A damaged file inside a zip.** On the staging path, a picture or caption in a zip that cannot be read or written
 (damaged, password protected, an unknown compression method, a full disk) does not stop the others: it counts in
-`staged` and ends as `failed`. A zip with no readable picture or video is listed in `skipped`. The one-shot import
+`staged` and ends as `failed`. A zip with no readable picture or video is listed in `skipped`
+and `refused`. The one-shot import
 refuses the whole request with `400` instead. Both paths leave out the `__MACOSX/` files macOS adds to a zip.
 
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,

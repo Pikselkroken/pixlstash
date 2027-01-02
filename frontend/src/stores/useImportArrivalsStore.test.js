@@ -94,11 +94,42 @@ describe("useImportArrivalsStore (#2512)", () => {
     const store = useImportArrivalsStore();
     const files = [file("ok.png"), file("bad.png")];
     const keys = store.begin("r1", files);
-    store.markSkipped("r1", keys, files, ["bad.png"]);
+    store.markSkipped("r1", [
+      { name: "bad.png", key: keys[1], reason: "unsupported" },
+    ]);
     const run = store.runs[0];
     expect(run.tiles.map((t) => t.state)).toEqual(["uploading", "unsupported"]);
     expect(run.total).toBe(1);
     expect(run.counts.unsupported).toBe(1);
+  });
+
+  it("shows an empty or unreadable file as could not be read, not as unsupported", () => {
+    const store = useImportArrivalsStore();
+    const files = [file("empty.png", 0), file("broken.zip"), file("docs.zip")];
+    const keys = store.begin("r1", files);
+    store.markSkipped("r1", [
+      { name: "empty.png", key: keys[0], reason: "empty" },
+      { name: "broken.zip", key: keys[1], reason: "unreadable" },
+      { name: "docs.zip", key: keys[2], reason: "unsupported" },
+    ]);
+    const run = store.runs[0];
+    expect(run.tiles.map((t) => [t.name, t.state])).toEqual([
+      ["empty.png", "failed"],
+      ["broken.zip", "failed"],
+      ["docs.zip", "unsupported"],
+    ]);
+    expect(run.counts.failed).toBe(2);
+    expect(run.counts.unsupported).toBe(1);
+    expect(run.total).toBe(0);
+  });
+
+  it("marks the refused file by its key when two files share a name", () => {
+    const store = useImportArrivalsStore();
+    const files = [file("x.png"), file("x.png", 0)];
+    const keys = store.begin("r1", files);
+    store.markSkipped("r1", [{ name: "x.png", key: keys[1], reason: "empty" }]);
+    const run = store.runs[0];
+    expect(run.tiles.map((t) => t.state)).toEqual(["uploading", "failed"]);
   });
 
   it("turns a file the browser could not read into a could-not-be-read tile", () => {
