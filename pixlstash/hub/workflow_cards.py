@@ -407,12 +407,16 @@ def _stored_runs(hub, structural_hash: str) -> list[dict]:
 def _family_of_name(hub, name: str, shelf: list) -> Optional[str]:
     """The family of one base-model value: filename, shelf id or digest.
 
-    *shelf* caches the shelf index across calls (empty until first needed).
+    A filename may be a loader's raw value, with its subfolder and capitals:
+    the index is keyed by the normalized name. *shelf* caches the index across
+    calls (empty until first needed).
     """
     if not shelf:
         by_name, by_digest, _, _ = recipe_asset_index(hub)
         shelf.extend((by_name, by_digest, sorted(by_digest)))
-    ids = set(shelf[0].get(name, ())) | models_for_digest(name, shelf[1], shelf[2])
+    ids = set(shelf[0].get(normalized_filename(name), ())) | models_for_digest(
+        name, shelf[1], shelf[2]
+    )
     if name.isascii() and name.isdigit():
         ids.add(int(name))
     rows = hub.fetchall(

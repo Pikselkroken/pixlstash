@@ -15,9 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from pixlstash.hub.workflow_cards import run_family
+from pixlstash.hub.workflow_cards import _family_of_name, run_family
 from pixlstash.services import prompt_assist
 from pixlstash.services.character_sheet import PHOTO_LOOK
+from pixlstash.services.operation_guide import operation_guide
 from pixlstash.services.prompt_assist import (
     MAX_TEXT_LENGTH,
     PRESET_DIR,
@@ -257,6 +258,34 @@ def test_a_run_graph_is_of_one_family_or_of_none(hub):
         if node["inputs"].get("model") == ["3", 0]:
             node["inputs"]["model"] = ["31", 0]
     assert run_family(hub, graph) is None
+
+
+@pytest.mark.parametrize(
+    "offered",
+    [
+        "house-mix.safetensors",
+        "House-Mix.safetensors",
+        "photo/House-Mix.safetensors",
+        "photo\\House-Mix.safetensors",
+    ],
+)
+def test_a_run_finds_the_shelf_family_of_a_model_in_a_folder(hub, offered):
+    """A loader's value is ComfyUI's own: capitals kept, subfolder in front."""
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO model (file_kind, filename, sha256, provenance, base_model, "
+            "base_model_canonical) VALUES ('checkpoint', 'House-Mix.safetensors', ?, "
+            "'scanned', 'MiniMax H3 Image', 'MiniMax H3 Image')",
+            ("a" * 64,),
+        )
+    graph = _graph()
+    graph["3"]["inputs"]["unet_name"] = offered
+    assert run_family(hub, graph) == FAMILY
+    # The guide beside a workflow in ComfyUI asks the shelf the same way.
+    guide = operation_guide(
+        "object_sheet", graph, lambda name: _family_of_name(hub, name, [])
+    )
+    assert next(step for step in guide.steps if step.id == "model").done
 
 
 def test_no_presets_installed_offers_nothing_and_assembles_nothing(monkeypatch):
