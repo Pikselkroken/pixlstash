@@ -1277,9 +1277,10 @@ const hidden = () => Boolean(rootRef.value?.closest('[style*="display: none"]'))
  */
 function onWindowPointerdown(e) {
   // The chip menu is teleported out of the rail: a press in it is no press
-  // outside.
+  // outside. Nor is a press in the question Q or R asks, wherever its dialog is.
   if (
     hasSelection.value &&
+    !askingKey &&
     !rootRef.value?.contains(e.target) &&
     !menuRef.value?.contains(e.target)
   ) {
@@ -1340,6 +1341,7 @@ function keyTagsOfSelection() {
  * Q (0) or R (1) with chips selected: the key takes the selected tags. A key
  * that holds other tags asks first, because those are dropped from it.
  */
+let askingKey = false;
 async function giveSelectionToKey(index) {
   const next = keyTagsOfSelection();
   const held = userPrefsStore.tagShortcuts[index];
@@ -1347,11 +1349,17 @@ async function giveSelectionToKey(index) {
   const sameTags = (a, b) => a.map(fold).sort().join("\n") === b.map(fold).sort().join("\n");
   const quoted = (tags) => tags.map((t) => `“${t}”`).join(", ");
   if (held.length && !sameTags(held, next)) {
-    const replace = await useConfirm().confirm({
-      title: `Replace the tags for ${key}?`,
-      message: `${key} switches ${quoted(held)} now. It will switch ${quoted(next)} instead.`,
-      confirmLabel: "Replace",
-    });
+    askingKey = true;
+    let replace;
+    try {
+      replace = await useConfirm().confirm({
+        title: `Replace the tags for ${key}?`,
+        message: `${key} switches ${quoted(held)} now. It will switch ${quoted(next)} instead.`,
+        confirmLabel: "Replace",
+      });
+    } finally {
+      askingKey = false;
+    }
     if (!replace) return;
   }
   // Kept when the save is refused, to try again.

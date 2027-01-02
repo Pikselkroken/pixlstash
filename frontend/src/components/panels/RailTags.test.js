@@ -60,6 +60,12 @@ import { notifySessionReset, sessionContext } from "../../utils/apiClient";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import {
+  activeConfirm,
+  registerConfirmHost,
+  resolveConfirm,
+  unregisterConfirmHost,
+} from "../../composables/useConfirm";
 import { useOperationStore } from "../../stores/useOperationStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useWsStore } from "../../stores/useWsStore";
@@ -1468,6 +1474,27 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     } finally {
       ask.mockRestore();
       window.removeEventListener("keydown", lightbox);
+    }
+  });
+
+  it("keep the selection when the styled question is cancelled outside the panel", async () => {
+    registerConfirmHost();
+    try {
+      const wrapper = await mountTags([1], { tagKeys: true });
+      await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true }),
+      );
+      await flush();
+      expect(activeConfirm.value).not.toBeNull();
+      // The dialog is teleported out of the panel: Cancel is a press outside it.
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      resolveConfirm(false);
+      await flush();
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      expect(useUserPrefsStore().tagShortcuts[0]).toEqual(["rain"]);
+    } finally {
+      unregisterConfirmHost();
     }
   });
 
