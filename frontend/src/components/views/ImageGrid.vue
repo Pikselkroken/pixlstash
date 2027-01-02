@@ -1022,7 +1022,18 @@
                 </div>
               </template>
               <template v-else>
+                <!-- A slot a failed load left unfilled will not load until
+                     the next load, so it does not show a spinner. -->
                 <div
+                  v-if="imagesError && img.id == null"
+                  class="thumbnail-placeholder"
+                >
+                  <v-icon class="thumbnail-broken-icon"
+                    >mdi-image-broken-variant</v-icon
+                  >
+                </div>
+                <div
+                  v-else
                   class="thumbnail-placeholder thumbnail-placeholder--loading"
                   aria-hidden="true"
                 ></div>

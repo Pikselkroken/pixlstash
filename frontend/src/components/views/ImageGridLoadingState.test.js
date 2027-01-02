@@ -110,7 +110,7 @@ function answer({ count, stream, library = 5 }) {
       return Promise.resolve({ data: { image_count: library } });
     }
     if (u.includes("/pictures/count")) return count();
-    if (u.includes("/pictures/stream")) return stream();
+    if (u.includes("/pictures/stream")) return stream(u);
     return Promise.resolve({ data: [] });
   });
 }
@@ -206,6 +206,49 @@ describe("when the grid's fetch failed", () => {
     const wrapper = await settle();
 
     expect(wrapper.findComponent(LibraryEmptyState).exists()).toBe(true);
+  });
+
+  it("shows the slots a failed later batch leaves unfilled as not loaded", async () => {
+    // 2,000 pictures: the first 200 rows load, then the early tail at 1,800
+    // fails. The rows stay, and the slots past the first batch stay empty.
+    answer({
+      count: () => Promise.resolve({ data: { count: 2000 } }),
+      stream: (url) => {
+        const params = new URL(url, "http://test").searchParams;
+        const offset = Number(params.get("offset"));
+        if (offset === 1800) return DOWN();
+        const pictures = Array.from({ length: 200 }, (_, i) => ({
+          id: offset + i + 1,
+          // The first picture still waits for its thumbnail.
+          imported_at: offset + i === 0 ? null : "2026-08-01T10:00:00",
+        }));
+        return Promise.resolve({ data: { pictures } });
+      },
+      library: 2000,
+    });
+    const wrapper = await settle();
+    try {
+      expect(wrapper.vm.imagesError).toBeTruthy();
+      // From the top to past the first batch: slots 0-199 hold pictures.
+      wrapper.vm.visibleEnd = 250;
+      await nextTick();
+
+      const cards = wrapper.findAll(".image-card");
+      expect(cards.length).toBeGreaterThan(200);
+      expect(cards[0].find(".thumbnail-placeholder--loading").exists()).toBe(
+        true,
+      );
+      expect(cards[0].find(".thumbnail-broken-icon").exists()).toBe(false);
+      for (const card of cards.slice(1, 200)) {
+        expect(card.find("img.thumbnail-img").exists()).toBe(true);
+      }
+      for (const card of cards.slice(200)) {
+        expect(card.find(".thumbnail-placeholder--loading").exists()).toBe(false);
+        expect(card.find(".thumbnail-broken-icon").exists()).toBe(true);
+      }
+    } finally {
+      wrapper.unmount();
+    }
   });
 });
 
