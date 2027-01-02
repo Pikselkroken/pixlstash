@@ -44,6 +44,7 @@ import { useSearchStore } from "../stores/useSearchStore";
 import { useInboxStore } from "../stores/useInboxStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useOperationStore } from "../stores/useOperationStore";
+import { useWsStore } from "../stores/useWsStore";
 import { errorDetail } from "../utils/apiError";
 import {
   ALL_PICTURES_ID,
@@ -138,6 +139,7 @@ export function useGridFetch(
   const inboxStore = useInboxStore();
   const noticeStore = useNoticeStore();
   const operationStore = useOperationStore();
+  const wsStore = useWsStore();
 
   // The three folder facets are one selection in the sidebar; the query wants
   // them as separate params.
@@ -1333,8 +1335,13 @@ export function useGridFetch(
         // own rows rather than a copy of the whole grid; nothing shifts. The
         // write reaches what reads the grid's rows, not a watcher of the grid
         // array itself, which fires only when the array is replaced. Returns
-        // the rows written.
-        const splicePictures = (pictures, offset) => {
+        // the rows written. A batch that brings fewer rows than it `asked` for
+        // is kept as the stream's short batch.
+        let shortBatchIds = [];
+        const splicePictures = (pictures, offset, asked) => {
+          if (pictures.length < asked) {
+            shortBatchIds = pictures.map((pic) => pic.id);
+          }
           const grid = allGridImages.value;
           const written = [];
           for (let i = 0; i < pictures.length; i++) {
@@ -1484,7 +1491,7 @@ export function useGridFetch(
         fetchPhaseTimings.firstBatchMs = firstResTimed?.elapsedMs ?? null;
 
         const firstPics = firstResTimed?.body?.pictures ?? [];
-        splicePictures(firstPics, 0);
+        splicePictures(firstPics, 0, FIRST_BATCH);
         picturesShown = true;
         hasLoadedOnce.value = true;
         initialRender.value = false;
@@ -1548,7 +1555,7 @@ export function useGridFetch(
             ghostsBefore(potentialLastBatchStart) === 0
           ) {
             const lastPics = lastResTimed?.body?.pictures ?? [];
-            splicePictures(lastPics, potentialLastBatchStart);
+            splicePictures(lastPics, potentialLastBatchStart, LAST_BATCH);
           } else {
             // Rows went or were ghosted while the tail was out, and the server
             // may have read it on either side of that, so its cells are not
@@ -1606,7 +1613,7 @@ export function useGridFetch(
           const bgNetworkElapsedMs = bgResTimed.elapsedMs;
           const bgUiStartedAt = getNowMs();
           const bgPics = bgResTimed?.body?.pictures ?? [];
-          const bgRows = splicePictures(bgPics, bgOffset);
+          const bgRows = splicePictures(bgPics, bgOffset, limit);
           updateVisibleThumbnails();
           // Keep lastFetchedGridImages current so deletes during streaming work.
           // While both lists are still the ones this load wrote, the batch's
@@ -1653,9 +1660,14 @@ export function useGridFetch(
         // Sync lastFetchedGridImages so that removeImagesById/rebuildGridImagesFromLastFetch
         // works correctly after a delete during streaming.
         const postProcessStartedAt = getNowMs();
-        lastFetchedGridImages.value = allGridImages.value.filter(
-          (img) => img && img.id != null,
-        );
+        const seenIds = new Set();
+        const shownTwice = new Set();
+        lastFetchedGridImages.value = allGridImages.value.filter((img) => {
+          if (!img || img.id == null) return false;
+          if (seenIds.has(img.id)) shownTwice.add(img.id);
+          seenIds.add(img.id);
+          return true;
+        });
         // Safety net: trim trailing placeholders the stream never filled.  If the
         // count and stream queries ever drift again (stream yields fewer rows than
         // COUNT(*)), the surplus tail cells would sit as permanent spinners.  Only
@@ -1666,16 +1678,29 @@ export function useGridFetch(
         while (_filledEnd > 0 && _finalGrid[_filledEnd - 1]?.id == null) {
           _filledEnd -= 1;
         }
-        if (_filledEnd < _finalGrid.length) {
-          console.warn(
-            "[ImageGrid.vue] Stream returned fewer rows than the count; trimming",
-            _finalGrid.length - _filledEnd,
-            "trailing placeholder cells.",
-          );
+        const trimmed = _filledEnd < _finalGrid.length;
+        if (trimmed) {
           allGridImages.value = _finalGrid.slice(0, _filledEnd);
           if (visibleEnd.value > _filledEnd) {
             visibleEnd.value = _filledEnd;
           }
+        }
+        // A removal on the server while a batch was read, before the grid
+        // applied it, lands that batch's rows a cell off: a picture shows
+        // twice, or the stream ends short. The pill offers the reload; it needs
+        // ids, so a short end alone gives the rows read after the shift, or the
+        // last row shown when that batch brought none. Under an open lightbox
+        // the reload waits for its close instead, as every pill does.
+        let driftIds = [...shownTwice];
+        if (!driftIds.length && trimmed) {
+          driftIds = shortBatchIds.length
+            ? shortBatchIds
+            : allGridImages.value.slice(-1).map((img) => img.id);
+        }
+        if (driftIds.length && lightboxOpen.value) {
+          pendingLightboxGridRefresh.value = true;
+        } else {
+          wsStore.addSortChangedExternalIds(driftIds);
         }
         fetchPhaseTimings.postProcessMs = Math.max(
           0,
