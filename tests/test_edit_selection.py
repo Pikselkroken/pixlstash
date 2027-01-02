@@ -4,6 +4,7 @@ import io
 import tempfile
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -78,6 +79,32 @@ def test_the_wand_floods_one_colour_and_stops_at_its_edge():
         [{"tool": "wand", "mode": "new", "point": [0.1, 0.5], "tolerance": 10}]
     )
     assert (wand[:, :20] == 255).all() and (wand[:, 20:] == 0).all()
+
+
+def test_the_wand_reads_the_picture_without_copying_or_changing_it(monkeypatch):
+    """The picture can be the cached array every later request reads."""
+    picture = PICTURE.copy()
+    flooded = []
+    flood_fill = cv2.floodFill
+
+    def recording(image, *args):
+        flooded.append(image)
+        return flood_fill(image, *args)
+
+    monkeypatch.setattr(cv2, "floodFill", recording)
+    wand = {"tool": "wand", "mode": "new", "point": [0.1, 0.5], "tolerance": 10}
+    render_mask(Selection(steps=[wand]), picture)
+    assert np.shares_memory(flooded[0], picture)
+    assert np.array_equal(picture, PICTURE)
+
+
+def test_the_wand_reads_a_picture_whose_channels_are_a_reversed_view():
+    """The body freckles of the skin detail hand their BGR picture over this way."""
+    wand = Selection(
+        steps=[{"tool": "wand", "mode": "new", "point": [0.1, 0.5], "tolerance": 10}]
+    )
+    reversed_view = PICTURE[..., ::-1].copy()[..., ::-1]
+    assert np.array_equal(render_mask(wand, reversed_view), render_mask(wand, PICTURE))
 
 
 def test_refine_fills_holes_grows_and_feathers():
