@@ -1775,27 +1775,35 @@ refuses a run of it with the `ui_format` reason all the same.
 `drafts=true`, which ComfyUI-PixlStash does from #2000 on: then `draft: true`,
 `workflow: null` and the template as `editor`.
 
-### 2.3b The ComfyUI connections contract (#2167, #2194)
+### 2.3b The ComfyUI connections contract (#2167, #2194, #5396)
 
 Every ComfyUI the owner can run on is a connection, and each one linked to the
 ComfyUI-PixlStash nodes has **its own key**, kept when the owner switches.
 Switching is still a `comfyui_url` PATCH of `/users/me/config`, which Run on
 and Settings' radio both send.
 
+**A connection is on this computer, or it is Comfy Cloud** (#5396): a
+`localhost` or loopback address, or `host.docker.internal` when PixlStash runs
+in Docker. Every route that takes an address answers 400 with the reason for
+any other, and asks it nothing. A connection an older build saved on another
+computer stays listed with `unsupported` (the reason), has its key revoked at
+start-up, fails a link at `reach` with reason `other_computer`, and a run on
+it is a 409 with the same reason. Link `exposure` is `"listening"` or null.
+
 | Route | Policy | Answers |
 |---|---|---|
-| `GET /comfyui/connections` | `owner_only` | `{connections: [{id, name, url, status, gpu, vram_mb, nodes, cloud, link}], current}`. `cloud` is true for Comfy Cloud, which has no nodes, link or address to edit. `status`, `gpu`, `vram_mb` and `nodes` are what the newest probe of that address said (`nodes`: whether the ComfyUI-PixlStash nodes can open a workflow there; null when not known). `link` is that connection's own link in `GET /comfyui/link`'s shape, `{linked: false, …}` when it has none. |
-| `POST /comfyui/connections` | `owner_only` | Adds `{url, name?}` without switching; the list. 400 for Comfy Cloud's address. |
+| `GET /comfyui/connections` | `owner_only` | `{connections: [{id, name, url, status, gpu, vram_mb, nodes, cloud, link, unsupported}], current}`. `cloud` is true for Comfy Cloud, which has no nodes, link or address to edit. `status`, `gpu`, `vram_mb` and `nodes` are what the newest probe of that address said (`nodes`: whether the ComfyUI-PixlStash nodes can open a workflow there; null when not known). `link` is that connection's own link in `GET /comfyui/link`'s shape, `{linked: false, …}` when it has none. `unsupported` is why PixlStash no longer works with it (on another computer), null otherwise. |
+| `POST /comfyui/connections` | `owner_only` | Adds `{url, name?}` without switching; the list. 400 for Comfy Cloud's address and for one not on this computer. |
 | `POST /comfyui/connections/cloud` | `local_owner_only` | `{api_key}`: checks the key with Comfy Cloud, keeps it on the server, and makes Comfy Cloud the current connection; the list, never the key. Again replaces the key. 400 when the key is refused (not 401, which signs the client out), 502 when Cloud does not answer; neither changes anything. |
 | `GET /comfyui/connections/cloud/credits` | `owner_only` | `{connected, credits}`: the credits left on the Comfy Cloud account, read there on each call. Nothing is asked without a key (`connected: false`); `credits` is null when Comfy Cloud did not say, never 0. |
 | `POST /comfyui/connections/cloud/loras` | `owner_only` | `{sha256}` of a LoRA on the shelf: starts sending it to the Comfy Cloud account and answers `{id, file, sha256, status, sent, total, percent, error}`, as `uploads` on `GET /workers/progress` lists it (an ended one for 30 s). 404 not on the shelf, 400 not a `.safetensors` LoRA, 409 not connected, no readable copy or already on its way. |
 | `POST /comfyui/connections/cloud/loras/{upload_id}/cancel` | `owner_only` | `{cancelled}`; false when none is running. Once Comfy Cloud has the whole file it may still add it: the upload then ends `failed` and says so. |
-| `PATCH /comfyui/connections/{id}` | `local_owner_only` | `{name?, url?}`; the list. A new `url` on a linked connection revokes its key first and leaves it unlinked (the client opens the Link dialog on it next). 400 bad address or blank name, 404 unknown id, 409 address taken. |
+| `PATCH /comfyui/connections/{id}` | `local_owner_only` | `{name?, url?}`; the list. A new `url` on a linked connection revokes its key first and leaves it unlinked (the client opens the Link dialog on it next). 400 bad address, one not on this computer, or blank name, 404 unknown id, 409 address taken. |
 | `DELETE /comfyui/connections/{id}` | `local_owner_only` | Revokes the key first, then removes; the list. A current connection hands Run on to the first one left. 500 with the reason, and the row kept, when the key cannot be revoked. |
 | `POST /comfyui/connections/{id}/link` | `local_owner_only` | `POST /comfyui/link`'s reply for that connection at its own address, current or not. |
 | `DELETE /comfyui/connections/{id}/link` | `local_owner_only` | Unlinks that connection: `{linked: false}`. |
 | `GET`/`POST`/`DELETE /comfyui/link` | unchanged | The same, for the current connection. The frontend no longer calls them. |
-| `POST /comfyui/probe` | `owner_only` | Gains `can_open_workflows` (null when ComfyUI did not answer), recorded on the listed connection as `nodes`. |
+| `POST /comfyui/probe` | `owner_only` | Gains `can_open_workflows` (null when ComfyUI did not answer), recorded on the listed connection as `nodes`. 400 for an address not on this computer. |
 | `POST /comfyui/pack/install`, `GET /comfyui/node-packs/{id}`, `POST /comfyui/node-packs/{id}/install` | unchanged | Take an optional `?connection_id=`, defaulting to the current connection. |
 
 `PATCH /users/me/config` answers **409** to a `comfyui_url` that would clear
@@ -2331,6 +2339,22 @@ fires `CHANGED_CHARACTERS`. Only the GET above serves the stored ids; other
 clients see the effect, through `GET /characters/{id}/reference_pictures` and
 the training-set suggestion's likeness. Backend: §25.30 of the backend
 document.
+
+A picked cluster is the person's reference: the answer also carries `set_id`,
+the set `<name> reference` under the person that now holds exactly those
+pictures and is linked as the reference (`[]` unlinks it). `PUT
+/characters/{id}/reference-set` with `{set_id}` links any set instead (the
+reference then follows it, and the cluster is cleared), `null` for automatic;
+404 for no such person or set, 422 for a person's own hidden set,
+`CHANGED_CHARACTERS` on success. A cluster pick on a locked cluster set is a
+423 that stores nothing. `GET /face-clusters` answers the link as
+`reference_set_id`, the cluster's set as `reference_cluster_set_id`, and
+`reference_is_cluster` when the reference is a picked cluster (whichever set
+holds it);
+characters carry them as `reference_set_link_id` and
+`reference_cluster_set_id`, and `GET /training/dataset` answers it as the
+character's `reference_set_id`, so Edit person's Reference menu, the cluster
+view and the Train dialog's "Reference set" all show the same pictures.
 
 ### 2.10 Smart picture sets (#2148)
 

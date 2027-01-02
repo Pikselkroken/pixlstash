@@ -1,7 +1,9 @@
 <template>
-  <button
+  <component
+    :is="href ? 'a' : 'button'"
     ref="rootEl"
-    type="button"
+    :type="href ? undefined : 'button'"
+    :href="href || undefined"
     :class="[
       'app-btn',
       `app-btn--${variant}`,
@@ -13,7 +15,7 @@
         'app-btn--on-dark': onDark,
       },
     ]"
-    :disabled="disabled || loading"
+    :disabled="href ? undefined : disabled || loading"
     :aria-busy="loading ? 'true' : undefined"
     :aria-label="iconOnly && tooltip ? tooltip : undefined"
     :aria-keyshortcuts="keyShortcut"
@@ -60,7 +62,7 @@
         /><template v-else>{{ cap }}</template></kbd
       ></span
     >
-  </button>
+  </component>
 </template>
 
 <script setup>
@@ -84,6 +86,10 @@ const props = defineProps({
   // picture, a dark-surface card (docs/design/buttons.md, "The on-dark context").
   onDark: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
+  // Renders an `<a>` instead, for a key action that leaves the app (an
+  // external sign-up page). Pass `target` and `rel` as attributes. A link
+  // cannot be disabled, so `disabled` and `loading` do not apply to it.
+  href: { type: String, default: "" },
   // Pending / in-flight. NOT the same thing as `disabled`: "working", not "not
   // allowed" (visual-language.md §11). Forces the button disabled so a second
   // click cannot fire (issue #647), swaps the leading icon for the shared
@@ -152,6 +158,7 @@ defineExpose({ focus });
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   white-space: nowrap;
+  text-decoration: none;
   transition:
     background var(--dur-1) var(--ease-standard),
     border-color var(--dur-1) var(--ease-standard),
