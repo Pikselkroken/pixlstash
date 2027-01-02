@@ -4,8 +4,12 @@ import errno
 import os
 import pathlib
 import shutil
+import stat
 import sys
 import uuid
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -14,19 +18,39 @@ from sqlalchemy.exc import IntegrityError
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.tag import (
-    TAG_PENDING_SENTINEL,
     Tag,
     description_caption_content,
     is_tag_sentinel,
 )
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_move import (
+    REASON_FOLDER,
+    RETENTION_S,
+    PictureMove,
+)
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.folder_structure_commit_service import (
+    withdraw_deferred_claims,
+)
+from pixlstash.services.layout_move_service import (
+    close_folder_moves,
+    open_folder_moves,
+    repoint_moved_pictures,
+)
 from pixlstash.services.model_mover import (
     discard_partial,
     file_signature,
     publish_no_clobber,
     unlink_source,
+)
+from pixlstash.services.portable_identity import (
+    _fsync_directory,
+    _fsync_file_and_parent,
+)
+from pixlstash.services.scrapheap_service import (
+    file_is_the_row_picture,
+    is_vanished,
 )
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
@@ -65,11 +89,17 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import (
+    path_is_within,
+    real_path,
+    resolve_path_within,
+)
+from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
-from sqlmodel import Session, delete, select
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
+from sqlmodel import Session, select
 
 logger = get_logger(__name__)
 
@@ -112,11 +142,97 @@ def _validate_sidecar_suffix(suffix: str) -> None:
         )
 
 
+def _flush_copy(path: str) -> None:
+    """Flush the copy at *path* and its folder to disk, as a move between
+    drives must before it removes the source. The flush opens the copy for
+    reading and writing, so the copy is made readable and writable by its
+    owner for it."""
+    if hasattr(os, "O_NOFOLLOW"):
+        # Through a descriptor, so a link swapped in at the name never gets it.
+        # O_NONBLOCK: a read-only open waits forever on a named pipe there.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            mode = os.fstat(fd).st_mode
+            os.fchmod(fd, mode | stat.S_IREAD | stat.S_IWRITE)
+            try:
+                _fsync_file_and_parent(path)
+            finally:
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+        return
+    # Windows has no O_NOFOLLOW; its chmod only sets the read-only attribute.
+    mode = os.stat(path).st_mode
+    os.chmod(path, mode | stat.S_IREAD | stat.S_IWRITE)
+    try:
+        _fsync_file_and_parent(path)
+    finally:
+        os.chmod(path, mode)
+
+
+def _copy_and_flush(source: str, destination: str) -> None:
+    """``shutil.move``'s copy between drives, after which it deletes the source,
+    so the copy is flushed to disk first. ``copy2``, not ``copyfile``: on
+    Windows it also copies the file's alternate data streams."""
+    shutil.copy2(source, destination)
+    _flush_copy(destination)
+
+
+def _move_and_flush(source: str, destination: str) -> None:
+    """``shutil.move``, with a folder's copy on another drive on disk before
+    the folder goes. ``shutil.move`` removes the folder as soon as it is
+    copied, and ``_copy_and_flush`` flushes each file and the folder holding
+    it, but not the names of the folders themselves."""
+    if os.path.islink(source) or not os.path.isdir(source):
+        shutil.move(source, destination, copy_function=_copy_and_flush)
+        return
+    try:
+        os.rename(source, destination)
+        return
+    except OSError as exc:
+        logger.debug(
+            "Could not rename %s to %s (%s); copying it instead.",
+            source,
+            destination,
+            exc,
+        )
+    if path_is_within(destination, source):
+        raise shutil.Error(
+            "Cannot move a directory '%s' into itself '%s'." % (source, destination)
+        )
+    shutil.copytree(source, destination, symlinks=True, copy_function=_copy_and_flush)
+    for folder, _subfolders, _files in os.walk(destination):
+        _fsync_directory(folder)
+    _fsync_directory(os.path.dirname(destination))
+    shutil.rmtree(source)
+
+
+def _roll_back_moves(
+    rollback_moves: list[tuple[str, str]], move_back: Callable[[str, str], None]
+) -> dict[str, bool]:
+    """Move each ``(destination, source)`` back with *move_back*, last one first.
+
+    One that fails is logged and does not stop the rest. Returns, by
+    destination, whether that move was taken back.
+    """
+    put_back = {}
+    for destination, source in reversed(rollback_moves):
+        try:
+            if os.path.lexists(source):
+                raise FileExistsError(errno.EEXIST, "The old name is taken", source)
+            move_back(destination, source)
+            put_back[destination] = True
+        except Exception as exc:
+            logger.warning("Failed to roll back move %s: %s", destination, exc)
+            put_back[destination] = False
+    return put_back
+
+
 def _rollback_relocation(
     rollback_moves: list[tuple[str, str]],
     destination_existed: bool,
     new_root: str,
-) -> None:
+) -> dict[str, bool]:
     """Undo the filesystem side of a failed reference-folder relocation.
 
     Moves every already-relocated entry back to its original path and, when the
@@ -130,17 +246,11 @@ def _rollback_relocation(
         destination_existed: Whether ``new_root`` predated this relocation. When
             False the empty root is removed as part of the rollback.
         new_root: The relocation destination root.
+
+    Returns:
+        What :func:`_roll_back_moves` returns.
     """
-    for destination, source in reversed(rollback_moves):
-        if os.path.exists(destination):
-            try:
-                shutil.move(destination, source)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to roll back relocation move %s: %s",
-                    destination,
-                    exc,
-                )
+    put_back = _roll_back_moves(rollback_moves, _move_and_flush)
     if not destination_existed and os.path.isdir(new_root):
         try:
             os.rmdir(new_root)
@@ -150,6 +260,7 @@ def _rollback_relocation(
                 new_root,
                 exc,
             )
+    return put_back
 
 
 class ReferenceFolderCreateRequest(BaseModel):
@@ -471,8 +582,8 @@ def create_router(server) -> APIRouter:
 
     def _copy_beside(source: str, destination: str) -> tuple[str, tuple | None]:
         """Copy *source*, or make a symlink again, at an unused name beside
-        *destination*. That name leaves out the picture's, so a long one still
-        fits.
+        *destination*, and flush the copy to disk. That name leaves out the
+        picture's, so a long one still fits.
 
         Returns:
             The copy's path, and the file signature *source* had before the
@@ -507,6 +618,13 @@ def create_router(server) -> APIRouter:
         except Exception:
             discard_partial(staged)
             raise
+        # A symlink is copied as the link, which cannot be opened to flush.
+        if not os.path.islink(staged):
+            try:
+                _flush_copy(staged)
+            except OSError:
+                _discard_copy(source, staged, copied)
+                raise
         return staged, copied
 
     def _discard_copy(source: str, staged: str, copied: tuple | None) -> None:
@@ -529,11 +647,11 @@ def create_router(server) -> APIRouter:
         """Move *source* to *destination* without replacing anything there.
 
         Across devices the file is copied beside *destination* and published
-        from there. The source goes last, once the copy holds the name, and
-        only while it is still the file that was copied; one that cannot be
-        removed takes its copy away again, if the copy is still the file at
-        that name. A source removed, or replaced by another file, once the copy
-        has opened it counts as moved: the copy has all its bytes.
+        from there. The source goes last, once the copy holds the name and is
+        on disk, and only while it is still the file that was copied; one that
+        cannot be removed takes its copy away again, if the copy is still the
+        file at that name. A source removed, or replaced by another file, once
+        the copy has opened it counts as moved: the copy has all its bytes.
 
         A caller that tries another name when this one is taken passes
         *unpublished*: a copy the taken name refused then waits there, and the
@@ -574,6 +692,21 @@ def create_router(server) -> APIRouter:
         except Exception:
             _discard_copy(source, staged, copied)
             raise
+        try:
+            # The copy's name has to be on disk before the source goes: no
+            # journal orders the writes of two drives.
+            _fsync_directory(os.path.dirname(destination))
+        except OSError:
+            if file_signature(source) == copied:
+                unlink_source(destination, published)
+            else:
+                logger.warning(
+                    "Kept %s, the only copy left of %s: that file was gone or"
+                    " replaced once it was copied.",
+                    destination,
+                    source,
+                )
+            raise
         if unlink_source(source, copied):
             return
         if file_signature(source) != copied:
@@ -601,6 +734,7 @@ def create_router(server) -> APIRouter:
         destination_dir: str,
         sidecar_suffixes: list[str],
         unpublished: list | None = None,
+        before_move: Callable[[str], None] | None = None,
     ) -> str:
         """Move *source_path* to the first free name in *destination_dir*.
 
@@ -609,7 +743,8 @@ def create_router(server) -> APIRouter:
         another writer took one between the check and the move. A copy that
         a taken name refused, here or in the caller's *unpublished*, goes to
         the next name, and is removed if none takes it while *source_path* is
-        still the file that was copied.
+        still the file that was copied. *before_move* is called with each
+        path just before the file is moved to it.
 
         Returns:
             The path the file now has.
@@ -636,6 +771,8 @@ def create_router(server) -> APIRouter:
                 )
                 if not any(os.path.exists(path) for path in collisions):
                     os.makedirs(os.path.dirname(candidate), exist_ok=True)
+                    if before_move is not None:
+                        before_move(candidate)
                     try:
                         _move_file(source_path, candidate, unpublished)
                         return candidate
@@ -648,6 +785,53 @@ def create_router(server) -> APIRouter:
         finally:
             for staged, copied in unpublished:
                 _discard_copy(source_path, staged, copied)
+
+    def _close_failed_moves(
+        opened: dict[int, tuple[str, str]],
+        before: dict[str, tuple | None],
+        put_back: dict[str, bool],
+    ) -> None:
+        """End the journalled moves of a failed request, each picture at its file.
+
+        A file is back when the roll-back moved it, and never left when the one
+        at its old path is still the one in *before*. Another file there says
+        nothing. A file that stayed at its new path has its picture pointed
+        there. Any other move stays open, for the next scan to look again.
+        """
+        # A next name is tried only when another file had the one before.
+        last = {old_path: journal_id for journal_id, (old_path, _) in opened.items()}
+        ended, stayed = [], {}
+        for journal_id, (old_path, new_path) in opened.items():
+            entries = (new_path, *map(str, pathlib.PurePath(new_path).parents))
+            back = next((put_back[path] for path in entries if path in put_back), None)
+            if back is None:
+                if (
+                    last[old_path] != journal_id
+                    or file_signature(old_path) == before[old_path]
+                ):
+                    ended.append(journal_id)
+            elif back:
+                ended.append(journal_id)
+            elif os.path.isfile(new_path):
+                stayed[journal_id] = (old_path, new_path)
+
+        def close(session: Session) -> list[tuple[str, str]]:
+            taken_back = close_folder_moves(session, ended, server.path_mapper)
+            close_folder_moves(session, list(stayed), server.path_mapper, stayed=True)
+            session.commit()
+            return taken_back
+
+        try:
+            taken_back = server.vault.db.run_task(close, priority=DBPriority.IMMEDIATE)
+        except Exception as exc:
+            logger.error(
+                "Could not end %d journalled move(s) after a failed move (%s): a "
+                "deletion of those files is not seen until the journal expires.",
+                len(ended) + len(stayed),
+                exc,
+            )
+        else:
+            _carry_cached_files([*taken_back, *stayed.values()])
 
     def _carry_cached_files(pairs) -> None:
         """Carry each moved picture's thumbnail and derived files to its new
@@ -1080,6 +1264,7 @@ def create_router(server) -> APIRouter:
                         if path_rewritten or tags_rewritten or description_rewritten:
                             session.add(pic)
 
+                    withdraw_deferred_claims(session, rf.folder)
                     rf.folder = new_folder
                     access_error = (
                         None
@@ -1256,16 +1441,14 @@ def create_router(server) -> APIRouter:
                 old_root,
                 payload.destination_folder,
             )
-            picture_ids = [
-                pic_id
-                for pic_id in session.exec(
-                    select(Picture.id).where(Picture.reference_folder_id == folder_id)
-                ).all()
-                if pic_id is not None
-            ]
-            return old_root, new_root, picture_ids
+            picture_paths = session.exec(
+                select(Picture.id, Picture.file_path).where(
+                    Picture.reference_folder_id == folder_id
+                )
+            ).all()
+            return old_root, new_root, picture_paths
 
-        old_root, new_root, picture_ids = server.vault.db.run_task(
+        old_root, new_root, picture_paths = server.vault.db.run_task(
             fetch_and_validate, priority=DBPriority.IMMEDIATE
         )
 
@@ -1300,6 +1483,8 @@ def create_router(server) -> APIRouter:
         else:
             try:
                 os.makedirs(new_root, exist_ok=False)
+                # Its name has to be on disk before any source goes.
+                _fsync_directory(os.path.dirname(new_root))
             except Exception as exc:
                 raise HTTPException(
                     status_code=500,
@@ -1307,8 +1492,21 @@ def create_router(server) -> APIRouter:
                 )
 
         rollback_moves: list[tuple[str, str]] = []
+        opened: dict[int, tuple[str, str]] = {}
+        before: dict[str, tuple | None] = {}
         moved_entry_count = 0
         try:
+            planned = []
+            for pic_id, old_path in picture_paths:
+                new_path, moves = _rewrite_path_under_root(old_path, old_root, new_root)
+                if moves:
+                    planned.append((pic_id, old_path, new_path))
+                    before[old_path] = file_signature(old_path)
+            # Before the first file goes, so that a scan or a purge sweep running
+            # meanwhile does not take a picture for deleted.
+            opened = server.vault.db.run_task(
+                open_folder_moves, planned, priority=DBPriority.IMMEDIATE
+            )
             for name in os.listdir(old_root):
                 try:
                     source = resolve_path_within(old_root, name)
@@ -1323,7 +1521,7 @@ def create_router(server) -> APIRouter:
                         status_code=409,
                         detail=f"Destination already contains: {name}",
                     )
-                shutil.move(source, destination)
+                _move_and_flush(source, destination)
                 rollback_moves.append((destination, source))
                 moved_entry_count += 1
 
@@ -1333,6 +1531,7 @@ def create_router(server) -> APIRouter:
                     raise HTTPException(
                         status_code=404, detail="Reference folder not found."
                     )
+                close_folder_moves(session, list(opened), server.path_mapper)
                 rewritten, moved_ids, moved_paths = (
                     _rewrite_reference_folder_picture_paths(
                         session,
@@ -1341,6 +1540,7 @@ def create_router(server) -> APIRouter:
                         new_root,
                     )
                 )
+                withdraw_deferred_claims(session, rf.folder)
                 rf.folder = new_root
                 rf.status = ReferenceFolderStatus.ACTIVE
                 rf.last_scanned = None
@@ -1352,10 +1552,16 @@ def create_router(server) -> APIRouter:
                 apply_relocation, priority=DBPriority.IMMEDIATE
             )
         except HTTPException:
-            _rollback_relocation(rollback_moves, destination_existed, new_root)
+            put_back = _rollback_relocation(
+                rollback_moves, destination_existed, new_root
+            )
+            _close_failed_moves(opened, before, put_back)
             raise
         except Exception as exc:
-            _rollback_relocation(rollback_moves, destination_existed, new_root)
+            put_back = _rollback_relocation(
+                rollback_moves, destination_existed, new_root
+            )
+            _close_failed_moves(opened, before, put_back)
             raise HTTPException(status_code=500, detail=f"Relocation failed: {exc}")
 
         # Cached files are keyed by the stored path, so they follow the rows.
@@ -1378,7 +1584,8 @@ def create_router(server) -> APIRouter:
         server.vault.notify(
             EventType.CHANGED_PICTURES,
             {
-                "picture_ids": moved_picture_ids or picture_ids,
+                "picture_ids": moved_picture_ids
+                or [pic_id for pic_id, _ in picture_paths],
                 "change_kind": "updated",
                 "fields": ["file_path", "reference_folder_id"],
                 "source": "ui",
@@ -1508,6 +1715,20 @@ def create_router(server) -> APIRouter:
 
         moved: list[dict] = []
         rollback_moves: list[tuple[str, str]] = []
+        opened: dict[int, tuple[str, str]] = {}
+        before: dict[str, tuple | None] = {}
+
+        def journal_move(picture_id: int, source: str, destination: str) -> None:
+            # So that a scan or a purge sweep running meanwhile does not take
+            # the picture for deleted.
+            before[source] = file_signature(source)
+            move = (picture_id, source, destination)
+            opened.update(
+                server.vault.db.run_task(
+                    open_folder_moves, [move], priority=DBPriority.IMMEDIATE
+                )
+            )
+
         try:
             for record in records:
                 source_path = record["source_path"]
@@ -1526,7 +1747,12 @@ def create_router(server) -> APIRouter:
                     sidecar_suffixes.append(suffix)
 
                 destination_path = _move_to_free_name(
-                    source_path, destination_dir, sidecar_suffixes
+                    source_path,
+                    destination_dir,
+                    sidecar_suffixes,
+                    before_move=partial(
+                        journal_move, record["picture_id"], source_path
+                    ),
                 )
                 rollback_moves.append((destination_path, source_path))
 
@@ -1574,6 +1800,7 @@ def create_router(server) -> APIRouter:
                     raise HTTPException(
                         status_code=404, detail="Reference folder not found."
                     )
+                close_folder_moves(session, list(opened), server.path_mapper)
                 source_folder_ids = set()
                 moved_ids = []
                 for move in move_records:
@@ -1626,28 +1853,12 @@ def create_router(server) -> APIRouter:
                 for record, move in zip(records, moved)
             )
         except HTTPException:
-            for destination, source in reversed(rollback_moves):
-                if os.path.exists(destination):
-                    try:
-                        _move_file(destination, source)
-                    except Exception as exc:
-                        logger.warning(
-                            "Failed to roll back move %s: %s",
-                            destination,
-                            exc,
-                        )
+            put_back = _roll_back_moves(rollback_moves, _move_file)
+            _close_failed_moves(opened, before, put_back)
             raise
         except Exception as exc:
-            for destination, source in reversed(rollback_moves):
-                if os.path.exists(destination):
-                    try:
-                        _move_file(destination, source)
-                    except Exception as rollback_exc:
-                        logger.warning(
-                            "Failed to roll back move %s: %s",
-                            destination,
-                            rollback_exc,
-                        )
+            put_back = _roll_back_moves(rollback_moves, _move_file)
+            _close_failed_moves(opened, before, put_back)
             raise HTTPException(status_code=500, detail=f"Move failed: {exc}")
 
         from pixlstash.event_types import EventType
@@ -1831,15 +2042,7 @@ def create_router(server) -> APIRouter:
                         # would parse to deletes the picture's tags.
                         if raw_tags is not None:
                             tags = parse_caption_tags(raw_tags)
-                            session.exec(delete(Tag).where(Tag.picture_id == pic.id))
-                            if tags:
-                                session.add_all(
-                                    [Tag(picture_id=pic.id, tag=tag) for tag in tags]
-                                )
-                            else:
-                                session.add(
-                                    Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
-                                )
+                            replace_tags_from_caption_file(session, pic.id, tags)
                             pic.tags_file = tags_path
                             pic.tags_file_mtime = get_sidecar_mtime(tags_path)
                             tags_count += 1
@@ -1858,7 +2061,12 @@ def create_router(server) -> APIRouter:
                             else None
                         )
                         if raw_description is not None:
-                            pic.description = raw_description.strip() or None
+                            content = raw_description.strip()
+                            # An empty file the picture tracks is a cleared
+                            # description (a clear writes one), so it stays
+                            # cleared rather than NULL, "caption it again".
+                            tracked = pic.description_file == description_path
+                            pic.description = content or ("" if tracked else None)
                             pic.description_file = description_path
                             pic.description_file_mtime = get_sidecar_mtime(
                                 description_path
@@ -1921,12 +2129,79 @@ def create_router(server) -> APIRouter:
             "tags, ratings, descriptions, faces and set, person and project "
             "memberships: they do not go to the Scrapheap and the removal cannot "
             "be undone. The original files on disk are left untouched; only the "
-            "thumbnails PixlStash generated for them are removed."
+            "thumbnails PixlStash generated for them are removed. A move that "
+            "failed or was interrupted can leave a picture's file outside the "
+            "folder. If another reference folder holds the file, the picture is "
+            "kept there. If none does, the removal is refused with 409 and "
+            "nothing changes."
         ),
         tags=["folders"],
         response_model=ReferenceFolderDeleteResponse,
     )
     def delete_reference_folder(folder_id: int, request: Request):
+
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=RETENTION_S)
+
+        def open_moves(
+            session: Session,
+        ) -> dict[int, tuple[int, str, str, str | None]]:
+            """The last move of each picture here that has not ended:
+            ``(journal id, old path, new path, pixel_sha)`` by picture id."""
+            rows = session.exec(
+                select(
+                    PictureMove.picture_id,
+                    PictureMove.id,
+                    PictureMove.old_path,
+                    PictureMove.new_path,
+                    Picture.pixel_sha,
+                )
+                .join(Picture, Picture.id == PictureMove.picture_id)
+                .where(Picture.reference_folder_id == folder_id)
+                .where(Picture.file_path == PictureMove.old_path)
+                .where(PictureMove.reason == REASON_FOLDER)
+                .where(PictureMove.moved_at >= cutoff)
+                .order_by(PictureMove.id)
+            ).all()
+            return {picture_id: tuple(move) for picture_id, *move in rows}
+
+        def is_still_here(old_path: str, new_path: str, pixel_sha: str | None) -> bool:
+            if not os.path.isfile(old_path):
+                return False
+            # A move between two drives that was cut off leaves the picture here
+            # and a part of it at the new path.
+            return not os.path.isfile(new_path) or (
+                file_is_the_row_picture(old_path, pixel_sha)
+                and not file_is_the_row_picture(new_path, pixel_sha)
+            )
+
+        def slashed(path: str) -> str:
+            # Either separator: a library can come from another system.
+            return os.path.normcase(path).replace("\\", "/")
+
+        def prefix(root: str) -> str:
+            return slashed(root).rstrip("/") + "/"
+
+        def read(session: Session):
+            rf = session.get(ReferenceFolder, folder_id)
+            paths = session.exec(
+                select(Picture.file_path).where(
+                    Picture.reference_folder_id == folder_id
+                )
+            ).all()
+            return rf.folder if rf else "", paths, open_moves(session)
+
+        # Read before the write: a look at a hung share inside it would hold up
+        # every other write. The folder's own disk is only asked when a path is
+        # outside it as it is spelled, so a folder on a dead share can go.
+        folder, paths, moves = server.vault.db.run_immediate_read_task(read)
+        root = server.path_mapper.resolve(folder)
+        paths = [*paths, *(new_path for _, _, new_path, _ in moves.values())]
+        if not all(slashed(path).startswith(prefix(root)) for path in paths if path):
+            root = real_path(root)
+        never_left = {
+            move_id for move_id, *move in moves.values() if is_still_here(*move)
+        }
+        in_docker = server.running_in_docker()
 
         def remove(session: Session):
             rf = session.get(ReferenceFolder, folder_id)
@@ -1939,6 +2214,47 @@ def create_router(server) -> APIRouter:
             pictures = session.exec(
                 select(Picture).where(Picture.reference_folder_id == folder_id)
             ).all()
+            # Except a picture whose file is not in it. A relocation that could
+            # not be undone leaves files at its destination, and a move that a
+            # crash or an unplugged drive left open may have done so.
+            roots = (prefix(server.path_mapper.resolve(folder_path)), prefix(root))
+            moving = {
+                picture_id: new_path
+                for picture_id, (move_id, _, new_path, _) in open_moves(session).items()
+                if move_id not in never_left
+            }
+            # In Docker nothing is relocated, and a folder whose mount was taken
+            # away is known by its host path only, so there a picture's own path
+            # says nothing. A vanished picture's file is gone everywhere.
+            elsewhere = [
+                (pic, path)
+                for pic in pictures
+                if (path := moving.get(pic.id) or (not in_docker and pic.file_path))
+                and not is_vanished(pic)
+                and not slashed(path).startswith(roots)
+            ]
+            carried = [
+                (pic.file_path, path)
+                for pic, path in elsewhere
+                if pic.file_path != path
+            ]
+            repoint_moved_pictures(session, elsewhere, server.path_mapper)
+            stuck = [
+                path for pic, path in elsewhere if pic.reference_folder_id == folder_id
+            ]
+            if stuck:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{len(stuck)} picture(s) of this folder have their files "
+                        f"outside it, for example {stuck[0]}. Removing the folder "
+                        "would delete these pictures. Add the folder where their "
+                        "files are as a reference folder first, or delete the "
+                        "pictures and empty the Scrapheap. Then remove this folder."
+                    ),
+                )
+            kept = {pic.id for pic, _ in elsewhere}
+            pictures = [pic for pic in pictures if pic.id not in kept]
             file_paths = [p.file_path for p in pictures if p.file_path]
             picture_ids = [p.id for p in pictures]
             # The removal deletes these pictures for good, so it is refused
@@ -1946,20 +2262,25 @@ def create_router(server) -> APIRouter:
             enforce_pictures_not_locked(
                 session, picture_ids, "remove a reference folder"
             )
+            clear_links_to_source_pictures(session, picture_ids)
             for pic in pictures:
                 session.delete(pic)
+            withdraw_deferred_claims(session, rf.folder)
             session.delete(rf)
             session.commit()
             logger.info(
-                "Reference folder removed: %s (%d pictures deleted)",
+                "Reference folder removed: %s (%d pictures deleted, %d kept in "
+                "the reference folder that holds their files)",
                 folder_path,
                 len(pictures),
+                len(kept),
             )
-            return folder_path, file_paths, picture_ids
+            return folder_path, file_paths, picture_ids, carried
 
-        folder_path, file_paths, picture_ids = server.vault.db.run_task(
+        folder_path, file_paths, picture_ids, carried = server.vault.db.run_task(
             remove, priority=DBPriority.IMMEDIATE
         )
+        _carry_cached_files(carried)
         # The deleted pictures' faces leave the likeness rankings; no event
         # announces them.
         server.vault.likeness_rankings.clear()

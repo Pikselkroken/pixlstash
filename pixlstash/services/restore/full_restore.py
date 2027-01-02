@@ -23,6 +23,7 @@ from sqlalchemy import (
     update as sa_update,
 )
 
+from pixlstash.auth import token_covers_library
 from pixlstash.database import DBPriority, create_configured_engine
 from pixlstash.db_models import (
     DeletedFileLog,
@@ -42,12 +43,16 @@ from pixlstash.db_models.picture_likeness import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.scrapheap_service import (
+    picture_file_is_gone,
+    unstorable_rename_check,
+)
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
@@ -89,8 +94,9 @@ _ERROR_SHARING_VIOLATION = 32
 # survives; another SQLite connection does not, and the swap then refuses.
 _SIDECAR_REMOVE_RETRY_DELAYS_S = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
 
-# How long the tasks still running at the restore have to stop. A batch that
-# cannot stop early finishes first; one that outlasts this refuses the restore.
+# How long the planner's thread, and then the tasks still running at the restore,
+# have to stop. A batch that cannot stop early finishes first; one that outlasts
+# this refuses the restore.
 _RUNNING_TASKS_STOP_S = 60.0
 
 
@@ -121,9 +127,10 @@ class FullRestoreMixin:
         3. Scan snapshot Picture rows; collect missing-file IDs.
         4. Dispose the live engine, copy the snapshot over the live DB, and
            re-open it.
-        5. Clear every API token (see ``_clear_hub_api_tokens``) and the vault's
-           guest state (see ``_clear_guest_state``) - a restore always leaves the
-           vault with no tokens, whatever the snapshot held.
+        5. Revoke the API tokens that work in this library (see
+           ``_clear_hub_api_tokens``) and clear the vault's guest state (see
+           ``_clear_guest_state``) - a restore always leaves the vault with no
+           tokens, whatever the snapshot held.
         6. Delete rows whose files are missing and perform post-swap cleanup.
         7. Reset the in-memory authentication state the swap invalidated (see
            ``_reset_auth_state``); clients sign in again afterwards.
@@ -216,7 +223,7 @@ class FullRestoreMixin:
             # Steps 1-3 run before STARTED, and a dry run returns before it:
             # on STARTED every other open tab drops its session, and on
             # FAILED it reloads.
-            upgraded_snapshot, missing_ids, deleted_ids = self._restore_full_checks(
+            upgraded_snapshot, missing_ids = self._restore_full_checks(
                 vault_root, report, allow_without_safety, abs_snapshot, scratch
             )
             if dry_run:
@@ -233,7 +240,6 @@ class FullRestoreMixin:
                     report,
                     upgraded_snapshot,
                     missing_ids,
-                    deleted_ids,
                     restore_request_lease,
                 )
             except Exception as exc:
@@ -250,7 +256,7 @@ class FullRestoreMixin:
         allow_without_safety: bool,
         abs_snapshot: str,
         scratch: ExitStack,
-    ) -> tuple[str, list[int], set[int]]:
+    ) -> tuple[str, list[int]]:
         """Full restore steps 1-3: everything before the first change that
         can refuse the restore.
 
@@ -258,8 +264,8 @@ class FullRestoreMixin:
         block ends, however it ends; after a swap the copy is already gone.
 
         Returns:
-            The upgraded snapshot copy's path, the snapshot picture ids whose
-            files are missing, and those the permanent-deletion ledger holds.
+            The upgraded snapshot copy's path and the snapshot picture ids
+            whose files are missing.
         """
         # 1. Safety snapshot of current state.
         # The safety snapshot is the user's ONLY rollback if the restore
@@ -293,10 +299,15 @@ class FullRestoreMixin:
             shutil.rmtree, os.path.dirname(upgraded_snapshot), ignore_errors=True
         )
 
+        # 2a. The copy becomes the library: its pictures are looked for where
+        # their files are now, no directory may have two folders, and no folder
+        # may lose a mount point or the protection of its originals.
+        taken_ids = self._follow_live_files(upgraded_snapshot, installs_folders=True)
+
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).
         missing_ids, total_pictures = self._find_missing_file_ids(
-            upgraded_snapshot, vault_root
+            upgraded_snapshot, vault_root, taken_ids
         )
         report.missing_files_count = len(missing_ids)
         if missing_ids:
@@ -312,7 +323,8 @@ class FullRestoreMixin:
         #     deleted_file_log were intentionally, permanently deleted: they
         #     must never be resurrected (even if the file somehow lingers on
         #     disk), and they must not count toward the missing-file ratio
-        #     below - an intentional purge is not a mount failure.
+        #     below - an intentional purge is not a mount failure. The cleanup
+        #     after the swap matches again, against the ledger as it is then.
         path_shas, pixel_shas = self._load_deleted_file_index()
         deleted_ids = self._find_permanently_deleted_ids(
             upgraded_snapshot, path_shas, pixel_shas
@@ -351,7 +363,7 @@ class FullRestoreMixin:
                 "really did delete that many files, pass "
                 "allow_without_safety=True."
             )
-        return upgraded_snapshot, missing_ids, deleted_ids
+        return upgraded_snapshot, missing_ids
 
     def _restore_full_steps(
         self,
@@ -360,7 +372,6 @@ class FullRestoreMixin:
         report: "RestoreReport",
         upgraded_snapshot: str,
         missing_ids: list[int],
-        deleted_ids: set[int],
         restore_request_lease: int | None,
     ) -> "RestoreReport":
         """Full restore steps 3b-9, after ``RESTORE_STARTED`` (separated so
@@ -386,56 +397,6 @@ class FullRestoreMixin:
             ]
         )
 
-        # 3c. Capture the snapshot index BEFORE the swap. The ``Snapshot`` table
-        #     lives inside the live DB, so the file swap rolls it back to
-        #     whatever snapshots existed when the target snapshot was taken -
-        #     every newer snapshot (and the OPPORTUNISTIC safety snapshot taken
-        #     in step 1) would vanish from the list even though their .sqlite +
-        #     .manifest.json files are untouched on disk. We replay the missing
-        #     rows into the swapped DB during cleanup so restoring an older
-        #     snapshot never hides newer restore points - the user can always
-        #     roll forward again. The ``id`` is deliberately not captured: rows
-        #     are re-inserted with fresh autoincrement ids to avoid colliding
-        #     with the restored DB's own snapshot ids.
-        live_snapshots = self._vault.db.run_immediate_read_task(
-            lambda s: [
-                {
-                    "kind": r.kind,
-                    "created_at": r.created_at,
-                    "relative_path": r.relative_path,
-                    "manifest_relative_path": r.manifest_relative_path,
-                    "byte_size": r.byte_size,
-                    "picture_count": r.picture_count,
-                    "schema_version": r.schema_version,
-                    "label": r.label,
-                }
-                for r in s.exec(select(Snapshot)).all()
-            ]
-        )
-
-        # 3d. Capture the permanent-deletion ledger BEFORE the swap. Like the
-        #     Snapshot index, deleted_file_log lives inside the live DB, so the
-        #     file swap rolls it back to its snapshot-era contents - losing the
-        #     record of every file deleted since. We replay the live rows into
-        #     the swapped DB during cleanup so "what has been permanently
-        #     deleted (and is therefore unrestorable)" survives the restore.
-        live_deleted_log = self._vault.db.run_immediate_read_task(
-            lambda s: [
-                {
-                    "path_sha": r.path_sha,
-                    "pixel_sha": r.pixel_sha,
-                    "deleted_at": r.deleted_at,
-                    "file_removed": r.file_removed,
-                }
-                for r in s.exec(select(DeletedFileLog)).all()
-            ]
-        )
-
-        # Rows to drop after the swap: files missing on disk PLUS any picture
-        # matched against the permanent-deletion ledger (the latter may still
-        # be on disk, so it would otherwise survive the swap).
-        drop_ids = sorted(set(missing_ids) | deleted_ids)
-
         # 4. Pause background work, then route the DB swap through the writer
         #    queue so it is serialised with all other DB operations and no
         #    competing connection can hold a lock during the file swap.
@@ -443,15 +404,21 @@ class FullRestoreMixin:
         planner = self._vault._work_planner
         task_runner = self._vault._task_runner
 
-        if planner is not None:
-            planner.stop()
-            logger.info("RestoreService: WorkPlanner stopped for full restore.")
-
-        # Everything after the pause runs in try/finally so the planner always
+        # The pause and everything after it runs in try/finally so the planner always
         # restarts - if a step below raises, leaving the planner stopped
         # would silently halt every background worker (daily snapshots,
         # missing-file detection, embedding generation, ...) until restart.
         try:
+            if planner is not None:
+                # A task the planner is still handing over would be queued after
+                # the cancel below, and run on the restored library.
+                if not planner.stop(_RUNNING_TASKS_STOP_S):
+                    raise RuntimeError(
+                        "Background work was still starting a task "
+                        f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
+                        "refusing to overwrite the live DB."
+                    )
+                logger.info("RestoreService: WorkPlanner stopped for full restore.")
             if task_runner is not None:
                 cancelled = task_runner.cancel_pending_tasks()
                 if cancelled:
@@ -549,7 +516,17 @@ class FullRestoreMixin:
                 snapshot_id,
             )
 
+            live_snapshots: list[dict] = []
+            live_deleted_log: list[dict] = []
+            purged_shas: tuple[set[str], set[str]] = (set(), set())
+
             def _do_swap():
+                nonlocal live_snapshots, live_deleted_log, purged_shas
+                # Read in the swap's own job, so no write can fall in between: a
+                # purge or a snapshot that ended while the restore waited for
+                # running tasks is in it. The cleanup below uses all three.
+                live_snapshots, live_deleted_log = self._read_records_to_replay()
+                purged_shas = self._load_deleted_file_index()
                 # Runs as a control task - the writer thread does NOT open a
                 # Session for this op, so there is no session bound to the
                 # soon-to-be-disposed engine. _swap_database holds
@@ -581,6 +558,9 @@ class FullRestoreMixin:
                     self._clear_guest_state(session)
 
             def _post_restore_cleanup(session):
+                deleted_ids = self._match_deleted_picture_ids(session, *purged_shas)
+                report.permanently_deleted_count = len(deleted_ids)
+
                 # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
                 # rows whose file_path RESOLVES to a LIVE, non-deleted file (a file
                 # re-added after the snapshot). Resurrecting these on top of an
@@ -630,7 +610,7 @@ class FullRestoreMixin:
                 # Genuinely missing files (``missing_ids``) are never rescued: there is
                 # no file to protect, and the check is independent of the ledger.
                 rescued_ids: set[int] = set()
-                ledger_only = set(deleted_ids) - set(missing_ids)
+                ledger_only = deleted_ids - set(missing_ids)
                 if live_active_map and ledger_only:
                     ledger_list = sorted(ledger_only)
                     # Chunk the id filter to stay under SQLite's bound-variable limit
@@ -669,8 +649,12 @@ class FullRestoreMixin:
                         sorted(kept_locked),
                     )
 
+                # Files missing on disk PLUS any picture matched against the
+                # permanent-deletion ledger (the latter may still be on disk, so
+                # it would otherwise survive the swap).
+                drop_ids = set(missing_ids) | deleted_ids
                 all_drop_ids = sorted(
-                    (set(drop_ids) - rescued_ids - kept_locked) | shadow_ids
+                    (drop_ids - rescued_ids - kept_locked) | shadow_ids
                 )
                 if all_drop_ids:
                     # Drop dependents explicitly in FK-safe order, then the
@@ -694,6 +678,7 @@ class FullRestoreMixin:
                                     child_model.picture_id.in_(chunk)
                                 )
                             )
+                    clear_links_to_source_pictures(session, all_drop_ids)
                     dropped = 0
                     for chunk in chunked(all_drop_ids):
                         dropped += session.execute(
@@ -769,10 +754,20 @@ class FullRestoreMixin:
                 # re-insert any captured row whose file still exists on disk and
                 # isn't already present (deduped by relative_path). This brings the
                 # newer snapshots - and the safety snapshot from step 1 - back into
-                # the list so they remain valid restore points.
-                existing_snapshot_paths = set(
-                    session.exec(select(Snapshot.relative_path)).all()
-                )
+                # the list so they remain valid restore points. The other way
+                # round, a row for a snapshot deleted or pruned since has no
+                # files any more and goes, and a later rename is kept.
+                live_labels = {
+                    snap["relative_path"]: snap["label"] for snap in live_snapshots
+                }
+                existing_snapshot_paths = set()
+                for row in session.exec(select(Snapshot)).all():
+                    if row.relative_path not in live_labels:
+                        session.delete(row)
+                        continue
+                    row.label = live_labels[row.relative_path]
+                    existing_snapshot_paths.add(row.relative_path)
+                session.commit()
                 reinserted_snapshots = 0
                 for snap in live_snapshots:
                     if snap["relative_path"] in existing_snapshot_paths:
@@ -985,15 +980,25 @@ class FullRestoreMixin:
         )
 
     def _clear_hub_api_tokens(self) -> None:
-        """Revoke tokens in the identity hub; tokens no longer live in a vault."""
+        """Revoke the identity hub's tokens that work in the restored library.
+
+        Other libraries in the hub keep theirs.
+        """
         auth_service = getattr(self._vault, "auth_service", None)
         if auth_service is None:
             return
+        library_uuid = self._vault.library_uuid
 
         def clear(session: Session) -> int:
-            count = session.execute(sa_delete(UserToken)).rowcount
+            tokens = [
+                token
+                for token in session.exec(select(UserToken)).all()
+                if token_covers_library(token, library_uuid)
+            ]
+            for token in tokens:
+                session.delete(token)
             session.commit()
-            return count
+            return len(tokens)
 
         count = auth_service._db.run_task(clear, priority=0)
         logger.info(
@@ -1003,13 +1008,15 @@ class FullRestoreMixin:
         )
 
     def _find_missing_file_ids(
-        self, abs_snapshot: str, vault_root: str
+        self, abs_snapshot: str, vault_root: str, taken_ids: set[int]
     ) -> tuple[list[int], int]:
         """Return Picture IDs from the snapshot whose files are absent on disk.
 
         Args:
             abs_snapshot: Absolute path to the (possibly upgraded) snapshot.
             vault_root: Root directory of the vault image files.
+            taken_ids: Pictures whose file is another's now
+                (:meth:`_follow_live_files`); they count as missing.
 
         Returns:
             Tuple of (missing_ids, total_picture_count) so the caller can
@@ -1032,7 +1039,7 @@ class FullRestoreMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
-        missing: list[int] = []
+        missing: list[tuple[int, str]] = []
         total: int = 0
         try:
             engine = snapshot_engine(abs_snapshot)
@@ -1047,8 +1054,10 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved, roots, mounts):
-                                missing.append(pic.id)
+                            if pic.id in taken_ids or picture_file_is_gone(
+                                resolved, roots, mounts
+                            ):
+                                missing.append((pic.id, resolved))
                         except Exception as exc:
                             logger.debug(
                                 "RestoreService: could not resolve path for picture %s: %s",
@@ -1063,7 +1072,56 @@ class FullRestoreMixin:
                 exc,
                 exc_info=True,
             )
-        return missing, total
+        may_be_renamed = unstorable_rename_check(roots, mounts)
+        return [
+            picture_id
+            for picture_id, resolved in missing
+            if picture_id in taken_ids or not may_be_renamed(resolved)
+        ], total
+
+    def _read_records_to_replay(self) -> tuple[list[dict], list[dict]]:
+        """Read the live rows a full restore puts back after the swap.
+
+        Both tables live inside the live DB, so the file swap rolls them back
+        to their snapshot-era contents. Without the replay, every newer
+        snapshot (and the OPPORTUNISTIC safety snapshot taken in step 1) would
+        vanish from the list even though its files are untouched on disk, and
+        the record of every file permanently deleted since (and therefore
+        unrestorable) would be lost.
+
+        Returns:
+            Column values of the ``Snapshot`` rows and of the
+            ``deleted_file_log`` rows. The snapshot ``id`` is deliberately not
+            in them: rows are re-inserted with fresh autoincrement ids to avoid
+            colliding with the restored DB's own snapshot ids.
+        """
+
+        def _read(session: Session) -> tuple[list[dict], list[dict]]:
+            snapshots = [
+                {
+                    "kind": r.kind,
+                    "created_at": r.created_at,
+                    "relative_path": r.relative_path,
+                    "manifest_relative_path": r.manifest_relative_path,
+                    "byte_size": r.byte_size,
+                    "picture_count": r.picture_count,
+                    "schema_version": r.schema_version,
+                    "label": r.label,
+                }
+                for r in session.exec(select(Snapshot)).all()
+            ]
+            deleted_log = [
+                {
+                    "path_sha": r.path_sha,
+                    "pixel_sha": r.pixel_sha,
+                    "deleted_at": r.deleted_at,
+                    "file_removed": r.file_removed,
+                }
+                for r in session.exec(select(DeletedFileLog)).all()
+            ]
+            return snapshots, deleted_log
+
+        return self._vault.db.run_immediate_read_task(_read)
 
     def _load_deleted_file_index(self) -> tuple[set[str], set[str]]:
         """Read the live ``deleted_file_log`` into (path_shas, pixel_shas).

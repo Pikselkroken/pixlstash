@@ -29,7 +29,9 @@ from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
+    _looks_like_tags,
     known_sidecar_suffixes,
+    parse_caption_tags,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.query.predicate_filter import (
@@ -125,9 +127,10 @@ def _fetch_hidden_picture_ids(server, request: Request, picture_ids: list[int]):
     hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
 
     def fetch_hidden(session: Session, ids: list[int], tags: set[str]):
+        id_scope = scope_id_subquery(session, ids, name="_pixlstash_hidden_check_ids")
         rows = session.exec(
             select(Tag.picture_id).where(
-                Tag.picture_id.in_(ids),
+                Tag.picture_id.in_(id_scope),
                 Tag.tag.is_not(None),
                 func.lower(Tag.tag).in_(tags),
             )
@@ -302,8 +305,14 @@ def _match_sidecar_tags(
 
 def _parse_sidecar_tags(raw_text: str) -> list[str]:
     text = (raw_text or "").strip()
-    if not text or "," not in text:
+    # A generator's metadata, markup or a binary file is not a caption; the same
+    # rule as `sniff_caption`.
+    if not text or text[0] in "{[<" or "\x00" in text:
         return []
+    if _looks_like_tags(text):
+        # The same file in a watched or reference folder gives these tags. One
+        # tag alone counts: a LoRA caption is often only its trigger word.
+        return parse_caption_tags(text)
 
     tags_raw = [part.strip() for part in text.replace("\n", ",").split(",")]
     tags_raw = [tag for tag in tags_raw if tag]
@@ -313,7 +322,8 @@ def _parse_sidecar_tags(raw_text: str) -> list[str]:
     seen = set()
     parsed = []
     for raw_tag in tags_raw:
-        # Lenient sanity check: 1-3 words per tag using space/dash/underscore.
+        # Reads as prose: keep only the parts that are plainly a tag, 1-3 words
+        # using space/dash/underscore.
         compact_raw = " ".join(raw_tag.strip().split())
         if not _SIDECAR_TAG_PATTERN.fullmatch(compact_raw):
             continue
@@ -471,9 +481,10 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
     scope_clause = _token_scope_clause(request)
 
     def fetch_stack_info(session: Session, ids: list[int]):
+        id_scope = scope_id_subquery(session, ids, name="_pixlstash_stack_count_ids")
         id_stack_rows = session.exec(
             select(Picture.id, Picture.stack_id).where(
-                Picture.id.in_(ids),
+                Picture.id.in_(id_scope),
                 Picture.deleted.is_(False),
             )
         ).all()
@@ -486,10 +497,13 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
         )
         if not stack_ids:
             return id_stack_rows, []
+        stack_scope = scope_id_subquery(
+            session, stack_ids, name="_pixlstash_stack_count_stack_ids"
+        )
         count_query = (
             select(Picture.stack_id, func.count(Picture.id))
             .where(
-                Picture.stack_id.in_(stack_ids),
+                Picture.stack_id.in_(stack_scope),
                 Picture.deleted.is_(False),
             )
             .group_by(Picture.stack_id)

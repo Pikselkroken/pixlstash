@@ -8,10 +8,12 @@ import os
 import piexif
 import piexif.helper
 import re
+import shutil
 import tempfile
 import uuid
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fractions import Fraction
 import json
@@ -20,7 +22,7 @@ from io import BytesIO
 from typing import BinaryIO, Optional
 
 import numpy as np
-from PIL import ExifTags, Image, ImageFile, PngImagePlugin
+from PIL import ExifTags, Image, ImageFile, JpegImagePlugin, PngImagePlugin
 
 try:
     from PIL.TiffImagePlugin import IFDRational
@@ -31,17 +33,34 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
 from pixlstash.utils.atomic_write import replace_file
-from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
+from pixlstash.utils.comfyui_utilities import extract_generation_columns
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
     exif_transposed,
     opens_upright,
     readable_exif,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import lexically_within, require_regular_file
+from pixlstash.utils.path_utils import (
+    lexically_within,
+    may_be_file,
+    open_resolved,
+    require_regular_file,
+)
 
 logger = get_logger(__name__)
+
+# Pillow opens a JPEG that holds a second image (an iPhone portrait's depth
+# map, a camera's large preview) as "MPO", with two frames. Its bytes are a
+# JPEG and every viewer shows the first image, so it opens as a JPEG here.
+Image.register_open(
+    "JPEG",
+    JpegImagePlugin.JpegImageFile,
+    lambda prefix: prefix.startswith(b"\xff\xd8\xff"),
+)
 
 THUMBNAIL_FORMAT = "WEBP"
 THUMBNAIL_EXTENSION = ".webp"
@@ -85,11 +104,17 @@ STORYBOARD_FRAMES = 11
 STORYBOARD_TILE_HEIGHT = 160
 #: Files derived from a picture's file and kept beside its thumbnail, keyed by
 #: the same path hash: kind -> (file-name suffix, folder under the library
-#: root). Deleting and moving a picture handle every kind listed here.
+#: root). Deleting and moving a picture handle every kind listed here. A kind
+#: takes a new suffix whenever what its files hold changes, as the renders do
+#: below, so no file an earlier version wrote is served.
 DERIVED_MEDIA_KINDS = {
-    "storyboard": ("_storyboard.webp", THUMBNAIL_DIR_NAME),
+    # "-v2": tiles are the frame on screen at each tile's time.
+    "storyboard": ("_storyboard-v2.webp", THUMBNAIL_DIR_NAME),
     "waveform": ("_waveform.json", THUMBNAIL_DIR_NAME),
 }
+#: Derived files earlier versions wrote under names no version reads any more:
+#: (file-name suffix, folder). Deleting or moving a picture removes its own.
+RETIRED_DERIVED_MEDIA = (("_storyboard.webp", THUMBNAIL_DIR_NAME),)
 #: Playable copies of videos the browser refuses (#2807), one per picture and
 #: named by its id, so they are not a derived kind: a move needs no carry. Kept
 #: out of backups; their ``video_copy`` rows say which are still fresh.
@@ -103,14 +128,19 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # hold changes, and none written by an earlier version is served.
 # "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
 # "_oriented" ones could keep an orientation in their XMP or EXIF text, or
-# drop the EXIF (#3023, #3117).
-WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
+# drop the EXIF (#3023, #3117). "_watermarked-v3" to "_watermarked-v5" ones
+# could show the colour hidden under a clear pixel ("-v4" and "-v5" are the
+# names the 16-bit grey fix in #3924 and the CMYK fix in #4252 write).
+WATERMARK_CACHE_SUFFIX = "_watermarked-v6"
 ORIENTED_CACHE_SUFFIX = "_oriented-v2"
 #: Every suffix a cached render has been written under. Only the first two are
 #: served; renders under the others stay on disk from earlier versions.
 RENDER_CACHE_SUFFIXES = (
     WATERMARK_CACHE_SUFFIX,
     ORIENTED_CACHE_SUFFIX,
+    "_watermarked-v5",
+    "_watermarked-v4",
+    "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
     "_oriented",
@@ -170,6 +200,20 @@ class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):
 PngImagePlugin.PngStream = _PngStreamSkippingLargeText
 
 
+@dataclass(frozen=True)
+class _OpenedFile:
+    """A file the caller opened, as a cache key: the same file, unchanged,
+    whichever handle reads it."""
+
+    identity: tuple
+    handle: BinaryIO = field(compare=False, repr=False)
+
+    @classmethod
+    def of(cls, handle: BinaryIO) -> "_OpenedFile":
+        stat = os.fstat(handle.fileno())
+        return cls((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns), handle)
+
+
 class ImageUtils:
     """Utility methods for image loading, thumbnails, metadata, and picture creation."""
 
@@ -210,15 +254,26 @@ class ImageUtils:
         return value
 
     @staticmethod
-    def extract_embedded_metadata(file_path: str) -> dict:
+    def extract_embedded_metadata(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> dict:
         """Extract embedded EXIF and PNG metadata from an image file.
 
         A video answers with the graphs its container's tags carry instead, as
-        ``{"comfyui": {"prompt": ..., "workflow": ...}}``.
+        ``{"comfyui": {"prompt": ..., "workflow": ...}}``. A WebP saved by
+        ComfyUI carries the same block beside its EXIF, read from the tags
+        ComfyUI writes its graphs into.
 
         Results are cached in memory keyed by (file_path, mtime) so repeated
         calls for the same unchanged file (e.g. on every overlay open) are free.
+
+        With *handle*, the file the caller opened is read, never the path. It
+        is cached by the file itself, and never answers a read by path.
         """
+        if handle is not None:
+            return ImageUtils._extract_embedded_metadata_cached(
+                file_path, None, _OpenedFile.of(handle)
+            )
         if not file_path or not os.path.exists(file_path):
             return {}
         try:
@@ -229,19 +284,23 @@ class ImageUtils:
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
-    def _extract_embedded_metadata_cached(file_path: str, mtime: float) -> dict:
+    def _extract_embedded_metadata_cached(
+        file_path: str, mtime: Optional[float], opened: Optional[_OpenedFile] = None
+    ) -> dict:
+        handle = opened and opened.handle
         # Pillow cannot open a video; its tags are read off the container. Only
         # the two ComfyUI writes are kept, in a block of their own: a tag is
         # named by whoever wrote the file, and one called `png` or `exif` would
         # otherwise stand where this dict's own sections do.
         if VideoUtils.is_video_file(file_path):
-            tags = VideoUtils.extract_embedded_metadata(file_path)
+            tags = VideoUtils.extract_embedded_metadata(file_path, handle)
             graphs = {key: tags[key] for key in ("prompt", "workflow") if key in tags}
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
-            require_regular_file(file_path)
-            with Image.open(file_path) as img:
+            if handle is None:
+                require_regular_file(file_path)
+            with Image.open(handle or file_path) as img:
                 info = img.info or {}
                 png_text = {}
                 for key, value in info.items():
@@ -265,6 +324,9 @@ class ImageUtils:
                             exif_map["UserComment"] = comment
                         if exif_map:
                             metadata["exif"] = exif_map
+                        graphs = ImageUtils._comfyui_exif_graphs(exif_data)
+                        if graphs:
+                            metadata["comfyui"] = graphs
                 except Exception as exc:
                     logger.debug("Failed to extract EXIF tags from image: %s", exc)
         except Exception as exc:
@@ -296,13 +358,58 @@ class ImageUtils:
             return None
 
     @staticmethod
-    def frame_count(file_path: str) -> Optional[int]:
+    def _comfyui_exif_graphs(exif_data) -> dict:
+        """The graphs ComfyUI wrote into a WebP's EXIF, as their JSON text.
+
+        A WebP has no text chunks, so ComfyUI's Save WebP writes each graph as
+        ``"<key>:<json>"`` into a string tag of the main IFD: the API prompt
+        into Model (0x0110), the editor workflow into Make (0x010F). Returned
+        as ``{"prompt": ..., "workflow": ...}``, the block a video's graphs
+        use, so every reader that finds them there finds these too.
+        """
+        graphs = {}
+        for value in exif_data.values():
+            if not isinstance(value, str):
+                continue
+            key, colon, text = value.partition(":")
+            if colon and key in ("prompt", "workflow") and key not in graphs:
+                graphs[key] = text
+        return graphs
+
+    @staticmethod
+    def frame_count(file_path: str, handle: Optional[BinaryIO] = None) -> Optional[int]:
         """Number of frames in a video or image file, or ``None`` if unreadable.
 
         A still image is 1; an animated GIF, WebP or APNG is its frame count.
         A video's is the container's own figure, which some codecs estimate.
-        Cached by (file_path, mtime) like :meth:`extract_embedded_metadata`.
+        Cached, and *handle* read, as in :meth:`extract_embedded_metadata`.
         """
+        info = ImageUtils._frame_info(file_path, handle)
+        return info[0] if info else None
+
+    @staticmethod
+    def video_duration(
+        file_path: str, handle: Optional[BinaryIO] = None
+    ) -> Optional[float]:
+        """A video's length in seconds, or ``None`` for anything else.
+
+        Its frame count over its frame rate, as ``VideoUtils.describe`` and
+        the storyboard (``VideoUtils.extract_storyboard_frames``) measure it,
+        so the lightbox seeks a tile to the moment the tile was taken at.
+        ``None`` when the file is not a video, cannot be read, or reports no
+        frame rate. Cached with :meth:`frame_count`.
+        """
+        info = ImageUtils._frame_info(file_path, handle)
+        return info[1] if info else None
+
+    @staticmethod
+    def _frame_info(
+        file_path: str, handle: Optional[BinaryIO]
+    ) -> Optional[tuple[int, Optional[float]]]:
+        if handle is not None:
+            return ImageUtils._frame_info_cached(
+                file_path, None, _OpenedFile.of(handle)
+            )
         if not file_path or not os.path.exists(file_path):
             return None
         try:
@@ -310,26 +417,35 @@ class ImageUtils:
         except OSError as exc:
             logger.warning("Failed to stat %s for its frame count: %s", file_path, exc)
             return None
-        return ImageUtils._frame_count_cached(file_path, mtime)
+        return ImageUtils._frame_info_cached(file_path, mtime)
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
-    def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
+    def _frame_info_cached(
+        file_path: str, mtime: Optional[float], opened: Optional[_OpenedFile] = None
+    ) -> Optional[tuple[int, Optional[float]]]:
+        """``(frame count, video length in seconds or None)``, or ``None``."""
+        handle = opened and opened.handle
+        duration = None
         try:
-            require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
-                cap = cv2.VideoCapture(file_path)
+                cap = cv2.VideoCapture(*VideoUtils.capture_source(file_path, handle))
                 try:
                     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    fps = cap.get(cv2.CAP_PROP_FPS)
                 finally:
                     cap.release()
+                if count > 0 and fps > 0:
+                    duration = count / fps
             else:
-                with Image.open(file_path) as img:
+                if handle is None:
+                    require_regular_file(file_path)
+                with Image.open(handle or file_path) as img:
                     count = int(getattr(img, "n_frames", 1))
         except Exception as exc:
             logger.warning("Failed to count frames in %s: %s", file_path, exc)
             return None
-        return count if count > 0 else None
+        return (count, duration) if count > 0 else None
 
     @staticmethod
     def resolve_picture_path(
@@ -391,6 +507,39 @@ class ImageUtils:
         )
 
     @staticmethod
+    def _retired_derived_media_paths(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> list[str]:
+        """Where *file_path*'s derived files under retired names would be."""
+        if not file_path or not image_root:
+            return []
+        return [
+            os.path.join(image_root, folder, ImageUtils._hashed_name(file_path, suffix))
+            for suffix, folder in RETIRED_DERIVED_MEDIA
+        ]
+
+    @staticmethod
+    def _remove_retired_derived_media(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> None:
+        """Delete *file_path*'s derived files under retired names, if any.
+
+        A failure is logged, not raised: no version reads the file, so it is
+        only left on disk.
+        """
+        for path in ImageUtils._retired_derived_media_paths(image_root, file_path):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    "Could not delete %s, a derived file under a retired name: %s",
+                    path,
+                    exc,
+                )
+
+    @staticmethod
     def video_copy_path(image_root: str, picture_id: int) -> str:
         """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
         return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
@@ -423,6 +572,7 @@ class ImageUtils:
         that fails is logged, because a derived file is regenerated on demand
         and nothing sweeps one stranded at the old name.
         """
+        ImageUtils._remove_retired_derived_media(image_root, old_stored)
         for kind in DERIVED_MEDIA_KINDS:
             old = ImageUtils.derived_media_path(image_root, old_stored, kind)
             new = ImageUtils.derived_media_path(image_root, new_stored, kind)
@@ -624,7 +774,8 @@ class ImageUtils:
         """The renders the picture route cached for *file_path* that are on disk.
 
         Each is ``(stored, path)``: the name in *file_path*'s stored form, which
-        is what a picture row at that name holds, and where the file is.
+        is what a picture row at that name holds, and where the file is. One the
+        disk gives no answer about counts as there.
         """
         if not file_path:
             return []
@@ -632,7 +783,7 @@ class ImageUtils:
         found = []
         for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
             path = ImageUtils.render_cache_path(image_root, file_path, suffix)
-            if path and os.path.isfile(path):
+            if path and may_be_file(path):
                 found.append((f"{stem}{suffix}{ext}", path))
         return found
 
@@ -674,6 +825,7 @@ class ImageUtils:
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
         ]
+        candidates += ImageUtils._retired_derived_media_paths(image_root, file_path)
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue
@@ -785,14 +937,15 @@ class ImageUtils:
         try:
             # Opening reads only the header, where Pillow refuses a picture
             # past its pixel limit. OpenCV's own limit is far higher.
+            # OpenCV reads a CMYK picture with no colour management, and it
+            # drops alpha but keeps the colour hidden under it, so those two
+            # go through Pillow.
             with Image.open(file_path) as pil_img:
-                img = cv2.imread(file_path)
-                if img is not None:
-                    return img
-                pil_img = exif_transposed(pil_img)
-                if pil_img.mode not in ("RGB", "L"):
-                    pil_img = pil_img.convert("RGB")
-                rgb = np.array(pil_img)
+                if pil_img.mode != "CMYK" and not pil_img.has_transparency_data:
+                    img = cv2.imread(file_path)
+                    if img is not None:
+                        return img
+                rgb = np.array(opaque_rgb(exif_transposed(pil_img), source=file_path))
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Image.DecompressionBombError as exc:
             logger.warning("Could not load image %s: %s", file_path, exc)
@@ -975,21 +1128,26 @@ class ImageUtils:
         return None
 
     @staticmethod
-    def load_image_or_video(file_path):
-        """Load an image or video (first frame) and return an RGB numpy array."""
+    def load_image_or_video(file_path, handle: Optional[BinaryIO] = None):
+        """Load an image or video (first frame) and return an RGB numpy array.
+
+        With *handle*, the file the caller opened is read, and *file_path* only
+        names it in the log.
+        """
         try:
-            require_regular_file(file_path)
+            if handle is None:
+                require_regular_file(file_path)
             try:
-                with Image.open(file_path) as img:
+                with Image.open(handle or file_path) as img:
                     img = exif_transposed(img)
-                    return np.array(img.convert("RGB"))
+                    return np.array(opaque_rgb(img, source=file_path))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
                 logger.debug(
                     "PIL failed to load image %s; trying video: %s", file_path, exc
                 )
-            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            frame = VideoUtils.read_first_video_frame_bgr(file_path, handle)
             if frame is not None:
                 return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             raise ValueError("Could not read image or first frame from video.")
@@ -1018,7 +1176,7 @@ class ImageUtils:
                     # Must be called before load()/convert(); no-op for non-JPEG.
                     img.draft("RGB", (max_side, max_side))
                     img = exif_transposed(img)
-                    arr = np.array(img.convert("RGB"))
+                    arr = np.array(opaque_rgb(img, source=file_path))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
@@ -1131,14 +1289,23 @@ class ImageUtils:
                 pil_img.draft(
                     None, tuple(_THUMBNAIL_REDUCING_GAP * s for s in raw_target)
                 )
-            if pil_img.mode not in ("RGB", "L"):
-                pil_img = pil_img.convert("RGB")
+            if pil_img.has_transparency_data:
+                # Laid over white after the resize: it premultiplies RGBA, so
+                # the colour under a clear pixel cannot bleed into its edge,
+                # and the composite then runs on the small bitmap only.
+                pil_img = convert_for_display(pil_img, "RGBA")
+            else:
+                pil_img = eight_bit(pil_img)
+                if pil_img.mode not in ("RGB", "L"):
+                    pil_img = convert_for_display(pil_img)
             if pil_img.size != raw_target:
                 pil_img = pil_img.resize(
                     raw_target,
                     resample=Image.LANCZOS,
                     reducing_gap=_THUMBNAIL_REDUCING_GAP,
                 )
+            if pil_img.mode == "RGBA":
+                pil_img = opaque_rgb(pil_img)
             if transpose is not None:
                 pil_img = pil_img.transpose(transpose)
 
@@ -1251,8 +1418,7 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
-        require_regular_file(file_path)
-        with open(file_path, "rb") as f:
+        with open_resolved(file_path) as f:
             return ImageUtils.calculate_hash_from_file(f, file_path)
 
     @staticmethod
@@ -1392,6 +1558,9 @@ class ImageUtils:
         """
         Create a Picture from a file path, using metadata for created_at if available.
 
+        A video is read and copied a piece at a time, never whole; a picture
+        is read whole for its EXIF date.
+
         Args:
             subfolder: Relative folder under ``image_root_path`` to write into,
                 for a library whose root has a v1.11 layout. See
@@ -1401,21 +1570,30 @@ class ImageUtils:
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
-        with open(source_file_path, "rb") as f:
-            image_bytes = f.read()
-        created_at = ImageUtils.extract_created_at_from_metadata(
-            image_bytes, fallback_file_path=source_file_path
-        )
-        return ImageUtils.create_picture_from_bytes(
-            image_root_path=image_root_path,
-            image_bytes=image_bytes,
-            picture_uuid=picture_uuid,
-            pixel_sha=pixel_sha,
-            created_at=created_at,
-            original_file_name=os.path.basename(source_file_path),
-            subfolder=subfolder,
-            move_from=source_file_path if move_source else None,
-        )
+        if VideoUtils.is_video_file(source_file_path):
+            created_at = VideoUtils.extract_created_at_from_file(
+                source_file_path
+            ) or datetime.fromtimestamp(
+                os.path.getmtime(source_file_path), tz=timezone.utc
+            )
+        else:
+            with open(source_file_path, "rb") as f:
+                image_bytes = f.read()
+            created_at = ImageUtils.extract_created_at_from_metadata(
+                image_bytes, fallback_file_path=source_file_path
+            )
+        with open(source_file_path, "rb") as source:
+            return ImageUtils._create_picture(
+                image_root_path,
+                source,
+                pixel_sha=pixel_sha
+                or ImageUtils.calculate_hash_from_file(source, source_file_path),
+                created_at=created_at,
+                picture_uuid=picture_uuid,
+                original_file_name=os.path.basename(source_file_path),
+                subfolder=subfolder,
+                move_from=source_file_path if move_source else None,
+            )
 
     @staticmethod
     def create_picture_from_bytes(
@@ -1428,7 +1606,6 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         subfolder: Optional[str] = None,
-        move_from: Optional[str] = None,
     ) -> Picture:
         """Create a Picture from raw bytes, deriving metadata and saving the file.
 
@@ -1454,13 +1631,42 @@ class ImageUtils:
                 a library picture and its thumbnail is still a sibling file;
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
-            move_from: A file holding *image_bytes* to move into place instead
-                of writing them out again, when it is on the destination's
-                filesystem.
         """
-        if not pixel_sha:
-            pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
+        return ImageUtils._create_picture(
+            image_root_path,
+            BytesIO(image_bytes),
+            pixel_sha=pixel_sha or ImageUtils.calculate_hash_from_bytes(image_bytes),
+            created_at=created_at
+            or ImageUtils.extract_created_at_from_metadata(image_bytes),
+            picture_uuid=picture_uuid,
+            original_file_name=original_file_name,
+            output_dir=output_dir,
+            reference_folder_id=reference_folder_id,
+            subfolder=subfolder,
+        )
 
+    @staticmethod
+    def _create_picture(
+        image_root_path: str,
+        source: BinaryIO,
+        pixel_sha: str,
+        created_at: Optional[datetime],
+        picture_uuid: Optional[str] = None,
+        original_file_name: Optional[str] = None,
+        output_dir: Optional[str] = None,
+        reference_folder_id: Optional[int] = None,
+        subfolder: Optional[str] = None,
+        move_from: Optional[str] = None,
+    ) -> Picture:
+        """:meth:`create_picture_from_bytes`, reading the picture from *source*,
+        a binary file open for reading. A picture with no *created_at* is dated
+        now.
+
+        Args:
+            move_from: The file *source* reads, to move into place instead of
+                copying it when it is on the destination's filesystem.
+                *source* is closed before the move.
+        """
         # A video's container is known only by its name: the staged and
         # watch-folder imports pass no ``picture_uuid``, so the source's name
         # says it. Without one a video falls back to MP4 below.
@@ -1479,7 +1685,7 @@ class ImageUtils:
         thumb_cols: dict = {}
         is_video = False
         try:
-            with Image.open(BytesIO(image_bytes)) as img:
+            with Image.open(source) as img:
                 img_format = img.format or "PNG"
                 width, height = img.size
                 # Read here, from the image that is already open, rather than
@@ -1558,8 +1764,14 @@ class ImageUtils:
         try:
             with claim as f:
                 if not move:
-                    f.write(image_bytes)
+                    source.seek(0)
+                    # The watcher of the library folder takes every write as an
+                    # event, so the default pieces of 64 KiB slow a large copy.
+                    shutil.copyfileobj(source, f, 1024 * 1024)
             if move:
+                # Windows refuses to rename a file that is still open: Python
+                # opens files without FILE_SHARE_DELETE.
+                source.close()
                 replace_file(move_from, full_path)
         except BaseException:
             # An empty or half-written claim would stay in the library as a
@@ -1578,7 +1790,7 @@ class ImageUtils:
             # file younger than its settle window to the import that put
             # it there, until the import has saved the file's row.
             os.utime(full_path)
-        size_bytes = len(image_bytes)
+        size_bytes = os.path.getsize(full_path)
 
         if is_video:
             # The first frame comes from the library copy just written rather
@@ -1620,15 +1832,11 @@ class ImageUtils:
                 logger.warning("Failed to persist thumbnail for %s", file_name)
 
         if not created_at:
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=full_path
-            )
-        if not created_at:
             created_at = datetime.now(timezone.utc)
 
-        # Extract ComfyUI generation metadata once at import time so that
-        # text-embedding generation can read it from the DB without re-opening
-        # the file on every embedding run.
+        # Extract the generation metadata (a ComfyUI graph, else A1111 text)
+        # once at import time so that text-embedding generation can read it
+        # from the DB without re-opening the file on every embedding run.
         comfyui_positive_prompt = None
         # Always set to at least "[]" for non-video pictures so that
         # comfyui_models IS NULL can serve as the "not yet checked" sentinel.
@@ -1639,7 +1847,7 @@ class ImageUtils:
             loras = []
             try:
                 embedded_metadata = ImageUtils.extract_embedded_metadata(full_path)
-                workflow_info = extract_comfy_workflow_info(embedded_metadata)
+                workflow_info = extract_generation_columns(embedded_metadata)
                 if workflow_info:
                     comfyui_positive_prompt = (
                         workflow_info.get("positive_prompt") or None
@@ -1724,7 +1932,7 @@ class ImageUtils:
                 # for other formats.  Must be called before load()/convert().
                 img.draft("RGB", (max_side, max_side))
                 img = exif_transposed(img)
-                arr = np.array(img.convert("RGB"))
+                arr = np.array(opaque_rgb(img, source=file_path))
 
             h, w = arr.shape[:2]
             if max(h, w) > max_side:
