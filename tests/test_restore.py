@@ -24,7 +24,11 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, create_engine, delete, select
 
-from pixlstash.database import DBPriority, _compute_picture_metadata_hash
+from pixlstash.database import (
+    DATABASE_ERROR_TEXT,
+    DBPriority,
+    _compute_picture_metadata_hash,
+)
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -50,6 +54,7 @@ from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service, snapshot_service
 from pixlstash.services.restore import full_restore as full_restore_module
@@ -1169,6 +1174,76 @@ def test_restores_keep_a_picture_on_an_empty_mount_point(server, tmp_path):
         full_report.missing_files_count,
         _get_picture(server, pic.id) is not None,
     ) == ([], 0, 0, 0, True)
+
+
+def test_a_restore_that_cannot_read_the_reference_folders_does_not_quote_the_query(
+    server,
+):
+    """The restore's 500, its preview's warning and the two reads of the
+    reference folders say that the database failed: the error itself, with its
+    SQL statement, goes to the server log only."""
+    from fastapi.testclient import TestClient
+
+    _create_file(server, "roots_unreadable.jpg")
+    _add_picture(server, filename="roots_unreadable.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+
+    def _deny_reference_folder_reads(dbapi_conn, _record):
+        dbapi_conn.set_authorizer(
+            lambda action, table, *_: (
+                sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_READ and table == "reference_folder"
+                else sqlite3.SQLITE_OK
+            )
+        )
+
+    engine = server.vault.db._engine
+    event.listen(engine, "connect", _deny_reference_folder_reads)
+    engine.dispose()
+    try:
+        preview = owner.get(f"/api/v1/snapshots/{cp.id}/restore/preview")
+        restore = owner.post(
+            f"/api/v1/snapshots/{cp.id}/restore", json={"dry_run": True}
+        )
+        with pytest.raises(LibraryRootsUnavailable) as roots:
+            server.vault.reference_folder_roots()
+        with pytest.raises(LibraryRootsUnavailable) as mounts:
+            server.vault.reference_folder_mount_points()
+    finally:
+        event.remove(engine, "connect", _deny_reference_folder_reads)
+        engine.dispose()
+
+    expected = (
+        f"Could not read the reference folders of {server.vault.image_root}: "
+        f"{DATABASE_ERROR_TEXT}"
+    )
+    # The preview warning's own wording is left open; it must name nothing of
+    # the database error (the driver's text and the statement both name the
+    # table).
+    computation_errors = [
+        w for w in preview.json()["warnings"] if w.startswith("Preview computation")
+    ]
+    assert (
+        restore.status_code,
+        restore.json()["detail"],
+        str(roots.value),
+        str(mounts.value),
+        len(computation_errors),
+        [w for w in computation_errors if "reference_folder" in w],
+    ) == (
+        500,
+        "The library database failed this request. The server log says why.",
+        expected,
+        expected,
+        1,
+        [],
+    )
 
 
 def test_delete_forever_of_a_file_deleted_by_hand_is_not_restored(server):

@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
 from typing import Literal, Optional
 
-from pixlstash.database import DBPriority
+from pixlstash.database import DBPriority, client_error_text
 
 from pixlstash.db_models import (
     Picture,
@@ -1243,7 +1243,8 @@ def register_routes(router, server):
                 )
                 server.import_tasks[task_id]["status"] = "failed"
                 server.import_tasks[task_id]["stage"] = "failed"
-                server.import_tasks[task_id]["error"] = str(exc)
+                # The ComfyUI link key reads this status too.
+                server.import_tasks[task_id]["error"] = client_error_text(exc)
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
                 if planner is not None:

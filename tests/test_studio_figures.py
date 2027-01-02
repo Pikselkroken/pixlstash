@@ -1,5 +1,6 @@
 """The 3D-figure route's pure parts: words, graphs, swap geometry, install pins."""
 
+import sqlite3
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -7,8 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from PIL import Image
+from sqlalchemy.exc import OperationalError
 
 from pixlstash.skin_detail import colour, face_parser
+from pixlstash.database import DATABASE_ERROR_TEXT
 from pixlstash.services import location_angles
 from pixlstash.studio_figures import extra, graphs, light, prompt, shoot, swap
 from tests.cmyk_vectors import (
@@ -377,6 +380,28 @@ def test_one_shoot_runs_at_a_time(monkeypatch):
             break
         threading.Event().wait(0.05)
     assert shoot.job(first)["state"] == "done" and shoot.job(first)["picture_id"] == 42
+
+
+def test_a_shoot_the_database_stops_says_so_without_its_sql(monkeypatch):
+    """The Studio shows the job's error; a database error's own text quotes
+    its statement and values."""
+
+    def failing_shoot(*_args):
+        raise OperationalError(
+            "INSERT INTO picture (file_path) VALUES (?)",
+            ("/home/me/private/holiday.png",),
+            sqlite3.OperationalError("database is locked"),
+        )
+
+    monkeypatch.setattr(shoot, "_shoot", failing_shoot)
+    plan = shoot.Plan(1, None, "", None, {}, [])
+    job_id = shoot.start(None, plan, "http://comfy.invalid", {}, {})
+    for _ in range(100):
+        if not shoot.running():
+            break
+        threading.Event().wait(0.05)
+    job = shoot.job(job_id)
+    assert (job["state"], job["error"]) == ("failed", DATABASE_ERROR_TEXT)
 
 
 def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):

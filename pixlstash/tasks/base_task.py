@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Optional
 
+from pixlstash.database import client_error_text
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -161,7 +162,7 @@ class BaseTask(ABC):
             self.error = (
                 f"{type(exc).__name__}: {exc}"
                 if isinstance(exc, SystemExit) and str(exc)
-                else str(exc) or type(exc).__name__
+                else client_error_text(exc) or type(exc).__name__
             )
             self.status = TaskStatus.FAILED
             raise

@@ -13,13 +13,16 @@ import event. Both are covered here.
 """
 
 import json
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 import pixlstash.services.comfyui_service as comfyui_service
+from pixlstash.database import DATABASE_ERROR_TEXT
 from pixlstash.services import comfyui_recipe_service
 from pixlstash.services import face_passes
 from pixlstash.services import workflow_run_service
@@ -1570,6 +1573,29 @@ class TestTheEndingIsToldAndKept:
             "run_id": None,
             "code": None,
         }
+
+    def test_a_database_error_at_the_import_is_told_without_its_sql(self, monkeypatch):
+        def locked(*a, **k):
+            raise OperationalError(
+                "INSERT INTO picture (file_path) VALUES (?)",
+                ("private-name.png",),
+                sqlite3.OperationalError("database is locked"),
+            )
+
+        monkeypatch.setattr(
+            comfyui_service, "_download_comfyui_image", lambda *a: (b"png", ".png")
+        )
+        monkeypatch.setattr(comfyui_service, "_import_comfyui_outputs", locked)
+        payload, outcome = self._end(
+            monkeypatch,
+            "ending-locked",
+            lambda *a, **k: ([{"filename": "out.png"}], None),
+        )
+        assert (payload["status"], payload["message"]) == (
+            "failed",
+            DATABASE_ERROR_TEXT,
+        )
+        assert outcome["message"] == DATABASE_ERROR_TEXT
 
     def test_a_run_that_made_only_what_the_library_has_says_so(self, monkeypatch):
         """Exact duplicates are not imported twice, so a run repeated on its

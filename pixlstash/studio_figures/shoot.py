@@ -48,6 +48,7 @@ from PIL import Image
 from platformdirs import user_cache_dir
 from sqlmodel import select
 
+from pixlstash.database import client_error_text
 from pixlstash.db_models import Face, Picture
 from pixlstash.db_models.studio import Scene, SceneTake
 from pixlstash.event_types import EventType
@@ -185,7 +186,7 @@ def start(
                 job_id,
                 state="failed",
                 step="Failed",
-                error=str(getattr(exc, "detail", None) or exc),
+                error=str(getattr(exc, "detail", None) or client_error_text(exc)),
             )
         finally:
             _one_at_a_time.release()

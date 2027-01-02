@@ -18,6 +18,7 @@ import io
 import logging
 import os
 import queue
+import sqlite3
 import tempfile
 import threading
 import time
@@ -27,8 +28,10 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import select
 
+from pixlstash.database import DATABASE_ERROR_TEXT
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
@@ -45,7 +48,7 @@ from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import upload_pictures_and_wait, wait_for_import_task
+from tests.utils import bearer_client, upload_pictures_and_wait, wait_for_import_task
 
 API = "/api/v1"
 
@@ -1830,6 +1833,46 @@ def test_direct_import_of_only_unreadable_files_fails_and_says_why(owner_server)
 
     assert status["status"] == "failed", status
     assert f"broken.png: {import_routes.FILE_UNREADABLE_REASON}" in status["error"]
+
+
+def test_an_import_the_database_refuses_fails_without_its_sql(owner_server, caplog):
+    """The ComfyUI link key starts imports and reads their status, so a
+    database failure reaches it as a fixed text: SQLAlchemy's text quotes the
+    statement and its values. The server log keeps that text."""
+    caplog.set_level(logging.ERROR, logger=import_routes.__name__)
+    srv, owner = owner_server
+    r = owner.post(
+        f"{API}/users/me/token", json={"description": "link", "scope": "COMFYUI"}
+    )
+    assert r.status_code == 200, r.text
+    comfyui = bearer_client(srv, r.json()["token"])
+    engine = srv.vault.db._engine
+
+    def no_picture_inserts(dbapi_conn, _record):
+        def authorize(action, table, *_rest):
+            if action == sqlite3.SQLITE_INSERT and table == "picture":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        dbapi_conn.set_authorizer(authorize)
+
+    event.listen(engine, "connect", no_picture_inserts)
+    try:
+        engine.dispose()
+        status = _direct_import(comfyui, {"kept-private.png": _png_bytes()})
+    finally:
+        event.remove(engine, "connect", no_picture_inserts)
+        # The pooled connections keep the authorizer.
+        engine.dispose()
+
+    assert status["status"] == "failed", status
+    assert status["error"] == DATABASE_ERROR_TEXT
+    logged = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == import_routes.__name__
+    ]
+    assert any("INSERT INTO picture" in message for message in logged), logged
 
 
 def test_direct_import_counts_a_repeated_unreadable_file_once(owner_server, caplog):

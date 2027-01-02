@@ -16,7 +16,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
-from pixlstash.database import DBPriority
+from pixlstash.database import DBPriority, client_error_text
 from pixlstash.db_models.tag import (
     Tag,
     description_caption_content,
@@ -1562,7 +1562,9 @@ def create_router(server) -> APIRouter:
                 rollback_moves, destination_existed, new_root
             )
             _close_failed_moves(opened, before, put_back)
-            raise HTTPException(status_code=500, detail=f"Relocation failed: {exc}")
+            raise HTTPException(
+                status_code=500, detail=f"Relocation failed: {client_error_text(exc)}"
+            )
 
         # Cached files are keyed by the stored path, so they follow the rows.
         _carry_cached_files(moved_paths)
@@ -1859,7 +1861,9 @@ def create_router(server) -> APIRouter:
         except Exception as exc:
             put_back = _roll_back_moves(rollback_moves, _move_file)
             _close_failed_moves(opened, before, put_back)
-            raise HTTPException(status_code=500, detail=f"Move failed: {exc}")
+            raise HTTPException(
+                status_code=500, detail=f"Move failed: {client_error_text(exc)}"
+            )
 
         from pixlstash.event_types import EventType
 
@@ -2079,9 +2083,14 @@ def create_router(server) -> APIRouter:
                 session.commit()
             except IntegrityError as exc:
                 session.rollback()
+                logger.warning(
+                    "Could not import metadata into reference folder %s: %s",
+                    folder_id,
+                    exc,
+                )
                 raise HTTPException(
                     status_code=409,
-                    detail=f"Could not import metadata: {exc}",
+                    detail=f"Could not import metadata: {client_error_text(exc)}",
                 )
             server.vault.db.tag_resets.mark_reset(retagged)
             return scope, tags_count, described, skipped_count

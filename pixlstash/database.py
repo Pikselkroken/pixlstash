@@ -28,6 +28,7 @@ from sqlalchemy import (
     update as sa_update,
     select as sa_select,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, select, Session
@@ -1141,6 +1142,20 @@ def create_configured_engine(
 
         event.listen(engine, "connect", _listener)
     return engine
+
+
+#: What a client is told in place of a SQLAlchemy error's own text.
+DATABASE_ERROR_TEXT = "database error (the server log has the details)"
+
+
+def client_error_text(exc: BaseException) -> str:
+    """Return the text of *exc* that an answer to a client may carry.
+
+    A SQLAlchemy error's text quotes the statement that failed, so it gives
+    way to :data:`DATABASE_ERROR_TEXT`; the full text belongs in the server
+    log. Any other error keeps its own.
+    """
+    return DATABASE_ERROR_TEXT if isinstance(exc, SQLAlchemyError) else str(exc)
 
 
 # The free space a migration needs beyond the database's own size: half that

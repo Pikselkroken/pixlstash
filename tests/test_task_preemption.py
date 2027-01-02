@@ -10,12 +10,15 @@ A real ``TaskRunner`` with plain fake tasks: no ``Server``, nothing to load.
 """
 
 import queue
+import sqlite3
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
+from pixlstash.database import DATABASE_ERROR_TEXT
 from pixlstash.resources.arbiter import LeaseState, ResourceArbiter
 from pixlstash.resources.ledger import DeviceReading
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
@@ -723,28 +726,62 @@ def test_a_lease_that_will_not_release_still_settles_the_task():
         runner.stop()
 
 
-class _ExitingTask(_QuickGpuTask):
-    """Calls ``sys.exit()`` while it works or while it is admitted.
+class _RaisingTask(_QuickGpuTask):
+    """Raises *error* while it works or while it is admitted.
 
     A user tagger plugin runs in both places: its ``tag_images`` inside the
     task, its ``estimated_vram_mb`` when the runner asks the task how much GPU
     memory it needs.
     """
 
-    def __init__(self, where, exit_args):
+    def __init__(self, where, error):
         super().__init__()
         self._where = where
-        self._exit_args = exit_args
+        self._error = error
 
     def estimated_vram_mb(self):
         if self._where == "admission":
-            raise SystemExit(*self._exit_args)
+            raise self._error
         return 0
 
     def _run_task(self):
         if self._where == "work":
-            raise SystemExit(*self._exit_args)
+            raise self._error
         return "done"
+
+
+@pytest.mark.parametrize(
+    "error, shown",
+    [
+        (
+            OperationalError(
+                "SELECT id FROM picture WHERE file_path = ?",
+                ("/home/me/private/holiday.png",),
+                sqlite3.OperationalError("disk I/O error"),
+            ),
+            DATABASE_ERROR_TEXT,
+        ),
+        (RuntimeError("the model file is missing"), "the model file is missing"),
+    ],
+)
+def test_a_failed_task_error_carries_no_sql(error, shown):
+    """A task's error text is answered to clients (the import status, a scan's
+    state), and a database error's own text quotes its statement and values."""
+    runner = TaskRunner(
+        name="sql-error",
+        resource_arbiter=ResourceArbiter(_NoCard(), usage=lambda: None),
+    )
+    ended = threading.Event()
+    runner.add_task_complete_callback(lambda task, exc: ended.set())
+    runner.start()
+    try:
+        failing = _RaisingTask("work", error)
+        runner.submit(failing)
+        assert ended.wait(30)
+        assert failing.status.value == "failed"
+        assert failing.error == shown
+    finally:
+        runner.stop()
 
 
 @pytest.mark.parametrize(
@@ -764,7 +801,7 @@ def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(
     )
     runner.start()
     try:
-        exiting, after = _ExitingTask(where, exit_args), _QuickGpuTask()
+        exiting, after = _RaisingTask(where, SystemExit(*exit_args)), _QuickGpuTask()
         runner.submit(exiting)
         runner.submit(after)
         assert _until(lambda: after.id in endings), "the GPU worker died with the task"

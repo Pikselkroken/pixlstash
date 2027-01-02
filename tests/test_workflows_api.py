@@ -58,6 +58,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 from starlette.requests import Request
 from starlette.websockets import WebSocketDisconnect
 from sqlmodel import delete, select, update
@@ -65,7 +66,7 @@ from sqlmodel import delete, select, update
 from pixlstash import auth, mcp_server
 from pixlstash.authz.policy import AccessPolicy
 from pixlstash.authz.registry import ROUTE_POLICIES
-from pixlstash.database import DBPriority
+from pixlstash.database import DATABASE_ERROR_TEXT, DBPriority
 from pixlstash.route_inventory import iter_api_route_contexts
 from pixlstash.db_models import (
     Face,
@@ -18769,7 +18770,27 @@ def test_keeping_the_seed_of_a_pictures_recipe_keeps_that_pictures(
     ]
 
 
-def test_a_failure_part_way_through_still_reports_what_was_queued(runnable):
+_LOCKED = OperationalError(
+    "UPDATE picture SET file_path = ?",
+    ("private-name.png",),
+    sqlite3.OperationalError("database is locked"),
+)
+
+
+@pytest.mark.parametrize(
+    "failure, told",
+    [
+        pytest.param(
+            HTTPException(status_code=502, detail="ComfyUI prompt request failed"),
+            "ComfyUI prompt request failed",
+            id="comfyui",
+        ),
+        pytest.param(_LOCKED, DATABASE_ERROR_TEXT, id="database"),
+    ],
+)
+def test_a_failure_part_way_through_still_reports_what_was_queued(
+    runnable, failure, told
+):
     """A prompt id nobody was told about is a generation nobody can find.
 
     Wrong if the request raises: two runs are already in ComfyUI's queue and
@@ -18780,7 +18801,7 @@ def test_a_failure_part_way_through_still_reports_what_was_queued(runnable):
     def flaky(base_url, workflow_instance, client_id=None):
         calls["n"] += 1
         if calls["n"] == 3:
-            raise HTTPException(status_code=502, detail="ComfyUI prompt request failed")
+            raise failure
         return {"prompt_id": f"prompt-{calls['n']}"}
 
     runnable.monkeypatch.setattr(workflows_routes, "_submit_comfyui_prompt", flaky)
@@ -18791,8 +18812,8 @@ def test_a_failure_part_way_through_still_reports_what_was_queued(runnable):
     assert r.json()["status"] == "partial", r.json()
     assert [p["prompt_id"] for p in r.json()["prompts"]] == ["prompt-1", "prompt-2"]
     assert r.json()["runs"] == 2
-    # And why the third was not, in words rather than "502: ...".
-    assert r.json()["error"] == "ComfyUI prompt request failed"
+    # And why the third was not, in words rather than "502: ..." or SQL.
+    assert r.json()["error"] == told
 
 
 def test_a_queued_run_is_followed_and_its_ending_can_be_read(runnable):
@@ -25626,6 +25647,29 @@ def test_upscale_stacks_each_result_on_its_picture(i2i):
     stacked = [(args[4], args[5]) for args in i2i.outputs]
     assert [source for _stack, source in stacked] == [first, second], stacked
     assert all(stack for stack, _source in stacked), stacked
+
+
+def test_an_upscale_stopped_by_a_database_error_is_told_without_its_sql(
+    i2i, monkeypatch
+):
+    first = _add_picture(i2i.server, i2i.tmp_path, "upscaled-1.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "upscaled-2.png")
+    stack_for_picture = workflows_routes.stack_for_picture
+
+    def locked_at_the_second(vault, picture_id):
+        if picture_id == second:
+            raise _LOCKED
+        return stack_for_picture(vault, picture_id)
+
+    monkeypatch.setattr(workflows_routes, "stack_for_picture", locked_at_the_second)
+
+    r = i2i.owner.post(
+        f"{API}/workflows/upscale", json={"picture_ids": [first, second]}
+    )
+
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["runs"]) == ("partial", 1), r.json()
+    assert r.json()["error"] == DATABASE_ERROR_TEXT
 
 
 def test_upscale_of_a_binned_picture_uploads_nothing(i2i):

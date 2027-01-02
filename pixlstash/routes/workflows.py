@@ -76,6 +76,7 @@ from pydantic import (
 )
 
 from pixlstash.auth import COMFYUI_SCOPE
+from pixlstash.database import client_error_text
 from pixlstash.hub import workflow_thumbnails, workflow_versions
 from pixlstash.hub.workflow_card_reads import (
     Workflow,
@@ -9550,7 +9551,7 @@ def create_router(server) -> APIRouter:
                 runs=len(prompts),
                 groups=groups,
                 prompts=prompts,
-                error=str(getattr(exc, "detail", None) or exc),
+                error=str(getattr(exc, "detail", None) or client_error_text(exc)),
             )
         _keep_run_changes(asked, groups, prompts)
         return RunResult(
@@ -9837,7 +9838,7 @@ def create_router(server) -> APIRouter:
                 status="partial",
                 runs=len(prompts),
                 prompts=prompts,
-                error=str(getattr(exc, "detail", None) or exc),
+                error=str(getattr(exc, "detail", None) or client_error_text(exc)),
             )
         return RunResult(status="success", runs=len(prompts), prompts=prompts)
 

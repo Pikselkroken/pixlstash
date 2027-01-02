@@ -18,6 +18,7 @@ from send2trash import TrashPermissionError, send2trash
 
 from typing import Literal, Optional
 
+from pixlstash.database import client_error_text
 from pixlstash.db_models import (
     Picture,
     User,
@@ -3467,7 +3468,10 @@ def create_router(server) -> APIRouter:
             )
             raise HTTPException(
                 status_code=500,
-                detail=f"The connection's key could not be revoked, so {kept}: {exc}",
+                detail=(
+                    f"The connection's key could not be revoked, so {kept}: "
+                    f"{client_error_text(exc)}"
+                ),
             ) from exc
 
     @router.patch(

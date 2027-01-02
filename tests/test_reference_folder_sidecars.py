@@ -24,11 +24,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select
 
+from pixlstash.database import DATABASE_ERROR_TEXT
 from pixlstash.db_models import (
     Picture,
     PictureMove,
@@ -3483,7 +3485,7 @@ def test_relocate_reference_folder_rolls_back_on_apply_failure(
         json={"destination_folder": str(new_root)},
     )
     assert resp.status_code == 500
-    assert "Relocation failed" in resp.text
+    assert resp.json()["detail"] == "Relocation failed: boom during apply_relocation"
 
     # Every entry is moved back to the original root.
     assert os.path.isfile(img)
@@ -3493,6 +3495,40 @@ def test_relocate_reference_folder_rolls_back_on_apply_failure(
     # The folder row is untouched (never committed to the new path).
     folder = server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id))
     assert folder.folder == str(old_root)
+
+
+def test_relocate_reference_folder_answers_a_database_failure_without_its_sql(
+    server, tmp_path, monkeypatch
+):
+    """A database error's own text quotes its statement and values, so the
+    answer names a database error instead."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root = tmp_path / "old"
+    new_root = tmp_path / "new"
+    folder_id = _make_folder(server, str(old_root))
+    _make_image(str(old_root), "bird.png")
+
+    original_run_task = server.vault.db.run_task
+
+    def failing_run_task(func, *args, **kwargs):
+        if getattr(func, "__name__", "") == "apply_relocation":
+            return original_run_task(
+                lambda session: session.execute(
+                    sa.text("UPDATE no_such_table SET folder = :folder"),
+                    {"folder": str(new_root)},
+                )
+            )
+        return original_run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", failing_run_task)
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/relocate",
+        json={"destination_folder": str(new_root)},
+    )
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == f"Relocation failed: {DATABASE_ERROR_TEXT}"
 
 
 def _curate(server, pic_id):

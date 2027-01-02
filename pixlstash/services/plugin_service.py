@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
+from pixlstash.database import client_error_text
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.image_plugins.service import apply_plugin_to_pictures
@@ -170,10 +171,12 @@ async def run_plugin_on_pictures(
             message = (
                 f"{type(exc).__name__}: {exc}"
                 if isinstance(exc, SystemExit) and str(exc)
-                else str(exc) or type(exc).__name__
+                else client_error_text(exc) or type(exc).__name__
             )
             if not isinstance(exc, ValueError):
-                logger.warning("Plugin run failed for %r: %s", name, message)
+                logger.warning(
+                    "Plugin run failed for %r: %s: %s", name, type(exc).__name__, exc
+                )
             vault.notify(
                 EventType.PLUGIN_PROGRESS,
                 {
@@ -249,6 +252,6 @@ async def run_plugin_on_pictures(
     except ValueError:
         raise
     except Exception as exc:
-        raise RuntimeError(str(exc)) from exc
+        raise RuntimeError(client_error_text(exc)) from exc
 
     return {"status": "success", **result}

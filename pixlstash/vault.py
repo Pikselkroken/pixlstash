@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 from sqlalchemy import func, and_, or_, update
 
 
-from .database import DBPriority, VaultDatabase
+from .database import DBPriority, VaultDatabase, client_error_text
 from .db_models import (
     MetaData,
     Character,
@@ -1175,7 +1175,8 @@ class Vault:
                 exc,
             )
             raise LibraryRootsUnavailable(
-                f"Could not read the reference folders of {self.image_root}: {exc}"
+                f"Could not read the reference folders of {self.image_root}: "
+                f"{client_error_text(exc)}"
             ) from exc
 
         if not validated:
@@ -1423,7 +1424,8 @@ class Vault:
                 exc,
             )
             raise LibraryRootsUnavailable(
-                f"Could not read the reference folders of {self.image_root}: {exc}"
+                f"Could not read the reference folders of {self.image_root}: "
+                f"{client_error_text(exc)}"
             ) from exc
 
         mounts: list[str] = []

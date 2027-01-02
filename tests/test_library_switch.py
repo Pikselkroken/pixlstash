@@ -20,9 +20,11 @@ import time
 
 import pytest
 from PIL import Image
+from sqlalchemy.exc import OperationalError
 from sqlmodel import delete, select
 
 from pixlstash.auth import SHARE_LINK_RESET_KEY
+from pixlstash.database import DATABASE_ERROR_TEXT
 from pixlstash.db_models import Picture
 from pixlstash.hub import training_runs
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
@@ -274,6 +276,80 @@ class TestFailingToSwitch:
         assert server.library_switch.state is SwitchState.READY
         # And the server still works.
         assert _picture_count(server) >= 0
+
+    @pytest.mark.parametrize(
+        "error, shown",
+        [
+            (
+                OperationalError(
+                    "SELECT id FROM picture WHERE file_path = ?",
+                    ("/home/me/private/holiday.png",),
+                    sqlite3.OperationalError("disk I/O error"),
+                ),
+                DATABASE_ERROR_TEXT,
+            ),
+            (PermissionError("permission denied"), "permission denied"),
+        ],
+    )
+    def test_a_library_that_cannot_open_says_why_without_its_sql(
+        self, server, second_library, monkeypatch, error, shown
+    ):
+        """The routes answer this text; a database error's own text quotes its
+        statement and values."""
+
+        def failing_build(image_root, **kwargs):
+            raise error
+
+        monkeypatch.setattr(server, "build_vault", failing_build)
+        with pytest.raises(LibrarySwitchError) as caught:
+            server.library_switch.switch_to(second_library.uuid)
+        assert str(caught.value) == (
+            f'Could not open "Second": {shown}. PixlStash is still using '
+            "the library it was already on, and nothing has been changed."
+        )
+
+    def test_a_database_error_in_the_open_check_is_answered_without_its_sql(
+        self, server, tmp_path
+    ):
+        """The open check's own error quotes the database error it caught."""
+        folder = str(tmp_path / "no-fingerprint-column")
+        library = server.library_registry.create(folder, "No fingerprint column")
+        with contextlib.closing(sqlite3.connect(os.path.join(folder, "vault.db"))) as c:
+            c.execute("DROP TABLE library_settings")
+            c.execute("CREATE TABLE library_settings (id INTEGER PRIMARY KEY)")
+            c.commit()
+
+        owner = TestShareLinksStayInTheirLibrary._owner(server)
+        response = owner.post("/api/v1/libraries/active", json={"uuid": library.uuid})
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == (
+            f'Could not open "No fingerprint column": {DATABASE_ERROR_TEXT}. '
+            "PixlStash is still using the library it was already on, and "
+            "nothing has been changed."
+        )
+
+    def test_an_open_check_refusal_keeps_its_own_text(self, server, tmp_path):
+        folder = str(tmp_path / "foreign-fingerprint")
+        library = server.library_registry.create(folder, "Foreign fingerprint")
+        with contextlib.closing(sqlite3.connect(os.path.join(folder, "vault.db"))) as c:
+            c.execute("DROP TABLE library_settings")
+            c.execute(
+                "CREATE TABLE library_settings (id INTEGER PRIMARY KEY, library_uuid TEXT)"
+            )
+            c.execute(
+                "INSERT INTO library_settings VALUES "
+                "(1, '00000000-0000-4000-8000-000000000098')"
+            )
+            c.commit()
+
+        owner = TestShareLinksStayInTheirLibrary._owner(server)
+        response = owner.post("/api/v1/libraries/active", json={"uuid": library.uuid})
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"].startswith(
+            'Could not open "Foreign fingerprint": Library fingerprint conflict at '
+        )
 
     def test_a_folder_that_is_no_longer_a_vault_is_refused(self, server, tmp_path):
         folder = str(tmp_path / "emptied")

@@ -26,6 +26,7 @@ from pixlstash.db_models.folder_mapping_commit import (
     STATE_ABANDONED,
     STATE_DEFERRED,
 )
+from pixlstash.database import client_error_text
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import folder_structure_commit_service as commit_service
@@ -668,7 +669,7 @@ def create_router(server) -> APIRouter:
                 outcome["status"] = "failed"
                 outcome["error"] = (
                     "Your pictures were indexed, but the library could not "
-                    f"be finished: {exc}"
+                    f"be finished: {client_error_text(exc)}"
                 )
         with server.folder_structure_commit_lock:
             state = server.folder_structure_commit
@@ -819,7 +820,7 @@ def create_router(server) -> APIRouter:
             with server.folder_structure_commit_lock:
                 state = server.folder_structure_commit
                 if state and state["task_id"] == task_id:
-                    state["error"] = f"{type(exc).__name__}: {exc}"
+                    state["error"] = f"{type(exc).__name__}: {client_error_text(exc)}"
                     state["status"] = "failed"
             if not isinstance(exc, Exception):
                 raise
