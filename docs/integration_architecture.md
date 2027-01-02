@@ -3972,7 +3972,7 @@ indeterminate bar rather than 0%.
   "max_folders": 20000,
   "unreadable_folders": 0,      // folders skipped because they could not be read
   "skipped_folders": {          // folders deliberately not walked
-    "hidden": 0,                //   dot-folders: a vault's own caches
+    "hidden": 0,                //   dot-folders, recycle bins, NAS thumbnails
     "restricted": 0             //   below the root and on the system blocklist
   },
   "face_signal_ran": true,      // false = no inference engine; nobody is a Person
@@ -4007,7 +4007,9 @@ whole library*:
   that refuses.
 - **`skipped_folders`** — folders deliberately not walked, as opposed to ones
   that failed. `hidden` counts dot-folders (a vault's own caches and sidecar
-  directories); `restricted` counts directories on the system blocklist found
+  directories) and the recycle bin, thumbnail and snapshot folders of a NAS or
+  drive (`@eaDir`, `#recycle`, `$RECYCLE.BIN`); `restricted` counts directories
+  on the system blocklist found
   *below* the root, because the walk re-checks the blocklist per directory
   rather than only on the path the caller named. Both are ordinary and neither
   needs to interrupt the screen, but they are counted rather than dropped in

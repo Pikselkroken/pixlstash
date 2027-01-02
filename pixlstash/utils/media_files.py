@@ -138,12 +138,30 @@ def is_cached_render(path: str) -> bool:
     return False
 
 
+#: Folders a NAS or an operating system keeps on a share or drive for its own
+#: thumbnails, recycle bin and snapshots, in lower case. The pictures in them
+#: are copies or deleted files, not the owner's library.
+SYSTEM_FOLDER_NAMES = frozenset(
+    {
+        "@eadir",  # Synology thumbnails
+        "#recycle",  # Synology recycle bin
+        "#snapshot",  # Synology snapshots
+        "@recycle",  # QNAP recycle bin
+        "@recently-snapshot",  # QNAP snapshots
+        "$recycle.bin",  # Windows recycle bin
+        "system volume information",  # Windows restore points
+        "lost+found",  # files recovered by a Linux disk check
+    }
+)
+
+
 def is_hidden_entry(name: str) -> bool:
-    """True for a dot-prefixed file or directory name.
+    """True for a dot-prefixed name and for a name in ``SYSTEM_FOLDER_NAMES``.
 
     The one rule every walk of a picture tree has to agree on: the Phase 2
     folder-structure read, ``local_import_pictures``, and
-    ``ReferenceFolderScanTask``. A dot-folder is either a vault's own cache
+    ``ReferenceFolderScanTask``. The watch folder scan prunes folders by it
+    too. A dot-folder is either a vault's own cache
     (``.pixlstash-thumbnails/``, the older ``.ref_thumbs/``, ``.pixlstash``
     sidecar stores) or something the owner deliberately hid; neither is content
     to index. Two of the three pruned them and the scan did not, so a
@@ -151,7 +169,7 @@ def is_hidden_entry(name: str) -> bool:
     under one root - the read's count excluded the cache and the scan indexed
     it as pictures, which the mapping then filed.
     """
-    return name.startswith(".")
+    return name.startswith(".") or name.lower() in SYSTEM_FOLDER_NAMES
 
 
 def has_hidden_component(path: str, root: str) -> bool:

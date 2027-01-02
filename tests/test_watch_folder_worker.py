@@ -1695,6 +1695,28 @@ def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeyp
     ]
 
 
+def test_a_watch_folder_scan_skips_the_folders_a_nas_or_drive_keeps(
+    tmp_path, monkeypatch
+):
+    """Wrong if a deleted picture in a recycle bin or a NAS thumbnail is
+    imported, or if a watch folder that itself lies in such a folder is not
+    scanned."""
+    watch = tmp_path / "#recycle" / "watch"
+    for folder in ("new", "new/@eaDir", "#recycle", "$RECYCLE.BIN", ".Trash-1000"):
+        (watch / folder).mkdir(parents=True, exist_ok=True)
+        (watch / folder / "picture.png").write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(watch), "new", "picture.png")
+    ]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
 def test_a_name_that_cannot_be_stored_is_left_out_of_a_watch_folder(
     tmp_path, monkeypatch, caplog

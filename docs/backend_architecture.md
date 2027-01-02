@@ -9897,7 +9897,8 @@ there returned every row at `picture_count: 0` beside a real
 path whose entire justification is that the partial map is showable.
 
 `skipped_folders` counts what the walk deliberately did not enter: dot-folders
-(a vault's own caches) and, separately, directories on the system blocklist found
+(a vault's own caches), the recycle bin, thumbnail and snapshot folders of a NAS
+or drive, and, separately, directories on the system blocklist found
 *below* the root. **The blocklist is re-checked per directory**, because
 validating only the path the caller named is a check on one string and not
 containment: `POST {"path": "/"}` names no restricted directory and would
@@ -10076,7 +10077,11 @@ reference-mode commit is precisely the read and that scan looking at one root,
 the two disagreed about what was in it — the read's `picture_count` excluded the
 cache and the scan indexed every file in it as a picture, which the mapping then
 filed. The rule is `utils.media_files.is_hidden_entry`, now called by all three.
-The scan additionally keeps rows under a newly-pruned dot-folder out of
+It also names the folders a NAS or an operating system keeps for itself
+(`SYSTEM_FOLDER_NAMES`: `@eaDir`, `#recycle`, `$RECYCLE.BIN` and the like), and
+the watch folder scan prunes folders by it too. Only names below the root are
+judged, so an owner can still pick such a folder itself.
+The scan additionally keeps rows under a newly-pruned folder out of
 `removed_paths` (`has_hidden_component`), for the reason the views-tree prune
 beside it spells out: "absent from `disk_paths`" is what that task hard-deletes a
 `Picture` for, and a path it never looked for says nothing about whether the file

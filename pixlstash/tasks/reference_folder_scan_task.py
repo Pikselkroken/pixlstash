@@ -653,8 +653,8 @@ class ReferenceFolderScanTask(BaseTask):
         if hidden_kept:
             logger.info(
                 "Reference folder %s: %d indexed pictures lie under a hidden "
-                "folder that is no longer scanned, so their records are kept "
-                "rather than removed.",
+                "or system folder that is not scanned, so their records are "
+                "kept rather than removed.",
                 self._folder_path,
                 len(hidden_kept),
             )

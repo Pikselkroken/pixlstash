@@ -373,6 +373,35 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     ])
   })
 
+  it('skips the recycle bin, thumbnail and hidden folders inside a dropped folder', async () => {
+    const share = '/#recycle'
+    const drop = entriesDrop(
+      dirEntry(share, [
+        fileEntry(`${share}/kept.png`),
+        dirEntry(`${share}/trip`, [
+          fileEntry(`${share}/trip/kept.png`),
+          dirEntry(`${share}/trip/@eaDir`, [
+            fileEntry(`${share}/trip/@eaDir/thumb.png`),
+          ]),
+        ]),
+        dirEntry(`${share}/#Recycle`, [
+          fileEntry(`${share}/#Recycle/deleted.png`),
+        ]),
+        dirEntry(`${share}/.Trash-1000`, [
+          fileEntry(`${share}/.Trash-1000/deleted.png`),
+        ]),
+      ]),
+    )
+
+    const files = await extractSupportedImportFilesFromDataTransfer(drop)
+
+    // The dropped folder is one of these itself, and is still read.
+    expect(files.map(importRelativePath)).toEqual([
+      `${share}/kept.png`,
+      `${share}/trip/kept.png`,
+    ])
+  })
+
   it('counts a top-level file once, though the drop lists it twice', async () => {
     const drop = entriesDrop(fileEntry('/x.png'))
 

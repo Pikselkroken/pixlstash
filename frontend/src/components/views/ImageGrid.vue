@@ -1364,6 +1364,7 @@ import {
   isFileDrag,
   isInternalImageDrag,
   isModelFile,
+  isInHiddenFolder,
   isSupportedImportFile,
   UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media";
@@ -8935,7 +8936,9 @@ function importChosenFiles(chosen) {
   // `FileList` off an `<input>`, which has no `.filter` and would throw here
   // rather than anywhere near the mistake. It also gives `offered` a length to
   // compare against below, so nothing reads the argument twice.
-  const offered = Array.from(chosen ?? []);
+  const offered = Array.from(chosen ?? []).filter(
+    (file) => !isInHiddenFolder(file),
+  );
   const files = offered.filter((file) => isSupportedImportFile(file));
   if (!files.length) {
     noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {

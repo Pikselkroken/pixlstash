@@ -21,6 +21,7 @@ from pixlstash.utils.library_roots import (
 )
 from pixlstash.utils.media_files import (
     SUPPORTED_IMAGE_EXTS,
+    is_hidden_entry,
     is_storable_name,
     warn_unstorable,
 )
@@ -286,7 +287,11 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                     for n in dirs + files
                     if not is_storable_name(n)
                 ]
-                dirs[:] = [n for n in dirs if is_storable_name(n)]
+                # Recycle bins, NAS thumbnails and hidden folders hold no new
+                # pictures.
+                dirs[:] = [
+                    n for n in dirs if is_storable_name(n) and not is_hidden_entry(n)
+                ]
                 for file_name in files:
                     if not is_storable_name(file_name):
                         continue

@@ -16,6 +16,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -182,6 +183,27 @@ describe("an install with nothing in it", () => {
     await emptyState(wrapper).vm.$emit("add-files", [keep, drop]);
 
     expect(wrapper.emitted("local-import")[0][0]).toEqual({ files: [keep] });
+  });
+
+  it("skips the recycle bin and thumbnail folders inside a chosen folder", async () => {
+    const wrapper = await settleEmpty(mountGrid());
+    const [kept, ...skipped] = [
+      "@Recycle/trip/one.jpg",
+      "@Recycle/trip/@eaDir/one.jpg",
+      "@Recycle/$RECYCLE.BIN/two.jpg",
+    ].map((path) =>
+      Object.defineProperty(
+        new File(["x"], path.split("/").pop(), { type: "image/jpeg" }),
+        "webkitRelativePath",
+        { value: path },
+      ),
+    );
+
+    await emptyState(wrapper).vm.$emit("add-files", [kept, ...skipped]);
+
+    // The chosen folder is one of these itself, and is still read.
+    expect(wrapper.emitted("local-import")[0][0]).toEqual({ files: [kept] });
+    expect(useNoticeStore().notices).toHaveLength(0);
   });
 
   it("takes a FileList as readily as an array", async () => {

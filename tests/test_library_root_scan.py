@@ -903,6 +903,63 @@ def test_a_render_named_file_in_a_reference_folder_is_indexed(server):
     assert indexed == [path]
 
 
+def test_a_reference_folder_scan_skips_the_folders_a_nas_or_drive_keeps(server):
+    """The share holds the NAS's thumbnails and recycle bin beside the owner's
+    pictures. Wrong if those are indexed, if a picture indexed there by an
+    earlier version loses its row, or if a folder the owner picked that itself
+    lies in such a folder is not scanned."""
+    folder_dir = os.path.join(
+        os.path.dirname(server.vault.image_root), "#recycle", "share"
+    )
+    picture = _make_image(os.path.join(folder_dir, "trip", "a.png"), (61, 1, 1))
+    for number, name in enumerate(
+        ("trip/@eaDir/a.png", "#Recycle", "$RECYCLE.BIN", "System Volume Information")
+    ):
+        _make_image(os.path.join(folder_dir, name, "skip.png"), (62, number, 1))
+    indexed_before = _make_image(
+        os.path.join(folder_dir, "@Recycle", "old.png"), (63, 1, 1)
+    )
+
+    def _add(session: Session):
+        folder = ReferenceFolder(folder=folder_dir, label="nas", status="active")
+        session.add(folder)
+        session.flush()
+        session.add(
+            Picture(
+                file_path=indexed_before,
+                reference_folder_id=folder.id,
+                pixel_sha="nas-old",
+                size_bytes=1,
+            )
+        )
+        session.commit()
+        return folder.id
+
+    def _drop(session: Session):
+        session.exec(delete(Picture).where(Picture.reference_folder_id == folder_id))
+        session.exec(delete(ReferenceFolder).where(ReferenceFolder.id == folder_id))
+        session.commit()
+
+    folder_id = server.vault.db.run_task(_add)
+    try:
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=folder_id,
+            folder_path=folder_dir,
+            resolved_path=folder_dir,
+        )._run_task()
+        indexed = server.vault.db.run_task(
+            lambda s: s.exec(
+                select(Picture.file_path).where(
+                    Picture.reference_folder_id == folder_id
+                )
+            ).all()
+        )
+    finally:
+        server.vault.db.run_task(_drop)
+    assert sorted(indexed) == sorted([indexed_before, picture])
+
+
 def test_a_cached_render_indexed_as_a_picture_keeps_its_row(server):
     """A row at a render's name is a picture: the scan skips only renders
     nobody indexed, so the row and its tags stay."""
