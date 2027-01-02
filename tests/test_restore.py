@@ -8,11 +8,11 @@ from pathlib import Path
 import sqlite3
 import stat
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 import shutil
 import sys
 import tempfile
-import time
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -119,10 +119,11 @@ def clean_db(server):
         if os.path.isdir(path):
             shutil.rmtree(path)
     yield
-    # A full restore that fails after closing authentication leaves it closed
-    # on purpose; production recovers by restarting. On this module-shared
-    # server that would turn one failed restore into a 503 in every later test
-    # that signs in, so recover here the way a restart would.
+    # A full restore that fails once its swap has started leaves
+    # authentication closed on purpose; production recovers by restarting. On
+    # this module-shared server that would turn one failed restore into a 503
+    # in every later test that signs in, so recover here the way a restart
+    # would.
     if server.auth.is_auth_closed_for_restore():
         server.auth.reset_after_restore()
         server.auth.reopen_auth_after_restore()
@@ -481,8 +482,8 @@ class _DescribingTask(BaseTask):
 class _HeldTask(BaseTask):
     """A batch that cannot stop early: it ends only when released."""
 
-    def __init__(self):
-        super().__init__(task_type="TagTask")
+    def __init__(self, task_type="TagTask"):
+        super().__init__(task_type=task_type)
         self.started = threading.Event()
         self.release = threading.Event()
 
@@ -637,6 +638,18 @@ def test_full_restore_keeps_its_snapshot_until_it_ends(
 
     owner = _owner(server)
     answers = []
+    if removed_by == "a request":
+        # Requests are let in until the restore waits for running tasks, so
+        # this one also comes earlier, with the safety snapshot.
+        make_snapshot = server.vault.snapshot_service.create_snapshot
+
+        def make_and_ask(kind):
+            answers.append(remove())
+            return make_snapshot(kind)
+
+        monkeypatch.setattr(
+            server.vault.snapshot_service, "create_snapshot", make_and_ask
+        )
     _restore_while_a_task_finishes(
         server, task_runner, cp.id, lambda: answers.append(remove())
     )
@@ -653,14 +666,16 @@ def test_full_restore_keeps_its_snapshot_until_it_ends(
     owner = _owner(server)
     answers.append(remove())
     assert listed_id() is None
-    assert answers == ([409, 204] if removed_by == "a request" else [None, None])
+    assert answers == ([409, 503, 204] if removed_by == "a request" else [None, None])
 
 
 def test_full_restore_is_refused_while_a_task_does_not_stop(
     server, task_runner, monkeypatch
 ):
     """Swapping under the task would bring back the case above, so the restore
-    refuses, and the background work it paused starts again."""
+    refuses, and the background work it paused starts again. The answer says
+    that nothing changed and what was still running."""
+    owner = _owner(server)
     cp, later = _snapshot_then_add_a_later_picture(server, "held")
     planner = WorkPlanner(task_runner=task_runner, task_finders={})
     monkeypatch.setattr(server.vault, "_work_planner", planner)
@@ -669,13 +684,15 @@ def test_full_restore_is_refused_while_a_task_does_not_stop(
     task_runner.submit(task)
     assert task.started.wait(5)
     try:
-        with pytest.raises(RuntimeError, match="still running"):
-            server.vault.restore_service.restore_full(cp.id)
+        r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
         assert planner.is_running()
     finally:
         task.release.set()
         planner.stop()
 
+    assert r.status_code == 409, r.text
+    assert "did not start and nothing changed" in r.json()["detail"]
+    assert "still running other work (Tag)." in r.json()["detail"]
     assert later in _live_picture_paths(server)
 
 
@@ -735,28 +752,178 @@ def test_full_restore_is_refused_while_a_task_is_still_being_queued(
     assert later in _live_picture_paths(server)
 
 
-def test_full_restore_starts_the_planner_again_when_the_drain_times_out(
+def test_full_restore_drops_work_queued_during_the_drain(
     server, task_runner, monkeypatch
 ):
+    """A request the drain waits for can still queue a task before it ends.
+    Wrong if that task runs: nothing is waiting for it, and it could run
+    across the swap."""
+    cp, _later = _snapshot_then_add_a_later_picture(server, "draining")
+    held, late = _HeldTask(), _HeldTask()
+    task_runner.submit(held)
+    assert held.started.wait(5)
+    lease = server.auth._acquire_restore_http_lease()
+
+    def request():
+        while not server.auth.is_auth_closed_for_restore():
+            time.sleep(0.01)
+        task_runner.submit(late)
+        server.auth._release_restore_http_lease(lease)
+
+    stop = task_runner.stop_running_tasks
+
+    def release_then_stop(timeout_s):
+        held.release.set()
+        return stop(timeout_s)
+
+    monkeypatch.setattr(task_runner, "stop_running_tasks", release_then_stop)
+    late.release.set()
+    thread = threading.Thread(target=request, daemon=True)
+    thread.start()
+    report = server.vault.restore_service.restore_full(cp.id)
+    thread.join(20)
+    assert not report.errors
+    assert not late.started.wait(1), "work queued during the drain ran"
+
+
+def test_full_restore_refuses_requests_while_it_waits_for_a_task(
+    server, task_runner, monkeypatch
+):
+    """A request let in during the wait could start a task that runs across
+    the swap. A restore that gives up waiting swapped nothing, so requests are
+    let in again."""
+    from fastapi.testclient import TestClient
+
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    epoch = owner.get("/api/v1/check-session").json()["epoch"]
+    cp, later = _snapshot_then_add_a_later_picture(server, "waited")
+    monkeypatch.setattr(full_restore_module, "_RUNNING_TASKS_STOP_S", 0.3)
+    waiting = threading.Event()
+    requested = threading.Event()
+    stop_running_tasks = task_runner.stop_running_tasks
+
+    def stop_after_the_request(timeout_s):
+        waiting.set()
+        assert requested.wait(60), "test did not send its request"
+        return stop_running_tasks(timeout_s)
+
+    monkeypatch.setattr(task_runner, "stop_running_tasks", stop_after_the_request)
+    task = _HeldTask()
+    task_runner.submit(task)
+    assert task.started.wait(5)
+    outcome = {}
+
+    def restore():
+        try:
+            server.vault.restore_service.restore_full(cp.id)
+        except RuntimeError as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=restore, daemon=True)
+    thread.start()
+    try:
+        assert waiting.wait(120), "restore never began waiting for the task"
+        during = owner.get("/api/v1/session/context")
+    finally:
+        requested.set()
+        thread.join(timeout=60)
+        task.release.set()
+
+    assert during.status_code == 503, during.text
+    assert not thread.is_alive(), "restore did not finish"
+    assert "still running" in str(outcome.get("error"))
+    after = owner.get("/api/v1/session/context")
+    assert after.status_code == 200, after.text
+    # The epoch is how a tab tells that its ids belong to another library.
+    assert owner.get("/api/v1/check-session").json()["epoch"] == epoch
+    assert later in _live_picture_paths(server)
+
+
+@pytest.mark.parametrize(
+    "task_type, running",
+    [("AnomalyRegionTask", "other work (Anomaly Region)."), (None, "other work.")],
+)
+def test_full_restore_starts_the_planner_again_when_the_drain_times_out(
+    server, task_runner, monkeypatch, task_type, running
+):
     """Background work is paused before the restore drains authenticated
-    requests. A request that outlasts the drain refuses the restore, and the
-    paused work must start again."""
+    requests. A request that outlasts the drain, such as one waiting on a
+    running task, refuses the restore, and the paused work must start again.
+    Nothing was swapped, so requests are let in again too, and the answer says
+    so and names the task."""
+    owner = _owner(server)
     cp, later = _snapshot_then_add_a_later_picture(server, "drained")
+    task = _HeldTask(task_type)
+    if task_type:
+        task_runner.submit(task)
+        assert task.started.wait(5)
     planner = WorkPlanner(task_runner=task_runner, task_finders={})
     monkeypatch.setattr(server.vault, "_work_planner", planner)
-
-    def drain_times_out(restore_request_lease=None):
-        raise RuntimeError("Timed out draining authenticated traffic")
-
-    monkeypatch.setattr(server.auth, "close_auth_for_restore", drain_times_out)
+    monkeypatch.setattr(server.auth, "_RESTORE_DRAIN_TIMEOUT_SECONDS", 0.01)
+    lease = server.auth._acquire_restore_http_lease()
+    assert lease is not None
     try:
-        with pytest.raises(RuntimeError, match="Timed out draining"):
-            server.vault.restore_service.restore_full(cp.id)
+        r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
         assert planner.is_running()
+        assert not server.auth.is_auth_closed_for_restore()
     finally:
+        task.release.set()
+        server.auth._release_restore_http_lease(lease)
         planner.stop()
 
+    assert r.status_code == 409, r.text
+    assert "did not start and nothing changed" in r.json()["detail"]
+    assert f"still running {running}" in r.json()["detail"]
     assert later in _live_picture_paths(server)
+
+
+def test_full_restore_releases_a_request_waiting_on_queued_work_before_the_drain(
+    server, task_runner, monkeypatch
+):
+    """A request waiting on a queued task, the way face detection waits for
+    its result, ends only when the task does. Wrong if the drain waits for it
+    before the queued task is cancelled: the drain times out and refuses the
+    restore."""
+    cp, _later = _snapshot_then_add_a_later_picture(server, "queued")
+    monkeypatch.setattr(full_restore_module, "_RUNNING_TASKS_STOP_S", 0.3)
+    monkeypatch.setattr(server.auth, "_RESTORE_DRAIN_TIMEOUT_SECONDS", 5)
+    held = _HeldTask()
+    task_runner.submit(held)
+    assert held.started.wait(5)
+    submit = task_runner.submit
+    queued = threading.Event()
+
+    def submit_then_signal(task):
+        task_id = submit(task)
+        queued.set()
+        return task_id
+
+    monkeypatch.setattr(task_runner, "submit", submit_then_signal)
+    lease = server.auth._acquire_restore_http_lease()
+    assert lease is not None
+
+    def request():
+        try:
+            task_runner.submit_and_wait(_HeldTask(), 60)
+        except RuntimeError:
+            pass
+        finally:
+            server.auth._release_restore_http_lease(lease)
+
+    thread = threading.Thread(target=request, daemon=True)
+    thread.start()
+    try:
+        assert queued.wait(5)
+        with pytest.raises(RuntimeError, match="still running"):
+            server.vault.restore_service.restore_full(cp.id)
+    finally:
+        held.release.set()
+        thread.join(timeout=20)
 
 
 class _QueueingTask(BaseTask):

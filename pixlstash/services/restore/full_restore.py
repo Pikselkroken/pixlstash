@@ -23,7 +23,7 @@ from sqlalchemy import (
     update as sa_update,
 )
 
-from pixlstash.auth import token_covers_library
+from pixlstash.auth import RestoreDrainTimeoutError, token_covers_library
 from pixlstash.database import DBPriority, create_configured_engine
 from pixlstash.db_models import (
     DeletedFileLog,
@@ -56,6 +56,7 @@ from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
+    RestoreBusyError,
     RestoreInProgressError,
     RestoreReport,
     SafetySnapshotFailedError,
@@ -161,6 +162,9 @@ class FullRestoreMixin:
                 missing from disk.
             SafetySnapshotFailedError: If the safety snapshot fails and
                 ``allow_without_safety`` is False.
+            RestoreInProgressError: If another restore is already running.
+            RestoreBusyError: If a request or a background task was still
+                running when the wait for it ended. Nothing was swapped.
         """
         if not self._restore_lock.acquire(blocking=False):
             raise RestoreInProgressError(
@@ -404,6 +408,19 @@ class FullRestoreMixin:
         planner = self._vault._work_planner
         task_runner = self._vault._task_runner
 
+        # Close authentication before waiting for running tasks: a request let
+        # in during that wait could start an import or an interactive task that
+        # runs across the swap. Without this gate, an old cookie or cached
+        # token can also authenticate while the swap job runs, before its token
+        # clear. A refusal before the swap reopens the gate, since the live
+        # database is untouched. Once the swap starts, the gate deliberately
+        # stays closed after any swap/finalisation failure: the process cannot
+        # prove its in-memory auth state matches the live database, so only a
+        # successful recovery/reset (or a process restart) may admit
+        # credentials again.
+        auth_service = getattr(self._vault, "auth_service", None)
+        swap_started = False
+
         # The pause and everything after it runs in try/finally so the planner always
         # restarts - if a step below raises, leaving the planner stopped
         # would silently halt every background worker (daily snapshots,
@@ -420,7 +437,18 @@ class FullRestoreMixin:
                     )
                 logger.info("RestoreService: WorkPlanner stopped for full restore.")
             if task_runner is not None:
+                # A request waiting on a queued task holds up the drain below;
+                # cancelling the task releases it.
                 cancelled = task_runner.cancel_pending_tasks()
+            if auth_service is not None:
+                try:
+                    auth_service.close_auth_for_restore(restore_request_lease)
+                except RestoreDrainTimeoutError as exc:
+                    raise RestoreBusyError(
+                        task_runner.active_task_types() if task_runner else []
+                    ) from exc
+            if task_runner is not None:
+                cancelled += task_runner.cancel_pending_tasks()
                 if cancelled:
                     logger.info(
                         "RestoreService: cancelled %d pending background task(s).",
@@ -429,11 +457,7 @@ class FullRestoreMixin:
                 # A running task keeps writing, and marking pictures, by id; after
                 # the swap those ids name the restored library's pictures.
                 if not task_runner.stop_running_tasks(_RUNNING_TASKS_STOP_S):
-                    raise RuntimeError(
-                        "A background task was still running "
-                        f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
-                        "refusing to overwrite the live DB."
-                    )
+                    raise RestoreBusyError(task_runner.active_task_types())
                 # A stopped task can leave its last writes queued; the swap runs
                 # at IMMEDIATE and would go ahead of them, so they would land on
                 # the restored library. A LOW write runs after every one queued.
@@ -826,20 +850,10 @@ class FullRestoreMixin:
                         reinserted_deleted,
                     )
 
-            # Close authentication before the database cutover.  Without this
-            # gate, an old cookie or cached token can authenticate while the
-            # swap job runs, before its token clear.
-            # The gate deliberately stays closed after any swap/finalisation
-            # failure.  At that point the process cannot prove its in-memory auth
-            # state matches the live database, so only a successful recovery/reset
-            # (or a process restart) may admit credentials again.
-            auth_service = getattr(self._vault, "auth_service", None)
-            if auth_service is not None:
-                auth_service.close_auth_for_restore(restore_request_lease)
-
             snapshot_manifest = self._get_snapshot_or_raise(
                 snapshot_id
             ).manifest_relative_path
+            swap_started = True
             db.run_control_task(_do_swap)
             # The skin-detail freckle maps are files beside the database; bring
             # back the ones the restored rows may name again.
@@ -863,6 +877,8 @@ class FullRestoreMixin:
                 getattr(self._vault, "library_uuid", None),
             )
         finally:
+            if auth_service is not None and not swap_started:
+                auth_service.reopen_auth_after_restore()
             if planner is not None:
                 planner.start()
                 logger.info("RestoreService: WorkPlanner restarted after full restore.")

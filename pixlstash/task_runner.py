@@ -217,6 +217,11 @@ class TaskRunner:
         with self._active_task_lock:
             return [t for t in self._active_tasks.values() if t.type == task_type]
 
+    def active_task_types(self) -> list[str]:
+        """The types of the tasks executing now, sorted, each once."""
+        with self._active_task_lock:
+            return sorted({str(t.type) for t in self._active_tasks.values()})
+
     def has_active_gpu_tasks(self) -> bool:
         """True while the GPU worker is executing a task."""
         with self._active_task_lock:

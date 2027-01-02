@@ -851,6 +851,10 @@ def _loop_limiter(
         return limiter
 
 
+class RestoreDrainTimeoutError(RuntimeError):
+    """Requests or sockets outlasted the wait for a restore to swap the database."""
+
+
 class AuthService:
     def __init__(
         self, db: VaultDatabase, server_config: dict, server_config_path: str, logger
@@ -866,11 +870,12 @@ class AuthService:
         # Set by ``Server``; left None for a Vault built without one (tests, the
         # CLI tools), where minting is not exercised.
         self.library_uuid_provider = None
-        # Called with no arguments once a full restore's drain has closed every
-        # socket, with the gate still closed. ``Server`` rolls the updates
+        # Called with no arguments once a full restore has replaced the
+        # library, with the gate still closed. ``Server`` rolls the updates
         # epoch here, so only a socket opened after the restore carries the
-        # new one. Left None without a server.
-        self.on_restore_drained = None
+        # new one, and a restore that refuses leaves it alone. Left None
+        # without a server.
+        self.on_restored = None
         # The *active library's* database, as distinct from ``self._db``, which
         # is the hub. This service is not purely identity: guest sessions are
         # per-library state and stay in the vault (plan §9), so the guest-session
@@ -945,11 +950,12 @@ class AuthService:
         # _token_from_value. Guarded by _token_cache_lock.
         self._token_cache_epoch: int = 0
         # A full restore replaces the database file underneath this service.
-        # From immediately before that cutover until the restored database has
-        # been cleaned and every in-memory credential cache has been rebuilt,
-        # no request may authenticate against either side of the swap.  The
-        # restore path closes this gate before submitting the swap control task
-        # and only reopens it after reset_after_restore() succeeds.
+        # From before that cutover until the restored database has been
+        # cleaned and every in-memory credential cache has been rebuilt, no
+        # request may authenticate against either side of the swap.  The
+        # restore path closes this gate before it waits for running tasks to
+        # stop, and reopens it after reset_after_restore() succeeds or when the
+        # restore refuses before the swap.
         self._restore_admission_condition = threading.Condition()
         self._restore_auth_gate_closed = False
         # Counts the gate's closes and the credential ends that close sockets.
@@ -1325,9 +1331,10 @@ class AuthService:
         other API request remains counted through ``call_next`` and every
         authenticated WebSocket remains counted through handler teardown.
 
-        A timeout raises while leaving admissions closed. Proceeding to a
+        A timeout raises with admissions still closed. Proceeding to a
         whole-file swap without proving that the old authenticated world has
-        drained would be fail-open.
+        drained would be fail-open, so the restore refuses instead and reopens
+        admissions, since nothing was swapped.
         """
         deadline = time.monotonic() + self._RESTORE_DRAIN_TIMEOUT_SECONDS
         with self._restore_admission_condition:
@@ -1360,21 +1367,19 @@ class AuthService:
                     websocket_count = len(self._active_restore_websockets)
                     self._logger.critical(
                         "Restore admission drain timed out with %d HTTP request(s) "
-                        "and %d WebSocket(s) still active; authentication remains "
-                        "closed.",
+                        "and %d WebSocket(s) still active; the restore is refused.",
                         http_count,
                         websocket_count,
                     )
-                    raise RuntimeError(
+                    raise RestoreDrainTimeoutError(
                         "Timed out draining authenticated traffic before database "
-                        "restore; authentication remains disabled."
+                        "restore; the database was not replaced."
                     )
                 self._restore_admission_condition.wait(timeout=remaining)
-        if self.on_restore_drained is not None:
-            self.on_restore_drained()
 
     def reopen_auth_after_restore(self) -> None:
-        """Re-enable authentication after a fully successful restore."""
+        """Re-enable authentication after a restore succeeds or refuses before
+        its swap."""
         with self._restore_admission_condition:
             self._restore_auth_gate_closed = False
             self._restore_admission_condition.notify_all()
@@ -1714,6 +1719,8 @@ class AuthService:
         )
         self.ensure_user()
         self.seed_desktop_session()
+        if self.on_restored is not None:
+            self.on_restored()
 
     def ensure_secure_when_required(self, request: Request):
         if not self._server_config.get("require_ssl", False):

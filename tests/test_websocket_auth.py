@@ -1168,13 +1168,14 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
 
 
 def test_a_full_restore_gives_the_next_socket_a_new_epoch(server, owner_client):
-    """A tab that reconnects after a full restore's drain can tell it missed
-    the restore. One that reconnects after the restore started, but before
-    its drain, keeps the epoch: the drain closes that socket and reloads the
-    tab, and a new epoch as well would reload it twice."""
+    """A tab that reconnects after a full restore can tell it missed the
+    restore. One that reconnects after the restore started, but before its
+    drain, keeps the epoch: the drain closes that socket and reloads the tab,
+    and a new epoch as well would reload it twice. A restore that refuses after
+    its drain replaced nothing, so it keeps the epoch too."""
 
-    def epoch():
-        with owner_client.websocket_connect(WS_UPDATES) as websocket:
+    def epoch(client=owner_client):
+        with client.websocket_connect(WS_UPDATES) as websocket:
             frame = websocket.receive_json()
         assert frame["type"] == "connected"
         return frame["epoch"]
@@ -1190,7 +1191,11 @@ def test_a_full_restore_gives_the_next_socket_a_new_epoch(server, owner_client):
         assert epoch() == first
     server.auth.close_auth_for_restore()
     server.auth.reopen_auth_after_restore()
-    assert epoch() != first
+    assert epoch() == first, "a refused restore replaced nothing"
+    server.auth.close_auth_for_restore()
+    server.auth.reset_after_restore()
+    server.auth.reopen_auth_after_restore()
+    assert epoch(_signed_in(server)) != first
 
 
 def test_a_handshake_checked_across_a_restore_is_refused(

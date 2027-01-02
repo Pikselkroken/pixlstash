@@ -51,7 +51,7 @@ const stubs = {
   },
   "v-chip": true,
   "v-icon": true,
-  "v-alert": true,
+  "v-alert": { template: "<div role='alert'><slot/></div>" },
   "v-progress-circular": true,
   Tooltip: true,
 };
@@ -124,6 +124,86 @@ describe("RestoreConfirmDialog: a full restore that fails", () => {
     expect(reloadAfterFullRestore).not.toHaveBeenCalled();
     expect(useSnapshotsStore().error).toBe("The archive is damaged.");
     expect(takeFullRestoreFailure()).toBeNull();
+  });
+});
+
+const REFUSED =
+  "The restore did not start and nothing changed, because PixlStash was " +
+  "still running other work (Tag).";
+
+/** A server that closes this tab's socket and then refuses the restore. */
+function refuseAfterTheDrain() {
+  executeRestore.mockImplementation(async () => {
+    markFullRestoreSocketClosed();
+    throw { response: { status: 409, data: { detail: REFUSED } } };
+  });
+}
+
+/** The dialog with its `open` two-way bound, as App binds it. */
+function mountBound(props) {
+  const wrapper = mount(RestoreConfirmDialog, {
+    props: {
+      open: false,
+      resources: null,
+      "onUpdate:open": (open) => wrapper.setProps({ open }),
+      ...props,
+    },
+    global: { stubs },
+  });
+  return wrapper;
+}
+
+describe("RestoreConfirmDialog: a full restore the server refuses", () => {
+  beforeEach(() => {
+    previewRestore.mockClear();
+    refuseAfterTheDrain();
+  });
+
+  it.each([
+    ["it was opened on", { snapshotId: 7 }, 7],
+    ["picked in it", { snapshotId: null }, 5],
+  ])(
+    "opens again on the snapshot %s, with the reason",
+    async (_which, props, id) => {
+      useSnapshotsStore().snapshots = SNAPSHOTS;
+      const wrapper = mountBound(props);
+      await wrapper.setProps({ open: true });
+      if (!props.snapshotId) {
+        await wrapper.find(".restore-picker-row").trigger("click");
+      }
+      await flushPromises();
+      expect(wrapper.find("[role='alert']").exists()).toBe(false);
+      await wrapper.find("input.ack").trigger("change");
+      await restoreButton(wrapper).trigger("click");
+      await flushPromises();
+
+      expect(executeRestore).toHaveBeenCalledWith(id);
+      expect(wrapper.props("open")).toBe(true);
+      expect(wrapper.find("[role='alert']").text()).toBe(REFUSED);
+      expect(previewRestore).toHaveBeenLastCalledWith(id);
+      // It overwrites everything, so trying again asks again.
+      expect(restoreButton(wrapper).props("disabled")).toBe(true);
+
+      // Nothing changed, so the tab stays and only its socket is opened again.
+      expect(wrapper.emitted("refused")).toHaveLength(1);
+      expect(reloadAfterFullRestore).not.toHaveBeenCalled();
+      expect(takeFullRestoreFailure()).toBeNull();
+      expect(useSnapshotsStore().error).toBeFalsy();
+    },
+  );
+
+  it("does not show the reason again the next time it opens", async () => {
+    const wrapper = mountBound({ snapshotId: 7 });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    await wrapper.find("input.ack").trigger("change");
+    await restoreButton(wrapper).trigger("click");
+    await flushPromises();
+
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    expect(wrapper.find("[role='alert']").exists()).toBe(false);
   });
 });
 

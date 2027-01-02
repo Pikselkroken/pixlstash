@@ -6,6 +6,7 @@ re-exported from :mod:`pixlstash.services.restore`.  Kept in one module so the
 mixins can import them without any circular dependency.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -22,6 +23,33 @@ class RestoreInProgressError(RuntimeError):
     instead of being made concurrent; callers should retry after the running
     job (visible at ``GET /snapshots/status``) completes.
     """
+
+
+class RestoreBusyError(RuntimeError):
+    """Raised when a full restore gives up waiting for running work to end.
+
+    Nothing was swapped and requests are let in again, so the caller can retry
+    once that work is done.
+    """
+
+    def __init__(self, running: list[str]):
+        """Word the refusal for the person who asked for the restore.
+
+        Args:
+            running: Types of the tasks still running, such as ``"TagTask"``.
+                Empty when only a request was.
+        """
+        # The Tasks panel names a task the same way (``tmFallbackWorkerLabel``).
+        names = ", ".join(
+            re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name.removesuffix("Task"))
+            for name in running
+        )
+        super().__init__(
+            "The restore did not start and nothing changed, because PixlStash "
+            f"was still running other work{f' ({names})' if names else ''}. "
+            "Wait until it is finished, or stop it in the Tasks panel if it can "
+            "be stopped there, then try again."
+        )
 
 
 class SafetySnapshotFailedError(RuntimeError):

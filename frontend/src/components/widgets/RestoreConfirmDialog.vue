@@ -8,6 +8,7 @@
  *     :snapshot-id="id"      // null → show picker step first
  *     :resources="[{type,id}]" // null → full-vault restore
  *     @confirmed="onRestoreConfirmed"
+ *     @refused="connectUpdatesSocket" // a full restore that changed nothing
  *   />
  *
  * The dialog fetches a dry-run preview from the server before confirming.
@@ -43,7 +44,7 @@ const props = defineProps({
   resources: { type: Array, default: null },
 });
 
-const emit = defineEmits(["update:open", "confirmed"]);
+const emit = defineEmits(["update:open", "confirmed", "refused"]);
 
 const store = useSnapshotsStore();
 
@@ -64,6 +65,15 @@ let previewSeq = 0;
 // Restore execution state.
 const restoring = ref(false);
 const restoreError = ref("");
+
+// Why the server refused a full restore. Nothing changed, so it reads as a
+// warning above the preview and Restore can be pressed again.
+const refusedMessage = ref("");
+/**
+ * The refusal the dialog opens again to show, `{snapshotId, message}`. Taken
+ * by that open, which otherwise starts from nothing.
+ */
+let refusal = null;
 
 // Show/hide the per-resource diff table.
 const showDiffTable = ref(false);
@@ -116,7 +126,10 @@ watch(
   (isOpen) => {
     if (isOpen) {
       // Reset to initial state each time the dialog opens.
-      selectedSnapshotId.value = null;
+      const refused = refusal;
+      refusal = null;
+      refusedMessage.value = refused?.message ?? "";
+      selectedSnapshotId.value = refused?.snapshotId ?? null;
       preview.value = null;
       previewLoading.value = false;
       previewError.value = "";
@@ -126,8 +139,8 @@ watch(
       fullVaultAcknowledged.value = false;
       missingDependencies.value = null;
       // If a snapshot is already known, go straight to the preview.
-      if (props.snapshotId != null) {
-        fetchPreview(props.snapshotId);
+      if (effectiveSnapshotId.value != null) {
+        fetchPreview(effectiveSnapshotId.value);
       } else {
         // Load snapshot list for the picker.
         if (!store.snapshots.length) store.fetchSnapshots();
@@ -181,6 +194,17 @@ function backToPicker() {
 }
 
 // ── Restore ────────────────────────────────────────────────────────────────
+/** Show a refused full restore in this dialog, on the snapshot it was for. */
+function showRefusal(snapshotId, message) {
+  if (props.open) {
+    // Opened again during the wait: leave what it shows alone.
+    refusedMessage.value = message;
+    return;
+  }
+  refusal = { snapshotId, message };
+  dialogOpen.value = true;
+}
+
 async function handleRestore(opts = {}) {
   const { confirmRestoreDependencies = false } = opts;
   restoring.value = true;
@@ -198,7 +222,9 @@ async function handleRestore(opts = {}) {
   // dialog that only closes once the restore has already finished. Any
   // synchronous failure is routed to the store-level error banner (rendered in
   // the snapshots settings panel, where every full-vault restore is launched).
+  // A refusal (409) opens it again with the reason.
   const closeOnDispatch = isFullVaultRestore.value;
+  const snapshotId = effectiveSnapshotId.value;
   if (closeOnDispatch) {
     dialogOpen.value = false;
     // Lets the updates socket preserve this tab's request/response-driven
@@ -208,11 +234,9 @@ async function handleRestore(opts = {}) {
   }
 
   try {
-    const report = await store.executeRestore(
-      effectiveSnapshotId.value,
-      props.resources,
-      { confirmRestoreDependencies },
-    );
+    const report = await store.executeRestore(snapshotId, props.resources, {
+      confirmRestoreDependencies,
+    });
     if (closeOnDispatch) {
       // A full restore replaces credentials and invalidates every pre-swap
       // read. Bootstrap from a hard reload; never ask the old app instance to
@@ -240,6 +264,14 @@ async function handleRestore(opts = {}) {
       (typeof detail === "string" ? detail : null) ||
       err?.message ||
       "Restore failed.";
+    if (closeOnDispatch && err?.response?.status === 409) {
+      // Refused before the swap: this tab still shows the right library, so
+      // it stays. The drain may have closed its updates socket for good, which
+      // `refused` opens again.
+      showRefusal(snapshotId, message);
+      emit("refused");
+      return;
+    }
     if (closeOnDispatch && err?.response?.status === 503) {
       // A 503 means the restore gate is still closed. Reloading re-runs
       // authentication once the backend is available instead of issuing
@@ -309,6 +341,18 @@ const canRestore = computed(
     size="lg"
     @close="dialogOpen = false"
   >
+    <!-- First in the body: why the last try did not start. -->
+    <v-alert
+      v-if="refusedMessage"
+      class="restore-refused"
+      type="warning"
+      color="surface-warning"
+      density="compact"
+      variant="tonal"
+    >
+      {{ refusedMessage }}
+    </v-alert>
+
     <!-- ── Step 1: Snapshot picker ──────────────────────────────── -->
     <template v-if="isPickerStep">
       <p class="restore-picker-hint">Select a snapshot to restore from:</p>
@@ -647,6 +691,10 @@ const canRestore = computed(
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+
+.restore-refused {
+  font-size: var(--text-sm);
 }
 
 .restore-warnings :deep(.v-alert) {
