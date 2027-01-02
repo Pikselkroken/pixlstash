@@ -1171,18 +1171,18 @@ def create_router(server) -> APIRouter:
                     # Only the embedding is made again. No caption is built from
                     # the person, and it may be text somebody typed.
                     if identity_changed:
-                        character_pic_ids = [
-                            face.picture_id
-                            for face in session.exec(
-                                select(Face).where(Face.character_id == id)
-                            ).all()
-                            if face.picture_id is not None
-                        ]
-                        for pic_id in character_pic_ids:
-                            pic = session.get(Picture, pic_id)
-                            if pic:
-                                pic.text_embedding = None
-                                session.add(pic)
+                        session.execute(
+                            update(Picture)
+                            .where(
+                                Picture.id.in_(
+                                    select(Face.picture_id).where(
+                                        Face.character_id == id
+                                    )
+                                ),
+                                Picture.text_embedding.is_not(None),
+                            )
+                            .values(text_embedding=None)
+                        )
 
                     if name_changing:
                         # **Renaming a person renames their FOLDER; it moves no
