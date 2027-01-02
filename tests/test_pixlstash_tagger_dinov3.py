@@ -14,13 +14,17 @@ from PIL import Image
 from safetensors.torch import save_file
 from torchvision import transforms
 
+from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     PIXLSTASH_TAGGER_CONFIG_FILENAME,
     PIXLSTASH_TAGGER_DINOV3_ARCH,
     PIXLSTASH_TAGGER_FILENAME,
     PIXLSTASH_TAGGER_META_FILENAME,
+    PIXLSTASH_TAGGER_REV_FILENAME,
+    PIXLSTASH_TAGGER_REVISION,
     PixlStashTaggerService,
     _build_dinov3_tagger,
     _vit_patch_tokens_to_nchw,
@@ -204,6 +208,82 @@ def test_a_second_load_waits_for_the_update_in_progress(model_dir, monkeypatch):
 
     assert results == [True, True]
     assert service.is_loaded()
+
+
+OLD_REVISION = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _put_model(folder, revision, version=43):
+    """Give the files in *folder* a version, and *revision* as their sidecar."""
+    meta_path = folder / PIXLSTASH_TAGGER_META_FILENAME
+    meta = json.loads(meta_path.read_text())
+    meta_path.write_text(json.dumps({**meta, "version": version}))
+    rev_path = folder / PIXLSTASH_TAGGER_REV_FILENAME
+    rev_path.unlink(missing_ok=True)
+    if revision is not None:
+        rev_path.write_bytes(revision)
+
+
+def _stamped_version(service):
+    """The version a tag pass writes on the predictions of *service*."""
+    engine = InferenceEngine.__new__(InferenceEngine)
+    engine.pixlstash_tagger_service = service
+    workflow = TaggingWorkflow(engine, use_wd14=False, use_pixlstash_tagger=True)
+    return workflow.active_model_version()
+
+
+@pytest.mark.parametrize(
+    ("revision", "expected"),
+    [
+        (OLD_REVISION.encode() + b"\n", "v43-0123456789ab"),
+        # Nothing here says which files these are, so no commit is claimed.
+        (b"main", "v43"),
+        (None, "v43"),
+        (OLD_REVISION[:20].encode(), "v43"),  # its write was cut short
+        # An "@" would make the rows a plugin's.
+        (b"a@b", "v43"),
+    ],
+)
+def test_predictions_are_stamped_with_the_model_files_on_disk(
+    model_dir, revision, expected
+):
+    """Two models can share a version number; only the commit tells them apart."""
+    folder, _ = model_dir
+    _put_model(folder, revision)
+    assert _stamped_version(_service(folder)) == expected
+
+
+def test_a_model_that_could_not_be_updated_keeps_its_own_name(model_dir, monkeypatch):
+    """Wrong if the pinned revision is stamped: without a network the old model
+    still runs, and its numbers would pass for the new model's for good."""
+    folder, _ = model_dir
+    _put_model(folder, OLD_REVISION.encode())
+
+    def offline(**kwargs):
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", offline)
+    service = PixlStashTaggerService(
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
+    )
+    assert ModelLifecycleManager("cpu").ensure_tagging_ready(None, service, False, True)
+    assert _stamped_version(service) == "v43-0123456789ab"
+
+
+def test_the_stamped_name_is_the_loaded_models_not_the_newest_files(model_dir):
+    """New files on disk do not run before the next load."""
+    folder, _ = model_dir
+    _put_model(folder, OLD_REVISION.encode())
+    service = _service(folder)
+
+    _put_model(folder, PIXLSTASH_TAGGER_REVISION.encode(), version=44)
+    assert _stamped_version(service) == "v43-0123456789ab"
+
+    service.unload()
+    new_name = f"v44-{PIXLSTASH_TAGGER_REVISION[:12]}"
+    assert _stamped_version(service) == new_name
+    service.init()
+    assert _stamped_version(service) == new_name
 
 
 def test_patch_tokens_land_on_their_grid_cell_for_a_non_square_input():

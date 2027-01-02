@@ -74,6 +74,9 @@ def _setup():
     with open(server_config_path, "w") as f:
         f.write(json.dumps({"port": 0}))
     server = Server(server_config_path)
+    # These tests seed predictions by hand, under made-up model versions. The
+    # backfill would score those pictures again with the real tagger.
+    server.vault._work_planner.detach_finders([TaskType.TAG_PREDICTION_BACKFILL])
     # A face write clears a stored smart score (the resolution term reads the
     # face), and these tests seed scores by hand while uploads are still being
     # processed. Nothing here needs faces, so face extraction finds no engine and

@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 from io import BytesIO
@@ -228,6 +229,8 @@ class PixlStashTaggerService:
         self._transform = None
         self._transform_cache: dict[int, transforms.Compose] = {}
         self._dtype = torch.float32
+        # What `model_name` answers while this model is loaded.
+        self._loaded_name: str | None = None
         # Serialises Grad-CAM localisation runs. The CAM needs gradients in
         # fp32, so it briefly upcasts the shared model; the lock keeps two
         # localisations from racing on that upcast/restore (see localize_anomaly).
@@ -286,6 +289,42 @@ class PixlStashTaggerService:
                 "PixlStash tagger meta.json has no 'version' field; using version 0"
             )
         return 0
+
+    def model_name(self) -> str | None:
+        """Name the model behind this tagger's scores, e.g. ``43-cba5e8ab3674``.
+
+        The loaded model's name, or that of the files on disk when none is
+        loaded. Never the pinned revision's as such: a machine that could not
+        download it still runs the older files, and must not pass their scores
+        off as the new model's. ``None`` when there is no model: the folder can
+        be moved away while the server runs.
+        """
+        if self._loaded_name is None and self.files_missing():
+            return None
+        return self._loaded_name or self._name_on_disk()
+
+    def _name_on_disk(self) -> str:
+        """The files' version, and the commit they came from if one is recorded.
+
+        Two models can share a version number. The commit is left out when the
+        sidecar is missing or holds a branch name.
+        """
+        try:
+            with open(self._rev_path, "r", encoding="utf-8") as f:
+                revision = f.read().strip()
+        except FileNotFoundError:
+            revision = ""
+        except OSError as exc:
+            logger.warning(
+                "Could not read %s (%s); predictions are stamped with the "
+                "tagger's version number only.",
+                self._rev_path,
+                exc,
+            )
+            revision = ""
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            return str(self.version())
+        return f"{self.version()}-{revision[:12]}"
 
     def files_missing(self) -> bool:
         """Return True if the model, meta or DINOv3 config file is missing."""
@@ -410,6 +449,7 @@ class PixlStashTaggerService:
             raise FileNotFoundError(
                 f"PixlStash tagger metadata not found: {self._meta_path}"
             )
+        name = self._name_on_disk()
         with open(self._meta_path, "r", encoding="utf-8") as f:
             meta = json.load(f)
         labels = meta.get("labels")
@@ -461,6 +501,7 @@ class PixlStashTaggerService:
         self._model.eval()
         self._transform_cache = {}
         self._transform = self._build_transform(self._image_size_full)
+        self._loaded_name = name
 
     def init_or_cpu_fallback(self) -> bool:
         """Load the model, falling back to CPU on OOM.
@@ -554,6 +595,7 @@ class PixlStashTaggerService:
             self._label_to_idx = None
             self._transform = None
             self._transform_cache = {}
+            self._loaded_name = None
             self._device = self._configured_device
 
     # ------------------------------------------------------------------ #

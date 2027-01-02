@@ -3447,6 +3447,11 @@ class Vault:
                     )
                     or 0
                 )
+                finder = self._planner_work_finders.get(worker_type)
+                if finder is not None:
+                    missing += self.db.run_immediate_read_task(
+                        finder.count_outdated_predictions, suppressed_ids
+                    )
                 label = "tag_prediction_backfill"
             elif worker_type == TaskType.QUALITY:
                 missing = int(

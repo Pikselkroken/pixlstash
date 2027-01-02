@@ -19,6 +19,7 @@ from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.server import Server
 from pixlstash.services import tag_prediction_service, tag_suggestion_service
+from pixlstash.tasks import TaskType
 from pixlstash.tasks.tag_task import TagTask
 from tests.utils import upload_pictures_and_wait
 
@@ -33,6 +34,9 @@ def _setup():
     with open(server_config_path, "w") as f:
         f.write(json.dumps({"port": 8000}))
     server = Server(server_config_path)
+    # These tests seed predictions by hand, under made-up model versions. The
+    # backfill would score those pictures again with the real tagger.
+    server.vault._work_planner.detach_finders([TaskType.TAG_PREDICTION_BACKFILL])
     client = TestClient(server.api)
     resp = client.post(
         "/login", json={"username": "testuser", "password": "testpassword"}

@@ -11,13 +11,15 @@ if TYPE_CHECKING:
 
 
 # ``model_version`` recorded when the producing model cannot say what it is.
-# It never compares unequal to itself, so such rows never go stale - which is
-# why a plugin should return a real version from ``TaggerPlugin.model_version``.
+# It never compares unequal to itself, so such rows go stale only once the model
+# can say - which is why a plugin should return a real version from
+# ``TaggerPlugin.model_version``.
 UNKNOWN_MODEL_VERSION = "unknown"
 
 # Separates the plugin name from its version in a stored ``model_version``.
 # Rows written by a tagger plugin are qualified (``joycaption@2024-11``); rows
-# from the built-in PixlStash tagger are not (``v43``), and neither is the
+# from the built-in PixlStash tagger are not (``v43-cba5e8ab3674``: its version
+# and commit; only ``v43`` in older rows), and neither is the
 # ``manual`` sentinel the human-label ledger writes.  That is what
 # :func:`feeds_anomaly_score` tests, and it is why the separator must never
 # appear in a bare version string.
@@ -87,7 +89,8 @@ class TagPrediction(LibraryScoped, table=True):
         picture_id: Foreign key to the picture this prediction belongs to.
         tag: The label name.
         confidence: Raw sigmoid probability in [0, 1].
-        model_version: Epoch string, e.g. "epoch-43".
+        model_version: The model that gave the confidence, e.g.
+            "v43-cba5e8ab3674"; see ``PLUGIN_VERSION_SEPARATOR``.
         status: "PENDING", "CONFIRMED", or "REJECTED" - review-UI state. NOTE this
             is *not* a reliable human signal: the background TagTask auto-flips it
             from the applied tags. Read the label ledger below for supervision.

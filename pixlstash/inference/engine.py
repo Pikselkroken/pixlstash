@@ -482,9 +482,12 @@ class InferenceEngine:
         """Return the current Florence-2 description batch size."""
         return self.florence_service.description_batch_size()
 
-    def pixlstash_tagger_version(self) -> int:
-        """Return the version integer from the PixlStash tagger meta.json."""
-        return self.pixlstash_tagger_service.version()
+    def pixlstash_tagger_version(self) -> str | None:
+        """Return the version and commit of the PixlStash tagger model in use.
+
+        ``None`` when its files are missing and none is loaded.
+        """
+        return self.pixlstash_tagger_service.model_name()
 
     def ensure_pixlstash_tagger_ready(self) -> bool:
         """Load the PixlStash anomaly tagger on demand (idempotent).

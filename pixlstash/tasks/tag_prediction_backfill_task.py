@@ -21,32 +21,36 @@ from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 logger = get_logger(__name__)
 
 # How many backfills in a row may leave one decodable picture unscored before
-# it gets zero-confidence rows, as a file that does not decode does. Until then
-# each such backfill fails, and the finder hands the picture out again first.
+# it is let go, as a file that does not decode is. Until then each such backfill
+# fails, and the finder hands the picture out again first.
 TAGGER_FAILURE_LIMIT = 3
 
 
 class TagPredictionBackfillTask(BaseTask):
-    """Generate TagPrediction rows for pictures that have tags but no predictions.
+    """Write the PixlStash tagger's predictions for already-tagged pictures.
 
-    Pictures tagged before inline prediction-writing existed (or by a different
-    engine at the time) keep their confirmed ``Tag`` rows but have zero
-    ``tag_prediction`` rows, and the normal pipeline never revisits them
-    (``MissingTagFinder`` only re-tags pictures carrying a retag sentinel). This
-    task runs the PixlStash tagger purely to recover the raw confidence scores,
-    then writes predictions from those scores against the picture's *existing*
-    applied tags. It never adds, removes, or rewrites a ``Tag`` row, so a
-    curated tag set is left untouched.
+    For pictures that have no predictions (tagged before predictions were
+    written inline, or by a different engine then) and for pictures whose
+    predictions come from another PixlStash tagger model. The normal pipeline
+    revisits neither: ``MissingTagFinder`` only re-tags pictures carrying a
+    retag sentinel. This task runs the tagger purely for the raw confidence
+    scores, then writes predictions from those scores against the picture's
+    *existing* applied tags. It never adds, removes, or rewrites a ``Tag`` row,
+    so a curated tag set is left untouched.
 
     Scoped to the PixlStash tagger: only it produces the raw per-label sigmoid
     scores predictions are built from. The finder gates on that, but the task
     re-checks defensively.
 
-    Note: this uses the full-image scoring pass only. The live ``TagTask`` also
-    boosts a small whitelist of quality tags via face-crop inference; that
-    refinement is intentionally omitted here to keep the backfill a single
-    inference pass. Every applied tag still gets a prediction row (at worst with
-    ``confidence=0.0``), so the review UI has a row for every tag.
+    The scores are a tag pass's: the full picture's, raised to the quality
+    crop's for the few tags the crop owns. Every applied tag gets a prediction
+    row (at worst with ``confidence=0.0``), so the review UI has a row for every
+    tag. A picture the tagger cannot score keeps the rows it has, and gets the
+    zero-confidence rows only when it has none.
+
+    Attributes:
+        unscored_ids: Pictures this pass has let go without a score. The finder
+            must not hand them out again for having another model's rows.
     """
 
     def __init__(
@@ -78,6 +82,7 @@ class TagPredictionBackfillTask(BaseTask):
         # Picture id -> backfills in a row that left it unscored although it
         # decodes. The finder passes the same dict to each of its tasks.
         self._tagger_failures = {} if tagger_failures is None else tagger_failures
+        self.unscored_ids: frozenset[int] = frozenset()
 
     @property
     def priority(self) -> TaskPriority:
@@ -118,8 +123,8 @@ class TagPredictionBackfillTask(BaseTask):
         # enabled flag and active_tag_plugin ever drift apart.
         workflow.ensure_active_plugin_ready(engine_override="pixlstash_tagger")
 
-        # Single inference pass: we only want the raw scores, not the tags the
-        # model would apply (the picture already has its tags).
+        # We only want the raw scores, not the tags the model would apply (the
+        # picture already has its tags).
         full_scores_by_path: dict = {}
         inference_start = time.perf_counter()
         workflow.tag_images(
@@ -127,12 +132,16 @@ class TagPredictionBackfillTask(BaseTask):
             out_raw_scores=full_scores_by_path,
             engine_override="pixlstash_tagger",
         )
+        self._add_crop_scores(
+            full_scores_by_path,
+            [pic for path, pic in pic_by_path.items() if path in full_scores_by_path],
+        )
         inference_s = time.perf_counter() - inference_start
 
         label_scores_by_pic_id: dict[int, dict] = {}
         for path, scores in full_scores_by_path.items():
             pic = pic_by_path.get(path)
-            if pic is not None and scores:
+            if pic is not None:
                 label_scores_by_pic_id[pic.id] = scores
 
         # A picture on an unplugged drive is held, not written: zero rows would
@@ -175,8 +184,8 @@ class TagPredictionBackfillTask(BaseTask):
         given_up = self._count_tagger_failures(never_scored, label_scores_by_pic_id)
         if given_up:
             logger.error(
-                "The PixlStash tagger has failed %d times on picture(s) %s; writing "
-                "zero-confidence rows for them. Its log names each error by path.",
+                "The PixlStash tagger has failed %d times on picture(s) %s; it will "
+                "not try them again. Its log names each error by path.",
                 TAGGER_FAILURE_LIMIT,
                 {
                     pic.id: path
@@ -195,16 +204,18 @@ class TagPredictionBackfillTask(BaseTask):
         ]
         if unscored:
             # A picture can come back without scores if its file failed to load /
-            # decode. Log it (don't swallow), and let the DB write put a
-            # confidence=0.0 row on its existing tags so it drops out of the
-            # "missing predictions" query instead of being reprocessed forever.
+            # decode. Log it (don't swallow). It must not be reprocessed forever:
+            # the DB write gives one without any row a confidence=0.0 row per
+            # existing tag, and the finder leaves out these ids.
             logger.warning(
                 "PixlStash tagger produced no scores for %d/%d picture(s) "
-                "(ids=%s); writing zero-confidence rows so they are not retried.",
+                "(ids=%s); they keep the predictions they have, or get "
+                "zero-confidence ones.",
                 len(unscored),
                 len(attempted_pic_ids),
                 unscored,
             )
+        self.unscored_ids = frozenset(unscored)
 
         model_version = workflow.active_model_version(
             engine_override="pixlstash_tagger"
@@ -236,6 +247,33 @@ class TagPredictionBackfillTask(BaseTask):
             "pictures": len(attempted_pic_ids),
         }
 
+    def _add_crop_scores(self, scores_by_path: dict, pictures: list) -> None:
+        """Raise *scores_by_path* to the quality crops' scores, as a tag pass does.
+
+        Without it a tag found on a face crop would get the lower confidence of
+        the full picture. Only for *pictures* the full pass answered.
+        """
+        if not pictures:
+            return
+        tag_task = TagTask(
+            self._db,
+            self._tagging_workflow,
+            pictures,
+            engine_override="pixlstash_tagger",
+        )
+        _plugin, target, face_scale = tag_task._crop_settings(self._tagging_workflow)
+        faces_by_pic = self._db.run_immediate_read_task(
+            tag_task._fetch_faces_for_pictures, [pic.id for pic in pictures]
+        )
+        items, key_to_path, crop_kind_by_path = tag_task._build_quality_crops(
+            pictures, faces_by_pic, target, face_scale, {}
+        )
+        crop_scores: dict = {}
+        self._tagging_workflow.tag_quality_crops(items, out_raw_scores=crop_scores)
+        tag_task._merge_crop_scores(
+            scores_by_path, crop_scores, key_to_path, crop_kind_by_path
+        )
+
     def _count_tagger_failures(
         self, never_scored: set[int], scored: dict[int, dict]
     ) -> set[int]:
@@ -244,8 +282,8 @@ class TagPredictionBackfillTask(BaseTask):
         A failed inference stops the tagger for the rest of the batch, so a
         pass that scored nothing cannot tell which of several unanswered
         pictures is at fault. It counts only the lowest id, which the finder
-        hands out first again: a fault in the tagger gives one picture, not
-        the batch, the zero rows per TAGGER_FAILURE_LIMIT backfills, and a run
+        hands out first again: a fault in the tagger lets go one picture, not
+        the batch, per TAGGER_FAILURE_LIMIT backfills, and a run
         of pictures the tagger can never prepare still leaves the head of the
         queue. Each pass keeps a count only for the pictures it counts, so a
         picture scored now, returned here, or not handed out this time
@@ -307,10 +345,10 @@ class TagPredictionBackfillTask(BaseTask):
         Reuses ``TagTask._write_predictions_from_tags`` for the scored pictures
         so prediction status (CONFIRMED / REJECTED), the FK-safety filtering,
         and the uncertainty side-effects match the live tagging path exactly.
-        For pictures the model returned no scores for (decode failure), it writes
-        a ``confidence=0.0`` row per existing tag so they drop out of the
-        "missing predictions" query rather than being reprocessed forever. The
-        Tag table is read only, never written.
+        A picture the model returned no scores for (decode failure) and that has
+        no prediction at all gets a ``confidence=0.0`` row per existing tag, so it
+        drops out of the "missing predictions" query rather than being
+        reprocessed forever. The Tag table is read only, never written.
         """
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
@@ -335,25 +373,26 @@ class TagPredictionBackfillTask(BaseTask):
 
         # Mark attempted-but-unscored pictures so they leave the missing query.
         # _write_predictions_from_tags committed already; do these in a second
-        # commit. Existing rows (the picture already has a prediction) are left
-        # alone, so this is a no-op on anything already handled above.
+        # commit. A picture that has any row is not in that query, and its rows
+        # are a model's real scores: it gets no zero beside them.
         unscored_ids = [
-            pid for pid in attempted_picture_ids if not label_scores_by_pic_id.get(pid)
+            pid for pid in attempted_picture_ids if pid not in label_scores_by_pic_id
         ]
         if not unscored_ids:
             return written
 
         now = datetime.now(timezone.utc)
-        existing_pairs = {
-            (row.picture_id, row.tag)
-            for row in session.exec(
-                select(TagPrediction).where(TagPrediction.picture_id.in_(unscored_ids))
+        have_rows = set(
+            session.exec(
+                select(TagPrediction.picture_id)
+                .where(TagPrediction.picture_id.in_(unscored_ids))
+                .distinct()
             ).all()
-        }
+        )
         for pid in unscored_ids:
+            if pid in have_rows:
+                continue
             for tag in tags_by_pic_id.get(pid, set()):
-                if (pid, tag) in existing_pairs:
-                    continue
                 session.add(
                     TagPrediction(
                         picture_id=pid,

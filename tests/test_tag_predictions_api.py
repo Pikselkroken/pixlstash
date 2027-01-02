@@ -28,6 +28,9 @@ def _setup():
     with open(server_config_path, "w") as f:
         f.write(json.dumps({"port": 8000}))
     server = Server(server_config_path)
+    # These tests seed predictions by hand, under made-up model versions. The
+    # backfill would score those pictures again with the real tagger.
+    server.vault._work_planner.detach_finders([TaskType.TAG_PREDICTION_BACKFILL])
     client = TestClient(server.api)
     resp = client.post(
         "/login", json={"username": "testuser", "password": "testpassword"}

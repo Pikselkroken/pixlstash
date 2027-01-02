@@ -20,11 +20,14 @@ from sqlmodel import SQLModel, Session, create_engine, delete, select
 
 from pixlstash.database import VaultDatabase
 from pixlstash.db_models import TAG_PENDING_SENTINEL
+from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_prediction_finder
 from pixlstash.tasks.base_task import TaskStatus
@@ -178,6 +181,18 @@ class _RecordingWorkflow:
         self._resolve(engine_override)
         return {}
 
+    def active_plugin_name(self, engine_override=None):
+        return engine_override or self._configured
+
+    def pixlstash_tagger_image_size_quality_crop(self):
+        return 320
+
+    def whole_face_crop(self):
+        return False
+
+    def tag_quality_crops(self, items, out_raw_scores=None):
+        return {}
+
     def active_model_version(self, engine_override=None):
         active = self._resolve(engine_override)
         return "v7" if active == "pixlstash_tagger" else f"{active}@1.0"
@@ -192,11 +207,32 @@ class _FakeDB:
     def run_task(self, func, *args, priority=None, **kwargs):
         return 0
 
+    def run_immediate_read_task(self, func, *args):
+        return {}  # the task's one read is of faces: no picture here has one
+
+
+class _SessionDb(_FakeDB):
+    """A database over one open session, for a finder and its tasks together."""
+
+    def __init__(self, session, image_root):
+        super().__init__()
+        self._session = session
+        self.image_root = str(image_root)
+        self.tag_resets = TagResetRegistry()
+
+    def run_task(self, func, *args, priority=None, **kwargs):
+        return func(self._session, *args)
+
+    def run_immediate_read_task(self, func, *args):
+        return func(self._session, *args)
+
 
 def _pixlstash_workflow(tagger):
     """A real `TaggingWorkflow` around a stand-in PixlStash tagger service."""
     # `ensure_tagging_ready` fetches the model first when due; this one is current.
     tagger.download_if_due = lambda: None
+    if not hasattr(tagger, "tag_quality_crop_items"):
+        tagger.tag_quality_crop_items = lambda items, **kwargs: {}
     inference = SimpleNamespace(
         lifecycle=ModelLifecycleManager("cpu"),
         wd14_service=None,
@@ -209,6 +245,68 @@ def _pixlstash_workflow(tagger):
         use_pixlstash_tagger=True,
         tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
     )
+
+
+def _scoring_tagger(scores_by_name, crop_scores=None):
+    """A loaded stand-in tagger answering with fixed scores per file name.
+
+    A name that is not in *scores_by_name* gets no answer, as when the tagger
+    cannot prepare that picture. *crop_scores* answers every quality crop.
+    """
+
+    def tag_and_score_items(items, **kwargs):
+        scores = {key: scores_by_name.get(Path(key).name) for key, _ in items}
+        scores = {key: dict(s) for key, s in scores.items() if s is not None}
+        return {key: list(s) for key, s in scores.items()}, scores
+
+    def tag_quality_crop_items(items, out_raw_scores=None, **kwargs):
+        out_raw_scores.update({key: dict(crop_scores or {}) for key, _ in items})
+        return {}
+
+    return SimpleNamespace(
+        is_loaded=lambda: True,
+        _image_size_full=8,
+        tag_and_score_items=tag_and_score_items,
+        tag_quality_crop_items=tag_quality_crop_items,
+    )
+
+
+def _refresh_finder(db, tagger, batch_size=2):
+    """The real finder over *db*; the model it runs is *tagger*, at ``v7``."""
+    workflow = _pixlstash_workflow(tagger)
+    workflow.suggested_task_size = lambda: batch_size
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=workflow,
+    )
+    return MissingTagPredictionFinder(db, engine_getter=lambda: engine)
+
+
+def _run_to_the_end(finder):
+    """Run the finder's tasks until it has none; the picture ids of each batch."""
+    batches = []
+    while (task := finder.find_task()) is not None:
+        batches.append(task.params["picture_ids"])
+        assert len(batches) <= 20, f"the pass does not end: {batches}"
+        error = None
+        try:
+            task.run()
+        except RuntimeError as exc:
+            error = exc
+        finder.on_task_complete(task, error)
+    return batches
+
+
+def _tag_rows(session):
+    session.expire_all()
+    return [row.model_dump() for row in session.exec(select(Tag).order_by(Tag.id))]
+
+
+def _prediction_rows(session, pic_id):
+    """``{tag: (confidence, model_version, status)}`` of one picture."""
+    session.expire_all()
+    rows = session.exec(select(TagPrediction).where(TagPrediction.picture_id == pic_id))
+    return {row.tag: (row.confidence, row.model_version, row.status) for row in rows}
 
 
 def test_backfill_pins_to_the_pixlstash_tagger_even_when_a_plugin_is_active(tmp_path):
@@ -770,3 +868,229 @@ def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     assert finder.find_task() is None
     finder.resume("pixlstash_tagger")
     assert finder.find_task() is not None, "the tagger's files arrived"
+
+
+def test_a_new_tagger_model_scores_every_tagged_picture_once_and_keeps_its_tags(
+    tmp_path,
+):
+    """Wrong if a picture keeps the old model's numbers, is scored twice, or
+    gets a tag added, removed or rewritten. A picture with no prediction at all
+    goes first, and a cached smart score goes only where its inputs moved."""
+    names = ("moved.png", "same.png", "untagged.png", "missing.png")
+    for name in names:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        old = [("dog", 0.5), ("watermark", 0.9), ("retired label", 0.4)]
+        moved, same = (
+            _add_picture(session, name, ["dog", "watermark"], old) for name in names[:2]
+        )
+        # Tag health and the tag scans read the predictions of untagged pictures.
+        untagged = _add_picture(session, "untagged.png", predictions=[("cat", 0.9)])
+        missing = _add_picture(session, "missing.png", tags=["dog"])
+        for pic_id in (moved, same):
+            session.get(Picture, pic_id).smart_score = 3.5
+        session.commit()
+        tags_before = _tag_rows(session)
+        tagger = _scoring_tagger(
+            {
+                "moved.png": {"dog": 0.6, "watermark": 0.3, "cat": 0.1},
+                "same.png": {"dog": 0.6, "watermark": 0.9},
+                "untagged.png": {"cat": 0.2},
+                "missing.png": {"dog": 0.7},
+            }
+        )
+        finder = _refresh_finder(_SessionDb(session, tmp_path), tagger)
+
+        assert _run_to_the_end(finder) == [[missing], [moved, same], [untagged]]
+
+        assert _tag_rows(session) == tags_before
+        assert _prediction_rows(session, moved) == {
+            "dog": (0.6, "v7", "CONFIRMED"),
+            "watermark": (0.3, "v7", "CONFIRMED"),
+            "cat": (0.1, "v7", "REJECTED"),
+        }
+        assert _prediction_rows(session, untagged) == {"cat": (0.2, "v7", "REJECTED")}
+        assert _prediction_rows(session, missing) == {"dog": (0.7, "v7", "CONFIRMED")}
+        scores = [session.get(Picture, pic_id).smart_score for pic_id in (moved, same)]
+        assert scores == [None, 3.5]
+
+
+def test_rows_the_new_tagger_model_does_not_own_survive_and_end_the_pass(tmp_path):
+    """A human label, a decision with no model behind it, and a plugin's row
+    keep their old names for good. Wrong if one is lost, or if it makes its
+    picture due again and again."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "a.png")
+    Image.new("RGB", (8, 8)).save(tmp_path / "b.png")
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        old, only_kept = (
+            _add_picture(session, name, tags=["dog"]) for name in ("a.png", "b.png")
+        )
+        kept = [
+            # The new model has no "retired label".
+            ("retired label", "v1", "CONFIRMED", "human", "POS"),
+            ("wolf", "manual", "REJECTED", "human", "NEG"),
+            ("cat", "stub@1", "REJECTED", None, "UNKNOWN"),
+        ]
+        rows = [(pic_id, *row) for pic_id in (old, only_kept) for row in kept]
+        for pic_id, tag, version, status, source, state in [
+            *rows,
+            (old, "dog", "v1", "CONFIRMED", None, "UNKNOWN"),
+        ]:
+            session.add(
+                TagPrediction(
+                    picture_id=pic_id,
+                    tag=tag,
+                    confidence=0.5,
+                    model_version=version,
+                    status=status,
+                    label_source=source,
+                    label_state=state,
+                )
+            )
+        session.commit()
+
+        def rows_the_model_does_not_own():
+            session.expire_all()
+            found = session.exec(
+                select(TagPrediction)
+                .where(TagPrediction.tag != "dog")
+                .order_by(TagPrediction.id)
+            )
+            return [row.model_dump() for row in found]
+
+        before = rows_the_model_does_not_own()
+        tagger = _scoring_tagger({"a.png": {"dog": 0.6}, "b.png": {"dog": 0.6}})
+        finder = _refresh_finder(_SessionDb(session, tmp_path), tagger)
+
+        assert _run_to_the_end(finder) == [[old]]
+        assert rows_the_model_does_not_own() == before
+        assert _prediction_rows(session, old)["dog"] == (0.6, "v7", "CONFIRMED")
+
+
+def test_a_picture_the_new_model_cannot_score_keeps_its_old_rows_and_is_let_go(
+    tmp_path, monkeypatch
+):
+    """Wrong if it is handed out for ever, or if its real numbers are replaced
+    by zeroes. The pictures behind it are still scored."""
+    monkeypatch.setattr(missing_tag_prediction_finder, "RETRY_AFTER_FAILURE_S", 0.0)
+    names = ("fails_a.png", "fails_b.png", "broken.png", "good.png")
+    for name in names:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    (tmp_path / "broken.png").write_bytes(b"not a picture")
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        # "park" has no row of its own: the picture still gets no zero for it.
+        ids = {
+            name: _add_picture(session, name, ["dog", "park"], [("dog", 0.8)])
+            for name in names
+        }
+        db = _SessionDb(session, tmp_path)
+        finder = _refresh_finder(db, _scoring_tagger({"good.png": {"dog": 0.6}}))
+
+        _run_to_the_end(finder)
+
+        kept = {"dog": (0.8, "v1", "PENDING")}
+        assert [_prediction_rows(session, ids[name]) for name in names[:3]] == [
+            kept
+        ] * 3
+        assert _prediction_rows(session, ids["good.png"])["dog"][1] == "v7"
+        assert finder.count_outdated_predictions(session, set()) == 0
+
+
+def test_a_picture_the_new_model_finds_nothing_in_loses_its_old_rows(tmp_path):
+    """An answer with no label above the floor is an answer. Read as "not
+    scored", it would leave the old model's numbers in place."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "a.png")
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        old = [("dog", 0.5), ("cat", 0.9)]
+        pic_id = _add_picture(session, "a.png", tags=["dog"], predictions=old)
+        finder = _refresh_finder(
+            _SessionDb(session, tmp_path), _scoring_tagger({"a.png": {}})
+        )
+
+        assert _run_to_the_end(finder) == [[pic_id]]
+        assert _prediction_rows(session, pic_id) == {"dog": (0.0, "v7", "CONFIRMED")}
+
+
+def test_a_quality_tag_found_on_a_face_crop_keeps_the_crops_confidence(tmp_path):
+    """The full picture barely shows it. A pass without the crops, which a tag
+    pass takes, would lower its confidence to the full picture's."""
+    Image.new("RGB", (900, 900)).save(tmp_path / "a.png")
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        old = [("malformed teeth", 0.9)]
+        pic_id = _add_picture(session, "a.png", ["malformed teeth"], old)
+        session.add(Face(picture_id=pic_id, face_index=0, bbox=[100, 100, 500, 500]))
+        session.commit()
+        tagger = _scoring_tagger(
+            {"a.png": {"malformed teeth": 0.1, "dog": 0.3}},
+            # A crop owns the quality tags only, so its "dog" says nothing.
+            crop_scores={"malformed teeth": 0.8, "dog": 0.7},
+        )
+        finder = _refresh_finder(_SessionDb(session, tmp_path), tagger)
+
+        _run_to_the_end(finder)
+
+        assert _prediction_rows(session, pic_id) == {
+            "malformed teeth": (0.8, "v7", "CONFIRMED"),
+            "dog": (0.3, "v7", "REJECTED"),
+        }
+
+
+def test_a_picture_waiting_for_a_tag_pass_is_not_refreshed(tmp_path):
+    """The tag pass writes its rows and its tags together (#1367)."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "a.png")
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        _add_picture(session, "a.png", [TAG_PENDING_SENTINEL], [("dog", 0.5)])
+        finder = _refresh_finder(
+            _SessionDb(session, tmp_path), _scoring_tagger({"a.png": {"dog": 0.6}})
+        )
+
+        assert finder.find_task() is None
+
+
+def test_a_model_folder_moved_while_the_server_runs_makes_no_picture_due(tmp_path):
+    """The running tagger looks in the old folder until a restart. Wrong if its
+    empty folder passes for another model: the whole library would be due."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        _add_picture(session, "a.png", ["dog"], [("dog", 0.5)])
+        tagger = PixlStashTaggerService("cpu", str(tmp_path / "old"), lambda: 1)
+        finder = _refresh_finder(_SessionDb(session, tmp_path), tagger)
+        inference = finder._engine_getter().tagging_workflow._engine
+        inference.pixlstash_tagger_version = lambda: (
+            InferenceEngine.pixlstash_tagger_version(inference)
+        )
+
+        assert finder.find_task() is None
+
+
+def test_the_progress_count_covers_the_refresh_the_finder_will_run(tmp_path):
+    """Wrong if the workers panel says nothing is left while the refresh runs,
+    or shows the whole library as left when no PixlStash tagger will run."""
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            _add_picture(session, "missing.png", tags=["dog"])
+            for name in ("a.png", "b.png"):
+                _add_picture(session, name, ["dog"], [("dog", 0.5)])
+
+        vault.db.run_task(seed)
+        finder = vault._planner_work_finders[TaskType.TAG_PREDICTION_BACKFILL]
+        engine = _refresh_finder(vault.db, _scoring_tagger({}))._engine_getter()
+        finder._engine_getter = lambda: engine
+
+        def remaining():
+            progress = vault._build_worker_progress_snapshot()
+            return progress[TaskType.TAG_PREDICTION_BACKFILL.value]["remaining"]
+
+        assert remaining() == 3
+        # A pause after a failure is not the end of the work.
+        finder._paused_until = float("inf")
+        assert remaining() == 3
+        engine.tagger_settings["active_tag_plugin"] = None
+        assert remaining() == 1
