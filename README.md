@@ -400,6 +400,42 @@ Notes worth knowing before you need them:
   `pixlstash-server --server-config <pre-restore-*>/server-config.json` reopens
   what you had. Your old library folder is never touched.
 
+#### If a backup is damaged
+
+`restore` refuses an archive it cannot read to the end rather than restore part
+of a library. The files before the damage can still be taken out by hand and
+added as a library of their own. This keeps your current hub, password and API
+tokens; the `hub.db` in the archive is not used.
+
+```bash
+mkdir -m 700 salvage && cd salvage
+zstd -dc /path/to/backups/monday.tar.zst | tar --ignore-zeros -xvf -
+# or, for a --no-compress backup:
+tar --ignore-zeros -xvf /path/to/backups/monday.tar
+```
+
+`tar` names each file as it takes it out. If it stopped with an error, delete
+the last file it named, which may be incomplete. `--ignore-zeros` lets it read
+past a stretch of zeros to the files after it. The archived `hub.db` holds the
+old password and token hashes, so `-m 700` keeps other accounts out of the
+folder and the next step deletes it. Then put the catalogue beside the pictures
+and add the folder:
+
+```bash
+rm hub.db
+mv vault.db images/
+mv images "/path/to/Salvaged library"
+pixlstash-cli libraries attach "/path/to/Salvaged library" --name "Salvaged"
+```
+
+If the library the backup came from is still listed but its folder is gone,
+`pixlstash-cli libraries relocate "Old name" "/path/to/Salvaged library" --same-library`
+instead of `attach` keeps its identity and share links. Either way, the
+catalogue still lists the pictures whose files were lost. If `vault.db` is the
+file that was cut short, there is no catalogue to keep: **Add a library…** in
+Settings brings the `images` folder in as a folder of pictures, without tags or
+scores.
+
 #### Which form to type
 
 The commands above assume `pixlstash-cli` is on your `PATH`, which is true once
