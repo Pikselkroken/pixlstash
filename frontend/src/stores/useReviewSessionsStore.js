@@ -11,7 +11,7 @@
 // Also owns the opt-in gamification ("Pretend this is fun"): a variable-ratio
 // sticker-award schedule whose sticker vocabulary is IMPORTED from the Picture
 // Set palette (setAppearance.js) so sets and stickers never drift. XP/level/
-// streak counters are monotonic - Undo never decrements them, and stickers are
+// streak follow the net decision count, so Undo takes them back; stickers are
 // never clawed back.
 
 import { ref, computed, onScopeDispose, toRaw } from "vue";
@@ -1275,7 +1275,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     }
   }
 
-  // Called once per real decision (never for skip/undo). Bumps the monotonic
+  // Called once per real decision (never for skip/undo). Bumps the
   // counters and, while gamified, advances the variable-ratio sticker schedule.
   // Celebrations key off the explicit decisionTick event, never derived state,
   // so undo can never re-trigger them.

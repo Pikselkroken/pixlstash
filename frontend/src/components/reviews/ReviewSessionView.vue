@@ -480,8 +480,8 @@ const loadingEmpty = computed(
   () => store.activeQueueLoading && !store.activeQueue.length,
 );
 
-// XP/level/streak: monotonic counters of decisions made - Undo never
-// decrements them.
+// XP/level/streak follow the store's NET decision count, so Undo takes them
+// back.
 const level = computed(() => Math.floor(store.decisionsCount / 3) + 1);
 const xp = computed(() => store.decisionsCount * 100);
 
