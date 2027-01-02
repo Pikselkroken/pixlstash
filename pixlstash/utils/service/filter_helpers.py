@@ -4,7 +4,6 @@ from typing import Iterable, Mapping
 
 from fastapi import HTTPException
 from sqlalchemy import exists, select
-from sqlalchemy.orm import aliased
 from sqlmodel import Session
 import numpy as np
 
@@ -880,43 +879,54 @@ def _set_scope_picture_ids(session: Session, set_id: int) -> set[int]:
     return {int(r[0]) for r in rows if r[0] is not None}
 
 
-def _character_scope_picture_ids(session: Session, character_id: str) -> set[int]:
-    """Picture ids matching a character filter (excluding soft-deleted).
+def _unassigned_scope_picture_ids(
+    session: Session,
+    *,
+    project_id: int | None,
+    set_id: int | None,
+    assignment_scope: AssignmentScope | None,
+) -> set[int]:
+    """Picture ids of the Unassigned view (excluding soft-deleted).
 
-    ``"UNASSIGNED"`` means a picture that has at least one face whose
-    ``character_id`` is NULL and *no* face assigned to any character - the same
-    EXISTS/NOT-EXISTS clause used by the picture-scoring queries (see
-    ``pixlstash.scoring``). A numeric id matches pictures having a Face
-    with that ``character_id``. Any other value names no one and matches
-    nothing.
+    A review made from that view covers the pictures the view shows, so this
+    is its rule: no person and no set, inside *project_id* when one is given.
+    With a set chosen as well only the person half counts, because every
+    picture of a set is in one.
     """
-    base = (
+    rows = session.exec(
+        select(Picture.id)
+        .where(Picture.deleted.is_(False))
+        .where(
+            *Picture.build_unassigned_conditions(
+                enforce_stack_assignment=True,
+                assignment_project_id=project_id,
+                unassigned_by="character" if set_id is not None else None,
+                session=session,
+                assignment_scope=assignment_scope,
+            )
+        )
+    ).all()
+    return {int(r[0]) for r in rows}
+
+
+def _character_scope_picture_ids(session: Session, character_id: str) -> set[int]:
+    """Picture ids with a face of the character (excluding soft-deleted).
+
+    A value that is not a character id names no one and matches nothing.
+    """
+    # Imported here: predicate_filter imports pixlstash.utils.service,
+    # whose __init__ imports this module.
+    from pixlstash.utils.query.predicate_filter import numeric_id
+
+    person_id = numeric_id(character_id)
+    if person_id is None:
+        return set()
+    rows = session.exec(
         select(Face.picture_id)
         .join(Picture, Picture.id == Face.picture_id)
         .where(Picture.deleted.is_(False))
-    )
-    if character_id == "UNASSIGNED":
-        other_face = aliased(Face)
-        query = base.where(Face.character_id.is_(None)).where(
-            ~exists(
-                select(other_face.id)
-                .where(
-                    other_face.picture_id == Face.picture_id,
-                    other_face.character_id.is_not(None),
-                )
-                .correlate(Face)
-            )
-        )
-    else:
-        # Imported here: predicate_filter imports pixlstash.utils.service,
-        # whose __init__ imports this module.
-        from pixlstash.utils.query.predicate_filter import numeric_id
-
-        person_id = numeric_id(character_id)
-        if person_id is None:
-            return set()
-        query = base.where(Face.character_id == person_id)
-    rows = session.exec(query).all()
+        .where(Face.character_id == person_id)
+    ).all()
     return {int(r[0]) for r in rows if r[0] is not None}
 
 
@@ -926,6 +936,7 @@ def fetch_tag_review_scope_picture_ids(
     project_id: int | None = None,
     set_id: int | None = None,
     character_id: str | None = None,
+    assignment_scope: AssignmentScope | None = None,
 ) -> set[int] | None:
     """Resolve the tag-review scope filters to an intersection of picture ids.
 
@@ -940,8 +951,11 @@ def fetch_tag_review_scope_picture_ids(
         set_id: Optional picture-set id; pictures that are members of the set.
         character_id: Optional character id as a string, or the literal
             ``"UNASSIGNED"``. A numeric id matches pictures with a Face for that
-            character; ``"UNASSIGNED"`` matches pictures with an unassigned face
-            and no assigned face.
+            character; ``"UNASSIGNED"`` matches the pictures of the Unassigned
+            view.
+        assignment_scope: What a scoped token can see, from
+            :func:`fetch_assignment_scope`; ``None`` for the owner. It decides
+            which people and sets count for ``"UNASSIGNED"``.
 
     Returns:
         ``None`` when no dimension is provided (no scope - caller should not
@@ -963,7 +977,15 @@ def fetch_tag_review_scope_picture_ids(
         result = set_ids if result is None else (result & set_ids)
 
     if character_id is not None and character_id != "":
-        char_ids = _character_scope_picture_ids(session, character_id)
+        if character_id == "UNASSIGNED":
+            char_ids = _unassigned_scope_picture_ids(
+                session,
+                project_id=project_id,
+                set_id=set_id,
+                assignment_scope=assignment_scope,
+            )
+        else:
+            char_ids = _character_scope_picture_ids(session, character_id)
         result = char_ids if result is None else (result & char_ids)
 
     return result

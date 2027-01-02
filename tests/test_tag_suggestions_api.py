@@ -1326,11 +1326,38 @@ def test_filter_by_character_numeric_and_unassigned():
         ).json()
         assert {r["picture_id"] for r in rows} == {char_pic}
 
-        # UNASSIGNED → only the picture with an unassigned face and no assigned face.
-        rows = client.get(
-            "/tag_suggestions", params={"character_id": "UNASSIGNED"}
-        ).json()
-        assert {r["picture_id"] for r in rows} == {unassigned_pic}
+        def in_review(**scope):
+            params = {"character_id": "UNASSIGNED", **scope}
+            rows = client.get("/tag_suggestions", params=params).json()
+            return {r["picture_id"] for r in rows}
+
+        def in_view(**scope):
+            params = {"character_id": "UNASSIGNED", "fields": "grid", **scope}
+            return {r["id"] for r in client.get("/pictures", params=params).json()}
+
+        # UNASSIGNED → the pictures of the Unassigned view, with a face or not.
+        assert in_review() == in_view() == {unassigned_pic, other_pic}
+
+        # Inside a project, only the project's own people and sets count.
+        r = client.post(f"{API}/projects", json={"name": "Proj"})
+        project_id = r.json()["id"]
+        _add_to_project(server, char_pic, project_id)
+        assert in_review(project_id=project_id) == {char_pic}
+        assert in_view(project_id=project_id) == {char_pic}
+
+        # A picture in a set is assigned. In a review of that set, UNASSIGNED
+        # asks for its pictures without a person.
+        r = client.post(f"{API}/picture_sets", json={"name": "Set"})
+        set_id = r.json()["picture_set"]["id"]
+        _add_to_set(server, char_pic, set_id)
+        _add_to_set(server, other_pic, set_id)
+        assert in_review() == in_view() == {unassigned_pic}
+        assert in_review(set_id=set_id) == {other_pic}
+
+        # A stack with an assigned picture is assigned as a whole.
+        r = client.post("/stacks", json={"picture_ids": [char_pic, unassigned_pic]})
+        assert r.status_code == 200, r.text
+        assert in_review() == in_view() == set()
     finally:
         server.close()
         temp_dir.cleanup()

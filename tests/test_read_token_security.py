@@ -103,6 +103,7 @@ from pixlstash.db_models import (
     Tag,
     UserToken,
 )
+from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.hub.workflow_group_writes import create_manual_workflow
 from pixlstash.hub.workflows import record_api_graph
 from pixlstash.server import Server
@@ -3030,6 +3031,148 @@ class TestResourceScopedReadTokenIsolation:
         assert self._read_views(env, pic_token, views) == listing({env.pic_a}), (
             "picture token: No set answers differently once pic_a left its set"
         )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _tag_review(env, picture_ids):
+        """Give each of *picture_ids* a pending tag suggestion.
+
+        Yields ``suggested(token, **filters)``: the picture ids that
+        ``GET /tag_suggestions`` answers for the Unassigned view, read as
+        *token* (``None``: the owner).
+        """
+
+        def _suggest(session):
+            for pid in picture_ids:
+                session.add(
+                    TagSuggestion(
+                        picture_id=pid,
+                        tag="malformed hand",
+                        direction="remove",
+                        source="near_neighbor",
+                        score=1.0,
+                    )
+                )
+            session.commit()
+
+        def _forget(session):
+            session.exec(delete(TagSuggestion))
+            session.commit()
+
+        def suggested(token, **filters):
+            http = env.owner_client if token is None else TestClient(env.server.api)
+            r = http.get(
+                f"{API}/tag_suggestions",
+                params={"character_id": "UNASSIGNED", **filters},
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+            assert r.status_code == 200, r.text
+            return {row["picture_id"] for row in r.json()}
+
+        env.server.vault.db.run_task(_suggest)
+        try:
+            yield suggested
+        finally:
+            env.server.vault.db.run_task(_forget)
+
+    def test_a_tag_review_scope_does_not_tell_a_picture_token_of_a_set(self, env):
+        """The tag suggestions take the Unassigned view as their scope, so they
+        answer a picture token as that view does: ``pic_a`` is in no set it can
+        see. The owner, and a token for set A, have ``pic_a`` filed."""
+        pic_token = mint_read_token(
+            env.owner_client,
+            "tag review picture token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        with self._tag_review(env, (env.pic_a, env.pic_b)) as suggested:
+            assert suggested(None) == set()
+            assert suggested(env.token_a) == set()
+            assert suggested(pic_token) == {env.pic_a}
+
+    def test_a_tag_review_scope_keeps_a_set_token_to_its_own_set(self, env):
+        """``pic_c`` is in no set, and ``pic_b`` is in no set that a set A token
+        can see. Neither is the token's picture, so its Unassigned tag review
+        lists neither. Within set A the review lists ``pic_a``, which has no
+        named face."""
+        pic_c = self._add_look_alike_of_pic_a(env)
+        try:
+            with self._tag_review(env, (env.pic_a, env.pic_b, pic_c)) as suggested:
+                assert suggested(None) == {pic_c}
+                assert suggested(env.token_a) == set(), (
+                    "set A token: the tag review lists a picture outside set A"
+                )
+                assert suggested(env.token_a, set_id=env.set_a) == {env.pic_a}
+        finally:
+            self._remove_test_rows(env, [pic_c])
+
+    def test_a_tag_review_scope_ignores_a_person_a_set_token_cannot_see(self, env):
+        """``pic_a`` is stacked with ``pic_b``, which has a face named Ref. A
+        set A token sees neither ``pic_b`` nor Ref, so ``pic_a`` has no person
+        for it. Once ``pic_b`` joins set A, the token sees both and the stack
+        counts as named, as it does for the owner."""
+        self._stack_pic_a_over_named_pic_b(env)
+        with self._tag_review(env, (env.pic_a, env.pic_b)) as suggested:
+            assert suggested(None, set_id=env.set_a) == set()
+            assert suggested(env.token_a, set_id=env.set_a) == {env.pic_a}, (
+                "set A token: a person it cannot see took pic_a out of the tag review"
+            )
+
+            def _add_pic_b_to_set_a(session):
+                session.add(PictureSetMember(set_id=env.set_a, picture_id=env.pic_b))
+                session.commit()
+
+            env.server.vault.db.run_task(_add_pic_b_to_set_a)
+            assert suggested(env.token_a, set_id=env.set_a) == set()
+
+    def test_a_tag_review_scope_ignores_a_person_a_project_token_cannot_see(self, env):
+        """``pic_a`` and ``pic_c`` are in the project and in no set. ``pic_a``
+        has a face named Ref, who is not in the project, so for a project token
+        ``pic_a`` is unassigned. It is assigned for the owner, and for the token
+        once Ref joins the project."""
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        ref_char_id = r.json()["character"]["id"]
+        pic_c = self._add_look_alike_of_pic_a(env)
+
+        def _file(session):
+            session.exec(
+                delete(PictureSetMember).where(PictureSetMember.picture_id == env.pic_a)
+            )
+            session.add(Face(picture_id=env.pic_a, character_id=ref_char_id))
+            for pid in (env.pic_a, pic_c):
+                session.add(
+                    PictureProjectMember(picture_id=pid, project_id=env.project)
+                )
+            session.commit()
+
+        env.server.vault.db.run_task(_file)
+        try:
+            project_token = mint_read_token(
+                env.owner_client,
+                "tag review project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            with self._tag_review(env, (env.pic_a, env.pic_b, pic_c)) as suggested:
+                assert suggested(None) == {pic_c}
+                assert suggested(project_token) == {env.pic_a, pic_c}, (
+                    "project token: a person outside the project took pic_a out of "
+                    "the tag review"
+                )
+
+                def _add_ref_to_project(session):
+                    session.add(
+                        CharacterProjectMember(
+                            character_id=ref_char_id, project_id=env.project
+                        )
+                    )
+                    session.commit()
+
+                env.server.vault.db.run_task(_add_ref_to_project)
+                assert suggested(project_token) == {pic_c}
+        finally:
+            self._remove_test_rows(env, [pic_c])
 
     @staticmethod
     def _add_look_alike_of_pic_a(env) -> int:
