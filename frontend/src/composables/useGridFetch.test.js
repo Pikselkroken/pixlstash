@@ -596,6 +596,87 @@ describe("useGridFetch: a load the next one overtook", () => {
   });
 });
 
+describe("useGridFetch: a reload that meets a running load of its view", () => {
+  let clock;
+  beforeEach(() => {
+    searchPictures.mockReset();
+    let now = Date.now();
+    clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 5));
+  });
+  afterEach(() => {
+    clock.mockRestore();
+  });
+
+  // Loads the view, sends its reload while a second load of the view runs,
+  // and lets that load settle.
+  async function reloadDuringALoad() {
+    let answerRunning;
+    searchPictures
+      .mockResolvedValueOnce([{ id: 1 }])
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (answerRunning = resolve)),
+      );
+    const harness = makeHarness();
+    useSearchStore().searchQuery = "coffee";
+    await harness.grid.fetchAllGridImages({ force: true });
+    const running = harness.grid.fetchAllGridImages({ force: true });
+    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(2));
+    // The reload after a change, which the running load may have read before.
+    await harness.grid.fetchAllGridImages({ preserveScroll: true });
+    answerRunning([{ id: 1 }]);
+    await running;
+    return harness;
+  }
+
+  it("reads the view again once that load settles, keeping the place", async () => {
+    const { refs, callbacks } = await reloadDuringALoad();
+    let answerReread;
+    searchPictures.mockImplementationOnce(
+      () => new Promise((resolve) => (answerReread = resolve)),
+    );
+
+    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(3));
+    refs.visibleStart.value = 3;
+    refs.visibleEnd.value = 5;
+    answerReread(Array.from({ length: 10 }, (_, i) => ({ id: i + 1 })));
+    await vi.waitFor(() =>
+      expect(callbacks.onGridFetchDone).toHaveBeenCalledTimes(3),
+    );
+    expect(refs.allGridImages.value).toHaveLength(10);
+    expect([refs.visibleStart.value, refs.visibleEnd.value]).toEqual([3, 5]);
+  });
+
+  it("leaves the re-read to a load that starts first", async () => {
+    const { grid } = await reloadDuringALoad();
+    useSearchStore().searchQuery = "tea";
+    await grid.fetchAllGridImages({ force: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(searchPictures.mock.calls.map((call) => call[0])).toEqual([
+      "coffee",
+      "coffee",
+      "tea",
+    ]);
+  });
+
+  it("waits for a load that starts first to settle before reading again", async () => {
+    const { grid } = await reloadDuringALoad();
+    let answerNext;
+    searchPictures.mockImplementationOnce(
+      () => new Promise((resolve) => (answerNext = resolve)),
+    );
+    const next = grid.fetchAllGridImages({ force: true });
+    // A reload that meets the new load, with the old load's re-read not yet run.
+    await grid.fetchAllGridImages({ preserveScroll: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(searchPictures).toHaveBeenCalledTimes(3);
+
+    answerNext([{ id: 1 }]);
+    await next;
+    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(4));
+  });
+});
+
 describe("useGridFetch text search: narrowing to text matches (#1197)", () => {
   const ROWS = [
     { id: 1, text_match: true },

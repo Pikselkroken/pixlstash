@@ -672,6 +672,11 @@ export function useGridFetch(
   // ============================================================
   // GRID FETCH
   // ============================================================
+  // The one re-read owed to the reloads a running load of the same view
+  // turned away (null when none is owed): that load may have read before the
+  // change a reload was asked for. It runs when the load settles.
+  let queuedReread = null;
+
   async function fetchAllGridImages(options = {}) {
     const force = options?.force === true;
     const activeSortKey = getActiveSortKey();
@@ -737,6 +742,11 @@ export function useGridFetch(
         lastFetchError.value.at || 0,
       );
       if (now - lastActivity < 2500) {
+        queuedReread = {
+          preserveScroll:
+            queuedReread?.preserveScroll === true ||
+            fetchStartedWithPreserveScroll,
+        };
         return;
       }
       imagesLoading.value = false;
@@ -756,6 +766,8 @@ export function useGridFetch(
       return;
     }
     lastFetchKey.value = fetchKey;
+    // A load that starts now reads after every reload turned away so far.
+    queuedReread = null;
     const loadId = (gridLoadEpoch.value += 1);
     if (typeof onGridFetchStart === "function") {
       onGridFetchStart({
@@ -1874,6 +1886,15 @@ export function useGridFetch(
       if (loadId === gridLoadEpoch.value) {
         imagesLoading.value = false;
         gridReady.value = true;
+        // On a timer, so this load has put its own place back first; and
+        // forced, as the success it has just stamped would turn an unforced
+        // re-read away too. A load that starts before the timer fires has
+        // taken the re-read's place, and owes any later one when it settles.
+        if (queuedReread)
+          setTimeout(() => {
+            if (loadId === gridLoadEpoch.value)
+              void fetchAllGridImages({ ...queuedReread, force: true });
+          }, 0);
       }
     }
     if (!initialRender.value) {
