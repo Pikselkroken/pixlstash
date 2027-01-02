@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mount, flushPromises } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 
@@ -74,6 +74,10 @@ function mountPane(stubOverrides = {}, props = { open: true }) {
     },
   });
 }
+
+// A pane left mounted keeps its timers. A tagger edit saves half a second
+// later, so it would land in a later test and take the answer mocked there.
+enableAutoUnmount(afterEach);
 
 beforeEach(() => {
   vi.clearAllMocks();
