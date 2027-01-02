@@ -1,0 +1,1 @@
+- Fixed: after moving a picture inside its stack in the lightbox, rating or hearting it no longer jumps to the stack's cover.
