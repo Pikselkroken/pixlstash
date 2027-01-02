@@ -2588,6 +2588,27 @@ def test_pixelate_debug_output_goes_to_a_folder_only_its_owner_can_read(
             assert os.stat(folder).st_mode & 0o077 == 0
 
 
+def test_every_setting_of_a_built_in_filter_has_a_name(tmp_path):
+    """The filter dialog leaves out a setting that has no name, and the filter
+    reads its value by that name."""
+    from pixlstash.image_plugins.registry import ImagePluginManager
+
+    built_in = os.path.join(
+        os.path.dirname(plugin_service.__file__), "..", "image_plugins", "built-in"
+    )
+    manager = ImagePluginManager(built_in, str(tmp_path / "user"))
+    manager.reload()
+
+    plugins = manager.list_plugins()
+    assert "pixelate" in [plugin["name"] for plugin in plugins]
+    assert [
+        (plugin["name"], field.get("label"))
+        for plugin in plugins
+        for field in plugin["parameters"]
+        if not field.get("name")
+    ] == []
+
+
 def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
     """A reload runs every plugin module and get_plugin waits for a reload in
     another thread; on the loop either stalls every request."""

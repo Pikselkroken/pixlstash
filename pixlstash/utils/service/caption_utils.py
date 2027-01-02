@@ -92,21 +92,23 @@ class CaptionUtils:
         return batch_result
 
     @staticmethod
+    def strip_frame_marker(key: str) -> str:
+        """The file path of a ``<path>#frame<n>`` key; any other key is returned as is.
+
+        Only a marker at the very end counts: ``#frame`` is also allowed in a
+        file name.
+        """
+        return re.sub(r"#frame\d+\Z", "", key)
+
+    @staticmethod
     def merge_video_frame_tags(frame_tags: dict) -> dict:
         """Merge per-frame tags into per-video tag sets.
 
-        Frame paths are expected to contain a ``#frame`` marker that separates
-        the base video path from the frame identifier.
+        A frame's key is the video's path with a ``#frame<n>`` marker at the end.
         """
         merged: dict = {}
         for path, tags in frame_tags.items():
-            if "#frame" in path:
-                base_path = path.split("#frame")[0]
-                if base_path not in merged:
-                    merged[base_path] = set()
-                merged[base_path].update(tags)
-            else:
-                merged[path] = set(tags)
+            merged.setdefault(strip_frame_marker(path), set()).update(tags)
         return {k: sorted(list(v)) for k, v in merged.items()}
 
     @staticmethod
@@ -123,6 +125,7 @@ class CaptionUtils:
 # without modification.
 sanitise_tag = CaptionUtils.sanitise_tag
 naturalize_tags = CaptionUtils.naturalize_tags
+strip_frame_marker = CaptionUtils.strip_frame_marker
 merge_video_frame_tags = CaptionUtils.merge_video_frame_tags
 filter_texts = CaptionUtils.filter_texts
 

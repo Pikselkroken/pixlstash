@@ -722,3 +722,39 @@ def test_tag_scores_and_the_tagger_plugin_turn_a_picture_upright(sideways_photo)
     plugin.tag_images([sideways_photo], {})
 
     assert seen == [(20, 40), (20, 40)]
+
+
+@pytest.mark.parametrize("with_scores", [False, True])
+def test_a_file_name_that_holds_the_frame_marker_gets_its_own_tags(
+    tmp_path, with_scores
+):
+    """``#frame`` is also allowed in a file name. Cut there, the tags went to a
+    path no picture has, so the picture was tagged again without end."""
+    path = str(tmp_path / "holiday#frame12.png")
+    Image.new("RGB", (8, 8)).save(path)
+    clip = str(tmp_path / "holiday#frame12.mp4")
+    service = SimpleNamespace(
+        is_loaded=lambda: True,
+        tag_items=lambda items, **_kwargs: {key: ["sea"] for key, _image in items},
+        tag_and_score_items=lambda items, **_kwargs: (
+            {key: ["sea"] for key, _image in items},
+            {key: {"sea": 0.9} for key, _image in items},
+        ),
+        _image_size_full=448,
+    )
+    workflow = TaggingWorkflow(
+        engine=SimpleNamespace(pixlstash_tagger_service=service),
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+    scores = {} if with_scores else None
+
+    tags = workflow._tag_images_custom(
+        [path, clip],
+        preloaded_images={clip: Image.new("RGB", (8, 8))},
+        out_raw_scores=scores,
+    )
+
+    assert tags == {path: ["sea"], clip: ["sea"]}
+    if with_scores:
+        assert scores == {path: {"sea": 0.9}, clip: {"sea": 0.9}}
