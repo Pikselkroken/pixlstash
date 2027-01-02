@@ -42,7 +42,9 @@
          collapse the strip to its heart (a favourite at rest on a grid tile). -->
     <span v-else class="star-overlay__stars" v-bind="stars ? ratingImage : {}">
       <template v-if="stars">
-        <span class="star-overlay__full">
+        <!-- Each star is named for what a click does, and set stars differ
+             from unset ones only by colour, so the row says the rating. -->
+        <span class="star-overlay__full" v-bind="ratingGroup">
           <component
             :is="rates ? 'button' : 'span'"
             v-for="n in max"
@@ -181,6 +183,20 @@ const stepTip = computed(() => {
 // every icon that takes no click from a screen reader.
 const ratingImage = computed(() =>
   rates.value ? {} : { role: "img", "aria-label": stepTip.value },
+);
+
+// The full row of star buttons is named for the rating. A strip that takes no
+// rating has the picture's name instead.
+const ratingGroup = computed(() =>
+  rates.value
+    ? {
+        role: "group",
+        "aria-label":
+          dScore.value > 0
+            ? `Rating: ${dScore.value} of ${props.max}`
+            : "Rating: not rated",
+      }
+    : {},
 );
 
 /** The button half of a star slot: its label, its press, and the key stop. */
