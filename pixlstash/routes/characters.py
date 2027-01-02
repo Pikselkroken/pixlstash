@@ -46,7 +46,11 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.face_clusters import comparable_faces, model_pack_of
+from pixlstash.services.face_clusters import (
+    comparable_faces,
+    model_pack_of,
+    reference_cluster_ids,
+)
 from pixlstash.services.picture_set_tree import lift_children
 from pixlstash.services.skin_detail_service import remove_character_maps
 from pixlstash.services.project_membership_service import (
@@ -55,10 +59,7 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
 )
 from pixlstash.services.layout_move_service import rename_entity_folders
-from pixlstash.services.set_lock_service import (
-    enforce_set_not_locked,
-    locked_picture_ids,
-)
+from pixlstash.services.set_lock_service import enforce_set_not_locked
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.routes._helpers import (
@@ -66,7 +67,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_bytes,
     check_search_upload_count,
     open_search_image,
-    picture_path_for,
+    open_picture_for,
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
@@ -89,6 +90,7 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_WEBP_METHOD,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.scoring import (
@@ -354,6 +356,21 @@ class CharacterResponse(BaseModel):
         ),
     )
     reference_picture_set_id: Optional[int] = None
+    reference_set_link_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The picture set that is this person's reference "
+            "(``PUT /characters/{id}/reference-set``); ``null`` while the "
+            "references are picked automatically."
+        ),
+    )
+    reference_cluster_set_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The set under this person a picked face cluster is kept in; "
+            "``null`` before the first pick."
+        ),
+    )
     thumbnail_picture_id: Optional[int] = PydanticField(
         default=None,
         description=(
@@ -389,6 +406,21 @@ class CharacterListItemResponse(BaseModel):
         ),
     )
     reference_picture_set_id: Optional[int] = None
+    reference_set_link_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The picture set that is this person's reference "
+            "(``PUT /characters/{id}/reference-set``); ``null`` while the "
+            "references are picked automatically."
+        ),
+    )
+    reference_cluster_set_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The set under this person a picked face cluster is kept in; "
+            "``null`` before the first pick."
+        ),
+    )
     thumbnail_picture_id: Optional[int] = PydanticField(
         default=None,
         description=(
@@ -928,7 +960,11 @@ def create_router(server) -> APIRouter:
     @router.get(
         "/characters/{id}/reference_pictures",
         summary="List reference pictures",
-        description="Returns picture ids selected as reference faces for the given character.",
+        description=(
+            "Returns the picture ids of the person's reference faces, most "
+            "central first: every one of a picked reference (a linked set or "
+            "face cluster), else up to 10 picked automatically."
+        ),
         response_model=CharacterReferencePicturesResponse,
     )
     def get_character_reference_pictures(request: Request, id: int):
@@ -943,10 +979,11 @@ def create_router(server) -> APIRouter:
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def fetch_reference_pictures(session: Session, character_id: int):
+            picked = len(reference_cluster_ids(session, character_id))
             faces = select_reference_faces_for_character(
                 session,
                 character_id=character_id,
-                max_refs=10,
+                max_refs=picked or 10,
             )
             picture_ids = []
             seen = set()
@@ -1046,15 +1083,11 @@ def create_router(server) -> APIRouter:
                     )
                 previous_name = character.name
                 updated = False
-                # Tracked apart from ``updated`` because the invalidation below
-                # is about IDENTITY: the name and description are baked into
-                # every derived caption and text embedding of this person's
-                # pictures, so changing them has to throw those away. The
-                # thumbnail pin is not identity - it decides which existing crop
-                # is shown - and letting it flip this flag would null the
-                # description and text_embedding of EVERY picture the person
-                # appears in on a single click, deleting hand-written
-                # descriptions and queueing a library-wide re-derive.
+                # Tracked apart from ``updated``: the text embedding of every
+                # picture this person appears in holds their name and
+                # description (``Picture.text_embedding_data``), so only a
+                # change to those makes it stale. It holds neither their
+                # projects nor the thumbnail pin.
                 identity_changed = False
                 if name is not None and name != character.name:
                     character.name = name
@@ -1107,12 +1140,7 @@ def create_router(server) -> APIRouter:
                         session, character, target_project_ids
                     )
                     updated = updated or project_change.changed
-                    # A project move invalidated the derived fields before the
-                    # pin existed; keep it doing so. The pin is the ONLY thing
-                    # this change takes out of that set.
-                    identity_changed = identity_changed or project_change.changed
                 local_project_membership_updated = False
-                cleared_description_ids: list[int] = []
                 if updated:
                     session.add(character)
 
@@ -1140,11 +1168,8 @@ def create_router(server) -> APIRouter:
                         )
                         local_project_membership_updated = bool(picture_ids)
 
-                    # Invalidate machine-derived fields for this character's
-                    # pictures so they are re-derived after the change. The text
-                    # embedding is machine-derived (rule 4) and always cleared, but
-                    # the description is frozen on a locked picture (rule 3): skip
-                    # clearing it there. Character reassignment itself stays allowed.
+                    # Only the embedding is made again. No caption is built from
+                    # the person, and it may be text somebody typed.
                     if identity_changed:
                         character_pic_ids = [
                             face.picture_id
@@ -1153,16 +1178,9 @@ def create_router(server) -> APIRouter:
                             ).all()
                             if face.picture_id is not None
                         ]
-                        locked_pics = locked_picture_ids(session, character_pic_ids)
                         for pic_id in character_pic_ids:
                             pic = session.get(Picture, pic_id)
                             if pic:
-                                if (
-                                    pic.id not in locked_pics
-                                    and pic.description is not None
-                                ):
-                                    pic.description = None
-                                    cleared_description_ids.append(pic.id)
                                 pic.text_embedding = None
                                 session.add(pic)
 
@@ -1196,17 +1214,9 @@ def create_router(server) -> APIRouter:
                 # (and its attributes expired) by the time the handler returns.
                 payload = character.model_dump(exclude_unset=False)
                 payload["project_ids"] = character_project_ids(session, id)
-                return (
-                    payload,
-                    local_project_membership_updated,
-                    cleared_description_ids,
-                )
+                return payload, local_project_membership_updated
 
-            (
-                char,
-                project_membership_updated,
-                cleared_description_ids,
-            ) = server.vault.db.run_task(
+            char, project_membership_updated = server.vault.db.run_task(
                 alter_char,
                 id,
                 name,
@@ -1218,17 +1228,6 @@ def create_router(server) -> APIRouter:
                 EventType.CHANGED_CHARACTERS,
                 {"origin_client_id": origin_client_id},
             )
-            if cleared_description_ids:
-                # The rail and an open lightbox re-read the description on this
-                # event; without it they keep showing the cleared text.
-                server.vault.notify(
-                    EventType.CHANGED_DESCRIPTIONS,
-                    {
-                        "picture_ids": cleared_description_ids,
-                        "origin_client_id": origin_client_id,
-                        "change_kind": "updated",
-                    },
-                )
             if project_membership_updated:
                 server.vault.notify(
                     EventType.CHANGED_PICTURES,
@@ -1554,12 +1553,14 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 14: a share link's crop comes only from a picture whose links
-            # stay inside the library. (12 cut a photo stored on its side as
-            # shown; 11 made the automatic crop the best-ranked picture's face;
-            # 10 tightened it to the detector's face box; 9 made it WebP; 8
-            # added ``pinned_picture_id``.)
-            thumbnail_cache_version = 14
+            # 18: a transparent picture is laid over white. (16 is the 16-bit
+            # grey fix's, #3924, and 17 the CMYK fix's, #4252; 14 took a share
+            # link's crop only from a picture whose links stay inside the
+            # library; 12 cut a photo stored on its side as shown; 11 made the
+            # automatic crop the best-ranked picture's face; 10 tightened it to
+            # the detector's face box; 9 made it WebP; 8 added
+            # ``pinned_picture_id``.)
+            thumbnail_cache_version = 18
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1751,12 +1752,6 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = picture_path_for(server.vault, request, best_pic.file_path)
-            if picture_path is None:
-                # Refused like a missing file: the same 404 an unreadable one gets.
-                raise HTTPException(
-                    status_code=404, detail="Failed to crop face thumbnail"
-                )
             if isinstance(bbox, str):
                 try:
                     bbox = ast.literal_eval(bbox)
@@ -1766,23 +1761,37 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"
                 )
+            picture_path = best_pic.file_path
             try:
-                if VideoUtils.is_video_file(picture_path):
-                    frame_bgr = VideoUtils.read_first_video_frame_bgr(picture_path)
-                    if frame_bgr is None:
-                        raise ValueError("Could not read first frame from video")
-                    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                    image = Image.fromarray(frame_rgb)
-                else:
-                    raw = Image.open(picture_path)
-                    raw.load()  # force HEIF/lazy decoders to materialise before conversion
-                    # Turned upright, as face boxes are on the picture as shown;
-                    # the copy detaches it from any HEIF CtxImage context.
-                    image = exif_transposed(raw).convert("RGB").copy()
-            except Exception:
+                with open_picture_for(
+                    server.vault, request, picture_path
+                ) as picture_file:
+                    if VideoUtils.is_video_file(picture_path):
+                        frame_bgr = VideoUtils.read_first_video_frame_bgr(
+                            picture_path, picture_file
+                        )
+                        if frame_bgr is None:
+                            raise ValueError("Could not read first frame from video")
+                        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                        image = Image.fromarray(frame_rgb)
+                    else:
+                        raw = Image.open(picture_file)
+                        raw.load()  # force HEIF/lazy decoders to materialise before conversion
+                        # Turned upright, as face boxes are on the picture as shown;
+                        # the copy detaches it from any HEIF CtxImage context.
+                        image = opaque_rgb(
+                            exif_transposed(raw), source=picture_path
+                        ).copy()
+            except Exception as exc:
+                logger.warning(
+                    "Could not crop a face thumbnail from picture id=%s (%s): %s",
+                    best_pic.id,
+                    picture_path,
+                    exc,
+                )
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"
-                )
+                ) from exc
             crop_box = _face_thumbnail_crop_box(bbox, *image.size)
             if crop_box is None:
                 raise HTTPException(

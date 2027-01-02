@@ -10,7 +10,8 @@ The chain (the research's write-up of ideas 117 to 282):
    that clips into furniture is nudged sideways.
 3. Draw the depth guide in the render's own framing; measure the light.
 4. Build the words by fixed code (``prompt``).
-5. Render with the *Qwen-Image 2.1 3D Figures Scene* workflow.
+5. Render with the *Qwen-Image 2.1 3D Figures Scene* workflow, each person's
+   head and outfit pictures and the props' pictures as its references.
 6. Give each person their own face (*Qwen-Image 2.1 Face Edit*) and paste it
    back.
 7. Add the location's own fine texture (``grain``), the faces left out.
@@ -52,7 +53,7 @@ from pixlstash.db_models.studio import Scene, SceneTake
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.service import _import_output_images
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import studio, studio_db
+from pixlstash.services import comfy_cloud, studio, studio_db
 from pixlstash.services.comfyui_service import (
     _download_comfyui_image,
     _extract_history_entry,
@@ -61,9 +62,11 @@ from pixlstash.services.comfyui_service import (
     _submit_comfyui_prompt,
     _upload_image_to_comfyui,
 )
+from pixlstash.services.edit_selection import REFERENCE_MAX_PIXELS
 from pixlstash.services.workflow_composition import aspect_crop
 from pixlstash.studio_figures import extra, grain, graphs, prompt, swap
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 
 logger = get_logger(__name__)
 
@@ -74,6 +77,8 @@ ROOM_SIDE = 2560
 CANVAS_LONG = 1920
 WAIT_SECONDS = 3600
 POLL_SECONDS = 2.0
+# How often Comfy Cloud is asked whether it still has the run.
+CHECK_SECONDS = 30.0
 # Finished jobs kept for the Studio to read back.
 KEEP_JOBS = 20
 
@@ -91,6 +96,18 @@ class CastPlan:
     # Their stored face boxes in each reference picture, [x0, y0, x1, y1] pixels
     # as shown; a picture with none (a thumbnail standing in) is left out.
     face_boxes: dict[Path, list[list[float]]] = field(default_factory=dict)
+    outfit_path: Path | None = None  # the outfit's picture at the camera's angle
+
+
+@dataclass
+class PropPlan:
+    """One of the scene's props as the shoot needs it."""
+
+    what: str  # the prop set's own text
+    path: Path | None  # its picture at the camera's angle
+    state: str = ""
+    holder: int | None = None  # who holds it, by cast order
+    box: list[float] | None = None  # [x, y, w, h], fractions of the frame
 
 
 @dataclass
@@ -103,6 +120,7 @@ class Plan:
     aspect: str | None
     setting: dict
     cast: list[CastPlan]
+    props: list[PropPlan] = field(default_factory=list)
     seed: int = field(default_factory=lambda: secrets.randbelow(2**31))
 
 
@@ -207,12 +225,13 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
     """What a shoot of *scene* reads, from the library.
 
     Raises:
-        NotReady: no location picture, no cast, someone with no box on the
-            stage, or someone with no reference picture.
+        NotReady: no location picture, no cast, more people than the render
+            takes, someone with no box on the stage, or someone with no
+            reference picture.
     """
     camera = scene.camera or {}
     location = studio.item(session, scene.location_set_id)
-    view = max(0, int(camera.get("view") or 0))
+    view = studio._view(scene, location)
     picture_id = studio._pick(location.picture_ids, view) if location else None
     if picture_id is None:
         raise NotReady("Pick a location with a picture first.")
@@ -220,6 +239,8 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
     if location_path is None:
         raise NotReady("The location picture's file is not on disk.")
     cast: list[CastPlan] = []
+    # A prop's holder, by character, is the first of their places in the cast.
+    holders: dict[int, int] = {}
     for member in scene.cast or []:
         who = studio.person(session, member.get("character_id"))
         if who is None:
@@ -254,6 +275,7 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
             if near:
                 face_boxes.setdefault(files[face.picture_id], []).append(near)
         outfit = studio.item(session, member.get("outfit_set_id"))
+        holders.setdefault(member.get("character_id"), len(cast))
         cast.append(
             CastPlan(
                 name=who.name,
@@ -262,11 +284,35 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
                 outfit=(outfit.description or outfit.name) if outfit else "",
                 looks=who.description,
                 doing=(member.get("doing") or "").strip(),
+                outfit_path=_angle_file(
+                    session, vault, outfit, member.get("pose"), view
+                ),
                 face_boxes=face_boxes,
             )
         )
     if not cast:
         raise NotReady("Add someone to the cast first.")
+    if len(cast) >= graphs.MAX_PICTURES:
+        # Heads are never dropped, so the location and one head each must fit.
+        raise NotReady(
+            f"A 3D figure shoot takes at most {graphs.MAX_PICTURES - 1} people: "
+            "the render reads the location and one face picture for each person."
+        )
+    props: list[PropPlan] = []
+    for entry in scene.props or []:
+        prop = studio.item(session, entry.get("set_id"))
+        if prop is None:
+            continue
+        holder = holders.get(entry.get("held_by"))
+        props.append(
+            PropPlan(
+                what=prop.description or prop.name,
+                path=_angle_file(session, vault, prop, entry.get("state"), view),
+                state=(entry.get("state") or "").strip(),
+                holder=holder,
+                box=studio.frame_box(entry.get("box")) if holder is None else None,
+            )
+        )
     return Plan(
         scene_id=scene.id,
         location_path=location_path,
@@ -274,7 +320,17 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
         aspect=camera.get("aspect") or None,
         setting=dict(scene.setting or {}),
         cast=cast,
+        props=props,
     )
+
+
+def _angle_file(session, vault, found, pose, view: int) -> Path | None:
+    """The file of the outfit's or prop's angle the camera sees, as the
+    Studio's own shots pick it, or None when it has no picture on disk."""
+    if found is None:
+        return None
+    picture_id = studio._pick(found.picture_ids, studio._angle(pose, view))
+    return _file(session, vault, picture_id) if picture_id is not None else None
 
 
 def _file(session, vault, picture_id: int) -> Path | None:
@@ -299,7 +355,7 @@ def frame_of(path: Path, aspect: str | None) -> Image.Image:
     """The location picture as the shot frames it: upright, cut to the
     camera's aspect, its long side at most ROOM_SIDE."""
     with Image.open(path) as opened:
-        im = exif_transposed(opened).convert("RGB")
+        im = opaque_rgb(exif_transposed(opened), source=str(path))
     if aspect:
         w, h, x, y = aspect_crop(im.size, aspect)
         im = im.crop((x, y, x + w, y + h))
@@ -342,7 +398,13 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
     if not prompt_id:
         raise RuntimeError(f"ComfyUI did not take the {what}.")
     deadline = time.monotonic() + WAIT_SECONDS
+    check = time.monotonic() + CHECK_SECONDS
     while time.monotonic() < deadline:
+        lost = False
+        if comfy_cloud.is_cloud(comfyui_url) and time.monotonic() >= check:
+            # Before the history, so a run that ends in between is still read.
+            lost = not comfy_cloud.going(prompt_id)
+            check = time.monotonic() + CHECK_SECONDS
         history = _fetch_comfyui_history(comfyui_url, prompt_id)
         status, error = _extract_history_status_and_error(history, prompt_id)
         if error or status in {"error", "interrupted"}:
@@ -354,6 +416,8 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
                     data, _ext = _download_comfyui_image(comfyui_url, image)
                     return Image.open(io.BytesIO(data)).convert("RGB")
             raise RuntimeError(f"The {what} finished without a picture.")
+        if lost:
+            raise RuntimeError(comfy_cloud.LOST_RUN)
         time.sleep(POLL_SECONDS)
     raise RuntimeError(f"The {what} took longer than {WAIT_SECONDS // 60} minutes.")
 
@@ -446,8 +510,21 @@ def _shoot(
     size = canvas_size(fw, fh)
     guide = figures.depth_guide(room, built, size)
     sentence, _reading = light.light_sentence(frame, guide.boxes, room)
+    outfit_paths, prop_paths = pictures_kept(plan)
     people = [
-        prompt.Person(name=m.name, outfit=m.outfit, looks=m.looks) for m in plan.cast
+        prompt.Person(
+            name=m.name,
+            outfit=m.outfit,
+            looks=m.looks,
+            outfit_pictured=path is not None,
+        )
+        for m, path in zip(plan.cast, outfit_paths)
+    ]
+    things = [
+        prompt.Thing(
+            what=p.what, state=p.state, holder=p.holder, pictured=path is not None
+        )
+        for p, path in zip(plan.props, prop_paths)
     ]
     scene_words = prompt.scene_words(
         [m.name for m in plan.cast],
@@ -455,7 +532,7 @@ def _shoot(
         [m.doing for m in plan.cast],
         plan.setting,
     )
-    words = prompt.texts(scene_words, people, sentence)
+    words = prompt.texts(scene_words, people, sentence, things)
     canvas = frame.resize(size, Image.LANCZOS)
 
     with tempfile.TemporaryDirectory(prefix="pixlstash-figures-") as tmp:
@@ -465,6 +542,9 @@ def _shoot(
             path = folder / f"pixlstash-figures-{job_id}-{what}.png"
             im.save(path)
             return _upload_image_to_comfyui(comfyui_url, str(path), path.name)
+
+        def upload_file(path: Path | None, what: str) -> str | None:
+            return upload(_reference_picture(path), what) if path else None
 
         heads = []
         for i, m in enumerate(plan.cast):
@@ -479,6 +559,13 @@ def _shoot(
             boxes=guide.boxes,
             size=size,
             seed=plan.seed,
+            outfits=[
+                upload_file(path, f"outfit{i}") for i, path in enumerate(outfit_paths)
+            ],
+            props=[
+                graphs.Prop(upload_file(path, f"prop{j}"), p.holder, p.box)
+                for j, (p, path) in enumerate(zip(plan.props, prop_paths))
+            ],
         )
         _update(job_id, step="Rendering with Qwen-Image 2.1")
         render = _run_graph(comfyui_url, graph, "render")
@@ -503,7 +590,9 @@ def _shoot(
                 face_base,
                 crop=upload(swap.close_crop(render, crop), f"crop{i}"),
                 ref=upload(ref, f"ref{i}"),
-                words=prompt.face_edit_words(person),
+                words=prompt.face_edit_words(
+                    person, _pictured_glasses(job_id, person, ref)
+                ),
                 seed=plan.seed,
             )
             edited = _run_graph(comfyui_url, graph, f"face edit of {m.name}")
@@ -531,6 +620,57 @@ def _shoot(
 
     _update(job_id, step="Saving the picture")
     return _file_take(server, plan.scene_id, _png(finished))
+
+
+def _reference_picture(path: Path) -> Image.Image:
+    """An outfit's or prop's picture as the render takes it: upright, and no
+    bigger than a plain shot's reference (the render reads it at 0.5 MP)."""
+    with Image.open(path) as opened:
+        im = exif_transposed(opened).convert("RGB")
+    scale = (REFERENCE_MAX_PIXELS / (im.width * im.height)) ** 0.5
+    if scale < 1:
+        im = im.resize(
+            (round(im.width * scale), round(im.height * scale)), Image.LANCZOS
+        )
+    return im
+
+
+def pictures_kept(plan: Plan) -> tuple[list[Path | None], list[Path | None]]:
+    """Each person's outfit picture and each prop's, in plan order, as far as
+    the render's ``graphs.MAX_PICTURES`` reach after the canvas and the heads:
+    props drop first, then outfits from the last person, and one dropped
+    (None) is said in words only."""
+    room = graphs.MAX_PICTURES - 1 - len(plan.cast)
+    kept: list[Path | None] = []
+    for path in [*(m.outfit_path for m in plan.cast), *(p.path for p in plan.props)]:
+        kept.append(path if path is not None and room > 0 else None)
+        room -= kept[-1] is not None
+    return kept[: len(plan.cast)], kept[len(plan.cast) :]
+
+
+def _pictured_glasses(
+    job_id: str, person: prompt.Person, head: Image.Image
+) -> bool | None:
+    """Whether the head picture a person's face edit is given shows glasses.
+    None when their own words settle it, or, with a note, when the picture
+    could not be read."""
+    if prompt.wears_glasses(person):
+        return None
+    # Here, not at the top: it imports torch (see _shoot).
+    from pixlstash.skin_detail import colour, face_parser
+
+    try:
+        seen = face_parser.shows_glasses(head)
+    except colour.HairFinderError as exc:
+        logger.warning("Glasses not read in %s's head picture: %s", person.name, exc)
+        seen = None
+    if seen is None:
+        _note(
+            job_id,
+            f"{person.name}'s picture could not be checked for glasses, so look "
+            "at whether the shot has them right.",
+        )
+    return seen
 
 
 def check_feet(cast: list[CastPlan], height: int, horizon_row: float) -> None:

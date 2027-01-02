@@ -19,11 +19,12 @@ Owner decisions (2026-10-06), which this module implements and nothing more:
   settings, token included, to anyone who can reach it, so the token is bound
   to the source address PixlStash sees on the link's round-trip check, and
   refused from anywhere else (see ``auth.TOKEN_BIND_PENDING``).
-* Automatic linking is for a ComfyUI on this computer (over PixlStash's
-  configured port, or the desktop window's loopback listener only when nothing
-  serves that port) or on the local network (the external listener, which
-  must be on **with HTTPS**; the pack is handed PixlStash's certificate and
-  verifies against it). Anything else is a manual exercise.
+* Linking is only for a ComfyUI on this computer (over PixlStash's configured
+  port, or the desktop window's loopback listener only when PixlStash does not
+  serve that port), or on the Docker host when PixlStash runs in Docker. A
+  ComfyUI on another computer is refused (#5396): ComfyUI has no password, so
+  anyone on the network could read the key from its settings. A link to one
+  made by an older build is revoked at start-up (:func:`retire_other_computers`).
 
 Each ComfyUI connection (``services/comfyui_connections.py``) is linked with
 its own key and stays linked when the owner switches between them (#2194).
@@ -61,11 +62,15 @@ from pixlstash.db_models import UserToken
 from pixlstash.listeners import listen_address
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server_config_io import persist_server_config
-from pixlstash.services import comfyui_connections
+from pixlstash.services import comfy_cloud, comfyui_connections
 from pixlstash.services.comfyui_service import (
     NO_PROXY,
+    OTHER_COMPUTER,
+    OTHER_COMPUTER_DETAIL,
     comfyui_can_open_workflows,
+    comfyui_place,
     normalize_comfyui_url,
+    on_another_computer,
     probe_comfyui,
 )
 
@@ -130,26 +135,30 @@ def _addresses(host: str) -> list:
 def locate(comfyui_url: str) -> tuple[Optional[str], Optional[str]]:
     """Where ComfyUI is, and the URL that reaches exactly that place.
 
-    ``("this_computer" | "local_network", pinned_url)``, or ``(None, None)``
-    for anywhere else. **Every** address the host resolves to must qualify,
-    because the HTTP client tries each in turn; one public address among
-    private ones is anywhere else. The pinned URL names the vetted address as
-    an IP literal, so a request carrying the token cannot be steered by a
-    second lookup (DNS rebinding) to a host that was not checked.
+    ``("this_computer" | "docker_host", pinned_url)``, or ``(None, None)``
+    for anywhere else (see ``comfyui_service.comfyui_place``). **Every**
+    address the host resolves to must qualify, because the HTTP client tries
+    each in turn: loopback for this computer, and loopback or private for the
+    Docker host, which Docker names on its own network. The pinned URL names
+    the vetted address as an IP literal, so a request carrying the token cannot
+    be steered by a second lookup (DNS rebinding) to a host that was not
+    checked.
 
     Raises:
         ValueError: *comfyui_url* is not a plain http(s) address.
     """
     base = normalize_comfyui_url(comfyui_url)
+    where = comfyui_place(base)
+    if where is None:
+        return None, None
     parts = urlsplit(base)
     addresses = _addresses(parts.hostname or "")
     if not addresses or any(a.is_unspecified or a.is_multicast for a in addresses):
         return None, None
-    if all(a.is_loopback for a in addresses):
-        where = "this_computer"
-    elif all(a.is_loopback or is_local_ip(str(a)) for a in addresses):
-        where = "local_network"
-    else:
+    if not all(
+        a.is_loopback or (where == "docker_host" and is_local_ip(str(a)))
+        for a in addresses
+    ):
         return None, None
     chosen = sorted(addresses, key=lambda a: (a.version, int(a)))[0]
     host = f"[{chosen}]" if chosen.version == 6 else str(chosen)
@@ -157,21 +166,18 @@ def locate(comfyui_url: str) -> tuple[Optional[str], Optional[str]]:
     return where, f"{parts.scheme}://{netloc}{parts.path}"
 
 
-def _address_toward(host: str, port: int) -> Optional[str]:
-    """This machine's address on the interface that routes to *host*.
-
-    A UDP ``connect`` sends nothing; it only asks the kernel for the route.
-    *host* is an IP literal (``locate`` pins it), IPv4 or IPv6.
-    """
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    try:
-        with socket.socket(family, socket.SOCK_DGRAM) as sock:
-            sock.connect((host, port))
-            # An IPv6 link-local answer carries its zone ("fe80::1%eth0").
-            return str(sock.getsockname()[0]).split("%")[0]
-    except OSError as exc:
-        logger.warning("No route from this machine to ComfyUI at %s: %s", host, exc)
+def unresolved_detail(comfyui_url: str) -> Optional[str]:
+    """Why :func:`locate` found no place, when the name is on this computer
+    but did not resolve just now: a lookup to try again, not another
+    computer. None otherwise."""
+    base = normalize_comfyui_url(comfyui_url)
+    host = urlsplit(base).hostname or ""
+    if comfyui_place(base) is None or _addresses(host):
         return None
+    return (
+        f"PixlStash could not look up {host} just now. Check that ComfyUI is "
+        "running, then try again."
+    )
 
 
 def _cert_covers(cert_pem: bytes, ip: str) -> bool:
@@ -236,13 +242,14 @@ def reached_on_the_windows_port(server, request) -> bool:
 
 def _external_listener_up(server) -> bool:
     """Whether the desktop serves its configured port: the rule
-    ``_build_electron_configs`` binds the external listener by.
-
-    ponytail: the rule, not the socket; a port another program holds reads as
-    up, and the link's round-trip check is what then fails.
+    ``_build_electron_configs`` binds the external listener by, and that its
+    port could be opened. Another program may hold it, and must not be sent the
+    key.
     """
-    return bool(server._server_config.get("external_server_enabled", False)) and bool(
-        server._external_listener_password_ready()
+    return (
+        bool(server._server_config.get("external_server_enabled", False))
+        and server._external_listener_error is None
+        and bool(server._external_listener_password_ready())
     )
 
 
@@ -276,79 +283,44 @@ def _cert_for_loopback(server) -> Optional[str]:
 def link_target(server, where: str, pinned_url: str) -> tuple[str, Optional[str]]:
     """The PixlStash URL ComfyUI should call, and the certificate to trust.
 
+    *where* is :func:`locate`'s. A ComfyUI on the Docker host calls the port
+    PixlStash's container listens on through the host's own loopback, which
+    reaches it where Docker publishes that port on the same number.
+
     Raises:
-        LinkRefused: the listener ComfyUI needs is not serving what it must.
+        LinkRefused: HTTPS is on but the certificate cannot be read, or does
+            not name 127.0.0.1 where ComfyUI must call it there.
     """
     config = server._server_config
     https = bool(config.get("require_ssl", False))
-    if where == "this_computer":
-        if not _is_desktop():
-            scheme = "https" if https else "http"
-            url = f"{scheme}://127.0.0.1:{_loopback_port(server)}"
-            return url, (_read_cert(server).decode() if https else None)
-        if _external_listener_up(server):
-            # The configured port, never the window's: the loopback port is
-            # this install's own (`stableLoopbackPort`), so another install or
-            # a test run on this computer has another, and moves ComfyUI off
-            # ours. The external listener binds 0.0.0.0, so 127.0.0.1 reaches
-            # it, over HTTPS only with a certificate that names 127.0.0.1.
-            port = int(config.get("port", 9537))
-            if not https:
-                return f"http://127.0.0.1:{port}", None
-            cert = _cert_for_loopback(server)
-            if cert is not None:
-                return f"https://127.0.0.1:{port}", cert
-        # Nothing ComfyUI can use serves the configured port: the window's own
-        # listener, always plain HTTP, re-sent each session (`reannounce`).
-        return f"http://127.0.0.1:{_loopback_port(server)}", None
-
-    # The desktop serves another computer on the config's own port, never on the
-    # window's.
-    port = int(config.get("port", 9537))
-    if _is_desktop():
-        # Password first: remote access will not bind without one, so turning
-        # it on before there is a password only moves the refusal.
-        if not server._external_listener_password_ready():
+    if not _is_desktop() or where == "docker_host":
+        scheme = "https" if https else "http"
+        url = f"{scheme}://127.0.0.1:{_loopback_port(server)}"
+        if not https:
+            return url, None
+        cert = _read_cert(server)
+        if not _cert_covers(cert, "127.0.0.1"):
             raise LinkRefused(
-                "password_missing",
-                "Remote access needs an owner password before it is switched on.",
+                "certificate_mismatch",
+                "PixlStash's HTTPS certificate does not name 127.0.0.1, the "
+                "address ComfyUI calls it on. Add 127.0.0.1 to the certificate.",
             )
-        if not config.get("external_server_enabled", False):
-            raise LinkRefused(
-                "remote_access_off",
-                "ComfyUI is on another computer, so it reaches PixlStash over "
-                "your network, and remote access is off.",
-            )
-    else:
-        host, port = listen_address(config)
-        if host in ("127.0.0.1", "localhost", "::1"):
-            raise LinkRefused(
-                "remote_access_off",
-                "PixlStash only listens on this computer, so ComfyUI on another "
-                "computer cannot reach it.",
-            )
-    if not https:
-        raise LinkRefused(
-            "https_off",
-            "Remote access is on without HTTPS. A ComfyUI on your network is "
-            "only linked over HTTPS.",
-        )
-    comfy = urlsplit(pinned_url)
-    comfy_host = (comfy.hostname or "").strip("[]")
-    comfy_port = comfy.port or (443 if comfy.scheme == "https" else 80)
-    address = _address_toward(comfy_host, comfy_port)
-    if address is None:
-        raise LinkRefused("not_local", f"This computer has no route to {comfy_host}.")
-    cert = _read_cert(server)
-    if not _cert_covers(cert, address):
-        raise LinkRefused(
-            "certificate_mismatch",
-            f"PixlStash's HTTPS certificate does not cover {address}, the "
-            "address ComfyUI would use. The address probably changed since the "
-            "certificate was made; delete it and restart PixlStash to make a new one.",
-        )
-    host = f"[{address}]" if ":" in address else address
-    return f"https://{host}:{port}", cert.decode()
+        return url, cert.decode()
+    if _external_listener_up(server):
+        # The configured port, never the window's: the loopback port is
+        # this install's own (`stableLoopbackPort`), so another install or
+        # a test run on this computer has another, and moves ComfyUI off
+        # ours. The external listener binds 0.0.0.0, so 127.0.0.1 reaches
+        # it, over HTTPS only with a certificate that names 127.0.0.1.
+        port = int(config.get("port", 9537))
+        if not https:
+            return f"http://127.0.0.1:{port}", None
+        cert = _cert_for_loopback(server)
+        if cert is not None:
+            return f"https://127.0.0.1:{port}", cert
+    # Nothing ComfyUI can use serves the configured port: the window's own
+    # listener, always plain HTTP, re-sent each session (`reannounce`).
+    return f"http://127.0.0.1:{_loopback_port(server)}", None
 
 
 def _records(server) -> dict:
@@ -390,12 +362,9 @@ def link_status(server, connection_id: Optional[str]) -> dict:
 
 def exposure(where: Optional[str], probe: dict) -> Optional[str]:
     """Whether computers other than ComfyUI's own can reach it, and so can use
-    PixlStash through the pack's routes: ``"other_computer"`` (ComfyUI is on
-    another computer, so it listens on the network), ``"listening"`` (on this
-    computer, started with ``--listen``), or None (this computer only, or not
-    known)."""
-    if where == "local_network":
-        return "other_computer"
+    PixlStash through the pack's routes: ``"listening"`` (started with
+    ``--listen``), or None (this computer only, or not known). *where* is
+    unused since a ComfyUI on another computer is no longer linked (#5396)."""
     if probe.get("listens_on_network"):
         return "listening"
     return None
@@ -532,23 +501,35 @@ def _link(server, request: Request, connection: Optional[dict]) -> dict:
         )
         return reply()
     try:
-        probe = probe_comfyui(saved_url)
         where, pinned = locate(saved_url)
+        # Nothing is asked of a ComfyUI on another computer (#5396), and the
+        # probe asks the vetted address, so a second lookup cannot steer it.
+        probe = probe_comfyui(pinned) if where else None
     except ValueError as exc:
         steps["reach"] = _step("failed", str(exc))
+        return reply()
+    if where is None:
+        lookup = unresolved_detail(saved_url)
+        steps["reach"] = (
+            _step("failed", lookup)
+            if lookup
+            else _step("failed", OTHER_COMPUTER_DETAIL, OTHER_COMPUTER)
+        )
         return reply()
     if not probe["reachable"]:
         steps["reach"] = _step("failed", probe["detail"])
         return reply()
-    comfyui_url = probe["url"]
+    # The address as saved: what the record, the key's label and a later
+    # link of the same ComfyUI go by.
+    comfyui_url = normalize_comfyui_url(saved_url)
     exposed = exposure(where, probe)
     place = {
         "this_computer": "on this computer",
-        "local_network": "on your local network",
-    }.get(where, "outside your local network")
+        "docker_host": "on the computer Docker runs on",
+    }[where]
     steps["reach"] = _step("done", f"{urlsplit(comfyui_url).netloc} · {place}")
 
-    has_pack = comfyui_can_open_workflows(comfyui_url.rstrip("/"))
+    has_pack = comfyui_can_open_workflows(pinned.rstrip("/"))
     if has_pack is None:
         steps["nodes"] = _step("failed", "ComfyUI did not list its extensions.")
         return reply()
@@ -561,14 +542,6 @@ def _link(server, request: Request, connection: Optional[dict]) -> dict:
         return reply()
     steps["nodes"] = _step("done", "Installed")
 
-    if where is None:
-        steps["link"] = _step(
-            "needs_you",
-            "This ComfyUI is outside your local network. Automatic setup only "
-            "links a ComfyUI on this computer or your local network.",
-            "not_local",
-        )
-        return reply()
     # ComfyUI keeps one PixlStash key, so a second connection to the same
     # ComfyUI (localhost and 127.0.0.1) would overwrite the first one's key.
     twin = next(
@@ -894,10 +867,98 @@ def _adopt_single_record(server) -> None:
     _persist(server)
 
 
-def _delete_key(server, public_id: str) -> None:
+def retire_other_computers(server) -> None:
+    """:func:`_retire_other_computers`, logged when it fails; tried again at
+    the next start, since the records it did not reach are kept."""
+    try:
+        _retire_other_computers(server)
+    except Exception:
+        logger.exception(
+            "Could not revoke every link key of a ComfyUI on another computer; "
+            "such a key may STILL WORK. Remove that connection in Settings › "
+            "ComfyUI, or delete its key under Account > API Tokens."
+        )
+
+
+def _retire_other_computers(server) -> None:
+    """Revoke the key of every link to a ComfyUI on another computer, once at
+    start-up (#5396).
+
+    Older builds linked a ComfyUI on the local network, whose settings hand its
+    key to anyone who can reach it. Each such key is revoked and its record
+    dropped, whatever the connection list says: the record names its own
+    address. The connection stays listed, reads as no longer supported, and
+    runs on it are refused. When runs went to it, they move to the first
+    connection on this computer, if there is one. Nothing is removed from the
+    other computer, and its copy of the key is not cleared: it no longer works.
+
+    Fails closed: a key that could not be revoked keeps its record, so the
+    next start tries again, and one failure does not stop the others.
+    """
+    for connection_id, record in list(_records(server).items()):
+        # An older build's own word counts too, whatever the address reads as.
+        if record.get("where") != "local_network" and not on_another_computer(
+            record.get("comfyui_url")
+        ):
+            continue
+        public_id = record.get("token_public_id")
+        logger.warning(
+            "ComfyUI connection %s is linked to a ComfyUI on another computer, "
+            "which PixlStash no longer works with; revoking its link token %s.",
+            connection_id,
+            public_id,
+        )
+        try:
+            if public_id and not _delete_key(server, public_id):
+                continue
+            _save_record(server, connection_id, None)
+        except Exception:
+            logger.exception(
+                "Could not finish retiring ComfyUI connection %s (token %s); "
+                "its record is kept and the revoke is tried again at the next "
+                "start.",
+                connection_id,
+                public_id,
+            )
+    if getattr(server, "hub_engine", None) is None:
+        return
+    owner = server.auth.get_user()
+    if owner is None or not comfyui_connections.is_readable(owner):
+        return
+
+    def move_off(user) -> bool:
+        current = getattr(user, "comfyui_url", None)
+        # No address is ComfyUI turned off, not one on another computer.
+        if not current or not on_another_computer(current):
+            return False
+        here = next(
+            (
+                e["url"]
+                for e in comfyui_connections.read(user)
+                if not on_another_computer(e["url"])
+                and not comfy_cloud.is_cloud(e["url"])
+            ),
+            None,
+        )
+        if here is None:
+            return False
+        logger.info(
+            "Runs went to a ComfyUI on another computer; they go to one on "
+            "this computer from now on."
+        )
+        comfyui_connections.set_url(user, here)
+        return True
+
+    comfyui_connections.save(server, owner.id, move_off)
+
+
+def _delete_key(server, public_id: str) -> bool:
     """Revoke a link key with no request to revoke it through (start-up).
 
     By ``public_id``, never by row id: SQLite reuses row ids.
+
+    Returns:
+        Whether the key is gone: False when the revoke failed, logged.
     """
 
     def delete(session) -> bool:
@@ -918,10 +979,11 @@ def _delete_key(server, public_id: str) -> None:
             "under Account > API Tokens.",
             public_id,
         )
-        return
+        return False
     server.auth.end_tokens((public_id,))
     if not deleted:
         logger.info("ComfyUI link token %s was already gone.", public_id)
+    return True
 
 
 def narrow_recorded_key(server) -> None:

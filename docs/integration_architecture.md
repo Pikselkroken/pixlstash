@@ -985,7 +985,7 @@ Seven rules the client must not re-derive:
    already lists the pack or does not finish; `GET
    /api/v1/comfyui/node-packs/{id}` answers `{loaded}` for the wait while
    ComfyUI restarts, #2054),
-   `missing_models: {models: [{file, folder, sha256?, downloadable?, on_shelf?}]}` (read off the graph with
+   `missing_models: {models: [{file, folder, sha256?, downloadable?, on_shelf?, on_cloud?}]}` (read off the graph with
    the owner's model fixes applied; where a fix's replacement is missing too,
    `file` is the replacement and never the original it stands in for; `sha256`
    marks a model a ComfyUI-PixlStash loader names by digest alone and the shelf
@@ -997,6 +997,13 @@ Seven rules the client must not re-derive:
    this run cannot load from there; without it the model is in neither
    PixlStash nor ComfyUI, which the Run popup and the Workflow tab say in
    those words;
+   `on_cloud: false`, present only when the run goes to Comfy Cloud, means
+   Comfy Cloud does not have it, and the notice says that and names no folder.
+   No model is `downloadable` there, because a download lands on the owner's
+   computer. `upload_sha256`, on a LoRA the shelf has one file of (here and on
+   `bypassed_loras`), is what `POST /comfyui/connections/cloud/loras` takes to
+   send it there, `upload_refused` says why a picked one cannot be, and
+   `models_downloading` with `uploading: true` names one on its way;
    `downloadable: true`, present only when true, means `POST
    /api/v1/model-downloads {file}` can fetch it, which the Workflow tab and the
    Run popup offer as a download icon beside the name. The download's row is
@@ -1300,6 +1307,8 @@ exports and duplicates like any other:
 | `POST /api/v1/workflows/{workflow_id}/versions/{version}/restore` | Go back: the earlier graph becomes the newest version; nothing is removed | The same list, as it is after going back: newest first, its first row the new copy (`current: true`, `source: "revert:<n>"`) and the row directly under it the version just left, which is what an undo goes back to. That holds at the cap too (going back prunes the oldest version after version 1, never the one left) and when the version left was saved from ComfyUI; `404` for a version it does not keep, `409` for the one it has |
 | `POST /api/v1/workflows/{workflow_id}/versions/{version}/opening` | *Open in ComfyUI* on one kept version without going back to it (#1792). Owner-only | `{opening, workflow_id}`, as `POST /workflows/run/opening` answers: that version's graph built as `GET …/graph?pixlstash_nodes=true` builds the current one (the default recipe it had then, no waiting changes), held in memory for ten minutes and answered by `GET …/graph?run=<opening>`. The app opens ComfyUI at `?pixlstash_run=<opening>&pixlstash_of=<workflow_id>`, where the ComfyUI-PixlStash node (`open_run.js`) sends a save back `as_new`, as for a run's: a new workflow. That is the node's contract, not the server's: a `PUT …/graph` without `as_new` would store over the current version. Nothing is stored here. `404` for a version it does not keep, `409` where that version has no graph |
 | `PUT /api/v1/workflows/{workflow_id}/graph` | A whole API-format graph saved over the workflow, for one edited outside PixlStash: `{workflow, editor?, opening?, read_version?, waiting_applied?, source: "comfyui" \| "mcp", name?, as_new?}`. `as_new: true` stores the graph as a **new** workflow and leaves this one as it was, whatever the graph holds: what the ComfyUI-PixlStash node sends for a canvas opened from the Run popup (`extra.pixlstash_save_as_new` in the canvas), whose graph is this workflow with one run's changes in it. The new workflow is named `<name> (from a run)` unless `name` says otherwise, takes the graph as sent (the run's prompt and seed with it), and the node links the canvas to it, so the saves after are its versions. `opening` names one opening in ComfyUI: the version a save supersedes is taken away when it was saved from the same opening and nothing was made on it (no picture ran it, no recipe was saved while it was current), so the saves of an opening are one version; no version is ever rewritten. `source` is the caller's to say only for a key not bound to an address: the ComfyUI link key always saves as `comfyui`. `editor` is the editor document `workflow` was converted from (ComfyUI's `graphToPrompt` hands over both): kept as the workflow's **layout**, one per workflow, scrubbed of people's picks and the graph's credentials, and handed back by `GET …/graph` while what opens is still wired as the graph it arrived with; it is never a version, so the same graph laid out another way answers `unchanged` and replaces only the layout. Refused with the save (`422`) when it nests past 64 levels. A multi-adapter loader holding no adapter (the loader for people, with nobody picked or its people just left out) is taken out of the graph before it is compared or stored. Versions with `source` `comfyui` are counted apart from the rest (49 kept, as for the rest), so they prune only each other. Both documents are held to the stored-workflow size before anything walks them. Callers: the MCP server's `import_workflow_graph` with a `workflow_id`, and ComfyUI saving a workflow opened from PixlStash (#1852) | `{workflow_id, name, version, new_workflow, reason, unchanged, replaced_newer, left_out: [{node_id, class_type, field, file, sha256, character_ids, lora, people}], parameters: [{label, slot_label, input_name, was, now}], not_saved: ["prompt" \| "seed"]}`. `parameters`: what the graph changed, which is the workflow's value from then on, also over one the owner typed. `not_saved`: the graph's prompt or seed differed and the workflow kept its own; a graph differing by nothing else is `unchanged`. `new_workflow`: the graph replaces a base model this machine has, or was sent `as_new`, so it was stored as a new workflow. `replaced_newer`: the workflow had a newer version than `read_version`, and was saved anyway. `left_out`: LoRAs attached to a person, which no workflow stores, with the names to say it in (`lora`, `people`). `422` for an editor document as `workflow`, or for an `editor` that is not one; `413` for either past the size a stored workflow may be |
+| `POST /api/v1/workflows/{workflow_id}/cloud-copy` | *Open in ComfyUI* while Comfy Cloud is the connection. Owner-only | → `{folder, new_copy, unread, back}`. Saves the workflow (waiting changes and every stage in it, its own nodes) as an editor document among the account's saved workflows, alone in `folder`; the client then opens `https://cloud.comfy.org/?workflows=<folder>`. An earlier copy's changes are brought back first (`back`); when they cannot be, it is opened as it is and `unread` says why. No copy is ever written over: a workflow changed here since, or whose copy is not on this account, gets a new folder (`new_copy`), and the earlier one is no longer read back. 409 not on Comfy Cloud, or it cannot be laid out; 502 Cloud refused. |
+| `POST /api/v1/workflows/{workflow_id}/cloud-copy/bring-back` | What was saved in that copy, stored as `PUT …/graph` stores a save from ComfyUI. The client asks when its window is focused again after an open. Owner-only | → `{state: "none" \| "gone" \| "unchanged" \| "saved", workflow_id, new_workflow, kept_apart, replaced_newer, left_out, not_saved}`. `kept_apart`: text that was not sent has no sure field in what came back, so it is a new workflow and this one is as it was. 409 with the reason while the copy cannot be read as a graph, such as a node Comfy Cloud lacks, or is refused (too large, no document, or your key is in it). `gone` keeps the record, since the copy may be on another account. |
 | `GET /api/v1/workflows/{workflow_id}/people` | Who a run of the workflow can be of: each person with a LoRA for its checkpoint's base model. The one rule the Run popup's Person field and the people loader in ComfyUI share; the loader's people view asks it (through `/pixlstash/workflow_people`) on a canvas opened from PixlStash | `{workflow_id, family, family_label, people: [{id, name, loras: [{sha256, filename, name, trigger_words}]}], clash, unknown, note}`. `family_label`: what a person calls `family` (`Krea 2`), which the ComfyUI adapter loaders fill their `base_model` in with; null where `family` is. `note`: why nobody is offered, in the Run popup's words; null when somebody is |
 | `GET /api/v1/workflows/{workflow_id}/lora-chain` | The LoRA chain in apply order, for the editor (#1478) and for the Run popup's LoRA rows on a run of a workflow by itself (#1850) | `{workflow_id, editable, refusal, source, clip_source, sink: {summary, consumers}, loaders: [{node_id, class_type, field, filename, name, strength, strength_clip, sha256, on_shelf}], added_loader_class, lanes: [{source, sampler: {node_id, class_type, title}, sink, loaders, added_loader_class}], branch_note}`; ComfyUI down is still a 200 with `editable: false`; where the model forks `loaders` is the trunk and `lanes` one entry per pass (empty for a straight chain; `source` null on the chain and set per lane when each pass loads its own model); `branch_note` says why loaders past a further branch are left as they are |
 | `PUT /api/v1/workflows/{workflow_id}/lora-chain` | A copy with the chain as the owner left it: `{entries: [{node_id?, sha256?, strength?}], lanes?: [[entry…]…], name?, dry_run, overwrite?}`, `lanes` one list per lane of the read, in its order. `overwrite: true` saves over this workflow instead of as a copy (`name` is not read): it gets a new version, which is its graph from then on, and the versions before are kept (an automatic workflow's first overwrite keeps the graph read off its pictures as version 1). The card's `versions`, `version` and `version_at` say so | `201 {dry_run, name, workflow_id, overwritten, changes: [{kind, node_id, text}]}`; a dry run is `200` with `name` and `workflow_id` null; an overwrite is `200` with this workflow's id, `overwritten: true` and `name` null |
@@ -1766,23 +1775,35 @@ refuses a run of it with the `ui_format` reason all the same.
 `drafts=true`, which ComfyUI-PixlStash does from #2000 on: then `draft: true`,
 `workflow: null` and the template as `editor`.
 
-### 2.3b The ComfyUI connections contract (#2167, #2194)
+### 2.3b The ComfyUI connections contract (#2167, #2194, #5396)
 
 Every ComfyUI the owner can run on is a connection, and each one linked to the
 ComfyUI-PixlStash nodes has **its own key**, kept when the owner switches.
 Switching is still a `comfyui_url` PATCH of `/users/me/config`, which Run on
 and Settings' radio both send.
 
+**A connection is on this computer, or it is Comfy Cloud** (#5396): a
+`localhost` or loopback address, or `host.docker.internal` when PixlStash runs
+in Docker. Every route that takes an address answers 400 with the reason for
+any other, and asks it nothing. A connection an older build saved on another
+computer stays listed with `unsupported` (the reason), has its key revoked at
+start-up, fails a link at `reach` with reason `other_computer`, and a run on
+it is a 409 with the same reason. Link `exposure` is `"listening"` or null.
+
 | Route | Policy | Answers |
 |---|---|---|
-| `GET /comfyui/connections` | `owner_only` | `{connections: [{id, name, url, status, gpu, vram_mb, nodes, link}], current}`. `status`, `gpu`, `vram_mb` and `nodes` are what the newest probe of that address said (`nodes`: whether the ComfyUI-PixlStash nodes can open a workflow there; null when not known). `link` is that connection's own link in `GET /comfyui/link`'s shape, `{linked: false, …}` when it has none. |
-| `POST /comfyui/connections` | `owner_only` | Adds `{url, name?}` without switching; the list. |
-| `PATCH /comfyui/connections/{id}` | `local_owner_only` | `{name?, url?}`; the list. A new `url` on a linked connection revokes its key first and leaves it unlinked (the client opens the Link dialog on it next). 400 bad address or blank name, 404 unknown id, 409 address taken. |
+| `GET /comfyui/connections` | `owner_only` | `{connections: [{id, name, url, status, gpu, vram_mb, nodes, cloud, link, unsupported}], current}`. `cloud` is true for Comfy Cloud, which has no nodes, link or address to edit. `status`, `gpu`, `vram_mb` and `nodes` are what the newest probe of that address said (`nodes`: whether the ComfyUI-PixlStash nodes can open a workflow there; null when not known). `link` is that connection's own link in `GET /comfyui/link`'s shape, `{linked: false, …}` when it has none. `unsupported` is why PixlStash no longer works with it (on another computer), null otherwise. |
+| `POST /comfyui/connections` | `owner_only` | Adds `{url, name?}` without switching; the list. 400 for Comfy Cloud's address and for one not on this computer. |
+| `POST /comfyui/connections/cloud` | `local_owner_only` | `{api_key}`: checks the key with Comfy Cloud, keeps it on the server, and makes Comfy Cloud the current connection; the list, never the key. Again replaces the key. 400 when the key is refused (not 401, which signs the client out), 502 when Cloud does not answer; neither changes anything. |
+| `GET /comfyui/connections/cloud/credits` | `owner_only` | `{connected, credits}`: the credits left on the Comfy Cloud account, read there on each call. Nothing is asked without a key (`connected: false`); `credits` is null when Comfy Cloud did not say, never 0. |
+| `POST /comfyui/connections/cloud/loras` | `owner_only` | `{sha256}` of a LoRA on the shelf: starts sending it to the Comfy Cloud account and answers `{id, file, sha256, status, sent, total, percent, error}`, as `uploads` on `GET /workers/progress` lists it (an ended one for 30 s). 404 not on the shelf, 400 not a `.safetensors` LoRA, 409 not connected, no readable copy or already on its way. |
+| `POST /comfyui/connections/cloud/loras/{upload_id}/cancel` | `owner_only` | `{cancelled}`; false when none is running. Once Comfy Cloud has the whole file it may still add it: the upload then ends `failed` and says so. |
+| `PATCH /comfyui/connections/{id}` | `local_owner_only` | `{name?, url?}`; the list. A new `url` on a linked connection revokes its key first and leaves it unlinked (the client opens the Link dialog on it next). 400 bad address, one not on this computer, or blank name, 404 unknown id, 409 address taken. |
 | `DELETE /comfyui/connections/{id}` | `local_owner_only` | Revokes the key first, then removes; the list. A current connection hands Run on to the first one left. 500 with the reason, and the row kept, when the key cannot be revoked. |
 | `POST /comfyui/connections/{id}/link` | `local_owner_only` | `POST /comfyui/link`'s reply for that connection at its own address, current or not. |
 | `DELETE /comfyui/connections/{id}/link` | `local_owner_only` | Unlinks that connection: `{linked: false}`. |
 | `GET`/`POST`/`DELETE /comfyui/link` | unchanged | The same, for the current connection. The frontend no longer calls them. |
-| `POST /comfyui/probe` | `owner_only` | Gains `can_open_workflows` (null when ComfyUI did not answer), recorded on the listed connection as `nodes`. |
+| `POST /comfyui/probe` | `owner_only` | Gains `can_open_workflows` (null when ComfyUI did not answer), recorded on the listed connection as `nodes`. 400 for an address not on this computer. |
 | `POST /comfyui/pack/install`, `GET /comfyui/node-packs/{id}`, `POST /comfyui/node-packs/{id}/install` | unchanged | Take an optional `?connection_id=`, defaulting to the current connection. |
 
 `PATCH /users/me/config` answers **409** to a `comfyui_url` that would clear
@@ -2293,8 +2314,10 @@ read-blocked belt. Read-only.
 clusters, unclustered}`. A cluster is `{members: [{picture_id, centrality,
 score, format, width, height, thumbnail_width, thumbnail_height, orientation}],
 size, cohesion, reference_share, is_reference,
-similarity_to_reference, from_sheets}`, members most typical first, the
-reference cluster first and then largest first. `unclustered` is
+similarity_to_reference, from_sheets}`, members most typical first, largest
+first; saving a reference never reorders them. `reference` is the saved
+reference as such a cluster (null without one), its members ranked by likeness
+to `reference_centre`'s face, or to their own centre when that is null. `unclustered` is
 `[{picture_id, score, similarity_to_reference, format}]`. With
 `centre=<picture_id>` it also answers `centred`: every face of the person as a
 member row, `centrality` being the likeness to that picture's face, most alike
@@ -2308,13 +2331,30 @@ unassigned look-alikes merged into the order, `probable` with their `face_id`;
 false and `face_id` null otherwise. `seeded` is never in `clusters`, so
 "Cluster N" keeps the grid filter's numbering.
 
-`PUT /characters/{id}/reference-cluster` with `{picture_ids}` stores the
-reference cluster and answers `{picture_ids}`; `[]` clears it, and an id
+`PUT /characters/{id}/reference-cluster` with `{picture_ids, centre?}` stores
+the reference cluster, and `centre` (one of the ids, else a 422) as the face it
+was picked round, and answers `{picture_ids}`; `[]` clears it, and an id
 without the person's face is a 422 whose `detail.picture_ids` names them. It
 fires `CHANGED_CHARACTERS`. Only the GET above serves the stored ids; other
 clients see the effect, through `GET /characters/{id}/reference_pictures` and
 the training-set suggestion's likeness. Backend: §25.30 of the backend
 document.
+
+A picked cluster is the person's reference: the answer also carries `set_id`,
+the set `<name> reference` under the person that now holds exactly those
+pictures and is linked as the reference (`[]` unlinks it). `PUT
+/characters/{id}/reference-set` with `{set_id}` links any set instead (the
+reference then follows it, and the cluster is cleared), `null` for automatic;
+404 for no such person or set, 422 for a person's own hidden set,
+`CHANGED_CHARACTERS` on success. A cluster pick on a locked cluster set is a
+423 that stores nothing. `GET /face-clusters` answers the link as
+`reference_set_id`, the cluster's set as `reference_cluster_set_id`, and
+`reference_is_cluster` when the reference is a picked cluster (whichever set
+holds it);
+characters carry them as `reference_set_link_id` and
+`reference_cluster_set_id`, and `GET /training/dataset` answers it as the
+character's `reference_set_id`, so Edit person's Reference menu, the cluster
+view and the Train dialog's "Reference set" all show the same pictures.
 
 ### 2.10 Smart picture sets (#2148)
 
@@ -2542,6 +2582,42 @@ restore applies what still has a target and lists the rest:
 
 ---
 
+### 2.15 The training computer and Vast.ai contract (#4581)
+
+`/training/computers` (`routes/training_computers.py`; backend §25.32,
+frontend `api/trainingComputers.js`, `useTrainingComputerStore`). Every write
+answers the whole listing, which the store keeps.
+
+| Route | Policy | Body → answer |
+|---|---|---|
+| `GET /training/computers` | owner | → `{default: "this"\|"vastai", this: {gpu_name, vram_mb}, vast: {connected, balance_usd, balance_error, countries, preference, limit_usd, idle_timeout_minutes, referral_url, keys_url}, huggingface: {connected, new_token_url}}`. Never the key or the token. |
+| `PUT /training/computers/default` | owner | `{computer}` → listing |
+| `POST /training/computers/vastai/key` | local owner | `{api_key}` → listing. 400 when Vast refuses the key (not 401, which signs PixlStash out), 502 when it does not answer; neither stores it. |
+| `DELETE /training/computers/vastai/key` | local owner | → listing, `default` back to `this` |
+| `PATCH /training/computers/vastai/settings` | local owner | any of `{countries: [CC]\|null, preference, limit_usd, limit_kind: "cost"\|"time", max_run_hours: 1\|2\|4\|8\|12\|24, send_hf_token, idle_timeout_minutes: 30\|120\|240\|480\|null}` → listing; 400 on a bad value, 422 on another timeout |
+| `POST /training/computers/vastai/quote` | owner | `{preset, subject, effort, picture_count, pins}` → `{recommendation, reason, preference, limit_usd, limit_kind, max_run_hours, countries, offers_found, cheapest_usd}`. 409 with no key or no places chosen. A recipe with a gated HuggingFace model answers a `reason` and asks Vast nothing. |
+| `POST /training/huggingface/token` | local owner | `{token}` → listing. 400 when it is not a token or HuggingFace refuses it, 502 when HuggingFace does not answer. |
+| `POST /training/huggingface/licences` | owner | `{preset}` → `{models: [{repo, access, url}]}`: each gated model the recipe downloads, `access` one of `open`, `accepted`, `needs_licence`, `no_token`, `unknown`, `url` the page its licence is accepted on. |
+| `DELETE /training/huggingface/token` | local owner | → listing |
+| `GET /training/output-folder` | local owner | → `{path, chosen, is_default, default_path, problem}`: where every trained LoRA lands; `problem` is why this computer cannot use it, else null. On `READ_BLOCKED_GET_PATHS`. |
+| `PUT /training/output-folder` | local owner | `{path}` (an existing absolute folder, or null for PixlStash's own) → as GET. 400 for a folder this computer cannot use. The other training folders stay on the shelf as ordinary ones. |
+
+`recommendation` is `{offer_id, gpu_name, country, place, vram_mb, seconds,
+cost_usd, storage_usd_per_day, retrieval_days, reliability, dph_total, basis,
+profile_label, parts: {start, download, train, collect}}`, or null with a
+`reason` the dialog shows beside Retry. `basis` is `measured` or `rough`.
+
+**Start on Vast.ai** is the ordinary `POST /training/jobs`. With Vast.ai the
+default, the server quotes again with the run's own pictures and prompts and
+rents the pick: 409 with the quote's `reason` when nothing fits, or when
+Vast.ai is not connected or has no places. The run then follows the usual
+training events and job routes; its `trainer` is `ai-toolkit-vastai`.
+While it brings files back from the machine in a catch-up (after this
+computer slept, and its checkpoints at the end), `GET
+/training/jobs/{id}/live` answers `fetching: {done, total}`, null otherwise
+and for every other trainer; the run page shows it as a toast keyed to the
+run and drops it when `fetching` goes null.
+
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
 
 Single shared **axios** instance with:
@@ -2695,7 +2771,7 @@ Per-type payload specifics (all carry the envelope fields above):
 | `picture_imported` | New picture entered the vault (ComfyUI, watch folder, API) | — | Slick in-place insert for the initiating tab, targeted insert for a foreign owner tab, or the **"New pictures"** pill for external imports (§8.2). |
 | `characters_changed` | Character created/updated/deleted or face reassigned | — | Refresh sidebar (character list), and the Studio's overview while the Studio is shown |
 | `tags_changed` | Tags or tag predictions changed | `picture_ids: number[]` | Bump `wsTagUpdate` so affected grid cards re-render |
-| `descriptions_changed` | A picture's description changed. Every server path that writes one sends it with the changed ids: a caption run, a description saved or read in from its file through `PATCH /pictures/{id}`, a reset to "Generating description" (one picture or many), a reference folder's metadata import and its scan reading in a changed description file, a change to a person's name, description or projects clearing the descriptions of their pictures, and the undo or redo of an edit | `picture_ids: number[]` | Refresh affected descriptions. The grid's rail and an open lightbox hold their picture's description apart from the card and re-read it on this event (the rail also on `tags_changed`). Grid cards show no description: above 50 ids the grid re-reads no card |
+| `descriptions_changed` | A picture's description changed. Every server path that writes one sends it with the changed ids: a caption run, a description saved or read in from its file through `PATCH /pictures/{id}`, a reset to "Generating description" (one picture or many), a reference folder's metadata import and its scan reading in a changed description file, and the undo or redo of an edit | `picture_ids: number[]` | Refresh affected descriptions. The grid's rail and an open lightbox hold their picture's description apart from the card and re-read it on this event (the rail also on `tags_changed`). Grid cards show no description: above 50 ids the grid re-reads no card |
 | `plugin_progress` | Image plugin run progress; with `plugin: "ComfyUI"`, how a run ended (`status` `completed` or `failed`, `run_id` `comfyui-<prompt_id>`, `workflow_id` the workflow that ran; a `failed` one carries the sentence to show in `message`, naming the node that failed and why, and `stopped: true` when the run was interrupted or taken off ComfyUI's queue; a `completed` one carries `notice`, null or the sentence saying it made a picture the library already had, counted only for pictures imported before the run began so a watched output folder's import of the run's own file is not one) | `plugin`, `progress`, `total`, `picture_id` | Update `wsPluginProgress` for the plugin progress UI (not for `plugin: "ai-toolkit"`, a training run, whose progress is its lease's row in the Tasks tab); for a ComfyUI run `App.vue` asks `useTasksStore` for a poll at once, so the run's row goes with its ending (the row itself is `GET /workers/progress`'s `runs`), raises a failure as a notice (and a `completed` run's `notice` as an info one), and records it on its workflow (`useRunDialogStore.failures`), which the workflow's card and the Workflow tab show until it is dismissed or run again |
 | `vram_oom` | A GPU task ran out of VRAM: emitted before each retry, then once more to close the sequence | `attempt` (the attempt this frame is about, 1-based), `max_attempts`, `gave_up`, `recovered`, `task_type` (diagnostic only), `other_processes` (`[{name, used_mb}]`, who else is on the card where NVML can say; the broadcaster dropped it until the VRAM arbiter landed) | One keyed notice (`vram-oom`), updated in place by the later frames. Exactly one closing frame: `recovered` (that attempt succeeded) or `gave_up` (the sequence ended without the work). **`gave_up` with `attempt < max_attempts` is an early stop** — the task died of something else, or the app is shutting down — and the SPA promises no later retry for it; only an exhausted sequence says the work will be tried again. The retry frames carry an explicit timeout longer than the backend's pause, or the card would expire between frames and stop coalescing. |
 | `resource_lease` | A VRAM lease changed state, PixlStash's own GPU work was paused to make room, or a lease carries a new warning (§11.3) | `lease_id`, `tenant` (`pixlstash` \| `comfyui` \| `aitoolkit`), `label`, `kind`, `state`, `change` (`waiting` \| `granted` \| `released` \| `preempted` \| `warning`), `worker_type`, `run_id`, `workflow_id`, `code`, `text` | Re-poll `GET /workers/progress` (its `resources` block is the state). `change: "warning"` with `code: "vram_oom_exclusive"` raises a warning notice with Undo (`PATCH /workflows/{workflow_id}` `{exclusive: false}`); with `code: "aitoolkit_memory_not_released"` (a trainer exited and its processes kept GPU memory, #2120) a warning notice with the event's `text`; `preempted` stays quiet. Machine-level: never filtered by the grid view, and it does not wake the work planner |
@@ -4522,10 +4598,11 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    A change is refused when the name it needs matches no entity or more than
    one, the picture has no face left for the person it adds or is already
    waiting for another person, the folder names a tag, or the picture is in
-   the Scrapheap. A row that changes a locked set (backend §24.5) changes
-   nothing at all and says so. `skipped_review_ids` lists the same ids, for
-   clients that read only the ids. **The two lists can overlap:** a row whose
-   other changes were made also has its picture in `applied_picture_ids`. The
+   the Scrapheap. A row with a refused name or tag, or one that changes a
+   locked set (backend §24.5), changes nothing at all and says so.
+   `skipped_review_ids` lists the same ids, for clients that read only the
+   ids. **The two lists can overlap:** a row whose other changes were made
+   also has its picture in `applied_picture_ids`. The
    client must not read an empty `applied_picture_ids` as "nothing was asked
    for", nor a non-empty one as "everything worked", without also reading
    `skipped_moves`.

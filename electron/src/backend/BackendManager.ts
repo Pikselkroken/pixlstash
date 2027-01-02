@@ -465,16 +465,20 @@ export interface OverlayFallbackHooks {
  * e.g. an overlay whose onnxruntime-gpu is the wrong CUDA generation makes
  * `import onnxruntime` throw at module load, which kills the whole backend
  * during startup (insightface imports it in pixlstash's import chain - live
- * incident 2026-07-20). In that case we deactivate the overlay (the dir is kept
- * on disk for reinstall/inspection - only the active-accel state is cleared),
- * tell the user, and retry once without it.
+ * incident 2026-07-20). In that case we retry once without the overlay. When
+ * that start works, the overlay was at fault: it is deactivated (the dir is kept
+ * on disk for reinstall/inspection - only the active-accel state is cleared) and
+ * the user is told.
+ *
+ * When the retry fails too, the overlay is not to blame: a full disk or a held
+ * port stops both starts. It stays the chosen one, and the user sees only why
+ * the backend could not start.
  *
  * Cannot loop by construction: the retry is the literal `hooks.start(null)` call
  * in the catch block - there is no recursion and no second catch, so if the
  * bundled-env launch also fails, that error propagates to the caller's existing
- * fatal path (a genuine packaging error, not an overlay problem). A failure with
- * `accel === null` rethrows immediately: no overlay was involved, so there is
- * nothing to fall back from.
+ * fatal path. A failure with `accel === null` rethrows immediately: no overlay
+ * was involved, so there is nothing to fall back from.
  */
 export async function launchWithOverlayFallback(
   accel: Accel | null,
@@ -488,14 +492,18 @@ export async function launchWithOverlayFallback(
     const log = hooks.log ?? ((m: string) => console.error(m));
     log(
       `[overlay-fallback] backend startup failed with the ${accel} overlay active; ` +
-        `deactivating it (dir kept for reinstall/inspection) and retrying on the ` +
-        `bundled env: ${(e as Error).message}`,
+        `retrying on the bundled env: ${(e as Error).message}`,
+    );
+    // Exactly one retry, overlay-free. NOT wrapped in another try - a failure
+    // here is not the overlay's, so it must reach the caller's fatal path with
+    // the overlay still chosen.
+    await hooks.start(null);
+    log(
+      `[overlay-fallback] the bundled env started: deactivating the ${accel} overlay ` +
+        `(dir kept for reinstall/inspection)`,
     );
     await hooks.deactivateOverlay();
     hooks.notify(OVERLAY_FALLBACK_MESSAGE);
-    // Exactly one retry, overlay-free. NOT wrapped in another try - a failure
-    // here is a genuine packaging error and must reach the caller's fatal path.
-    await hooks.start(null);
   }
 }
 
@@ -776,9 +784,12 @@ export class BackendManager {
    * torch/onnx packages, which are overridden per accelerator) and the version
    * map the post-install prune compares against. One capture serves both, so the
    * pins and the prune can never disagree about what the bundle holds.
+   *
+   * `-s` leaves out the packages in the user's own folder: they are not bundled,
+   * and pinning them could make the GPU packages impossible to install.
    */
   private async bundledFreeze(): Promise<{ constraints: string; versions: Map<string, string> }> {
-    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-m', 'pip', 'freeze']);
+    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-s', '-m', 'pip', 'freeze']);
     const versions = parseFreezeVersions(frozen);
     if (versions.size === 0) {
       // Every bundled env has dependencies; an empty freeze means we did not read

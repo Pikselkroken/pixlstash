@@ -1,0 +1,2 @@
+- Photos that hold a second image, such as portraits from an iPhone, are now treated as the JPEG photos they are. They get faces and text, can be rotated, and can be imported again after an export.
+- An export without generation data now also removes the location and camera details from these photos.

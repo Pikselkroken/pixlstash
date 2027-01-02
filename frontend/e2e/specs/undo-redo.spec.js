@@ -411,6 +411,7 @@ test.describe('Ctrl+Z belongs to the field being typed in', () => {
 
       const savedDescription = (await metadata(apiContext, pictureId)).description
       const description = page.locator('.lightbox .description-field textarea')
+      await lightbox.openSection('Description')
       await expectTextUndoOnly(page, apiContext, pictureId, description, posts)
       // Escape cancels the edit, so the typing never reaches the server.
       await page.keyboard.press('Escape')

@@ -398,11 +398,45 @@ describe("notes under a row", () => {
       .find((t) => t.find('[data-testid="comfyui-offline-pc"]').exists());
     expect(tip.props("text")).toContain("Nothing answered at");
     expect(tip.props("text")).toContain(
-      "start it with --listen, or edit the address.",
+      "Check that ComfyUI is running on this computer, or edit the address.",
     );
     expect(byTestId(wrapper, "comfyui-offline-box").exists()).toBe(false);
     // No note row under it any more: the table stays one line per ComfyUI.
     expect(wrapper.find(".cct-note").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("marks a row on another computer as no longer supported, with the server's reason", async () => {
+    const why = "PixlStash only works with a ComfyUI on this computer.";
+    const wrapper = mountTable([
+      PC,
+      { ...BOX, unsupported: why },
+      { ...LAPTOP, unsupported: why, link: LINKED },
+    ]);
+    const status = byTestId(wrapper, "comfyui-unsupported-box");
+    expect(status.text()).toBe("Not supported");
+    const tip = wrapper
+      .findAllComponents(Tooltip)
+      .find((t) => t.find('[data-testid="comfyui-unsupported-box"]').exists());
+    expect(tip.props("text")).toBe(why);
+    expect(byTestId(wrapper, "comfyui-unsupported-pc").exists()).toBe(false);
+    // Not a Run on, Test or Link target.
+    expect(byTestId(wrapper, "comfyui-run-on-box").attributes("disabled")).toBeDefined();
+    expect(byTestId(wrapper, "comfyui-run-on-pc").attributes("disabled")).toBeUndefined();
+    expect(byTestId(wrapper, "comfyui-test-box").attributes("disabled")).toBeDefined();
+    expect(byTestId(wrapper, "comfyui-link-box").exists()).toBe(false);
+    expect(byTestId(wrapper, "comfyui-link-pc").exists()).toBe(false);
+    expect(menuItem(wrapper, "lap", "relink").exists()).toBe(false);
+    expect(menuItem(wrapper, "lap", "unlink").exists()).toBe(true);
+    // It can still be moved to this computer or removed.
+    expect(menuItem(wrapper, "box", "edit-address").exists()).toBe(true);
+    comfyui.removeComfyuiConnection.mockResolvedValue({
+      connections: [PC, LAPTOP],
+      current: "pc",
+    });
+    await menuItem(wrapper, "box", "remove").trigger("click");
+    await flushPromises();
+    expect(comfyui.removeComfyuiConnection).toHaveBeenCalledWith("box");
     wrapper.unmount();
   });
 
@@ -434,5 +468,36 @@ describe("notes under a row", () => {
       "Render box connected, RTX 3090 · 24 GB",
     );
     wrapper.unmount();
+  });
+});
+
+describe("the Comfy Cloud row", () => {
+  const CLOUD = entry("cc", "Comfy Cloud", "https://cloud.comfy.org/", {
+    cloud: true,
+    nodes: null,
+  });
+  const mountCloud = () =>
+    mount(ComfyuiConnectionsTable, {
+      props: { connections: [PC, CLOUD], current: "pc" },
+    });
+  const row = (wrapper) => wrapper.find('[data-testid="comfyui-connection-cc"]');
+
+  it("has no link, nodes or address to set up, and its key can be changed", async () => {
+    const wrapper = mountCloud();
+    expect(row(wrapper).find('[data-testid="comfyui-link-cc"]').exists()).toBe(false);
+    expect(row(wrapper).text()).toContain("API key");
+    expect(row(wrapper).text()).not.toContain("Missing");
+    expect(row(wrapper).find('[data-testid="comfyui-menu-edit-address"]').exists()).toBe(false);
+    await row(wrapper).find('[data-testid="comfyui-menu-change-key"]').trigger("click");
+    expect(wrapper.emitted("key")[0][0].id).toBe("cc");
+  });
+
+  it("confirms Remove, since its key goes with it, though runs go elsewhere", async () => {
+    const wrapper = mountCloud();
+    await row(wrapper).find('[data-testid="comfyui-menu-remove"]').trigger("click");
+    expect(comfyui.removeComfyuiConnection).not.toHaveBeenCalled();
+    const confirm = wrapper.find('[data-testid="comfyui-remove-confirm"]').text();
+    expect(confirm).toContain("API key is deleted");
+    expect(confirm).not.toContain("It is linked");
   });
 });

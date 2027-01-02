@@ -58,7 +58,10 @@ vi.mock("../../utils/apiClient", () => ({
 }));
 
 const STUBS = {
-  RailTags: true,
+  // The Info tab hands its sections to the tag rail.
+  RailTags: {
+    template: "<div><slot name='lead' /><slot name='sections' /></div>",
+  },
   LightboxFilmstrip: true,
   LightboxDescriptionPanel: {
     name: "LightboxDescriptionPanel",
@@ -115,23 +118,21 @@ describe("lightbox Info properties", () => {
     await flush();
     await flush();
 
-    const section = wrapper.find('section[aria-label="Properties"]');
+    const section = wrapper.find('section[aria-label="File"]');
     expect(section.exists()).toBe(true);
-    // Properties starts collapsed; open it the way the user does.
-    await section.find("button").trigger("click");
-    await flush();
-
-    const text = wrapper.find('section[aria-label="Properties"]').text();
+    const text = section.text();
     expect(text).toContain("832 × 1216");
-    expect(text).toMatch(/Size\s*3\.8 MB/);
+    expect(text).toMatch(/PNG, 3\.8 MB/);
     expect(text).toMatch(/Model\s*zImageTurbo_turbo\.safetensors/);
 
     // A heart, a rating or a refresh replaces the grid's list. The lightbox
     // then takes the card again without a new metadata read.
-    await wrapper.setProps({ allImages: [{ ...wrapper.props("allImages")[0] }] });
+    await wrapper.setProps({
+      allImages: [{ ...wrapper.props("allImages")[0] }],
+    });
     await flush();
-    const after = wrapper.find('section[aria-label="Properties"]').text();
-    expect(after).toMatch(/Size\s*3\.8 MB/);
+    const after = wrapper.find('section[aria-label="File"]').text();
+    expect(after).toMatch(/PNG, 3\.8 MB/);
     expect(after).toMatch(/Model\s*zImageTurbo_turbo\.safetensors/);
   });
 });
