@@ -175,7 +175,6 @@
 
     <FolderBrowser
       :open="folderBrowserOpen"
-      allow-create-folder
       @select="onFolderSelected"
       @close="folderBrowserOpen = false"
     />

@@ -17,6 +17,7 @@ is how :func:`pass_of` reads the face a run is on from a node id.
 import json
 import re
 
+from pixlstash.services.comfyui_recipe_service import PICTURE_SAVE_CLASSES
 from pixlstash.services.workflow_hash import is_link
 
 # A detailer that describes the face itself names the input a typed expression
@@ -52,7 +53,7 @@ def _saver(graph: dict) -> str:
     savers = [
         node_id
         for node_id, node in graph.items()
-        if isinstance(node, dict) and node.get("class_type") == "SaveImage"
+        if isinstance(node, dict) and node.get("class_type") in PICTURE_SAVE_CLASSES
     ]
     if len(savers) != 1 or not is_link(
         (graph[savers[0]].get("inputs") or {}).get("images")
@@ -71,7 +72,7 @@ def chain(passes: list[tuple[dict, set[str]]]) -> tuple[dict, list[str]]:
     *passes* is ``(graph, loaders)`` in run order, *loaders* the nodes that load
     the picture with that face's mask. The answered nodes are where each pass's
     picture is: a ``PreviewImage`` for every one but the last, whose own
-    ``SaveImage`` stays. A node the passes share word for word (the model
+    saver stays. A node the passes share word for word (the model
     loaders) is one node in the result. Only what a pass's saved picture is made
     from is taken: any other output (a preview, a second writer) would be
     written once per face.
