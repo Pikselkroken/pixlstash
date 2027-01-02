@@ -690,6 +690,21 @@ describe("the head's title and the description", () => {
     );
   });
 
+  it("a save that answers late does not reach the next picture", async () => {
+    const wrapper = mountWithDescription();
+    await select(wrapper, [7]);
+    const panel = wrapper.findComponent(DescriptionStub);
+    await panel.vm.$emit("update-description", 7, "A cat asleep.");
+    expect(title(wrapper)).toBe("Cat asleep");
+
+    await select(wrapper, [8]);
+    const before = title(wrapper);
+    await panel.vm.$emit("update-description", 7, "A dog on a beach.");
+    expect(title(wrapper)).toBe(before);
+    await panel.vm.$emit("update-description", 8, "A red car.");
+    expect(title(wrapper)).toBe("Red car");
+  });
+
   it("a title that is not the description's words is plain text", async () => {
     const wrapper = mountWithDescription();
     await select(wrapper, [8]);

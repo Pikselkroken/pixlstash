@@ -616,7 +616,10 @@ async function showInFolder() {
 }
 
 function onDescriptionUpdated(imageId, description) {
-  if (props.image) emit("update:image", { ...props.image, description });
+  // A slow save can answer when the rail already shows the next picture.
+  if (props.image && String(props.image.id) === String(imageId)) {
+    emit("update:image", { ...props.image, description });
+  }
   emit("update-description", imageId, description);
 }
 
