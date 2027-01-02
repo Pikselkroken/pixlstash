@@ -15863,7 +15863,9 @@ The runner (`training_plugins/vast_ai/runner.py`):
 3. Uploads the dataset, posts the rendered config with the machine's paths
    (it refuses a config that still names a folder here), starts the job and
    the queue, and mirrors the job row, `log.txt`, `loss_log.db` and samples
-   into the run's files. Checkpoints come back only at the end, with the
+   into the run's files. The loss log is completed with the trainer's
+   `loss_log.db-wal`: its newest steps (of a new run, all of them) are only
+   there. Checkpoints come back only at the end, with the
    config: each is hundreds of MB, and fetched mid-run they held the step
    count and the previews still. So a rented run's board offers "Use this
    step" only for the last column until it ends. At the end each file is

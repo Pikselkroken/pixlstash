@@ -51,6 +51,7 @@ import signal  # noqa: E402
 import socket  # noqa: E402
 import sqlite3  # noqa: E402
 import subprocess  # noqa: E402
+import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 from urllib.parse import quote  # noqa: E402
@@ -90,6 +91,10 @@ PUT_TIMEOUT_S = 120
 
 POLL_S = 15.0
 FILES_EVERY_S = 60.0
+# What SQLite writes anew each time it starts a WAL file over.
+WAL_HEADER_BYTES = 32
+# Reads of the loss log in one poll, if the trainer starts its WAL over meanwhile.
+LOSS_LOG_TRIES = 3
 # Pulling the 6.6 GB image and booting can take a while on a slow host.
 BOOT_TIMEOUT_S = 30 * 60
 SSH_TIMEOUT_S = 10 * 60
@@ -621,6 +626,20 @@ class Toolkit:
                     handle.write(chunk)
         os.replace(staged, local_path)
 
+    def start_of(self, remote_path: str, size: int | None = None) -> bytes:
+        """The first *size* bytes of a file still being written (None: all it
+        holds now); empty when there is no such file or nothing in it."""
+        last = "" if size is None else size - 1
+        with self.session.get(
+            f"{self.base}/api/files/{quote(remote_path, safe='')}",
+            headers={"Range": f"bytes=0-{last}"},
+            timeout=HTTP_TIMEOUT_S,
+        ) as response:
+            if response.status_code in (404, 416):
+                return b""
+            response.raise_for_status()
+            return response.content
+
 
 def _wait_for_ui(toolkit: Toolkit, tunnel: Tunnel, set_info) -> None:
     deadline = time.monotonic() + UI_TIMEOUT_S
@@ -876,7 +895,7 @@ class Mirror:
         ]
         todo += [
             (f"{self.remote_dir}/{extra}", False, None)
-            for extra in ("loss_log.db",) + (("config.yaml",) if final else ())
+            for extra in (("config.yaml",) if final else ())
         ]
         counted = sum(mark is not None for _, _, mark in todo)
         done = 0
@@ -893,6 +912,45 @@ class Mirror:
                 self.missed.append(path)
         if progress is not None:
             progress(counted, counted)
+        self._loss_log()
+
+    def _loss_log(self) -> None:
+        """Bring the loss log level with the machine's, its newest steps too.
+
+        ai-toolkit keeps it open in WAL mode, so its newest steps (of a new
+        run, all of them) are only in ``loss_log.db-wal``. The WAL completes
+        the database, as after a crash, if it was not started over since
+        before the database was read: its header is then the same. Otherwise
+        both are read again, a few times; then the log stays as it was until
+        the next poll.
+        """
+        remote = f"{self.remote_dir}/loss_log.db"
+        local = os.path.join(self.save_root, "loss_log.db")
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                staged = os.path.join(scratch, "loss_log.db")
+                for _ in range(LOSS_LOG_TRIES):
+                    header = self.toolkit.start_of(f"{remote}-wal", WAL_HEADER_BYTES)
+                    self.toolkit.download(remote, staged)
+                    wal = self.toolkit.start_of(f"{remote}-wal")
+                    if wal[:WAL_HEADER_BYTES] == header:
+                        break
+                else:
+                    return
+                with open(f"{staged}-wal", "wb") as handle:
+                    handle.write(wal)
+                with (
+                    contextlib.closing(sqlite3.connect(staged)) as source,
+                    contextlib.closing(sqlite3.connect(local)) as kept,
+                ):
+                    source.backup(kept)
+        except requests.HTTPError as exc:
+            logger.debug("%s is not there yet: %s", remote, exc)
+        except (requests.RequestException, ConnectionError):
+            # OSErrors too, but the connection's: _train reconnects.
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("Could not bring %s up to date: %s", local, exc)
 
     def _fetch(self, remote_path: str, required: bool = True) -> bool:
         """Download one file of the run's folder; answer whether it came."""

@@ -9,12 +9,13 @@ local run's would.
 
 import json
 import os
+import shutil
 import sqlite3
 
 import pytest
 
 from pixlstash.services import vast_ai
-from pixlstash.training_plugins.ai_toolkit import AiToolkitPlugin
+from pixlstash.training_plugins.ai_toolkit import AiToolkitPlugin, live
 from pixlstash.training_plugins.vast_ai import VastAiToolkitPlugin, runner
 
 JOB = "0123456789abcdef0123456789abcdef"
@@ -405,11 +406,16 @@ class FakeToolkit:
         self.uploaded += [os.path.basename(p) for p in paths]
 
     def download(self, remote_path, local_path):
-        if remote_path.endswith(("loss_log.db", "config.yaml")):
+        if remote_path.endswith("loss_log.db"):
+            raise runner.requests.HTTPError("test-no-log-yet")
+        if remote_path.endswith("config.yaml"):
             return
         os.makedirs(os.path.dirname(local_path), exist_ok=True)
         with open(local_path, "wb") as handle:
             handle.write(b"test")
+
+    def start_of(self, remote_path, size=None):
+        return b""
 
 
 @pytest.mark.parametrize("stop", [False, True])
@@ -462,6 +468,152 @@ def test_a_file_outside_the_runs_folder_is_never_fetched(work):
     assert fetched == []
     mirror._fetch(f"{FakeToolkit.remote}/{NAME}.safetensors")
     assert fetched == [os.path.join(work["handle"]["save_root"], f"{NAME}.safetensors")]
+
+
+class LossLogToolkit(FakeToolkit):
+    """A machine whose trainer writes its loss log as ai-toolkit does."""
+
+    def __init__(self, folder):
+        super().__init__(1, "test0")
+        self.path = str(folder / "loss_log.db")
+        self.log = sqlite3.connect(self.path, isolation_level=None)
+        self.log.execute("PRAGMA journal_mode=WAL")
+        self.log.execute("CREATE TABLE steps (step INTEGER PRIMARY KEY, wall_time)")
+        self.step = 0
+        # What the trainer does just after the database was read.
+        self.meanwhile = lambda: None
+
+    def train(self, steps):
+        for self.step in range(self.step + 1, self.step + steps + 1):
+            self.log.execute("INSERT INTO steps VALUES (?, ?)", (self.step, self.step))
+
+    def download(self, remote_path, local_path):
+        if not remote_path.endswith("loss_log.db"):
+            return super().download(remote_path, local_path)
+        shutil.copyfile(self.path, local_path)
+        self.meanwhile()
+
+    def start_of(self, remote_path, size=None):
+        path = self.path + remote_path.removeprefix(f"{self.remote}/loss_log.db")
+        if not os.path.exists(path):
+            return b""
+        with open(path, "rb") as handle:
+            return handle.read(size)
+
+
+@pytest.fixture
+def loss_log(work, tmp_path):
+    """The machine, and a poll that answers the steps this computer then has."""
+    (tmp_path / "machine").mkdir()
+    toolkit = LossLogToolkit(tmp_path / "machine")
+    mirror = runner.Mirror(toolkit, "remote-1", NAME, work["handle"])
+
+    def poll():
+        mirror.files()
+        times = live.read_step_times(work["handle"]["loss_db_path"])
+        return [step for step, _ in times]
+
+    yield toolkit, poll
+    toolkit.log.close()
+
+
+def test_the_loss_log_has_the_steps_the_trainer_has_not_yet_moved_over(loss_log):
+    toolkit, poll = loss_log
+    toolkit.train(3)
+    assert poll() == [1, 2, 3]
+    toolkit.train(2)
+    assert poll() == [1, 2, 3, 4, 5]
+    # The trainer ended: SQLite moved every step over and removed the WAL.
+    toolkit.log.close()
+    assert poll() == [1, 2, 3, 4, 5]
+
+
+def test_a_loss_log_read_while_it_starts_over_waits_for_the_next_poll(loss_log):
+    toolkit, poll = loss_log
+    toolkit.train(3)
+    assert poll() == [1, 2, 3]
+
+    def start_over():
+        toolkit.log.execute("PRAGMA wal_checkpoint(RESTART)")
+        toolkit.train(1)
+
+    toolkit.train(2000)
+    toolkit.meanwhile = start_over
+    assert poll() == [1, 2, 3]
+    toolkit.meanwhile = lambda: None
+    assert poll() == list(range(1, toolkit.step + 1))
+
+
+def test_steps_moved_over_while_the_loss_log_is_read_are_not_lost(loss_log):
+    toolkit, poll = loss_log
+    toolkit.train(3)
+    toolkit.meanwhile = lambda: toolkit.log.execute("PRAGMA wal_checkpoint(PASSIVE)")
+    assert poll() == [1, 2, 3]
+
+
+def test_a_loss_log_the_trainer_closes_while_it_is_read_is_read_again(loss_log):
+    toolkit, poll = loss_log
+    toolkit.train(3)
+    toolkit.meanwhile = toolkit.log.close
+    assert poll() == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "status, size, asked, held",
+    [
+        (206, 32, "bytes=0-31", b"test"),
+        (206, None, "bytes=0-", b"test"),
+        (404, 32, "bytes=0-31", b""),
+        # Nothing in the file yet.
+        (416, None, "bytes=0-", b""),
+    ],
+)
+def test_the_start_of_a_growing_file(monkeypatch, status, size, asked, held):
+    answer = runner.requests.Response()
+    answer.status_code = status
+    answer._content, answer._content_consumed = b"test", True
+    toolkit = runner.Toolkit(1, "test0")
+    sent = []
+    monkeypatch.setattr(
+        toolkit.session, "get", lambda url, **kw: sent.append(kw["headers"]) or answer
+    )
+    assert toolkit.start_of("/app/a.db-wal", size) == held
+    assert sent == [{"Range": asked}]
+
+
+def test_a_damaged_loss_log_never_ends_the_run(loss_log, caplog):
+    toolkit, poll = loss_log
+    toolkit.train(3)
+    assert poll() == [1, 2, 3]
+    toolkit.log.close()
+    with open(toolkit.path, "wb") as handle:
+        handle.write(b"test" * 4096)
+    assert poll() == [1, 2, 3]
+    assert "loss_log.db" in caplog.text
+
+
+def _raises(error):
+    def meanwhile():
+        raise error
+
+    return meanwhile
+
+
+def test_a_loss_log_the_machine_does_not_have_yet_is_no_error(loss_log):
+    toolkit, poll = loss_log
+    toolkit.train(3)
+    assert poll() == [1, 2, 3]
+    toolkit.meanwhile = _raises(runner.requests.HTTPError("404"))
+    assert poll() == [1, 2, 3]
+
+
+def test_a_connection_lost_while_the_loss_log_is_read_is_made_again(loss_log):
+    toolkit, poll = loss_log
+    toolkit.train(3)
+    # The caller's cue to connect again, so it must not stop here.
+    toolkit.meanwhile = _raises(runner.requests.ConnectionError("gone"))
+    with pytest.raises(runner.requests.ConnectionError):
+        poll()
 
 
 class CatchUpToolkit(FakeToolkit):
