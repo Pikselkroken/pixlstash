@@ -1316,7 +1316,8 @@ def test_changing_the_password_closes_every_session_socket(
     server, owner_client, monkeypatch, quick_socket_exit
 ):
     """A password change ends every session, so every cookie socket closes.
-    A READ token's socket is not a session's and is still served."""
+    A READ token is not a session: its socket is still served and the token
+    still authenticates over HTTP."""
     reader = TestClient(server.api)
     token = _read_token(owner_client)
     second = _signed_in(server)
@@ -1351,6 +1352,10 @@ def test_changing_the_password_closes_every_session_socket(
             assert _closed_once(server, second_server_ws, second_codes)
             _tracked_socket(server, reader_ws, "reader-after")
             assert reader_codes == []
+            r = reader.get(
+                f"{API}/protected", headers={"Authorization": f"Bearer {token}"}
+            )
+            assert r.status_code == 200, r.text
     finally:
         if changed:
             restorer = _signed_in(
