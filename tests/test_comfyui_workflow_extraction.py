@@ -1405,6 +1405,29 @@ _LOADED = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
             "a red kite",
             7,
         ),
+        # A pack's size node gives the size and the picture itself.
+        (
+            {
+                "1": _paid(prompt="a red kite", seed=7)["1"],
+                "2": {
+                    "class_type": "GetImageSizeAndCount",
+                    "inputs": {"image": ["1", 0]},
+                },
+                "9": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Nothing is saved, and a size nobody asks for is no picture either.
+        (
+            {
+                **_paid(prompt="a red kite", seed=7),
+                "9": {"class_type": "PreviewImage", "inputs": {"images": ["1", 0]}},
+                "3": {"class_type": "GetImageSize", "inputs": {"image": ["1", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
         # Two pictures from two prompts: the file does not say which it is.
         (
             {
@@ -1446,6 +1469,8 @@ _LOADED = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
         "shown-on-the-way",
         "shown-after-a-resize",
         "size-of-another",
+        "size-and-picture",
+        "shown-and-measured",
         "two-pictures",
         "saved-on-the-way",
         "sampler",

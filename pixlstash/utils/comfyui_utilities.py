@@ -974,6 +974,11 @@ def _is_language_model(node: dict) -> bool:
     )
 
 
+def _gives_no_picture(node: dict) -> bool:
+    """Whether *node* reads a picture and answers only with a text or a size."""
+    return node.get("class_type") == "GetImageSize" or _is_language_model(node)
+
+
 def _picture_makers(workflow: dict) -> list[dict]:
     """The inputs of the nodes that made the saved picture from their own prompt.
 
@@ -981,14 +986,14 @@ def _picture_makers(workflow: dict) -> list[dict]:
     comes out. The walk goes back from the nodes that save a picture and stops
     at the first such node on each way, because what lies behind it only made
     its reference pictures. It follows no link that carries conditioning, and
-    it passes language models by.
+    it passes by a node that answers with a text or a size.
     """
     readers = _readers(workflow)
     pictures = {
         str(node_id): str(node.get("class_type"))
         for node_id, node in workflow.items()
         if isinstance(node, dict)
-        and not _is_language_model(node)
+        and not _gives_no_picture(node)
         and any(
             _is_picture_input(name) and _is_api_ref(value)
             for name, value in (node.get("inputs") or {}).items()
@@ -1012,12 +1017,9 @@ def _picture_makers(workflow: dict) -> list[dict]:
     while waiting:
         node_id = str(waiting.pop())
         node = workflow.get(node_id)
-        if node_id in seen or not isinstance(node, dict) or _is_language_model(node):
+        if node_id in seen or not isinstance(node, dict) or _gives_no_picture(node):
             continue
         seen.add(node_id)
-        # It hands on how large a picture is, and nothing of the picture.
-        if str(node.get("class_type")).startswith("GetImageSize"):
-            continue
         inputs = node.get("inputs") or {}
         if _own_prompt(inputs) is not None:
             found.append(inputs)
