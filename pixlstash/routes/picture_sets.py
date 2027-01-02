@@ -483,20 +483,19 @@ def create_router(server) -> APIRouter:
         lowercased value is in ``hidden_tags``.
 
         Args:
-            hidden_tags: Tag names to hide, matched case-insensitively.
+            hidden_tags: What ``_get_hidden_tags_from_request`` returned.
 
         Returns:
             A correlated ``NOT EXISTS`` expression, or ``None`` when there is
             nothing to hide and the caller should add no condition at all.
         """
-        hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags or [] if tag}
-        if not hidden_tag_set:
+        if not hidden_tags:
             return None
         return ~exists(
             select(Tag.picture_id).where(
                 Tag.picture_id == Picture.id,
                 Tag.tag.is_not(None),
-                func.lower(Tag.tag).in_(hidden_tag_set),
+                func.lower(Tag.tag).in_(hidden_tags),
             )
         )
 
@@ -505,7 +504,6 @@ def create_router(server) -> APIRouter:
     ) -> list[int]:
         if not picture_ids or not hidden_tags:
             return picture_ids
-        hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
         id_scope = scope_id_subquery(
             session, picture_ids, name="_pixlstash_set_hidden_check_ids"
         )
@@ -513,7 +511,7 @@ def create_router(server) -> APIRouter:
             select(Tag.picture_id).where(
                 Tag.picture_id.in_(id_scope),
                 Tag.tag.is_not(None),
-                func.lower(Tag.tag).in_(hidden_tag_set),
+                func.lower(Tag.tag).in_(hidden_tags),
             )
         ).all()
         hidden_ids = {row for row in rows if row is not None}

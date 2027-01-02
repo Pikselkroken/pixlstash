@@ -23,6 +23,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     Tag,
 )
+from pixlstash.db_models.tag import is_tag_sentinel
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -103,6 +104,16 @@ def _face_cluster_ids(
 
 
 def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
+    """The library's tags that the Tag Filter hides on this request.
+
+    A tag typed by hand is stored as it was typed, so both sides are compared
+    in the form :func:`normalise_tag` gives: the hidden tag ``long_hair`` hides
+    "long hair" and "Long_Hair" alike.
+
+    Returns:
+        Each hidden tag the library holds, as SQL ``LOWER(tag)`` gives it. That
+        lowers only A to Z, so compare with it and do not lower the list again.
+    """
     # Only the owner may read the hidden tags (GET /users/me/config), so a
     # scoped token, a share link included, must not learn them by filtering.
     if not (
@@ -116,17 +127,29 @@ def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
         user = server.auth.get_user()
     if not user:
         return []
-    normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-    return normalized or []
+    chosen = normalize_hidden_tags(getattr(user, "hidden_tags", None)) or []
+    hidden = {normalise_tag(tag) for tag in chosen} - {""}
+    if not hidden:
+        return []
+
+    def stored_spellings(session: Session) -> list[str]:
+        spellings = {
+            # Lowers A to Z only, as SQLite does.
+            tag.encode().lower().decode()
+            for tag in session.exec(select(Tag.tag).distinct())
+            if tag and not is_tag_sentinel(tag) and normalise_tag(tag) in hidden
+        }
+        return sorted(spellings)
+
+    return server.vault.db.run_immediate_read_task(stored_spellings)
 
 
 def _fetch_hidden_picture_ids(server, request: Request, picture_ids: list[int]):
     hidden_tags = _get_hidden_tags_from_request(server, request)
     if not hidden_tags or not picture_ids:
         return set()
-    hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
 
-    def fetch_hidden(session: Session, ids: list[int], tags: set[str]):
+    def fetch_hidden(session: Session, ids: list[int], tags: list[str]):
         id_scope = scope_id_subquery(session, ids, name="_pixlstash_hidden_check_ids")
         rows = session.exec(
             select(Tag.picture_id).where(
@@ -138,7 +161,7 @@ def _fetch_hidden_picture_ids(server, request: Request, picture_ids: list[int]):
         return {row for row in rows if row is not None}
 
     return server.vault.db.run_immediate_read_task(
-        fetch_hidden, list(picture_ids), hidden_tag_set
+        fetch_hidden, list(picture_ids), hidden_tags
     )
 
 

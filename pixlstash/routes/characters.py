@@ -809,14 +809,13 @@ def create_router(server) -> APIRouter:
         """
         start = time.time()
         hidden_tags = _get_hidden_tags_from_request(server, request)
-        hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
         hidden_tag_filter = None
-        if hidden_tag_set:
+        if hidden_tags:
             hidden_tag_filter = ~exists(
                 select(Tag.id).where(
                     Tag.picture_id == Picture.id,
                     Tag.tag.is_not(None),
-                    func.lower(Tag.tag).in_(hidden_tag_set),
+                    func.lower(Tag.tag).in_(hidden_tags),
                 )
             )
 

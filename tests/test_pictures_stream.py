@@ -27,7 +27,7 @@ from PIL import Image
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.event_types import EventType
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.server import Server
@@ -744,6 +744,86 @@ def test_apply_tag_filter_1_hides_the_hidden_tags_wherever_it_is_read(shared_ser
                 assert resp.status_code == 200, (url, resp.text)
                 counts[value] = resp.json()["image_count"]
             assert counts["1"] == counts["true"] < counts["false"], (url, counts)
+    finally:
+        client.patch("/users/me/config", json={"hidden_tags": []})
+
+
+def test_a_hidden_tag_hides_every_spelling_of_it_and_no_other_tag(
+    shared_server, monkeypatch
+):
+    """A tag typed by hand is stored as it was typed, so a hidden tag hides
+    every stored spelling: underscores, spaces and capitals of any alphabet.
+    A tag that only looks alike stays, as does a picture still to be tagged."""
+    client, server = shared_server
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda q: None)
+    hidden_tags = ["long_hair", "жанна", "tag"]
+    hides = ["long hair", "long_hair", "Long_Hair", "LONG  hair", "ЖАННА"]
+    keeps = [
+        "longhair",
+        "long hairstyle",
+        "very long hair",
+        "жан",
+        TAG_PENDING_SENTINEL,
+    ]
+
+    def _insert(session):
+        ids = {}
+        for tag in hides + keeps:
+            pic = Picture(
+                file_path=f"spelled {tag}.jpg",
+                score=0,
+                imported_at=datetime.now(timezone.utc),
+            )
+            session.add(pic)
+            session.flush()
+            session.add(Tag(picture_id=pic.id, tag=tag))
+            session.add(Tag(picture_id=pic.id, tag="samovar"))
+            ids[tag] = pic.id
+        session.commit()
+        return ids
+
+    ids = server.vault.db.run_task(_insert, priority=DBPriority.IMMEDIATE)
+    set_id = client.post("/picture_sets", json={"name": "Spelled"}).json()[
+        "picture_set"
+    ]["id"]
+    for pic_id in ids.values():
+        resp = client.post(f"/picture_sets/{set_id}/members/{pic_id}")
+        assert resp.status_code == 200, resp.text
+
+    def shown(url):
+        resp = client.get(url)
+        assert resp.status_code == 200, (url, resp.text)
+        body = resp.json()
+        rows = body["pictures"] if isinstance(body, dict) else body
+        listed = {row["id"] for row in rows}
+        return [tag for tag, pic_id in ids.items() if pic_id in listed]
+
+    def count(url):
+        resp = client.get(url)
+        assert resp.status_code == 200, (url, resp.text)
+        body = resp.json()
+        if isinstance(body, list):
+            return next(s["picture_count"] for s in body if s["id"] == set_id)
+        return body["image_count"]
+
+    lists = [
+        "/pictures?fields=grid&",
+        "/pictures/search?query=samovar&threshold=0.01&",
+        f"/picture_sets/{set_id}?",
+    ]
+    counts = ["/picture_sets?", "/characters/ALL/summary?"]
+    counts.append("/projects/UNASSIGNED/summary?")
+    before = {url: count(f"{url}apply_tag_filter=true") for url in counts}
+    resp = client.patch("/users/me/config", json={"hidden_tags": hidden_tags})
+    assert resp.status_code == 200, resp.text
+    try:
+        for url in lists:
+            assert shown(f"{url}apply_tag_filter=true") == keeps, url
+            assert shown(f"{url}apply_tag_filter=false") == hides + keeps, url
+        for url in counts:
+            after = count(f"{url}apply_tag_filter=true")
+            assert before[url] - after == len(hides), url
     finally:
         client.patch("/users/me/config", json={"hidden_tags": []})
 
