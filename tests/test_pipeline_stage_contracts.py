@@ -847,6 +847,13 @@ def test_a_scrapheaped_picture_leaves_the_tag_window_and_the_tag_count(tmp_path)
             vault.db.run_immediate_read_task(lambda s: TagTask.count_missing_tags(s))
             == 1
         )
+        # The Tasks panel's Tags row reads the Vault count, not TagTask's.
+        assert (
+            vault.db.run_immediate_read_task(
+                lambda s: vault._count_missing_tags(s, set())
+            )
+            == 1
+        )
 
 
 def test_undecodable_pictures_do_not_crowd_the_tag_candidate_window(tmp_path):

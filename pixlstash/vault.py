@@ -55,6 +55,7 @@ from .tasks.ocr_task import OcrTask
 from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
+from .tasks.tag_task import taggable_picture_clauses
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from .tasks.base_task import TaskStatus
 from .tasks.device_release_task import DeviceReleaseTask
@@ -3956,14 +3957,19 @@ class Vault:
 
     @staticmethod
     def _count_missing_tags(session: Session, suppressed_ids: set[int]) -> int:
-        """Leaves out held pictures, as ``MissingTagFinder`` does."""
+        """Leaves out held, locked-set and untaggable pictures, as
+        ``MissingTagFinder`` does, so the row can reach 0."""
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
         )
         stmt = (
             select(func.count())
             .select_from(Picture)
-            .where(Picture.tags.any(has_sentinel))
+            .where(
+                Picture.tags.any(has_sentinel),
+                ~Picture.id.in_(locked_picture_id_subquery()),
+                *taggable_picture_clauses(),
+            )
         )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()

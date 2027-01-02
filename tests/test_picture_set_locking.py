@@ -1315,6 +1315,13 @@ def test_finders_exclude_stack_sibling_of_locked_member():
             assert sibling_pic not in selected, name
             # The over-blocking case: an unrelated picture is still queued.
             assert free_pic in selected, name
+        # The Tasks panel's Tags row counts only the picture the finder takes.
+        assert (
+            server.vault.db.run_immediate_read_task(
+                lambda s: server.vault._count_missing_tags(s, set())
+            )
+            == 1
+        )
     finally:
         server.close()
         temp_dir.cleanup()
