@@ -22,7 +22,6 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.likeness.likeness_utils import LikenessUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_set_candidate_ids,
     project_membership_exists_clause,
@@ -435,15 +434,26 @@ def fetch_candidate_clip_embeddings(
 
     rows = db.run_immediate_read_task(_query)
 
-    results: list[tuple[int, np.ndarray]] = []
+    # Decoded one width at a time, in one numpy pass each: an unscoped search
+    # reads every picture, and a per-row decode costs more than the matmul.
+    by_width: dict[int, tuple[list[int], list[bytes]]] = {}
     for pic_id, blob in rows:
-        emb = LikenessUtils.decode_embedding(blob)
-        if emb is None or emb.size == 0:
-            continue
-        norm = float(np.linalg.norm(emb))
-        if norm > 0:
-            emb = emb / norm
-        results.append((int(pic_id), emb))
+        # A length that is not whole float32s is corrupt, and is skipped.
+        if blob and len(blob) % 4 == 0:
+            ids, blobs = by_width.setdefault(len(blob), ([], []))
+            ids.append(int(pic_id))
+            blobs.append(blob)
+
+    results: list[tuple[int, np.ndarray]] = []
+    for ids, blobs in by_width.values():
+        # A writable bytearray and einsum's row norms keep the peak at one copy
+        # of the blobs: the division runs in place, with no squared temporary.
+        matrix = np.frombuffer(bytearray().join(blobs), dtype=np.float32)
+        matrix = matrix.reshape(len(ids), -1)
+        norms = np.sqrt(np.einsum("ij,ij->i", matrix, matrix))[:, None]
+        norms[norms == 0] = 1.0  # a zero vector stays zero
+        matrix /= norms
+        results.extend(zip(ids, matrix))
     return results
 
 

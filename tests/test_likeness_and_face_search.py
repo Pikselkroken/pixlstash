@@ -1258,6 +1258,29 @@ def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     assert ids["odd"] not in returned
 
 
+def test_clip_candidates_of_one_width_are_decoded_together():
+    """Candidates of one width come back as unit-length rows of one decoded
+    matrix; a zero vector stays zero and a blob of no whole floats is left out."""
+    v8 = np.arange(1, 9, dtype=np.float32)
+    rows = [
+        (1, v8.tobytes()),
+        (2, np.array([3, 4, 0, 0], dtype=np.float32).tobytes()),
+        (3, np.zeros(8, dtype=np.float32).tobytes()),
+        (4, (2 * v8).tobytes()),
+        (5, b"\x00" * 7),
+    ]
+    db = SimpleNamespace(run_immediate_read_task=lambda _work: rows)
+
+    got = dict(search_query_service.fetch_candidate_clip_embeddings(db, None))
+
+    assert sorted(got) == [1, 2, 3, 4]
+    np.testing.assert_allclose(got[1], v8 / np.linalg.norm(v8), rtol=1e-6)
+    np.testing.assert_allclose(got[2], [0.6, 0.8, 0, 0], rtol=1e-6)
+    np.testing.assert_array_equal(got[3], np.zeros(8))
+    # Rows of one decoded matrix, not an array per candidate.
+    assert got[1].base is not None and got[1].base is got[4].base
+
+
 @pytest.mark.parametrize(
     "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
 )
