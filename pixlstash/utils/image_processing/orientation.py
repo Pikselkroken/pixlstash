@@ -352,8 +352,8 @@ def write_orientation(file_path: str, orientation: int) -> None:
         orientation: The value to store, 1-8.
 
     Raises:
-        ValueError: If *orientation* is out of range or the format has no
-            in-place writer.
+        ValueError: If *orientation* is out of range, the format has no
+            in-place writer, or a JPEG's EXIF block cannot be written back.
         OSError: If the file cannot be read or replaced.
     """
     if orientation not in _ROTATE_CW_STEP:
@@ -531,6 +531,9 @@ def _jpeg_with_orientation(data: bytes, orientation: int, file_path: str) -> byt
     ``ImageUtils.extract_created_at_from_metadata`` reads ``DateTimeOriginal``
     out of it to date the picture. A block piexif cannot parse goes to
     :func:`_jpeg_with_pillow_exif`.
+
+    Raises:
+        ValueError: If piexif cannot write *data*'s EXIF block back.
     """
     try:
         exif_dict = piexif.load(data)
@@ -550,7 +553,14 @@ def _jpeg_with_orientation(data: bytes, orientation: int, file_path: str) -> byt
     # dropping it is what keeps the file self-consistent after a rotate.
     exif_dict["thumbnail"] = None
     exif_dict.pop("1st", None)
-    return _jpeg_with_exif(data, piexif.dump(exif_dict))
+    try:
+        return _jpeg_with_exif(data, piexif.dump(exif_dict))
+    except Exception as exc:
+        # dump writes each tag as the type piexif declares for it, not the type
+        # the file used, so a block that loaded can still fail to write back.
+        raise ValueError(
+            f"The JPEG's EXIF block cannot be written back ({exc})"
+        ) from exc
 
 
 def _jpeg_with_pillow_exif(data: bytes, orientation: int, file_path: str) -> bytes:

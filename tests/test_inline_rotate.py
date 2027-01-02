@@ -32,6 +32,7 @@ import io
 import json
 import os
 import secrets
+import struct
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -688,6 +689,40 @@ def test_a_file_that_comes_back_after_priming_is_not_turned(
     assert resp.status_code == 200, resp.text
     assert resp.json()["skipped_picture_ids"] == [picture_id]
     assert read_orientation(path) == 1
+
+
+def test_a_jpeg_whose_exif_cannot_be_written_back_is_skipped_and_the_rest_turn(
+    client, server
+):
+    """piexif loads a GPSAltitudeRef stored as a SHORT 256 but cannot pack it
+    into the BYTE that tag is declared as. That file is left as it is, and
+    the picture turned before it in the batch keeps its turn and its undo."""
+    turnable = _upload(client)
+    _counter[0] += 1
+    # IFD0 holds only the GPS pointer (to offset 26); the GPS IFD holds tag 5.
+    exif = (
+        b"Exif\x00\x00MM\x00*\x00\x00\x00\x08"
+        + struct.pack(">HHHIII", 1, 0x8825, 4, 1, 26, 0)
+        + struct.pack(">HHHIHHI", 1, 5, 3, 1, 256, 0, 0)
+    )
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), color=(_counter[0] * 7 % 256, 88, 99)).save(
+        buf, format="JPEG", exif=exif
+    )
+    result = upload_pictures_and_wait(
+        client, [("file", ("gps-altitude-ref.jpg", buf.getvalue(), "image/jpeg"))]
+    )
+    refused = result["results"][0]["picture_id"]
+    refused_bytes = _file_bytes(server, refused)
+
+    resp = _rotate(client, [turnable, refused], "cw")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["rotated_picture_ids"] == [turnable]
+    assert resp.json()["skipped_picture_ids"] == [refused]
+    assert _file_bytes(server, refused) == refused_bytes
+    assert read_orientation(_file_path(server, turnable)) == 6
+    assert _picture_row(server, turnable)["orientation"] == 6
+    assert _recorded_state(server)[1] == {str(turnable): {"orientation": 6}}
 
 
 def test_a_png_rotates_in_place_too(client, server):
