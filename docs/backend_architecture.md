@@ -9622,6 +9622,21 @@ goes from off to on, after the commit (and after any cohort demotion above).
 Both paths go through `send_if_due`, which holds one lock across the due check
 and the attempt, so the loop and the opt-in send cannot both claim a day.
 
+### 23.6 ONNX Runtime's own reports are off
+
+The official builds of ONNX Runtime report their use to Microsoft by default,
+also on Linux and macOS (seen in 1.32). Importing the library is enough: it
+stores a permanent device number and queues an event with the operating system,
+the processor model and the path of the program. Nobody agreed to that in
+PixlStash, so `pixlstash/__init__.py` sets `ORT_DISABLE_TELEMETRY=1`.
+
+- **It has to be there.** The library reads the switch once, on its first
+  import. insightface sets it too, but the start-up check loads ONNX Runtime
+  earlier.
+- **A value already in the environment is the owner's** and is kept.
+- `onnxruntime.disable_telemetry_events()` is not enough. The first event is
+  queued before it can be called.
+
 ---
 
 ## 24. Folder structure: read, commit, layout and moves
