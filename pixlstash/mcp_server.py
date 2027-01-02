@@ -1393,12 +1393,14 @@ def build_parser() -> argparse.ArgumentParser:
         "server-config.json when it started, else the scheme and port in server-config.json, "
         f"else http://127.0.0.1:{DEFAULT_PORT}.",
     )
+    # argparse reads "%" in a help text as the start of a placeholder.
+    config_path = SERVER_CONFIG_PATH.replace("%", "%%")
     parser.add_argument(
         "--server-config",
         default=None,
         help="PixlStash's server-config.json, which names the port, whether it "
         "serves https, and its certificate. Defaults to "
-        f"$PIXLSTASH_SERVER_CONFIG, else {SERVER_CONFIG_PATH}. The desktop app "
+        f"$PIXLSTASH_SERVER_CONFIG, else {config_path}. The desktop app "
         "keeps its own copy elsewhere and its shim passes that path.",
     )
     parser.add_argument(

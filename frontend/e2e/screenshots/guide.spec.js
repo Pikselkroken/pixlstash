@@ -431,6 +431,7 @@ const CONCEPTS = {
     await grid.thumbnails.first().dblclick()
     await expect(lightbox.mainImage).toBeVisible()
     await page.waitForTimeout(600)
+    await lightbox.openSection('Description')
     return frameAround([page.locator('.lightbox .rail-tags').first(), lightbox.descriptionField], 16)
   },
 

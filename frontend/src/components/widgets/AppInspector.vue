@@ -99,7 +99,7 @@
           <slot name="tabs-end" />
         </div>
       </div>
-      <div class="inspector-body">
+      <div class="inspector-body" :class="{ 'inspector-body--flush': flush }">
         <slot />
       </div>
       <!-- A pane's own action bar (the Workflow tab's Run…): outside the
@@ -132,6 +132,11 @@ defineProps({
    * became the first pane here to need `tabs` (#1313).
    */
   lightbox: { type: Boolean, default: false },
+  /**
+   * The body has no padding of its own: its sections run edge to edge and
+   * scroll themselves (`FoldList`).
+   */
+  flush: { type: Boolean, default: false },
   /**
    * `[{ value, label, closeLabel? }]`: the band above the head (#2145). A tab
    * with `closeLabel` gets a × button named by it, which emits `close-band`.
@@ -203,6 +208,7 @@ const emit = defineEmits(["update:modelValue", "update:bandValue", "close-band"]
 .inspector--lightbox {
   /* Amber on a dark panel keeps the bright amber in both themes (#1413). */
   --v-theme-accent: var(--v-theme-dark-surface-accent);
+  --fold-line: rgba(var(--v-theme-on-dark-surface), 0.12);
   background: rgb(var(--lightbox-chrome));
   border-left-color: rgba(var(--v-theme-on-dark-surface), 0.12);
   color: rgb(var(--v-theme-on-dark-surface));
@@ -222,6 +228,8 @@ const emit = defineEmits(["update:modelValue", "update:bandValue", "close-band"]
   min-height: 0;
 }
 
+/* The section names too: their own ink is the theme's, dark in the light one. */
+.inspector--lightbox .inspector-body :deep(.section-label),
 .inspector--lightbox .inspector-body :deep(.inspector-kv dt) {
   color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
@@ -369,6 +377,11 @@ const emit = defineEmits(["update:modelValue", "update:bandValue", "close-band"]
   /* --space-3 inline, not the kit's --space-4: the stats charts are drawn at a
      fixed 260px and must still fit beside a classic scrollbar. */
   padding: var(--space-4) var(--space-3) var(--space-5);
+}
+
+.inspector-body--flush {
+  gap: 0;
+  padding: 0;
 }
 
 /* A group inside the pane, named by the shared `.section-label`. Groups are
