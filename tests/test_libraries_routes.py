@@ -1042,6 +1042,36 @@ class TestInspect:
             == 200
         )
 
+    def test_a_root_that_ends_in_a_separator_holds_the_folders_under_it(
+        self, server, tmp_path, monkeypatch
+    ):
+        """A whole drive ("/", "D:\\") as a root, for this route and the picker."""
+        owner = _owner(server)
+
+        def statuses(path):
+            return {
+                route: owner.get(
+                    f"{API}/{route}", params={"path": str(path)}
+                ).status_code
+                for route in ("libraries/inspect", "filesystem/browse")
+            }
+
+        monkeypatch.setitem(
+            server._server_config, "filesystem_roots", [tmp_path.anchor]
+        )
+        assert statuses(tmp_path) == {
+            "libraries/inspect": 200,
+            "filesystem/browse": 200,
+        }
+
+        # Still a containment check: a sibling sharing a root's name is outside it.
+        root = tmp_path / "me"
+        root.mkdir()
+        sibling = tmp_path / "meow"
+        sibling.mkdir()
+        monkeypatch.setitem(server._server_config, "filesystem_roots", [str(root)])
+        assert statuses(sibling) == {"libraries/inspect": 403, "filesystem/browse": 403}
+
     def test_a_relative_path_is_refused(self, server):
         response = _owner(server).get(
             f"{API}/libraries/inspect", params={"path": "Pictures"}

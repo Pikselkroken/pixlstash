@@ -165,6 +165,18 @@ def plain_path(path: str) -> str:
     return strip_windows_namespace(path)
 
 
+def _comparable(path: str) -> str:
+    r"""*path*, already normalised, as ``path_is_within`` compares it.
+
+    ``\\nas\pics`` and ``\\nas\pics\`` are one folder, the root of a network share.
+    ``commonpath`` reads the first as a relative path and will not compare it
+    with a folder on the share, so it gets the separator.
+    """
+    path = os.path.normcase(path)
+    drive, rest = os.path.splitdrive(path)
+    return path + "\\" if drive.startswith("\\\\") and not rest else path
+
+
 def path_is_within(path: str, base: str) -> bool:
     """Whether *path* lies within *base*, lexically or after symlink resolution.
 
@@ -192,12 +204,12 @@ def path_is_within(path: str, base: str) -> bool:
     try:
         # Both spellings plain first: a ``\\?\`` prefix on one side read as
         # another drive, so "not within", and an overlap guard let it through.
-        norm_path = os.path.normcase(os.path.normpath(plain_path(path)))
-        norm_base = os.path.normcase(os.path.normpath(plain_path(base)))
+        norm_path = _comparable(os.path.normpath(plain_path(path)))
+        norm_base = _comparable(os.path.normpath(plain_path(base)))
         if os.path.commonpath([norm_path, norm_base]) == norm_base:
             return True
-        resolved_path = os.path.normcase(plain_path(real_path(path)))
-        resolved_base = os.path.normcase(plain_path(real_path(base)))
+        resolved_path = _comparable(plain_path(real_path(path)))
+        resolved_base = _comparable(plain_path(real_path(base)))
         return os.path.commonpath([resolved_path, resolved_base]) == resolved_base
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.

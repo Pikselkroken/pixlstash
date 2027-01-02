@@ -61,6 +61,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_downgrade import LAST_RELEASE, downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.utils.media_files import count_media_files, has_media_files
+from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.reference_folder_validator import (
     resolve_and_validate_folder_path,
 )
@@ -439,9 +440,7 @@ def create_router(server) -> APIRouter:
             for root in (server._server_config.get("filesystem_roots") or [])
             if isinstance(root, str) and root
         ]
-        if roots and not any(
-            resolved == root or resolved.startswith(root + os.sep) for root in roots
-        ):
+        if roots and not any(path_is_within(resolved, root) for root in roots):
             raise HTTPException(
                 status_code=403,
                 detail="Path is not within any configured filesystem root.",

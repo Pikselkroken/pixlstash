@@ -187,6 +187,39 @@ def test_path_is_within_follows_a_symlinked_root(tmp_path):
     assert path_is_within(str(real / "pic.png"), str(link))
 
 
+@pytest.mark.parametrize("root", ["\\\\nas\\pics", "\\\\nas\\pics\\"])
+def test_path_is_within_takes_both_spellings_of_a_network_share(root, monkeypatch):
+    """Wrong if a share's root holds its folders only when it ends in a separator.
+    Windows path rules, with no share asked: ``all`` is a link to the root."""
+    monkeypatch.setattr(
+        "pixlstash.utils.path_utils.os", types.SimpleNamespace(name="nt", path=ntpath)
+    )
+    monkeypatch.setattr(
+        "pixlstash.utils.path_utils.real_path",
+        lambda path: root if path.endswith("\\all") else path,
+    )
+    assert path_is_within("\\\\nas\\pics\\2024", root)
+    assert path_is_within("\\\\NAS\\Pics\\2024\\a.png", root)
+    assert path_is_within("\\\\nas\\pics", root)
+    assert path_is_within("\\\\nas\\pics\\", root)
+    assert path_is_within("\\\\nas\\pics\\2024", "\\\\nas\\pics\\all")
+
+    # Another share, one whose name starts the same, another server, a drive.
+    for outside in (
+        "\\\\nas\\music\\2024",
+        "\\\\nas\\pics2",
+        "\\\\nas\\pics2\\2024",
+        "\\\\nas2\\pics\\2024",
+        "\\\\?\\UNC\\nas\\music\\2024",
+        "\\\\.\\PhysicalDrive0",
+        "\\\\nas",
+        "D:\\pics\\2024",
+        "pics\\2024",
+    ):
+        assert not path_is_within(outside, root), outside
+        assert not path_is_within(root, outside), outside
+
+
 _EXTENDED = "\\\\?\\"
 
 
