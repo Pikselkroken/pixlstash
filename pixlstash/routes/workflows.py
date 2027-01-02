@@ -140,6 +140,7 @@ from pixlstash.services.comfyui_recipe_service import (
     FILE_SAVE_NODE_CLASSES,
     LORA_DIGEST_FIELD_RE,
     LORA_FILENAME_FIELD_RE,
+    lora_row_field,
     MAX_SEED_64,
     PIXLSTASH_ADAPTER_LOADER,
     PIXLSTASH_MULTI_ADAPTER_LOADER,
@@ -7215,18 +7216,16 @@ def create_router(server) -> APIRouter:
             # strength fills it when the two-widget spelling is absent rather
             # than being silently dropped. A numbered slot (a stacker's
             # `lora_name_2`, the multi-adapter loader's `adapter_sha256_2`)
-            # has its own widgets, numbered the same.
-            row = re.search(r"_\d+$", item.field)
-            suffix = row.group(0) if row else ""
-            clip = f"strength_clip{suffix}"
+            # has its own widgets, numbered the same, and a row of ComfyUI's
+            # stack loaders (`loras.0.lora_name`) has its own too.
+            both = lora_row_field(item.field, "strength_model")
+            clip = lora_row_field(item.field, "strength_clip")
             clip_strength = item.strength_clip
-            if clip_strength is None and inputs.get(clip) == inputs.get(
-                f"strength_model{suffix}"
-            ):
+            if clip_strength is None and inputs.get(clip) == inputs.get(both):
                 # One number for both stays one; two set apart were meant so.
                 clip_strength = item.strength_model
             if item.strength_model is not None:
-                for name in (f"strength_model{suffix}", f"strength{suffix}"):
+                for name in (both, lora_row_field(item.field, "strength")):
                     if name in inputs and not isinstance(inputs[name], list):
                         inputs[name] = item.strength_model
                         break

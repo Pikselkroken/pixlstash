@@ -596,6 +596,93 @@ def test_a_lora_feeding_an_unnamed_saver_is_still_credited():
     assert extract_generation_info(graph)["loras"] == ["style.safetensors"]
 
 
+def _stack_graph() -> dict:
+    """ComfyUI's two stack loaders, sharing a LoRA; one row is switched off."""
+    return {
+        "1": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "base.safetensors"},
+        },
+        "2": {
+            "class_type": "LoadLoraModel",
+            "inputs": {
+                "model": ["1", 0],
+                "loras": 2,
+                "loras.0.lora_name": "style.safetensors",
+                "loras.0.strength": 0.8,
+                "loras.0.enabled": True,
+                "loras.1.lora_name": "off.safetensors",
+                "loras.1.strength": 1.0,
+                "loras.1.enabled": False,
+            },
+        },
+        "3": {
+            "class_type": "LoadLoraTextEncoder",
+            "inputs": {
+                "clip": ["1", 1],
+                "loras": 2,
+                "loras.0.lora_name": "style.safetensors",
+                "loras.0.strength": 0.8,
+                "loras.0.enabled": True,
+                "loras.1.lora_name": "words.safetensors",
+                "loras.1.strength": 0.5,
+                "loras.1.enabled": True,
+            },
+        },
+        "4": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["3", 0], "text": "a fox"},
+        },
+        "5": {
+            "class_type": "KSampler",
+            "inputs": {"model": ["2", 0], "positive": ["4", 0], "seed": 1},
+        },
+        "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0]}},
+    }
+
+
+def test_the_loras_of_comfyuis_stack_loaders_are_credited_once_each():
+    graph = _stack_graph()
+    assert extract_generation_info(graph)["loras"] == [
+        "style.safetensors",
+        "words.safetensors",
+    ]
+    # A loader's slots are kept apart, whatever they name.
+    assert loaded_model_widgets(graph) == [
+        ("ckpt_name", "base.safetensors"),
+        ("loras.0.lora_name", "style.safetensors"),
+        ("loras.0.lora_name", "style.safetensors"),
+        ("loras.1.lora_name", "words.safetensors"),
+    ]
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_an_editor_file_lists_the_rows_of_a_stack_loader(named: bool) -> None:
+    """The editor writes the number of rows as the first value and declares no
+    input for it. Newer files also name each value."""
+    rows = [("style.safetensors", 0.8, True), ("off.safetensors", 1, False)]
+    fields = [
+        f"loras.{row}.{part}"
+        for row in range(len(rows))
+        for part in ("lora_name", "strength", "enabled")
+    ]
+    values = [len(rows), *(value for row in rows for value in row)]
+    node = {
+        "id": 2,
+        "type": "LoadLoraModel",
+        "inputs": [
+            {"name": "model", "type": "MODEL", "link": None},
+            *({"name": f, "type": "*", "widget": {"name": f}} for f in fields),
+        ],
+        "widgets_values": values,
+    }
+    if named:
+        node["widgets_values_named"] = dict(zip(["loras", *fields], values))
+    ui = {"nodes": [node], "links": []}
+    assert extract_generation_info(ui)["loras"] == ["style.safetensors"]
+    assert loaded_model_widgets(ui) == [("loras.0.lora_name", "style.safetensors")]
+
+
 def test_a_graph_of_loaders_alone_credits_them_all():
     """Nothing in it says what ran, so nothing is taken out."""
     graph = {

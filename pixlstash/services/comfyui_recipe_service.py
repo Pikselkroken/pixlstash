@@ -113,7 +113,10 @@ INPUT_IMAGE_FIELDS: dict[str, tuple[str, ...]] = {
 # rule for detect_lora_targets - see its docstring for why this is a field
 # name and not a class list. The numbered form is how a stacker spells its
 # second and third slot (`lora_name_2`), and each of those is a slot of its own.
-LORA_FILENAME_FIELD_RE = re.compile(r"^lora_name(_\d+)?$")
+# ComfyUI's own stack loaders (`LoadLoraModel`, `LoadLoraTextEncoder`) repeat a
+# group of widgets instead and name each row by the group and its number:
+# `loras.0.lora_name`.
+LORA_FILENAME_FIELD_RE = re.compile(r"^(?:[^.]+\.\d+\.)?lora_name(_\d+)?$")
 LORA_DIGEST_FIELDS = ("adapter_sha256", "lora_sha256")
 # The same names as a PATTERN, for the different question "is this widget a
 # LoRA slot at all?" - which `workflow_identity.is_lora_widget` asks of a
@@ -394,6 +397,9 @@ def find_input_spec(node_spec: Any, field: str) -> tuple[Any, dict] | None:
     ``object_info[class]["input"]` splits into ``required`` / ``optional`` /
     ``hidden`` groups; only the first two carry values a graph sets.
 
+    A row of a repeated group (``loras.0.lora_name``) is declared once, in the
+    template of its group.
+
     Returns:
         The raw spec pair, or ``None`` when the field is not declared.
     """
@@ -402,6 +408,19 @@ def find_input_spec(node_spec: Any, field: str) -> tuple[Any, dict] | None:
     inputs = node_spec.get("input")
     if not isinstance(inputs, dict):
         return None
+    found = _declared_input(inputs, field)
+    row = re.fullmatch(r"([^.]+)\.\d+\.([^.]+)", field) if found is None else None
+    if row is None:
+        return found
+    repeated = _declared_input(inputs, row.group(1))
+    template = repeated[1].get("template") if repeated is not None else None
+    if not isinstance(template, dict):
+        return None
+    return _declared_input(template, row.group(2))
+
+
+def _declared_input(inputs: dict, field: str) -> tuple[Any, dict] | None:
+    """The spec pair *inputs* declares under the name *field*, or ``None``."""
     for group in ("required", "optional"):
         group_spec = inputs.get(group)
         if not isinstance(group_spec, dict) or field not in group_spec:
@@ -1348,7 +1367,7 @@ def apply_seeds(prompt_graph: dict, targets: list[dict], seed: int | None) -> in
     return written
 
 
-def detect_lora_targets(prompt_graph: dict) -> list[dict]:
+def detect_lora_targets(prompt_graph: dict, *, with_off: bool = False) -> list[dict]:
     """Find every LoRA slot in *prompt_graph* a shelf adapter can be put into.
 
     By **field name**, not by class: every pack that wraps ComfyUI's own LoRA
@@ -1358,7 +1377,10 @@ def detect_lora_targets(prompt_graph: dict) -> list[dict]:
     quietly refuse the rest. The same reasoning as :func:`detect_seed_targets`,
     one step cheaper: no ``object_info`` is needed, because the field's name is
     the whole rule. A stacker's numbered widgets (``lora_name_1``,
-    ``lora_name_2``) count too, each as its own slot.
+    ``lora_name_2``) count too, each as its own slot, and so do the rows of
+    ComfyUI's own stack loaders (``loras.0.lora_name``). A row that is switched
+    off is left out: ComfyUI skips it, so it holds no LoRA the graph uses.
+    *with_off* lists it too, for a caller that asks what the graph names.
 
     **The known reach is a stacker that does not name its slots that way**:
     rgthree's Power Lora Loader holds them as dicts under ``lora_1``, so this
@@ -1382,7 +1404,7 @@ def detect_lora_targets(prompt_graph: dict) -> list[dict]:
 
     Returns:
         ``[{"node_id", "class_type", "field", "value", "by", "strengths"}, …]``,
-        ``strengths`` being :func:`_lora_strengths` for that slot.
+        ``strengths`` being :func:`lora_strengths` for that slot.
     """
     targets: list[dict] = []
     for node_id, node in (prompt_graph or {}).items():
@@ -1391,7 +1413,12 @@ def detect_lora_targets(prompt_graph: dict) -> list[dict]:
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
-        fields = [f for f in inputs if LORA_FILENAME_FIELD_RE.match(str(f))]
+        fields = [
+            f
+            for f in inputs
+            if LORA_FILENAME_FIELD_RE.match(str(f))
+            and (with_off or not lora_row_is_off(inputs, f))
+        ]
         # One digest slot per spelling-free row: the pack has called the
         # first widget both things, and a node carrying two names is still
         # one adapter to load.
@@ -1411,13 +1438,52 @@ def detect_lora_targets(prompt_graph: dict) -> list[dict]:
                     "field": field,
                     "value": value,
                     "by": "digest" if field in digests else "filename",
-                    "strengths": _lora_strengths(inputs, field),
+                    "strengths": lora_strengths(inputs, field),
                 }
             )
     return targets
 
 
-def _lora_strengths(inputs: dict, field: str) -> dict:
+def lora_row_field(field: str, name: str) -> str:
+    """The widget *name* of the row that the LoRA slot *field* stands in.
+
+    A stacker numbers the widgets of one row alike (``lora_name_2`` and
+    ``strength_model_2``, ``adapter_sha256_2`` and the same). ComfyUI's stack
+    loaders put the row in front (``loras.1.lora_name`` and
+    ``loras.1.strength``).
+    """
+    group, dot, slot = field.rpartition(".")
+    number = re.search(r"_\d+$", slot)
+    return f"{group}{dot}{name}{number.group(0) if number else ''}"
+
+
+def lora_row_is_off(inputs: dict, field: str) -> bool:
+    """Whether *field* names a LoRA in a row that ComfyUI skips.
+
+    Only the rows of ComfyUI's stack loaders have such a switch.
+    """
+    return "." in field and inputs.get(lora_row_field(field, "enabled")) is False
+
+
+def drop_lora_row(inputs: dict, field: str) -> None:
+    """Take the row of the LoRA slot *field* out of a stack loader's *inputs*.
+
+    The rows after it move up, as they do when the row is removed in ComfyUI.
+    """
+    group, number, _slot = field.split(".")
+    moved = {}
+    for name in list(inputs):
+        row = re.fullmatch(rf"{re.escape(group)}\.(\d+)\.(.+)", name)
+        if row is not None and int(row.group(1)) >= int(number):
+            value = inputs.pop(name)
+            if int(row.group(1)) > int(number):
+                moved[f"{group}.{int(row.group(1)) - 1}.{row.group(2)}"] = value
+    inputs.update(moved)
+    if isinstance(inputs.get(group), int):
+        inputs[group] -= 1
+
+
+def lora_strengths(inputs: dict, field: str) -> dict:
     """The strengths applied beside the LoRA slot named by *field*.
 
     A stacker that numbers its widgets in step - ``lora_name_2`` weighted by
@@ -1428,19 +1494,18 @@ def _lora_strengths(inputs: dict, field: str) -> dict:
     is the core loader's spelling, as the slot rule above is. A wired strength is computed at run time and has no
     value to report, so it is left out rather than reported as its link.
 
+    A slot with one ``strength`` reports it as ``model``, also where it is the
+    text encoder's: it is the only number that slot has.
+
     Returns:
         ``{"model": float, "clip": float}``, either key absent when the node
         does not carry it.
     """
-    # The row's own number, off whichever field names the slot: a stacker's
-    # `lora_name_2` and the multi-adapter loader's `adapter_sha256_2` alike.
-    row = re.search(r"_\d+$", field)
-    suffix = row.group(0) if row else ""
     strengths: dict[str, float] = {}
     for key, widget in _LORA_STRENGTH_FIELDS:
-        value = inputs.get(f"{widget}{suffix}")
+        value = inputs.get(lora_row_field(field, widget))
         if value is None and key == "model":
-            value = inputs.get(f"strength{suffix}")
+            value = inputs.get(lora_row_field(field, "strength"))
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
         # A non-finite strength is refused rather than reported: the graph is
@@ -2906,10 +2971,6 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
 # `insert_adapter` makes it. Every link is typed from `object_info`, never from
 # an input's name, for the reason the insertion planner gives.
 
-# A stacker spells its second and later slot with a number. Its slots are one
-# node, so they cannot be put in order against other loaders.
-_NUMBERED_LORA_FIELD_RE = re.compile(r"^lora_name_\d+$")
-
 
 def lora_display_name(value: str) -> str:
     """A LoRA as the owner reads it: the file's basename, without its extension."""
@@ -2954,7 +3015,11 @@ def _chain_loader(node_id: str, node: dict, object_info: dict) -> dict | None:
     inputs = node["inputs"]
     class_type = node.get("class_type")
     slots = detect_lora_targets({node_id: node})
-    numbered = [f for f in inputs if _NUMBERED_LORA_FIELD_RE.match(str(f))]
+    # A stacker numbers its slots, or the rows they stand in. Its slots are one
+    # node, so they cannot be put in order against other loaders.
+    numbered = [
+        f for f in inputs if f != "lora_name" and LORA_FILENAME_FIELD_RE.match(str(f))
+    ]
     if not slots and not numbered:
         return None
     if numbered or len(slots) != 1:

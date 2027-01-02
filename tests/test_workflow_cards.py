@@ -51,7 +51,11 @@ from pixlstash.hub.workflow_card_writes import (
     set_model_fix,
 )
 from pixlstash.hub.workflow_group_writes import create_manual_workflow
-from pixlstash.services.workflow_card_service import _figures, _superseded_variants
+from pixlstash.services.workflow_card_service import (
+    _figures,
+    _slot_strength,
+    _superseded_variants,
+)
 from pixlstash.services.workflow_library_service import CoverCandidate
 from pixlstash.services.workflow_identity import (
     CORE_VERSION,
@@ -60,6 +64,7 @@ from pixlstash.services.workflow_identity import (
     STRUCTURAL,
     UPSCALE,
     WORKFLOW_KEY_VERSION,
+    Slot,
     core_node_labels,
     loader_swaps,
     topology_node_labels,
@@ -2694,3 +2699,39 @@ def test_a_recovered_lora_the_shelf_does_not_hold_is_drawn_as_an_adapter(hub):
         ["Dev", "1"],
         None,
     )
+
+
+@pytest.mark.parametrize(
+    ("widget", "strength"),
+    [
+        ("lora_name", 0.1),
+        ("adapter_sha256", 0.1),
+        ("adapter_sha256_2", 0.2),
+        ("lora_name_3", 0.3),
+        ("loras.0.lora_name", 0.4),
+        ("loras.1.lora_name", 0.5),
+        ("loras.2.lora_name", None),
+    ],
+)
+def test_a_loras_strength_is_read_from_its_own_row(widget, strength):
+    """A later row read the first row's strength, or none."""
+    document = {
+        "7": {
+            "inputs": {
+                "strength_model": 0.1,
+                "strength_model_2": 0.2,
+                "strength_3": 0.3,
+                "loras.0.strength": 0.4,
+                "loras.1.strength": 0.5,
+            }
+        }
+    }
+    slot = Slot(
+        label="a",
+        node_id="7",
+        class_type="Loader",
+        widget=widget,
+        asset="style",
+        is_lora=True,
+    )
+    assert _slot_strength(document, slot) == strength

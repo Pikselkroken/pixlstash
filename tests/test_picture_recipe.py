@@ -174,6 +174,33 @@ def test_a_stacker_keeps_its_slots_and_their_own_strengths_apart():
     assert slots["second.safetensors"]["strength"] == pytest.approx(0.9)
 
 
+def test_comfyuis_stack_loader_lists_the_rows_that_are_on():
+    """One row per LoRA, each with its strength; a row switched off did nothing."""
+    graph = {
+        "5": {
+            "class_type": "LoadLoraModel",
+            "inputs": {
+                "model": ["1", 0],
+                "loras": 3,
+                "loras.0.lora_name": "First.safetensors",
+                "loras.0.strength": 0.4,
+                "loras.0.enabled": True,
+                "loras.1.lora_name": "Off.safetensors",
+                "loras.1.strength": 1.0,
+                "loras.1.enabled": False,
+                "loras.2.lora_name": "Third.safetensors",
+                "loras.2.strength": 0.9,
+                "loras.2.enabled": True,
+            },
+        }
+    }
+    slots = _named(_model_slots(graph, ([], [])))
+    assert {name: slot["strength"] for name, slot in slots.items()} == {
+        "first.safetensors": pytest.approx(0.4),
+        "third.safetensors": pytest.approx(0.9),
+    }
+
+
 def test_one_file_loaded_twice_at_one_strength_is_one_row():
     graph = {
         "5": {

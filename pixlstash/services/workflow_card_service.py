@@ -68,6 +68,7 @@ from pixlstash.services.comfyui_recipe_service import (
     as_stock_loaders,
     sanitize_prompt_graph,
 )
+from pixlstash.services.comfyui_recipe_service import lora_strengths as slot_strengths
 from pixlstash.services.model_shelf_service import (
     adapter_digest_index,
     character_lora_hashes,
@@ -1787,20 +1788,9 @@ def workflow_defaults(
             if slot.is_lora:
                 loaded.add(slot.asset)
                 lora_widgets[slot.asset] = slot.widget
-                # The slot's own strength: a numbered slot (a stacker's, a
-                # row of the multi-adapter loader) numbers its widget alike.
-                row = re.search(r"_\d+$", slot.widget)
-                strength = (
-                    (document.get(slot.node_id) or {})
-                    .get("inputs", {})
-                    .get(f"strength_model{row.group(0) if row else ''}")
-                )
-                if isinstance(strength, (int, float)) and not isinstance(
-                    strength, bool
-                ):
-                    lora_strengths.setdefault(slot.asset, Counter())[
-                        float(strength)
-                    ] += 1
+                strength = _slot_strength(document, slot)
+                if strength is not None:
+                    lora_strengths.setdefault(slot.asset, Counter())[strength] += 1
                 continue
             kind = model_fix_kind(slot.class_type, slot.widget)
             names = addresses.get(slot.node_id, [])
@@ -2266,14 +2256,16 @@ def lora_modal_strength(
         for slot in reads[structural_hash].slots:
             if not (slot.is_lora and slot.asset == asset):
                 continue
-            strength = (
-                (document.get(slot.node_id) or {})
-                .get("inputs", {})
-                .get("strength_model")
-            )
-            if isinstance(strength, (int, float)) and not isinstance(strength, bool):
-                seen[float(strength)] += 1
+            strength = _slot_strength(document, slot)
+            if strength is not None:
+                seen[strength] += 1
     return _mode(seen) if seen else None
+
+
+def _slot_strength(document: dict, slot: Slot) -> Optional[float]:
+    """The strength beside the LoRA slot *slot* of *document*, or ``None``."""
+    inputs = (document.get(slot.node_id) or {}).get("inputs", {})
+    return slot_strengths(inputs, slot.widget).get("model")
 
 
 def _shelf_asset(hub: HubDatabase, sha256: str) -> tuple[str, Optional[str]]:

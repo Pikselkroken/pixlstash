@@ -820,7 +820,8 @@ run of pictures alone runs each picture's own graph with no workflow default.
 Each `RunGroup` carries `workflow_id`: the one named, or the workflow of the
 picture's variant (null for a picture in none). Then `prompt`, `negative`, `loras: [{node_id, field, sha256,
 strength_model?, strength_clip?}]` (**one slot is a node AND a field**, so a
-stacker's `lora_name_1` and `lora_name_2` are two slots), `values:
+stacker's `lora_name_1` and `lora_name_2` are two slots, as are
+`loras.0.lora_name` and `loras.1.lora_name`), `values:
 [{slot_label, input_name, value}]` addressed the way a card's defaults are,
 `count`, `seed_mode: "new" | "keep" | "fixed"` with `seed`,
 `destination: {set_id?, project_id?, character_id?}`, `character_id`,

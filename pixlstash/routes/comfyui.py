@@ -1241,7 +1241,7 @@ def people_loras_in(hub, vault, graph: dict) -> list[dict]:
     owners = lora_owners(vault)
     if not owners:
         return []
-    targets = detect_lora_targets(graph)
+    targets = detect_lora_targets(graph, with_off=True)
     digests = slot_digests(targets, adapter_digest_index(hub))
     # (digest, the file the slot names when it names one)
     held: dict[tuple[str, str], tuple[str, str]] = {}
