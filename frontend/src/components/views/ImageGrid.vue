@@ -54,6 +54,7 @@
     @show-picture="followLightboxStep"
     @delete-picture="handleLightboxDelete"
     @edit-more-options="openRunFromEditTab"
+    @segment="openLightboxSegmentDialog"
   />
   <ImageImporter
     ref="imageImporterRef"
@@ -207,7 +208,7 @@
       @share-picture="handleLightboxShare"
       @find-similar-faces="handleLightboxFindSimilarFaces"
       @reverse-image-search="handleLightboxReverseImageSearch"
-      @segment="openLightboxSegmentDialog"
+      @segment="openLightboxSegmentDialog(lightboxCtxImage)"
       @delete-selected="handleLightboxDelete()"
       @remove-from-group="handleLightboxScrapheapRestore"
       @use-as-input="runWorkflowOnPicture"
@@ -9722,8 +9723,8 @@ function handleLightboxFindSimilarFaces(faceId) {
   reloadIfSearchUnchanged(before);
 }
 
-function openLightboxSegmentDialog() {
-  const id = lightboxCtxImage.value?.id;
+function openLightboxSegmentDialog(img) {
+  const id = img?.id;
   if (id == null || isReadOnly.value) return;
   segmentTargetIds.value = [id];
   segmentPrompt.value = "";
@@ -9871,11 +9872,20 @@ async function confirmSegment() {
     noticeStore.error(`${what} ${errorDetail(err)}`, { key: "detect-objects" });
   }
   if (!queued) return;
-  lightboxRef.value?.showSegmentation();
+  lightboxRef.value?.showSegmentation(ids.slice(0, queued));
   // Nudge the tasks poller so the activity light / Tasks-tab pulse appear
   // within one poll RTT instead of up to the 5 s idle interval later.
   tasksStore.nudge();
 }
+
+// Synchronous, so every run is heard: the lightbox's `detectionUpdate` prop
+// only carries the last of two signals that arrive in one flush.
+watch(
+  () => wsStore.wsDetectionUpdate,
+  (update) =>
+    lightboxRef.value?.segmentationFinished?.(update?.pictureIds ?? []),
+  { flush: "sync" },
+);
 
 const { detectFacesAgain } = useFaceRedetect();
 

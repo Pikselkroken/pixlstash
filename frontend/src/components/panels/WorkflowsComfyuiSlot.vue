@@ -73,6 +73,7 @@
         class="ctx-item wcs-row"
         role="menuitemradio"
         :aria-checked="String(row.current)"
+        :disabled="!!row.unsupported"
         :data-testid="`workflows-comfyui-row-${row.id}`"
         @click="pick(row)"
       >
@@ -176,6 +177,7 @@ const STATUS = {
   connected: "Connected",
   offline: "Offline",
   unknown: "Not checked",
+  unsupported: "Not supported",
 };
 
 // As the server matches them: case and a trailing slash aside.
@@ -206,7 +208,9 @@ function describe(entry) {
   const answer = answers[urlKey(entry.url)];
   let state = entry.status || "checking";
   let gpu = gpuLabel(entry.gpu, entry.vram_mb);
-  if (answer === "failed") state = "unknown";
+  // On another computer, kept from an older version (#5396): never run on.
+  if (entry.unsupported) state = "unsupported";
+  else if (answer === "failed") state = "unknown";
   else if (answer) {
     state = answer.reachable ? "connected" : "offline";
     gpu = answer.reachable ? gpuLabel(answer.gpu, answer.vram_mb) : "";
@@ -219,6 +223,7 @@ function describe(entry) {
     current: sameUrl(entry.url, filterStore.comfyuiUrl),
     state,
     gpu,
+    unsupported: entry.unsupported || "",
   };
 }
 
@@ -316,7 +321,7 @@ watch(open, async (on) => {
     return;
   }
   await load();
-  rows.value.forEach((row) => check(row.url));
+  rows.value.filter((row) => !row.unsupported).forEach((row) => check(row.url));
 });
 
 /** Run on *row* from now on: what the config PATCH of `comfyui_url` does. */

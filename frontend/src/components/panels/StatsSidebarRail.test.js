@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { ref } from "vue";
+import { ref, watch } from "vue";
 
 const getPictureStats = vi.fn();
 const getPictureMetadata = vi.fn();
@@ -57,6 +57,8 @@ vi.mock("../../api/tagGroups", () => ({
   })),
 }));
 
+import FoldList from "../widgets/FoldList.vue";
+import RailPicture from "./RailPicture.vue";
 import RailTags from "./RailTags.vue";
 import StatsSidebar from "./StatsSidebar.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
@@ -69,6 +71,7 @@ import { useSelectionTags } from "../../composables/useSelectionTags";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useWsStore } from "../../stores/useWsStore";
+import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
@@ -159,6 +162,7 @@ const title = (wrapper) => wrapper.find('[data-testid="rail-title"]').text();
 beforeEach(() => {
   setActivePinia(createPinia());
   window.localStorage.clear();
+  resetFoldSections();
   useSidebarStore().statsOpen = true;
   getPictureStats.mockReset().mockResolvedValue({
     total: 111,
@@ -200,8 +204,7 @@ describe("the rail's head row", () => {
     expect(
       wrapper.find('[data-testid="rail-title"] .tip').attributes("data-text"),
     ).toBe(DETAILS[7].description);
-    // The file name is a property instead, folded until asked for.
-    await wrapper.find('[aria-label="Expand Properties"]').trigger("click");
+    // The file name is in the File section instead.
     expect(wrapper.find(".rail-picture__props").text()).toContain(
       "IMG_2291.jpg",
     );
@@ -254,7 +257,7 @@ describe("the rail's head row", () => {
   it("counts several and clears them", async () => {
     const wrapper = mountRail();
     await select(wrapper, [7, 8, 9]);
-    expect(title(wrapper)).toBe("3 pictures");
+    expect(title(wrapper)).toBe("3 pictures selected");
     await wrapper.find(".rail-clear").trigger("click");
     expect(useSelectionStore().selectedImageIds).toEqual([]);
     await flush();
@@ -769,28 +772,25 @@ describe("the rail's rating strip", () => {
 });
 
 describe("the rail's sections", () => {
-  it("stay open across a change of selection once opened", async () => {
+  it("stay as they were left across a change of selection", async () => {
     const wrapper = mountRail();
     await select(wrapper, [7]);
-    const propsToggle = () =>
-      wrapper
-        .findAll(".section-head__chevron")
-        .find((b) => b.attributes("aria-label")?.endsWith("Properties"));
-    // Collapsed state is the session's, so an earlier test may have opened it.
-    if (propsToggle().attributes("aria-expanded") === "false") {
-      await propsToggle().trigger("click");
-    }
-    expect(wrapper.find(".rail-picture__props").exists()).toBe(true);
+    const file = () => wrapper.find('section[aria-label="File"]');
+    const toggle = () => file().find(".section-head__chevron");
+    const folded = () => file().find(".fold-section__clip").attributes("inert") !== undefined;
+    expect(folded()).toBe(false);
+    await toggle().trigger("click");
+    expect(folded()).toBe(true);
 
     // Another picture, then several, then one again: each remounts the body.
     await select(wrapper, [8]);
-    expect(wrapper.find(".rail-picture__props").exists()).toBe(true);
+    expect(folded()).toBe(true);
     await select(wrapper, [7, 8]);
     await select(wrapper, [7]);
-    expect(propsToggle().attributes("aria-expanded")).toBe("true");
+    expect(toggle().attributes("aria-expanded")).toBe("false");
 
-    await propsToggle().trigger("click");
-    expect(wrapper.find(".rail-picture__props").exists()).toBe(false);
+    await toggle().trigger("click");
+    expect(folded()).toBe(false);
   });
 });
 
@@ -799,17 +799,10 @@ describe("the File property's Show in folder", () => {
     sessionContext.value = null;
   });
 
-  // Properties folds by default and keeps its state across tests: open it.
-  async function openProperties(wrapper) {
-    const toggle = wrapper.find('[aria-label="Expand Properties"]');
-    if (toggle.exists()) await toggle.trigger("click");
-  }
-
   it("opens the selected picture's folder", async () => {
     openPictureLocation.mockReset().mockResolvedValue({ status: "ok" });
     const wrapper = mountRail();
     await select(wrapper, [7]);
-    await openProperties(wrapper);
     const button = wrapper.find('.rail-picture__file button[aria-label="Show in folder"]');
     expect(button.find(".tip").attributes("data-text")).toBe("Show in folder");
     await button.trigger("click");
@@ -820,7 +813,6 @@ describe("the File property's Show in folder", () => {
     sessionContext.value = { is_owner: false, scope: "READ" };
     const wrapper = mountRail();
     await select(wrapper, [7]);
-    await openProperties(wrapper);
     expect(wrapper.find(".rail-picture__props").text()).toContain(
       "IMG_2291.jpg",
     );
@@ -829,6 +821,21 @@ describe("the File property's Show in folder", () => {
 });
 
 describe("several pictures' ratings", () => {
+  it("claim nothing on the folded head until a card is loaded", async () => {
+    foldSection("ratings");
+    const wrapper = mountRail();
+    const head = () =>
+      wrapper.find('section[aria-label="Ratings"] .section-head').text();
+    useSelectionStore().selectedImageIds = [7, 8];
+    await wrapper.setProps({ pictures: [] });
+    await flush();
+    expect(head()).toBe("Ratings");
+    await wrapper.setProps({ pictures: [{ ...CARDS[7], score: 0 }] });
+    expect(head()).toContain("None rated");
+    await wrapper.setProps({ pictures: [CARDS[7], CARDS[9]] });
+    expect(head()).toContain("2 of 2 rated, average 2.0");
+  });
+
   it("count each rating among the loaded cards", async () => {
     const wrapper = mountRail();
     await select(wrapper, [7, 8, 9]);
@@ -905,20 +912,12 @@ describe("a step to another picture", () => {
   });
 
   // #3341: the next picture's details and tags are cleared while they are
-  // read; a column that shrank meanwhile would pull the scroll to the top.
-  it("keeps the rail's height until the next picture's details and tags land", async () => {
-    // Tall while a picture is settled, short while its tags are read: a hold
-    // measured after the column emptied would be the short height.
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
-      function height() {
-        return this.textContent.includes("Reading tags") ? 300 : 900;
-      },
-    );
+  // read; the sections must not shrink meanwhile and pull the rest up.
+  it("holds the sections until the next picture's details and tags land", async () => {
     const wrapper = mountRail();
     await select(wrapper, [7]);
-    const railHeight = () =>
-      wrapper.find(".rail-picture").element.style.minHeight;
-    expect(railHeight()).toBe("");
+    const held = () => wrapper.findComponent(FoldList).props("hold");
+    expect(held()).toBe(false);
 
     let landDetails;
     getPictureMetadata.mockImplementationOnce(
@@ -929,15 +928,81 @@ describe("a step to another picture", () => {
       () => new Promise((resolve) => (landTags = resolve)),
     );
     await select(wrapper, [8]);
-    expect(railHeight()).toBe("900px");
+    expect(held()).toBe(true);
 
     landDetails(DETAILS[8]);
     await flush();
-    expect(railHeight()).toBe("900px");
+    expect(held()).toBe(true);
 
     landTags([]);
     await flush();
-    expect(railHeight()).toBe("");
+    expect(held()).toBe(false);
+  });
+
+  it("adds and removes no section until the step is over", async () => {
+    const wrapper = mountRail();
+    await select(wrapper, [8]);
+    const names = () =>
+      wrapper.findAll(".fold-section").map((s) => s.attributes("aria-label"));
+    const before = names();
+    expect(before).not.toContain("Rejected");
+    expect(before).not.toContain("Colours");
+
+    getPictureMetadata.mockResolvedValueOnce({
+      ...DETAILS[7],
+      colour_shares: [60, 40, ...Array(10).fill(0)],
+    });
+    listTagPredictions.mockResolvedValueOnce([
+      { tag: "umbrella", status: "REJECTED", confidence: 0.4 },
+    ]);
+    let landTags;
+    bulkFetchTags.mockImplementationOnce(
+      () => new Promise((resolve) => (landTags = resolve)),
+    );
+    await select(wrapper, [7]);
+    expect(names()).toEqual(before);
+    landTags([]);
+    await flush();
+    expect(names()).toContain("Rejected");
+    expect(names()).toContain("Colours");
+
+    // And back, to a picture with neither: they stay until the tags land.
+    listTagPredictions.mockResolvedValueOnce([]);
+    bulkFetchTags.mockImplementationOnce(
+      () => new Promise((resolve) => (landTags = resolve)),
+    );
+    await select(wrapper, [8]);
+    expect(names()).toContain("Rejected");
+    expect(names()).toContain("Colours");
+    landTags([]);
+    await flush();
+    expect(names()).toEqual(before);
+  });
+
+  it("lets go when the next picture's details cannot be read", async () => {
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    getPictureMetadata.mockRejectedValueOnce(new Error("gone"));
+    await select(wrapper, [8]);
+    expect(wrapper.findComponent(FoldList).props("hold")).toBe(false);
+  });
+
+  // The old details go in the same tick as the id changes, so the hold can
+  // never be let go by the last picture's.
+  it("never shows the pane the next id with the last picture's details", async () => {
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    const pane = wrapper.findComponent(RailPicture);
+    const seen = [];
+    const stop = watch(
+      () => [pane.props("pictureId"), pane.props("image")?.id],
+      (pair) => seen.push(pair),
+    );
+    await select(wrapper, [8]);
+    stop();
+    expect(pane.props("image").id).toBe(8);
+    expect(wrapper.findComponent(FoldList).props("hold")).toBe(false);
+    expect(seen).not.toContainEqual([8, 7]);
   });
 
   it("aborts the picture's reads when the rail goes instead", async () => {
@@ -1288,11 +1353,12 @@ describe("the faces", () => {
     const wrapper = mountRail();
     await select(wrapper, [7]);
     const style = wrapper.find(".rail-face__crop").attributes("style");
-    // Scaled by the shorter side (42 / 100): the picture is 336 x 252 px and
-    // the face's 84 px width is centred in the 42 px box.
-    expect(style).toContain("background-size: 336px 252px");
-    expect(style).toContain("background-position: -63px -42px");
-    expect(wrapper.find(".rail-face__name").text()).toBe("Unknown");
+    // Scaled by the shorter side (48 / 100): the picture is 384 x 288 px and
+    // the face's 96 px width is centred in the 48 px box.
+    expect(style).toContain("background-size: 384px 288px");
+    expect(style).toContain("background-position: -72px -48px");
+    // The name is on the pencil beside it.
+    expect(wrapper.find(".rail-face-edit").text()).toBe("Unknown");
   });
 
   it("drop their names past three and end in a +N tile", async () => {

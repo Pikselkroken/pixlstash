@@ -254,7 +254,7 @@ describe("Lightbox shows the stack chip on a result that stacked itself", () => 
     expect(shownId(wrapper)).toBe(32);
     expect(getStackMock).toHaveBeenCalledWith("s2");
     expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
-      "2 of 2 in this stack",
+      "2 / 2 in this stack",
     );
 
     // The chip's previous arrow reaches the original, now a member too.
@@ -262,7 +262,7 @@ describe("Lightbox shows the stack chip on a result that stacked itself", () => 
     await flush();
     expect(shownId(wrapper)).toBe(7);
     expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
-      "1 of 2 in this stack",
+      "1 / 2 in this stack",
     );
   });
 });
