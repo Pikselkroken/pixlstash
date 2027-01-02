@@ -197,6 +197,9 @@
         :image="image"
         :locked="locked"
         :lock-note="lockNote"
+        :read-failed="readFailed"
+        @retry-read="emit('refresh')"
+        @editing-finished="onEditingFinished"
         @update-description="onDescriptionUpdated"
         @reread-description="emit('refresh')"
       />
@@ -314,6 +317,8 @@ const props = defineProps({
   card: { type: Object, default: null },
   /** The details read for the rail (`useRailPicture`); null while reading. */
   image: { type: Object, default: null },
+  /** The details could not be read: the description panel offers Try again. */
+  readFailed: { type: Boolean, default: false },
   faces: { type: Array, default: () => [] },
   /** The picture's details are still being read (false once that failed). */
   reading: { type: Boolean, default: false },
@@ -628,6 +633,15 @@ async function showInFolder() {
 function onDescriptionUpdated(imageId, description) {
   if (props.image) emit("update:image", { ...props.image, description });
   emit("update-description", imageId, description);
+}
+
+// The panel says so before the button that ended the work (Try again, Save,
+// Cancel) leaves the page, which would drop the keyboard on the document. The
+// lightbox takes it back to the picture; here it stays in the section.
+function onEditingFinished() {
+  const panel = descriptionRef.value?.$el;
+  if (!panel?.contains(document.activeElement)) return;
+  panel.querySelector(".section-head__chevron")?.focus({ preventScroll: true });
 }
 
 function modelNames(raw) {

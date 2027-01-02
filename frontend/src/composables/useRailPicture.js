@@ -72,11 +72,14 @@ export function fitWords(text, width, measure) {
  *
  * @param {() => (number|string|null)} pictureId - read reactively.
  * @returns {{ image: import("vue").Ref<Object|null>,
- *   faces: import("vue").Ref<Array<Object>>, refresh: () => Promise<void> }}
+ *   faces: import("vue").Ref<Array<Object>>,
+ *   readFailed: import("vue").Ref<boolean>, refresh: () => Promise<void> }}
+ *   `readFailed`: the last read of the details failed; false while one runs.
  */
 export function useRailPicture(pictureId) {
   const image = ref(null);
   const faces = ref([]);
+  const readFailed = ref(false);
   /** Another picture's details are on their way; false again if they fail. */
   const reading = ref(false);
   let request = null;
@@ -84,6 +87,7 @@ export function useRailPicture(pictureId) {
   async function load(id, { keep = false } = {}) {
     request?.abort();
     const mine = (request = new AbortController());
+    readFailed.value = false;
     // A refresh keeps what is on screen until the new answer replaces it; a
     // new picture must never show the last one's details meanwhile.
     if (!keep) {
@@ -103,12 +107,16 @@ export function useRailPicture(pictureId) {
         if (!mine.signal.aborted) {
           console.warn(`Couldn't read picture ${id}'s faces for the rail`, e);
         }
-        return [];
+        return null;
       }),
     ]);
     if (mine !== request) return;
     reading.value = false;
-    image.value = meta;
+    readFailed.value = !meta;
+    // A refresh that failed has no new answer: the details stay.
+    if (meta || !keep) image.value = meta;
+    // So do the faces; a new picture's were emptied above.
+    if (faceRows === null) return;
     const rows = Array.isArray(faceRows) ? faceRows : (faceRows?.faces ?? []);
     faces.value = dedupeDetections(rows).filter(
       (f) =>
@@ -119,5 +127,11 @@ export function useRailPicture(pictureId) {
   watch(pictureId, (id) => load(id), { immediate: true });
   onScopeDispose(() => request?.abort());
 
-  return { image, faces, reading, refresh: () => load(pictureId(), { keep: true }) };
+  return {
+    image,
+    faces,
+    reading,
+    readFailed,
+    refresh: () => load(pictureId(), { keep: true }),
+  };
 }

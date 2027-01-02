@@ -790,7 +790,10 @@ function onFieldBlur() {
 function onEditorFocusOut(event) {
   if (isSavingDescription.value) return;
   if (event.currentTarget.contains(event.relatedTarget)) return;
-  cancelEditDescription();
+  // Focus that went to another control (Tab, or a click on one) stays there:
+  // "editing-finished" would have the lightbox take it back to the picture.
+  if (event.relatedTarget) dropEdit();
+  else cancelEditDescription();
 }
 
 /**
@@ -816,13 +819,17 @@ function selectText(text) {
   });
 }
 
-function cancelEditDescription() {
+function dropEdit() {
   editSerial += 1;
   isEditingDescription.value = false;
   isSavingDescription.value = false;
   descriptionConflict.value = null;
   descriptionDraft.value =
     formatDescriptionSentinel(props.image?.description) || "";
+}
+
+function cancelEditDescription() {
+  dropEdit();
   // Editing is over, so the keyboard must leave the field: a textarea that
   // keeps DOM focus after Escape still reads as a typing target, and the
   // lightbox's Ctrl+Z (and every other shortcut) stays dead until a click.
