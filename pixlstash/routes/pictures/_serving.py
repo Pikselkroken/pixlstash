@@ -11,6 +11,7 @@ runs ``enforce_picture_scope`` before the handler body, so no inline scope check
 lives here.
 """
 
+import ntpath
 import os
 import re
 from contextlib import ExitStack
@@ -636,11 +637,14 @@ def register_routes(router, server):
             except OSError:
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        if pic.original_file_name:
+        # ntpath splits at both separators: an upload once stored its folder too,
+        # which names nothing in a download and is not a share link's to read.
+        original_name = ntpath.basename(pic.original_file_name or "")
+        if original_name:
             # Suggest the original filename when using "Save image as" in the browser.
             # Using 'inline' keeps the image rendering in-page while still providing
             # the filename hint - no URL change needed.
-            safe_name = pic.original_file_name.replace('"', "")
+            safe_name = original_name.replace('"', "")
             response.headers["Content-Disposition"] = content_disposition(
                 "inline", safe_name
             )
