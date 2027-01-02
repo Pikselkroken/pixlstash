@@ -304,8 +304,8 @@ neon colours. So every place PixlStash writes pixels a person sees, or colour
 data a person filters by, converts through
 `convert_for_display(img, mode, source=)` in
 `utils/image_processing/colour_profile.py`: a CMYK picture goes through its
-profile to sRGB (lcms, `ImageCms.profileToProfile`), 16-bit grey is scaled to 8
-bits (`eight_bit`), any other mode is a plain `convert`. The result never carries the CMYK profile, since a viewer would read
+profile to sRGB (lcms, `ImageCms.profileToProfile`), 16-bit and
+32-bit grey is scaled to 8 bits (`eight_bit`), any other mode is a plain `convert`. The result never carries the CMYK profile, since a viewer would read
 the RGB numbers through it; it is untagged sRGB. A CMYK picture with no
 profile, or one lcms cannot read, gets the plain conversion, and an unreadable
 profile is logged with the file. The callers are the thumbnail
@@ -2885,7 +2885,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | [utils/request_origin.py](../pixlstash/utils/request_origin.py) | `OriginClientMiddleware` — captures the per-tab `X-Client-Id` for the real-time event envelope (see §15) |
 | [utils/comfyui_utilities.py](../pixlstash/utils/comfyui_utilities.py) | ComfyUI workflow parsing |
 | [utils/insightface_batched.py](../pixlstash/utils/insightface_batched.py) | Batched InsightFace wrapper |
-| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `pixel_depth` (`eight_bit`: every Pillow read of a picture that reduces it to 8 bits calls it first, or `convert_for_display`, which does, because Pillow's `convert` clips 16-bit grey, `I;16`, to white; it scales by 1/256 as cv2 does; migration 0177 cleared, once, the thumbnail, colour summary, embedding, scores, read text and quality metrics of each PNG and TIFF whose file header says 16-bit grey, so the finders read them again, leaving tags, descriptions and faces), `transparency` (`opaque_rgb`: a picture as RGB, laid over white where it is transparent, 16-bit grey scaled and CMYK taken through its profile) |
+| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `pixel_depth` (`eight_bit`: every Pillow read of a picture that reduces it to 8 bits calls it first, or `convert_for_display`, which does, because Pillow's `convert` clips 16-bit grey, `I;16`, to white; it scales by 1/256 as cv2 does, and a 32-bit grey TIFF, `I` or `F`, whose file does not say which value is white, by the picture's highest value: white is 1.0 (float only), 255 or 65535, whichever the highest value stays below twice of, else that value; migration 0177 cleared, once, the thumbnail, colour summary, embedding, scores, read text and quality metrics of each PNG and TIFF whose file header says 16-bit grey, so the finders read them again, leaving tags, descriptions and faces), `transparency` (`opaque_rgb`: a picture as RGB, laid over white where it is transparent, 16-bit grey scaled and CMYK taken through its profile) |
 | utils/likeness/ | `likeness_utils`, `likeness_parameter_utils` |
 | utils/quality/ | `quality_utils`, `smart_score_utils` |
 | utils/stack/ | `stack_utils` |

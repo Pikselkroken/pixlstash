@@ -930,25 +930,36 @@ def test_a_picture_whose_exif_does_not_write_back_loads_turned(
 
 
 # ---------------------------------------------------------------------------
-# 16-bit grey pictures load as value / 256, not clipped to white
+# Grey pictures of more than 8 bits are scaled, not clipped to white or black
 # ---------------------------------------------------------------------------
 
 # 40000 / 256 = 156.25, the value cv2 gives for the same file.
 GREY16_VALUE = 40000
 GREY16_EXPECTED = GREY16_VALUE // 256
 
-_GREY16_FILES = {"png": "grey16.png", "tiff": "grey16.tiff", "tiff_be": "grey16be.tiff"}
+_GREY16_FILES = {
+    "png": "grey16.png",
+    "tiff": "grey16.tiff",
+    "tiff_be": "grey16be.tiff",
+    "tiff_32": "grey32.tiff",
+    "tiff_float": "greyfloat.tiff",
+}
 
 
 @pytest.fixture(params=sorted(_GREY16_FILES))
 def grey16_path(request, tmp_path):
-    """A uniform 16-bit grey picture: PNG, TIFF or big-endian TIFF."""
+    """A uniform grey picture of 16 bits (PNG, TIFF or big-endian TIFF), or of
+    32 bits (a TIFF of whole numbers, or of floats from 0 to 1)."""
     kind = request.param
     path = str(tmp_path / _GREY16_FILES[kind])
     size = (64, 48)
     if kind == "tiff_be":
         raw = GREY16_VALUE.to_bytes(2, "big") * (size[0] * size[1])
         Image.frombytes("I;16B", size, raw).save(path, "TIFF")
+    elif kind == "tiff_32":
+        Image.new("I", size, GREY16_VALUE).save(path)
+    elif kind == "tiff_float":
+        Image.new("F", size, GREY16_VALUE / 65535).save(path)
     else:
         Image.new("I;16", size, GREY16_VALUE).save(path)
     return path
@@ -956,7 +967,7 @@ def grey16_path(request, tmp_path):
 
 def test_render_thumbnail_scales_16_bit_grey(grey16_path):
     with Image.open(grey16_path) as img:
-        assert img.mode.startswith("I;16")
+        assert img.mode.startswith(("I", "F"))
         thumbnail_bytes, _w, _h, _crop = ImageUtils.render_thumbnail(img)
     with Image.open(io.BytesIO(thumbnail_bytes)) as im:
         got = np.asarray(im.convert("L")).astype(float)
@@ -1007,3 +1018,25 @@ def test_eight_bit_scales_every_16_bit_grey_mode(mode):
 def test_eight_bit_returns_other_modes_untouched(mode):
     img = Image.new(mode, (4, 4))
     assert eight_bit(img) is img
+
+
+@pytest.mark.parametrize(
+    "dtype, values, expected",
+    [
+        (np.float32, [0, 0.5, 1], [0, 128, 255]),
+        (np.float32, [0, 0.5, 1, 1.4], [0, 128, 255, 255]),
+        (np.float32, [0, 100, 255], [0, 100, 255]),
+        (np.float32, [0, 100, 262], [0, 100, 255]),
+        (np.float32, [0, 25700, 65535], [0, 100, 255]),
+        (np.float32, [0, 4e5, 2e6], [0, 51, 255]),
+        (np.float32, [np.nan, 0.5, 1, np.inf], [0, 128, 255, 255]),
+        (np.float32, [np.nan, 2e5, 1e6, np.inf], [0, 51, 255, 255]),
+        (np.int32, [0, 1, 200], [0, 1, 200]),
+        (np.int32, [0, 25700, 65535], [0, 100, 255]),
+        (np.int32, [-7, 0, 2**30, 2**31 - 1], [0, 0, 128, 255]),
+    ],
+)
+def test_eight_bit_scales_32_bit_grey_by_its_highest_value(dtype, values, expected):
+    img = Image.fromarray(np.array([values], dtype=dtype))
+    assert img.mode in ("I", "F")
+    assert np.asarray(eight_bit(img).convert("L")).tolist() == [expected]

@@ -31,8 +31,8 @@ def convert_for_display(
     CMYK picture without a profile, or with one lcms cannot read, keeps the
     plain conversion; the unreadable case is logged with the file name. The
     result carries no ``icc_profile``: its pixels are sRGB, and the CMYK
-    profile would be wrong on them. 16-bit grey is scaled to 8 bits first
-    (:func:`eight_bit`); every other mode is a plain ``img.convert(mode)``.
+    profile would be wrong on them. 16-bit and 32-bit grey is scaled to 8
+    bits first (:func:`eight_bit`); every other mode is a plain ``img.convert(mode)``.
 
     Args:
         img: The picture to convert.
