@@ -154,7 +154,7 @@
 
 .ctx-default-pill {
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   line-height: 1;
   padding: var(--space-1) 5px;
   border-radius: 3px;
@@ -192,7 +192,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   line-height: 1;
   padding: 3px 7px;

@@ -1266,7 +1266,7 @@ button.rs-board-hdr {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: var(--radius-pill);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   line-height: 1.4;
   white-space: nowrap;
   font-weight: var(--weight-semibold);

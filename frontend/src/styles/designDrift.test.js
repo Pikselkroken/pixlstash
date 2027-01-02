@@ -171,7 +171,11 @@ describe("design drift", () => {
   });
 
   it("spells a font size or radius that is a token as the token", () => {
-    expect(hits(/font-size:\s*(?:11|12|13|14|16|18|22|28)px\b/g)).toEqual([]);
+    // A px size ignores the Font size setting, so text takes a token. The one
+    // left is display art: the glyph on a picture that failed to load.
+    expect(hits(/font-size:\s*[\d.]+px\b/g)).toEqual([
+      "components/views/ImageGrid.css: font-size: 48px",
+    ]);
     expect(hits(/border-radius:[^;}]*\b(?:4|8|12|999|9999)px\b/g)).toEqual([]);
   });
 
