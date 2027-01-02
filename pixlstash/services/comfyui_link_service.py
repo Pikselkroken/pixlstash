@@ -243,8 +243,9 @@ def reached_on_the_windows_port(server, request) -> bool:
 def _external_listener_up(server) -> bool:
     """Whether the desktop serves its configured port: the rule
     ``_build_electron_configs`` binds the external listener by, and that its
-    port could be opened. Another program may hold it, and must not be sent the
-    key.
+    port could be opened when PixlStash started. Another program may have held
+    it then, and must not be sent the key. One that takes 127.0.0.1 on the same
+    port later is not noticed here.
     """
     return (
         bool(server._server_config.get("external_server_enabled", False))

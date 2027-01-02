@@ -758,18 +758,24 @@ def _answer(port, backend):
     return None
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["free port", "held port"])
+@pytest.mark.parametrize(
+    "held",
+    [None, "0.0.0.0", "127.0.0.1"],
+    ids=["free port", "held port", "port held on this computer only"],
+)
 def test_the_window_is_served_whoever_holds_the_remote_access_port(held):
     """Another program on that port turns remote access off, not the app.
 
     The shell learns it from the record on stderr. With the port free both
-    listeners serve and there is no record.
+    listeners serve and there is no record. macOS and Windows would open the
+    port beside a program that holds it on 127.0.0.1 only, and that program
+    would get the calls a ComfyUI on this computer makes, with the key.
     """
     window_port = _free_port()
     remote_port = _free_port()
     holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if held:
-        holder.bind(("0.0.0.0", remote_port))
+        holder.bind((held, remote_port))
         holder.listen(1)
     backend = subprocess.Popen(
         [
@@ -797,7 +803,7 @@ def test_the_window_is_served_whoever_holds_the_remote_access_port(held):
     record = re.findall(r"^PIXLSTASH_REMOTE_ACCESS_OFF=(.*)$", stderr, re.MULTILINE)
     assert record in ([["EADDRINUSE"], ["EACCES"]] if held else [[]]), stderr
     # The banner names only what is served.
-    assert ("Remote" in stdout) is not held
+    assert ("Remote" in stdout) is (held is None)
 
 
 class _ListenerUntilTheWatchEnds:
