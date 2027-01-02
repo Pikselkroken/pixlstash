@@ -75,6 +75,7 @@ PRIVILEGED_WORKFLOW_PATHS = tuple(
     REPO_ROOT / ".github" / "workflows" / name
     for name in (
         "ai-review.yml",
+        "approve-contributor-ci.yml",
         "certum-signer-image.yml",
         "dependency-audit.yml",
         "docker-publish.yml",
@@ -324,6 +325,82 @@ def test_privileged_workflow_inventory_is_complete():
         "permissions or consume release credentials; "
         f"missing={sorted(discovered - expected)}, "
         f"stale={sorted(expected - discovered)}"
+    )
+
+
+def _run_contributor_approval(
+    tmp_path,
+    files="docs/a.md\\t\\n",
+    changed_files=1,
+    head="abc",
+    queued=0,
+    nightly="false",
+):
+    """Run the approval job's script against a fake ``gh``; return whether it approved."""
+    path = REPO_ROOT / ".github" / "workflows" / "approve-contributor-ci.yml"
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["approve"]
+    gh = tmp_path / "gh"
+    gh.write_text(
+        f"""#!/bin/bash
+case "$*" in
+  "pr list"*) printf '7\\talice\\tabc\\n' ;;
+  *"/approve") echo "$*" >> approvals ;;
+  *"status=queued"*) echo {queued} ;;
+  *"/actions/runs?"*) printf '99\\talice\\n' ;;
+  *"/pulls/7/files"*) printf '{files}' ;;
+  *"/pulls/7 "*) echo "{head} {changed_files}" ;;
+  *) exit 1 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    subprocess.run(
+        ["bash", "-c", job["steps"][0]["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "REPO": "o/r",
+            "ALLOWED": "Alice",
+            "COUNT": "2",
+            "NIGHTLY": nightly,
+        },
+        check=True,
+    )
+    return (tmp_path / "approvals").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the job runs on Linux only")
+@pytest.mark.parametrize(
+    ("files", "changed_files", "head", "approved"),
+    [
+        ("docs/a.github/x.md\\t\\n", 1, "abc", True),
+        (".github/workflows/ci.yml\\t\\n", 1, "abc", False),
+        ("moved.yml\\t.github/workflows/ci.yml\\n", 1, "abc", False),
+        ("README.md\\t\\n", 2, "abc", False),
+        ("README.md\\t\\n", 1, "pushed-since", False),
+    ],
+    ids=["ordinary", "changes", "renames-out", "list-cut-short", "head-moved"],
+)
+def test_contributor_approval_skips_github_changes(
+    tmp_path, files, changed_files, head, approved
+):
+    """The auto-approval job leaves PRs that touch .github/ to a person."""
+    assert _run_contributor_approval(tmp_path, files, changed_files, head) is approved
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the job runs on Linux only")
+@pytest.mark.parametrize(
+    ("queued", "nightly", "approved"),
+    [(0, "false", True), (3, "false", False), (3, "true", True)],
+    ids=["idle", "busy-hourly", "busy-nightly"],
+)
+def test_contributor_approval_waits_while_runs_are_queued(
+    tmp_path, queued, nightly, approved
+):
+    """The hourly pass adds nothing while runners are busy; the nightly sweep runs."""
+    assert (
+        _run_contributor_approval(tmp_path, queued=queued, nightly=nightly) is approved
     )
 
 
