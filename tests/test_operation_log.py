@@ -684,6 +684,20 @@ def test_no_op_mutation_records_nothing(client, server):
     assert len(_operations(server)) == before
 
 
+def test_a_picture_edit_with_a_bad_description_replaces_no_tags(client, server):
+    picture_id = _upload(client)
+    tags_before = _tags(server, picture_id)
+
+    resp = client.patch(
+        f"{API}/pictures/{picture_id}",
+        json={"tags": ["test-not-applied"], "description": {"not": "a string"}},
+    )
+
+    assert resp.status_code == 400, resp.text
+    assert _tags(server, picture_id) == tags_before
+    assert _operations(server) == []
+
+
 @pytest.mark.parametrize("failure_stage", ["capture", "record", "serialize"])
 def test_recording_failure_rolls_back_the_tag_mutation(
     monkeypatch, failure_stage, client, server
