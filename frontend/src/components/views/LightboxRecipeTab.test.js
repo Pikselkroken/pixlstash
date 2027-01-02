@@ -176,7 +176,7 @@ const editDrafting = vi.fn(() => false);
 async function openOn(
   id,
   allImages,
-  { attach = false, comfyuiConfigured = false } = {},
+  { attach = false, comfyuiConfigured = false, inScrapheap = false } = {},
 ) {
   const wrapper = mount(Lightbox, {
     // Focus only moves for real in an attached tree, so the test that is
@@ -191,6 +191,7 @@ async function openOn(
       descriptionUpdate: { key: 0, pictureIds: [] },
       smartScoreUpdate: { key: 0, pictureIds: [] },
       comfyuiConfigured,
+      inScrapheap,
     },
     global: { stubs: STUBS },
   });
@@ -370,6 +371,15 @@ describe("the lightbox Recipe tab follows the picture", () => {
     await wrapper.setProps({ initialImageId: 8 });
     await flush();
     await flush();
+    expect(tabLabels(wrapper)).toEqual([]);
+  });
+
+  it("reads no recipe in the Scrapheap, where the server keeps none", async () => {
+    const wrapper = await openOn(7, undefined, { inScrapheap: true });
+    const recipeReads = getMock.mock.calls.filter(([url]) =>
+      String(url).includes("/recipe"),
+    );
+    expect(recipeReads).toEqual([]);
     expect(tabLabels(wrapper)).toEqual([]);
   });
 

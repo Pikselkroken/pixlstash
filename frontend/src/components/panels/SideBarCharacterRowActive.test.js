@@ -601,6 +601,7 @@ describe("character thumbnail object URLs", () => {
   let revokedWhileShown;
   let watched;
   let failingIds;
+  let failingStatus;
   let originalCreate;
   let originalRevoke;
 
@@ -610,6 +611,7 @@ describe("character thumbnail object URLs", () => {
     revokedWhileShown = [];
     watched = null;
     failingIds = new Set();
+    failingStatus = 404;
     originalCreate = URL.createObjectURL;
     originalRevoke = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn((blob) => {
@@ -626,7 +628,11 @@ describe("character thumbnail object URLs", () => {
       const thumbnail = THUMBNAIL_PATH.exec(String(url ?? ""));
       if (!thumbnail) return Promise.resolve(respond(url));
       const id = Number(thumbnail[1]);
-      if (failingIds.has(id)) return Promise.reject(new Error("test-no-face"));
+      if (failingIds.has(id)) {
+        const error = new Error("test-no-face");
+        error.response = { status: failingStatus };
+        return Promise.reject(error);
+      }
       return Promise.resolve({ data: { person: id } });
     });
   });
@@ -663,5 +669,31 @@ describe("character thumbnail object URLs", () => {
     expect(shownThumbnail(wrapper, GRACE.name)).toBe(unknownPerson);
     watched = null;
     wrapper.unmount();
+  });
+
+  it("logs no error for a person with no face to show, but does for a failed read", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      failingIds.add(GRACE.id);
+      const wrapper = await mountSidebar();
+      for (let i = 0; i < 5; i += 1) await flushPromises();
+      const thumbnailErrors = () =>
+        errors.mock.calls.filter(([message]) =>
+          String(message).startsWith("Failed to fetch thumbnail"),
+        );
+      // The route's 404: Grace has no face yet, and her row shows the placeholder.
+      expect(shownThumbnail(wrapper, GRACE.name)).toBe(unknownPerson);
+      expect(thumbnailErrors()).toEqual([]);
+
+      failingStatus = 500;
+      wrapper.vm.refreshSidebar();
+      for (let i = 0; i < 5; i += 1) await flushPromises();
+      expect(thumbnailErrors().map(([message]) => message)).toEqual([
+        `Failed to fetch thumbnail for character ${GRACE.id}:`,
+      ]);
+      wrapper.unmount();
+    } finally {
+      errors.mockRestore();
+    }
   });
 });
