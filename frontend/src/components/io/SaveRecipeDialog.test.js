@@ -402,12 +402,12 @@ describe("SaveRecipeDialog", () => {
     });
   });
 
-  it("replaces the row's models with the run's, and leaves them when no model is shown", async () => {
+  it("replaces the row's models with the run's and says so, and leaves them when no model is shown", async () => {
     const models = [{ address: "core:ckpt/ckpt_name", filename: "new.safetensors" }];
-    for (const [given, sent] of [
-      [models, models],
-      [[], null],
-      [null, undefined],
+    for (const [given, sent, said] of [
+      [models, models, "its prompt, model, LoRAs and settings are overwritten"],
+      [[], null, "its prompt, model, LoRAs and settings are overwritten"],
+      [null, undefined, "its prompt, LoRAs and settings are overwritten"],
     ]) {
       editSavedRecipe.mockClear();
       const wrapper = await openAndType(undefined, { models: given });
@@ -417,6 +417,7 @@ describe("SaveRecipeDialog", () => {
         .trigger("click");
       await flushPromises();
       expect(editSavedRecipe.mock.calls[0][1].models).toEqual(sent);
+      expect(confirmed.asked.message).toContain(said);
     }
   });
 

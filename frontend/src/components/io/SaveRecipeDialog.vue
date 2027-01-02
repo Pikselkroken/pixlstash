@@ -679,14 +679,19 @@ async function save() {
     // The rename is named when there is one: the button prints the ROW's
     // spelling and the write sends the TYPED one, so "Portrait" replaced by
     // "portrait" is a rename the owner has not been told about anywhere else.
+    // The model likewise: it is on no row of the list, and only a caller that
+    // shows one replaces it (`replacement`).
+    const overwritten = props.models
+      ? "prompt, model, LoRAs and settings"
+      : "prompt, LoRAs and settings";
     if (
       replacing &&
       !(await confirm({
         title: `Replace “${replacing.name}”?`,
         message:
           (replacing.name || "").trim() === label
-            ? "Its prompt, LoRAs and settings are overwritten. This cannot be undone."
-            : `It is renamed to “${label}” and its prompt, LoRAs and settings are overwritten. This cannot be undone.`,
+            ? `Its ${overwritten} are overwritten. This cannot be undone.`
+            : `It is renamed to “${label}” and its ${overwritten} are overwritten. This cannot be undone.`,
         confirmLabel: "Replace",
         danger: true,
       }))

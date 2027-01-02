@@ -4112,7 +4112,9 @@ new code calls a *variant*. Owner-only, like everything under `/workflows`.
     from the body when this surface has none, rather than taking away the
     picture the recipe is drawn from without anything on screen mentioning it.
     Everything else the body carries IS on screen, in the list headed "What
-    the recipe keeps", which is what the confirm says is overwritten.
+    the recipe keeps", which is what the confirm says is overwritten. The
+    model is the exception: it has no row in that list, only the Run dialog
+    sends it (`models`), and the confirm names it then.
   - `saving` is raised **before** the confirm is awaited, not after: it is the
     first thing in `save()` to yield, and a guard read before it let a second
     press queue a second confirm and a second write.
