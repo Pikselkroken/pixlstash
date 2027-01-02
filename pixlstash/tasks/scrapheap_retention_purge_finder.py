@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import scrapheap_service
+from pixlstash.services import purge_journal, scrapheap_service
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.scrapheap_retention_purge_task import ScrapheapRetentionPurgeTask
 
@@ -55,6 +55,8 @@ class ScrapheapRetentionPurgeFinder(BaseTaskFinder):
 
     Attributes:
         _vault: The owning Vault (retention config + DB access).
+        _interrupted: Journals of permanent deletes an earlier run did not
+            finish, until they are handed to a task.
     """
 
     def __init__(self, vault: "Vault") -> None:
@@ -66,6 +68,9 @@ class ScrapheapRetentionPurgeFinder(BaseTaskFinder):
         """
         super().__init__()
         self._vault = vault
+        # Listed here and not in find_task: later the folder also holds the
+        # journals of purges that are still running.
+        self._interrupted = purge_journal.leftovers(vault.image_root)
 
     def finder_name(self) -> str:
         return "ScrapheapRetentionPurgeFinder"
@@ -74,6 +79,14 @@ class ScrapheapRetentionPurgeFinder(BaseTaskFinder):
         return 1
 
     def find_task(self):
+        if self._interrupted:
+            # Also when the retention is "never": the person emptied the
+            # Scrapheap themselves and was told that the pictures are gone.
+            journals, self._interrupted = self._interrupted, []
+            return ScrapheapRetentionPurgeTask(
+                self._vault, [], interrupted_purges=journals
+            )
+
         retention_days = self._vault.scrapheap_retention_days
         if retention_days is None:
             # "Never" - auto-purge is disabled entirely. Nothing is ever

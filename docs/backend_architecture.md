@@ -7450,6 +7450,27 @@ All snapshot routes require `auth.require_unscoped_owner` — scoped tokens are 
 
 The scrapheap purge (`scrapheap_service.purge_rows_in_session`, manual and retention) writes the rows. It **dedups by `path_sha`**, and on a genuine hard delete it **upgrades** an existing `file_removed=False` row to `True` (never `True`→`False`), so a kept path that is later truly purged is recorded truthfully rather than relying solely on restore's ledger-independent missing-file pass.
 
+**A permanent delete that is cut short is finished at the next start.** The
+rows and the ledger are committed first and the files are removed after that,
+so a stop in between leaves files that no row names and that the ledger already
+calls destroyed. Before the commit, `plan_and_purge_in_session` therefore writes
+the files it is about to remove to a journal, `<image_root>/tmp/purges/*.json`
+(`services/purge_journal.py`), which is deleted once they are gone.
+
+- `ScrapheapRetentionPurgeFinder` lists the journals that are there at start-up
+  and hands them to one `ScrapheapRetentionPurgeTask`. Retention need not be on.
+- `finish_interrupted_purges` trusts the library, not the journal. It removes a
+  file only if no row names its path, the ledger says it was destroyed, and its
+  content is still that of the deleted picture. The content is compared right
+  before the file is removed, because the app is already in use by then. A file
+  with other content is kept, and its ledger row says so. The cached images of
+  the deleted picture go in either case.
+- The journal holds readable paths, which the ledger avoids on purpose. It lives
+  in `tmp`, which scans, snapshots and backups leave out, and only as long as
+  there is a file to remove.
+- Known limit: a reference folder without any file reads as an unplugged drive.
+  If the delete had already emptied one, the ledger records its files as kept.
+
 **A vanished file sends its picture to the Scrapheap; it never writes the ledger.** A file the owner moves out of the library in a file manager reads exactly like a deleted one. The two background sweeps (`MissingFilePurgeTask` and `ReferenceFolderScanTask`) used to delete the row and, in the purge's case, write `file_removed=True`, so the picture's tags, scores, faces and sets were lost and a snapshot restore refused to bring them back. Both now call `scrapheap_service.scrapheap_vanished_pictures_in_session`, which soft-deletes the row and stamps `Picture.vanished_at` (migration `0175`) with the same time as `deleted_at`. The ledger row is written when the Scrapheap empties, as for any binned picture. Neither sweep looks at a row already in the Scrapheap, so retention owns it. The move is not in the operation log: undoing it would bring back a card whose file is still missing.
 
 **A vanished picture comes back with its file.** While `vanished_at == deleted_at` (`scrapheap_service.is_vanished`) the scan restores the picture when a file is back at its path (`restore_returned_pictures_in_session`) with its `(pixel_sha, size_bytes)`, or when the row has no hash to compare; a different file there deletes the row so the file is imported. And `_match_moved_paths` accepts the row as a move source, so a file brought back under another name in the same folder is followed and restored. Without this, the scan would know the path, import nothing, and the retention purge would later remove the file the owner put back. A restore clears `vanished_at`. A picture the owner bins later gets a new `deleted_at`, and an older build that restores without clearing the column leaves a value that no longer matches, so neither reads as vanished. Both cases are announced as `CHANGED_PICTURES` with `change_kind` `removed` or `restored` from `Vault._on_task_completed`. A file brought back into a *different* reference folder or the root is a new import: the scan pairs moves inside one folder only.

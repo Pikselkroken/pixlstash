@@ -71,7 +71,7 @@ def replace_file(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     os.replace(src, dst)
 
 
-def write_json_atomic(path: str, data: Any, *, indent: int = 2) -> None:
+def write_json_atomic(path: str, data: Any, *, indent: int | None = 2) -> None:
     """Serialise *data* as JSON and write it to *path* atomically.
 
     The file at *path* is either fully replaced with the new content or left
