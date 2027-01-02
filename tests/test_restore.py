@@ -1067,6 +1067,22 @@ def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):
     ) == (1, 1, None)
 
 
+def test_the_restore_preview_counts_tags_without_the_pending_marker(server):
+    pic = _add_picture(server)
+
+    def _tag(session):
+        for tag in ("cat", "__tag"):
+            session.add(Tag(picture_id=pic.id, tag=tag))
+        session.commit()
+
+    server.vault.db.run_task(_tag)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+
+    assert preview.resources[0].dependent_counts == {"faces": 0, "tags": 1}
+
+
 def test_restore_resource_keeps_a_picture_on_an_unplugged_drive(server, tmp_path):
     """A picture restore judges the file as the full restore does: one on an
     unplugged drive is restored, and its preview does not call it missing."""

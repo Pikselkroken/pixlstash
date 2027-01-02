@@ -111,7 +111,11 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSetMember
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.quality import Quality
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import (
+    TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SENTINEL_LIKE_PATTERN,
+    Tag,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import dedup_sweep_service
 from pixlstash.services.set_lock_service import (
@@ -1137,7 +1141,13 @@ def load_candidates(
             )
         tag_rows = session.exec(
             select(Tag.picture_id, func.count(Tag.id))
-            .where(Tag.picture_id.in_(chunk))
+            .where(
+                Tag.picture_id.in_(chunk),
+                # A pending marker is not a tag.
+                ~Tag.tag.like(
+                    TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                ),
+            )
             .group_by(Tag.picture_id)
         ).all()
         for picture_id, count in tag_rows:

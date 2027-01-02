@@ -906,7 +906,8 @@ def test_the_queue_carries_the_cover_and_both_evidence_layers(server):
                 "pixel_sha": "aaa",
                 "size_bytes": 100,
                 "score": 5,
-                "tags": ["portrait", "outdoor"],
+                # The marker of a pending retag is not a tag.
+                "tags": ["portrait", "outdoor", "__tag"],
             },
             {"pixel_sha": "aaa", "size_bytes": 100},
         ],

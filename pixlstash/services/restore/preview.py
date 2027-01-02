@@ -28,6 +28,8 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     Project,
+    TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SENTINEL_LIKE_PATTERN,
     Tag,
 )
 from pixlstash.db_models.snapshot import Snapshot
@@ -1080,7 +1082,13 @@ class PreviewMixin:
             select(func.count(Face.id)).where(Face.picture_id == picture_id)
         ).one()
         tag_count = snap_session.exec(
-            select(func.count(Tag.id)).where(Tag.picture_id == picture_id)
+            select(func.count(Tag.id)).where(
+                Tag.picture_id == picture_id,
+                # A pending marker is not a tag.
+                ~Tag.tag.like(
+                    TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                ),
+            )
         ).one()
         return {"faces": face_count or 0, "tags": tag_count or 0}
 

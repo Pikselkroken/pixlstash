@@ -53,6 +53,8 @@ from pixlstash.db_models import (
     DESCRIPTION_SENTINEL_LIKE_PATTERN,
     Face,
     Picture,
+    TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SENTINEL_LIKE_PATTERN,
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
@@ -243,8 +245,20 @@ class _LibraryFacts:
             if folder:
                 self.captioned_by_folder[folder] += 1
 
+        # A picture still waiting for a tagger holds a pending marker, not a tag.
         self.tagged: set[int] = (
-            set(session.exec(select(Tag.picture_id).distinct()).all()) & self.live_ids
+            set(
+                session.exec(
+                    select(Tag.picture_id)
+                    .where(
+                        ~Tag.tag.like(
+                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                        )
+                    )
+                    .distinct()
+                ).all()
+            )
+            & self.live_ids
         )
 
     def rows(self, picture_ids) -> int:

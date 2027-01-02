@@ -491,6 +491,17 @@ def test_the_same_digest_at_a_different_size_is_not_a_copy(server):
 # ── 4. captions, tags and faces ──────────────────────────────────────────────
 
 
+def test_a_picture_waiting_for_a_tagger_carries_no_tag_yet(server):
+    # With no tagger chosen, every new picture keeps its pending marker.
+    _seed(server, [{"tags": ["__tag"]}, {"tags": ["__tag:wd14"]}, {"tags": ["cat"]}])
+
+    found = _findings(server)["untagged"]
+    assert (found["state"], found["title"]) == (
+        "todo",
+        "2 pictures carry no tag at all",
+    )
+
+
 def test_uncaptioned_and_untagged_each_offer_the_pane_that_switches_one_on(server):
     _seed(
         server, [{"folder": "Mira", "in_set": "s", "face": "Mira"} for _ in range(30)]
