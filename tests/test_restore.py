@@ -1419,6 +1419,44 @@ def test_restore_leaves_a_reused_name_to_the_picture_added_since(
     assert (_get_picture(server, pid) is None) == bool(missing)
 
 
+def test_a_locked_set_drops_a_picture_whose_file_is_anothers_now(server):
+    """A locked set keeps the row of a missing file. It showed another picture,
+    though, for a row whose file name that other picture has now."""
+    ids = {}
+    for name in ("renamed", "reused", "gone"):
+        _create_file(server, f"{name}.jpg")
+        ids[name] = _add_picture(server, f"{name}.jpg", pixel_sha=f"sha-{name}").id
+
+    def _lock(session):
+        locked = PictureSet(name="locked", locked=True)
+        session.add(locked)
+        session.flush()
+        for name in ("reused", "gone"):
+            session.add(PictureSetMember(set_id=locked.id, picture_id=ids[name]))
+        session.commit()
+
+    server.vault.db.run_task(_lock)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    for name in ("reused", "gone"):
+        _remove_file(server, f"{name}.jpg")
+    _move_picture(server, ids["renamed"], "renamed.jpg", "reused.jpg")
+    server.vault.db.run_task(
+        lambda s: (s.delete(s.get(Picture, ids["reused"])), s.commit())
+    )
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert [w for w in preview.warnings if "missing on disk" in w] == [
+        "2 picture file(s) missing on disk; 1 of those rows will be removed "
+        "after restore, and the 1 that a locked set holds will be kept."
+    ]
+    assert report.missing_files_count == 2
+    assert _get_picture(server, ids["reused"]) is None
+    assert _get_picture(server, ids["gone"]) is not None
+    assert _get_picture(server, ids["renamed"]).file_path == "reused.jpg"
+
+
 @pytest.mark.parametrize("mode", ["full", "picture"])
 @pytest.mark.parametrize("change", ["added", "relocated", "same"])
 def test_restore_follows_a_file_into_its_reference_folder(

@@ -818,7 +818,11 @@ class PreviewMixin:
         )
         permanently_deleted = len(deleted_ids)
         if missing_files:
-            kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
+            kept = len(
+                self._kept_missing_ids(
+                    snap_session, missing_ids, taken_ids | deleted_ids
+                )
+            )
             if kept:
                 held = "a locked set holds" if kept == 1 else "locked sets hold"
                 preview.warnings.append(
