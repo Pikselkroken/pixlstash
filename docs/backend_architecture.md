@@ -12108,7 +12108,10 @@ server or I/O.
   numbered slot is cloned with it, one clone per extra picture, when it has
   exactly one linked input (its upstream), outputs IMAGE, and a numbered slot lies
   downstream of it: an `ImageScaleToTotalPixels` ahead of an encoder, whose VAE
-  reference latents use the picture at full size. A node with a second link is
+  reference latents use the picture at full size. ComfyUI's newer image nodes
+  (`ResizeImageMaskNode`, `ImageFlip`, `ImageBlur`) declare output 0 as
+  `COMFY_MATCHTYPE_V3`, the type of the input with the same template id. Such a
+  node counts as IMAGE when its one link is that input. A node with a second link is
   shared and never cloned, and so is every path through it. A branch that reaches
   no numbered slot (a save) stays on the original. The *… Scene (PixlStash)*
   built-ins rely on that: their canvas is sized from picture 1, the location

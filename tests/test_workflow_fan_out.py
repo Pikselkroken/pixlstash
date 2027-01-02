@@ -417,6 +417,35 @@ OBJECT_INFO["ImageScaleToTotalPixels"] = {
     "input": {"required": {"image": ["IMAGE", {}], "megapixels": ["FLOAT", {}]}},
     "output": ["IMAGE"],
 }
+_FOLLOWS_INPUT = [
+    "COMFY_MATCHTYPE_V3",
+    {"template": {"template_id": "input_type", "allowed_types": "IMAGE,MASK"}},
+]
+# ComfyUI's newer resize takes a picture or a mask, so it names no output type:
+# output 0 is whatever the input with the same template id is fed.
+OBJECT_INFO["ResizeImageMaskNode"] = {
+    "input": {
+        "required": {
+            "input": _FOLLOWS_INPUT,
+            "resize_type": ["COMFY_DYNAMICCOMBO_V3", {"options": []}],
+            "scale_method": ["COMBO", {}],
+        }
+    },
+    "output": ["COMFY_MATCHTYPE_V3"],
+    "output_matchtypes": ["input_type"],
+}
+# Output 0 follows `value`, so a picture on another input says nothing about it.
+OBJECT_INFO["FollowsAnotherInput"] = {
+    "input": {
+        "required": {
+            "preview": ["IMAGE", {}],
+            "other": ["COMFY_MATCHTYPE_V3", {"template": {"template_id": "other"}}],
+        },
+        "optional": {"value": _FOLLOWS_INPUT},
+    },
+    "output": ["COMFY_MATCHTYPE_V3"],
+    "output_matchtypes": ["input_type"],
+}
 
 
 def test_a_resize_on_the_way_to_the_encoder_is_cloned_with_the_picture():
@@ -455,6 +484,65 @@ def test_a_resize_on_the_way_to_the_encoder_is_cloned_with_the_picture():
     assert fanned[1].targets == [
         {"path": ["1_pic2", "inputs", "image"], "template": None}
     ]
+
+
+def _through(cls: str, inputs: dict) -> dict:
+    """A loader, one node of class *cls*, and an encoder with three slots."""
+    return {
+        "1": _loader(),
+        "2": {"class_type": cls, "inputs": inputs},
+        "3": {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {"image1": ["2", 0]},
+        },
+        "9": _loader("9"),
+    }
+
+
+def test_a_resize_whose_output_follows_its_input_is_cloned_with_the_picture():
+    """ComfyUI's own edit templates resize with ResizeImageMaskNode now."""
+    graph = _through(
+        "ResizeImageMaskNode",
+        {
+            "input": ["1", 0],
+            "resize_type": "scale total pixels",
+            "resize_type.megapixels": 1.0,
+            "scale_method": "area",
+        },
+    )
+    assert fan_out_capacity(graph, ["1"], OBJECT_INFO) == 2
+
+    fan_out_picture_input(graph, [("1", _target())], [10, 11], OBJECT_INFO)
+
+    assert graph["2_pic1"]["inputs"] == {
+        **graph["2"]["inputs"],
+        "input": ["1_pic1", 0],
+    }
+    assert _links_of(graph, "3") == {
+        "image1": "2",
+        "image2": "2_pic1",
+        "image3": "2_pic2",
+    }
+
+
+def test_a_resize_to_another_picture_s_size_is_shared():
+    """ "match size" reads a second picture: no path through it."""
+    graph = _through(
+        "ResizeImageMaskNode",
+        {
+            "input": ["1", 0],
+            "resize_type": "match size",
+            "resize_type.match": ["9", 0],
+        },
+    )
+    assert fan_out_capacity(graph, ["1"], OBJECT_INFO) == 0
+
+
+@pytest.mark.parametrize("key", ["preview", "other"])
+def test_an_output_that_follows_another_input_is_not_a_picture(key):
+    """The picture goes in beside the input that gives the output its type."""
+    graph = _through("FollowsAnotherInput", {key: ["1", 0], "value": 3})
+    assert fan_out_capacity(graph, ["1"], OBJECT_INFO) == 0
 
 
 def test_a_node_with_two_links_is_shared_and_its_path_is_not_cloned():
@@ -747,6 +835,50 @@ def test_the_built_in_krea_canvas_is_its_model_s_area_and_takes_a_new_size():
     set_canvas_megapixels(graph, 4)
     assert graph["canvas_scale"]["inputs"]["megapixels"] == 4.0
     assert graph["7"]["inputs"]["resolution.megapixels"] == 1.0
+
+
+def test_a_canvas_sized_by_the_newer_resize_is_read_and_set():
+    """ResizeImageMaskNode keeps the number inside its "scale total pixels"."""
+    graph = {
+        "1": _loader(),
+        "2": {
+            "class_type": "ResizeImageMaskNode",
+            "inputs": {
+                "input": ["1", 0],
+                "resize_type": "scale total pixels",
+                "resize_type.megapixels": 1.6,
+            },
+        },
+        "3": {"class_type": "GetImageSize", "inputs": {"image": ["2", 0]}},
+    }
+    assert canvas_megapixels(graph) == 1.6
+    set_canvas_megapixels(graph, 4)
+    assert graph["2"]["inputs"] == {
+        "input": ["1", 0],
+        "resize_type": "scale total pixels",
+        "resize_type.megapixels": 4.0,
+    }
+
+
+def test_a_newer_resize_to_fixed_sides_is_no_canvas_in_megapixels():
+    """It has no megapixels to set, so the run leaves it as the workflow's."""
+    graph = {
+        "1": _loader(),
+        "2": {
+            "class_type": "ResizeImageMaskNode",
+            "inputs": {
+                "input": ["1", 0],
+                "resize_type": "scale dimensions",
+                "resize_type.width": 1024,
+                "resize_type.height": 768,
+            },
+        },
+        "3": {"class_type": "GetImageSize", "inputs": {"image": ["2", 0]}},
+    }
+    before = copy.deepcopy(graph)
+    set_canvas_megapixels(graph, 4)
+    assert canvas_megapixels(graph) is None
+    assert graph == before
 
 
 def test_the_built_in_minimax_canvas_is_sixteen_megapixels():
