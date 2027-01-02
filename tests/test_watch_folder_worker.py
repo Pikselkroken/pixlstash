@@ -835,7 +835,8 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
     """The import writes each new file into the library before it saves the
     rows. Wrong if a failed save leaves those copies behind, where each retry
     while the failure lasts would add another, if a later scan does not offer
-    the files again, or if a failure after the save removes saved files."""
+    the files again, or if a failure after the save removes saved files or
+    leaves them unannounced."""
     watch = tmp_path / "watch"
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
@@ -890,12 +891,239 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
 
         with monkeypatch.context() as patched:
             patched.setattr(db, "run_task", a_step_after_the_save_fails)
-            with pytest.raises(sqlite3.OperationalError):
-                retry.run()
+            retry.run()
         pictures = db.run_task(lambda session: Picture.find(session))
         assert [pic.original_file_name for pic in pictures] == ["first.png"]
+        assert retry.result["imported_picture_ids"] == [pictures[0].id]
         saved = ImageUtils.resolve_picture_path(db.image_root, pictures[0].file_path)
         assert os.path.exists(saved), "the saved picture's file was removed"
+
+
+def _offer_watch_folder(monkeypatch, server, watch, delete_after_import=False):
+    """Return a finder, its one-folder rows, and the import task for *watch*."""
+    rows = [
+        ImportFolder(
+            id=1,
+            folder=str(watch),
+            label="watch",
+            delete_after_import=delete_after_import,
+        )
+    ]
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        server.vault.db
+    )
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+    assert task is not None
+    return finder, rows, task
+
+
+def _on_each_library_copy(patched, hook):
+    """Call *hook* with the number of copies written so far, before each one."""
+    real_create = ImageUtils.create_picture_from_bytes
+    written = []
+
+    def create(*args, **kwargs):
+        hook(len(written))
+        picture = real_create(*args, **kwargs)
+        written.append(picture.file_path)
+        return picture
+
+    patched.setattr(ImageUtils, "create_picture_from_bytes", staticmethod(create))
+    return written
+
+
+@pytest.mark.parametrize(
+    "batch, every_s, saved_before_each_copy",
+    [(2, 3600.0, [0, 0, 2, 2, 4]), (1000, 0.0, [0, 1, 2, 3, 4])],
+    ids=["by_count", "by_time"],
+)
+def test_a_long_import_saves_its_pictures_as_it_goes(
+    tmp_path, monkeypatch, batch, every_s, saved_before_each_copy
+):
+    """The library scan indexes a copy that waits over a minute for its row, as
+    a picture that came from nowhere. Wrong if the import holds its rows back
+    until it has read every file, if a copy of a file saved by an earlier batch
+    is added again, or if the result leaves out a batch."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    for shade in range(5):
+        Image.new("RGB", (8, 8), color=(shade * 40, 0, 0)).save(watch / f"{shade}.png")
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_BATCH", batch)
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", every_s)
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        _, _, task = _offer_watch_folder(monkeypatch, server, watch)
+        # The last file is a copy of the first, which is saved by then.
+        task._candidate_files.append(dict(task._candidate_files[0]))
+        shutil.copy2(task.candidate_paths[0], watch / "copy.png")
+        task._candidate_files[-1]["file_path"] = str(watch / "copy.png")
+        saved = []
+        with monkeypatch.context() as patched:
+            _on_each_library_copy(
+                patched,
+                lambda _: saved.append(
+                    len(db.run_task(lambda session: Picture.find(session)))
+                ),
+            )
+            task.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+
+    assert saved == saved_before_each_copy
+    assert len(pictures) == 5
+    assert {pic.import_source_folder for pic in pictures} == {str(watch)}
+    assert sorted(task.result["imported_picture_ids"]) == sorted(
+        pic.id for pic in pictures
+    )
+
+
+@pytest.mark.parametrize("delete_after_import", [False, True])
+@pytest.mark.parametrize(
+    "failing_step, saved",
+    # The second batch fails before its rows are saved, and after.
+    [("insert_pictures", 1), ("update_last_checked", 2)],
+)
+def test_a_save_that_fails_late_keeps_what_the_import_already_saved(
+    tmp_path, monkeypatch, delete_after_import, failing_step, saved
+):
+    """Wrong if a failure halfway undoes the pictures saved before it or leaves
+    them unannounced, leaves the failed batch's copy in the library or takes
+    its file out of the watch folder, or if the retry adds a saved picture
+    again."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    for shade in range(3):
+        Image.new("RGB", (8, 8), color=(shade * 40, 0, 0)).save(watch / f"{shade}.png")
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_BATCH", 1)
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder, rows, task = _offer_watch_folder(
+            monkeypatch, server, watch, delete_after_import
+        )
+        real_run_task = db.run_task
+        steps = []
+
+        def the_second_batch_fails(fn, *args, **kwargs):
+            if fn.__name__ == failing_step:
+                steps.append(fn)
+                if len(steps) == 2:
+                    raise sqlite3.OperationalError("test-induced disk I/O error")
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            written = _on_each_library_copy(patched, lambda _: None)
+            patched.setattr(db, "run_task", the_second_batch_fails)
+            task.run()
+        finder.on_task_complete(task, None)
+
+        assert len(steps) == 2, "the import must stop at the failed batch"
+        kept = db.run_task(lambda session: Picture.find(session))
+        assert sorted(pic.file_path for pic in kept) == sorted(written[:saved])
+        assert sorted(task.result["imported_picture_ids"]) == sorted(
+            pic.id for pic in kept
+        )
+        assert [
+            os.path.exists(ImageUtils.resolve_picture_path(db.image_root, copy))
+            for copy in written
+        ] == [index < saved for index in range(2)]
+        assert [os.path.exists(path) for path in task.candidate_paths] == [
+            index >= saved or not delete_after_import for index in range(3)
+        ]
+
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "0.png",
+        "1.png",
+        "2.png",
+    ]
+
+
+def test_a_stop_late_in_an_import_gives_back_only_what_it_did_not_reach(
+    tmp_path, monkeypatch
+):
+    """Wrong if the files behind the stop are not offered again, or a file an
+    earlier batch saved is."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    for shade in range(4):
+        Image.new("RGB", (8, 8), color=(shade * 40, 0, 0)).save(watch / f"{shade}.png")
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_BATCH", 1)
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder, rows, task = _offer_watch_folder(monkeypatch, server, watch)
+        with monkeypatch.context() as patched:
+            _on_each_library_copy(
+                patched, lambda index: task.on_cancel() if index == 1 else None
+            )
+            task.run()
+        finder._find_task_from_db(rows)
+        retry = finder._find_task_from_db(rows)
+        assert retry is not None
+        assert retry.candidate_paths == task.candidate_paths[2:]
+        retry.run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert len(pictures) == 4
+
+
+@pytest.mark.parametrize("batch", [1, 2, 100])
+@pytest.mark.parametrize("taken_out", [False, True])
+def test_edits_saved_in_steps_lead_their_stack_in_the_order_found(
+    tmp_path, monkeypatch, batch, taken_out
+):
+    """A ComfyUI run's edits of one picture can fall into two saves. Wrong if
+    the later ones land in front of the earlier ones, or if an edit taken out
+    of the stack between the saves is put back in."""
+    if taken_out and batch == 100:
+        pytest.skip("one save has nothing between")
+    watch = tmp_path / "watch"
+    watch.mkdir()
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "source.png")
+        _offer_watch_folder(monkeypatch, server, watch)[2].run()
+        (source,) = db.run_task(lambda session: Picture.find(session))
+        (watch / "source.png").unlink()
+        for shade in range(4):
+            Image.new("RGB", (8, 8), color=(shade * 40, 0, 0)).save(
+                watch / f"{shade}__src_{source.id}.png"
+            )
+        monkeypatch.setattr(watch_folder_import_task, "_SAVE_BATCH", batch)
+        _, _, task = _offer_watch_folder(monkeypatch, server, watch)
+        found = [os.path.basename(path) for path in task.candidate_paths]
+
+        def take_out(session):
+            (edit,) = session.exec(
+                select(Picture).where(Picture.original_file_name == found[0])
+            ).all()
+            assert edit.stack_id is not None
+            edit.stack_id = None
+            edit.stack_position = None
+            session.add(edit)
+            session.commit()
+
+        with monkeypatch.context() as patched:
+            if taken_out:
+                _on_each_library_copy(
+                    patched,
+                    lambda index: db.run_task(take_out) if index == 2 else None,
+                )
+            task.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+
+    stacked = [pic for pic in pictures if pic.stack_id is not None]
+    assert len({pic.stack_id for pic in stacked}) == 1
+    assert [
+        pic.original_file_name
+        for pic in sorted(stacked, key=lambda pic: pic.stack_position)
+    ] == [*(found[1:] if taken_out else found), "source.png"]
 
 
 def test_a_copy_the_library_scan_indexed_before_the_save_is_one_picture(
@@ -1339,8 +1567,8 @@ def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
 def test_two_copies_of_a_new_file_in_one_pass_add_one_picture(
     tmp_path, monkeypatch, caplog
 ):
-    """A pass saves its new pictures after its last file, so the library has
-    none of them while it runs. Wrong if a copy of a file the same pass already
+    """A pass saves its new pictures in batches, so the library has none of a
+    batch's while it reads them. Wrong if a copy of a file the same pass already
     took is added as a second picture, or is left in the folder unexplained."""
     watch = tmp_path / "watch"
     watch.mkdir()
