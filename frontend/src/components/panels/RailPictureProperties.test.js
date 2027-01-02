@@ -15,6 +15,8 @@ vi.mock("../../api/characters", () => ({
   removeCharacterFacesByFaceId: vi.fn(),
 }));
 
+import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
+import FoldList from "../widgets/FoldList.vue";
 import RailPicture from "./RailPicture.vue";
 
 const STUBS = {
@@ -53,6 +55,30 @@ describe("RailPicture's File", () => {
     expect(
       value({ id: 1, format: "png", size_bytes: 3_000_000 }, "Type, size"),
     ).toMatch(/^PNG, .*MB$/);
+  });
+
+  it("shows the size a video with stretched pixels plays at", () => {
+    const video = {
+      id: 1,
+      format: "mp4",
+      width: 320,
+      height: 240,
+      display_width: 640,
+      display_height: 240,
+    };
+    expect(value(video, "Dimensions")).toBe("640 × 240 (8:3)");
+    // Its one line while folded says the same size.
+    foldSection("file");
+    const wrapper = mount(
+      {
+        components: { FoldList, RailPicture },
+        data: () => ({ video }),
+        template: '<FoldList><RailPicture :picture-id="1" :image="video" /></FoldList>',
+      },
+      { global: { stubs: STUBS } },
+    );
+    expect(wrapper.text()).toContain("640 × 240 · MP4");
+    resetFoldSections();
   });
 
   it("has no id row without an id", () => {

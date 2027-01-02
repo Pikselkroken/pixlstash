@@ -2999,6 +2999,10 @@ _COLUMNS_ADDED_AFTER_0156 |= {
 }
 _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
+_COLUMNS_ADDED_AFTER_0156 |= {
+    ("picture", "display_width"),
+    ("picture", "display_height"),
+}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3866,7 +3870,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3879,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
@@ -3909,3 +3912,57 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
                 "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
             ).fetchall()
         assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_adds_the_display_size_and_clears_every_video_thumbnail():
+    """0181 adds the two display size columns, and clears the thumbnail size
+    and square crop of every video so the sweep renders it again in the shape
+    it plays at and fills them; a still keeps its thumbnail."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        rendered = dict(
+            thumbnail_width=256,
+            thumbnail_height=192,
+            square_crop_x=32,
+            square_crop_y=0,
+            square_crop_side=192,
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn, "picture", file_path="clip.mp4", is_video=1, **rendered
+            )
+            insert_minimal_row(
+                conn, "picture", file_path="still.png", is_video=0, **rendered
+            )
+            conn.commit()
+
+        down = run_alembic(
+            ["downgrade", "0180_merge_reference_sets_and_face_frame_time"],
+            db_url,
+            MIGRATIONS_DIR,
+        )
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(picture)")}
+        assert not {"display_width", "display_height"} & columns
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, display_width, display_height, "
+                    "thumbnail_width, thumbnail_height, square_crop_x, "
+                    "square_crop_y, square_crop_side FROM picture"
+                )
+            }
+        assert rows == {
+            "clip.mp4": (None,) * 7,
+            "still.png": (None, None, 256, 192, 32, 0, 192),
+        }

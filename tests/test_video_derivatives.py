@@ -36,7 +36,14 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Character, Face, Picture, ReferenceFolder, VideoCopy
+from pixlstash.db_models import (
+    Character,
+    Face,
+    Picture,
+    PictureStack,
+    ReferenceFolder,
+    VideoCopy,
+)
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
@@ -50,6 +57,7 @@ from pixlstash.tasks.face_extraction_task import (
 )
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
     STORYBOARD_FRAMES,
@@ -588,6 +596,72 @@ def test_a_rotated_clip_tiles_like_its_thumbnail(tmp_path):
     assert first.shape[:2] == (32, 16)
     frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
     assert {f.size for f in frames} == {(16, 32)}
+
+
+def _stretched_clip(path: str, sar: str) -> str:
+    """A 64x32 mpeg4 clip whose pixels are stored stretched by *sar*
+    (``"2/1"`` plays twice as wide as it is stored)."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "lavfi"]
+    cmd += ["-i", "testsrc=d=1:s=64x32:r=10", "-vf", f"setsar={sar}"]
+    subprocess.run([*cmd, "-c:v", "mpeg4", path], check=True)
+    return path
+
+
+@pytest.mark.parametrize(
+    "sar, turned, shown",
+    [
+        ("1/1", False, (64, 32)),
+        ("2/1", False, (128, 32)),
+        ("1/2", False, (64, 64)),
+        # Stored 64x32, played 128x32, then turned a quarter.
+        ("2/1", True, (32, 128)),
+    ],
+)
+def test_display_size_is_the_size_a_clip_plays_at(tmp_path, sar, turned, shown):
+    clip = _stretched_clip(str(tmp_path / "clip.mp4"), sar)
+    if turned:
+        _rotate_90(clip)
+    frame = VideoUtils.read_first_video_frame_bgr(clip)
+    # The frames keep the stored pixels, upright.
+    assert frame.shape[:2] == ((64, 32) if turned else (32, 64))
+    assert VideoUtils.display_size(clip) == shown
+    # With an open file, that file is measured and not what the path names.
+    with open(clip, "rb") as opened:
+        gone = str(tmp_path / "gone.mp4")
+        assert VideoUtils.display_size(gone, opened) == shown
+
+
+def test_an_imported_stretched_clip_keeps_its_pixels_and_shows_its_play_shape(
+    tmp_path,
+):
+    """``width``/``height`` stay the decoded frame's, the space face boxes are
+    in; the display size and the thumbnail take the shape it plays at."""
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    root = str(tmp_path / "library")
+    picture = ImageUtils.create_picture_from_bytes(root, data, picture_uuid="w.mp4")
+    assert (picture.width, picture.height) == (64, 32)
+    assert (picture.display_width, picture.display_height) == (128, 32)
+    assert (picture.thumbnail_width, picture.thumbnail_height) == (128, 32)
+    thumb = Image.open(ImageUtils.get_thumbnail_path(root, picture.file_path))
+    assert thumb.size == (128, 32)
+
+
+def test_a_stretched_clips_face_crop_sits_on_the_face_in_its_play_shape(tmp_path):
+    """Face extraction's crop update and the thumbnail agree: a face on the
+    right quarter of the stored frame is on the right quarter of the bitmap."""
+    clip = _stretched_clip(str(tmp_path / "clip.mp4"), "2/1")
+    frame = VideoUtils.read_first_video_frame_bgr(clip)
+    face = [48.0, 0.0, 64.0, 32.0]
+    display = VideoUtils.display_size(clip)
+    crop = FaceExtractionTask.square_crop_update(64, 32, 1.0, [face], display)
+    _, bmp_w, bmp_h, rendered = ImageUtils.render_thumbnail(
+        frame, face_bboxes=[face], display_size=display
+    )
+    assert crop == {"width": bmp_w, "height": bmp_h, **rendered}
+    assert (bmp_w, bmp_h) == (128, 32)
+    assert rendered == {"x": 96, "y": 0, "side": 32}
 
 
 @pytest.mark.parametrize(
@@ -1551,6 +1625,161 @@ def test_storyboard_route_serves_and_caches_a_webp(
     # As the lightbox asks for it: the thumbnail's version and the layout.
     again = owner.get(path + "?v=a1&layout=2")
     assert again.status_code == 200 and again.content == r.content
+
+
+def test_a_stretched_clips_storyboard_tiles_take_its_play_shape(
+    server, owner, tmp_path
+):
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
+    r = owner.get(STORYBOARD.format(id=_insert(server, picture)))
+    assert r.status_code == 200, r.text
+    # 128x32 as it plays, so each tile is four times as wide as it is high.
+    sheet = Image.open(io.BytesIO(r.content))
+    assert sheet.size == (STORYBOARD_FRAMES * 4 * STORYBOARD_TILE_HEIGHT, 160)
+
+
+def test_the_thumbnail_sweep_fills_the_display_size_and_drops_a_squeezed_storyboard(
+    server, tmp_path
+):
+    """After the upgrade clears a video's thumbnail, the sweep renders it in
+    the shape it plays at, stores that size, and removes the storyboard cut
+    in the stored shape so the route makes it again."""
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    root = server.vault.image_root
+    picture = ImageUtils.create_picture_from_bytes(root, data)
+    picture.display_width = picture.display_height = None
+    picture.thumbnail_width = picture.thumbnail_height = None
+    pic_id = _insert(server, picture)
+    stored = _file_path(server, pic_id)
+    board = ImageUtils.write_derived_media_bytes(root, stored, "storyboard", b"sb")
+    assert board and os.path.isfile(board)
+
+    task = ThumbnailGenerationTask(
+        server.vault.db,
+        [SimpleNamespace(id=pic_id, file_path=stored, faces=[])],
+        server.vault.library_picture_path,
+    )
+    task._run_task()
+
+    row = server.vault.db.run_immediate_read_task(lambda s: s.get(Picture, pic_id))
+    assert (row.display_width, row.display_height) == (128, 32)
+    assert (row.thumbnail_width, row.thumbnail_height) == (128, 32)
+    assert not os.path.exists(board)
+
+
+def test_a_face_found_on_a_stretched_clip_leaves_its_thumbnail_in_its_play_shape(
+    server, tmp_path, monkeypatch
+):
+    """Face extraction stores the thumbnail's size again with the square cut
+    round the face, so it has to look up the size the clip plays at."""
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
+    pic_id = _insert(server, picture)
+    found = SimpleNamespace(bbox=[48.0, 0.0, 64.0, 32.0], embedding=None)
+    monkeypatch.setattr(
+        FaceExtractionTask,
+        "detect_faces_in_images",
+        staticmethod(lambda _app, images, **_kwargs: [[found] for _ in images]),
+    )
+    task = FaceExtractionTask(
+        server.vault.db,
+        SimpleNamespace(keep_models_in_memory=True),
+        [SimpleNamespace(id=pic_id, file_path=_file_path(server, pic_id))],
+    )
+    task._init_insightface_app = lambda: None
+    task._run_task()
+    for write in task.pending_writes:
+        write.result()
+
+    row = server.vault.db.run_immediate_read_task(lambda s: s.get(Picture, pic_id))
+    assert (row.thumbnail_width, row.thumbnail_height) == (128, 32)
+    assert row.square_crop_x > 64, "the square is not round the face"
+
+
+def test_a_stretched_clips_thumbnail_made_on_request_takes_its_play_shape(
+    server, owner, tmp_path
+):
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    root = server.vault.image_root
+    picture = ImageUtils.create_picture_from_bytes(root, data)
+    pic_id = _insert(server, picture)
+    os.remove(ImageUtils.get_thumbnail_path(root, picture.file_path))
+    r = owner.get(f"{API}/pictures/thumbnails/{pic_id}.webp")
+    assert r.status_code == 200, r.text
+    assert Image.open(io.BytesIO(r.content)).size == (128, 32)
+
+
+def test_a_stretched_clips_face_box_lands_where_its_thumbnail_shows_it(
+    server, owner, tmp_path
+):
+    """A 64x32 clip at 1:2 plays square, which is nearer the stored size
+    turned than as stored; the face on its right quarter must not be mapped
+    as if the clip were turned."""
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "1/2")).read_bytes()
+    picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
+    assert (picture.thumbnail_width, picture.thumbnail_height) == (64, 64)
+    pic_id = _insert(server, picture)
+
+    def add_face(session: Session):
+        session.add(
+            Face(picture_id=pic_id, frame_index=0, face_index=0, bbox=[48, 0, 64, 32])
+        )
+        session.commit()
+
+    server.vault.db.run_task(add_face)
+    r = owner.post(f"{API}/pictures/thumbnails", json={"ids": [pic_id]})
+    assert r.status_code == 200, r.text
+    faces = r.json()[str(pic_id)]["faces"]
+    assert [face["bbox"] for face in faces] == [[48, 0, 64, 64]]
+
+
+def test_every_grid_response_carries_a_stretched_clips_play_size(
+    server, owner, tmp_path
+):
+    """The grid, the filmstrip and an opened stack read a card's size from
+    these four responses; one that drops the play size shows the stored one."""
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    root = server.vault.image_root
+    clip = ImageUtils.create_picture_from_bytes(root, data)
+    other = ImageUtils.create_picture_from_bytes(root, data, picture_uuid="b.mp4")
+
+    def stack_them(session: Session):
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        for position, picture in enumerate((clip, other)):
+            picture.stack_id = stack.id
+            picture.stack_position = position
+            session.add(picture)
+        session.commit()
+        return stack.id, clip.id
+
+    stack_id, pic_id = server.vault.db.run_task(stack_them)
+    play = {"display_width": 128, "display_height": 32}
+
+    def size_of(row):
+        return {key: row.get(key) for key in play}
+
+    listed = owner.get(f"{API}/pictures", params={"id": pic_id, "fields": "grid"})
+    assert listed.status_code == 200, listed.text
+    assert [size_of(row) for row in listed.json()] == [play]
+
+    streamed = owner.get(
+        f"{API}/pictures/stream",
+        params={"id": pic_id, "fields": "grid", "grid_lite": "true"},
+    )
+    assert streamed.status_code == 200, streamed.text
+    assert [size_of(row) for row in streamed.json()["pictures"]] == [play]
+
+    members = owner.get(f"{API}/stacks/{stack_id}/pictures", params={"fields": "grid"})
+    assert members.status_code == 200, members.text
+    rows = {row["id"]: row for row in members.json()}
+    assert size_of(rows[pic_id]) == play
+
+    batch = owner.post(f"{API}/pictures/thumbnails", json={"ids": [pic_id]})
+    assert batch.status_code == 200, batch.text
+    assert size_of(batch.json()[str(pic_id)]) == play
 
 
 def test_a_video_detail_says_how_long_the_storyboard_spans(server, owner, tmp_path):

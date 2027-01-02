@@ -292,7 +292,11 @@ import {
   removeCharacterFacesByFaceId,
 } from "../../api/characters";
 import { faceBoxColor, formatUserDate } from "../../utils/utils.js";
-import { getLightboxFormat, isSupportedVideoFile } from "../../utils/media.js";
+import {
+  getLightboxFormat,
+  isSupportedVideoFile,
+  shownSize,
+} from "../../utils/media.js";
 import { formatModelSize } from "../../utils/modelShelf.js";
 import { errorDetail } from "../../utils/apiError";
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
@@ -675,9 +679,10 @@ const properties = computed(() => {
       path: img.file_path || "",
     });
   }
-  const width = Number(img.width) || 0;
-  const height = Number(img.height) || 0;
-  if (width && height) {
+  // The size it plays at, for a video with stretched pixels.
+  const shown = shownSize(img);
+  if (shown) {
+    const { width, height } = shown;
     rows.push({
       label: "Dimensions",
       value: `${width} × ${height} (${aspectRatio(width, height)})`,
@@ -724,10 +729,9 @@ const properties = computed(() => {
 const fileSummary = computed(() => {
   const img = props.image;
   if (!img) return "";
-  const width = Number(img.width) || 0;
-  const height = Number(img.height) || 0;
+  const shown = shownSize(img);
   return [
-    width && height ? `${width} × ${height}` : "",
+    shown ? `${shown.width} × ${shown.height}` : "",
     getLightboxFormat(img)?.toUpperCase(),
     formatModelSize(img.size_bytes),
   ]

@@ -798,7 +798,7 @@ class FaceExtractionTask(BaseTask):
         # Deferred thumbnail work: generated in parallel after the inference loop.
         pending_thumb_work: list[
             tuple
-        ] = []  # (pic_id, src_path, img, bboxes_loaded, inv_scale)
+        ] = []  # (pic_id, src_path, img, bboxes_loaded, inv_scale, display_size)
 
         _loop_start = time.time()
         for pic in pics:
@@ -903,7 +903,14 @@ class FaceExtractionTask(BaseTask):
                         ]
                         if bboxes_loaded:
                             pending_thumb_work.append(
-                                (pic.id, pic.file_path, img, bboxes_loaded, inv_scale)
+                                (
+                                    pic.id,
+                                    pic.file_path,
+                                    img,
+                                    bboxes_loaded,
+                                    inv_scale,
+                                    None,
+                                )
                             )
 
             elif is_multiframe:
@@ -989,6 +996,12 @@ class FaceExtractionTask(BaseTask):
                                 )
                             )
                     if first_frame is not None and first_bboxes:
+                        # A video's thumbnail takes the shape it plays at.
+                        display = (
+                            VideoUtils.display_size(file_path)
+                            if VideoUtils.is_video_file(file_path)
+                            else None
+                        )
                         pending_thumb_work.append(
                             (
                                 pic.id,
@@ -996,6 +1009,7 @@ class FaceExtractionTask(BaseTask):
                                 first_frame,
                                 first_bboxes,
                                 inv_scale,
+                                display,
                             )
                         )
             else:
@@ -1077,6 +1091,7 @@ class FaceExtractionTask(BaseTask):
                 img,
                 bboxes_loaded,
                 inv_scale,
+                display,
             ) in pending_thumb_work:
                 try:
                     loaded_h, loaded_w = img.shape[:2]
@@ -1089,7 +1104,7 @@ class FaceExtractionTask(BaseTask):
                     )
                     continue
                 crop = self.square_crop_update(
-                    loaded_w, loaded_h, inv_scale, bboxes_loaded
+                    loaded_w, loaded_h, inv_scale, bboxes_loaded, display
                 )
                 if crop is not None:
                     bulk_thumbnail_crops.append((pic_id, crop))
@@ -1128,7 +1143,11 @@ class FaceExtractionTask(BaseTask):
 
     @staticmethod
     def square_crop_update(
-        loaded_w: int, loaded_h: int, inv_scale: float, bboxes_loaded
+        loaded_w: int,
+        loaded_h: int,
+        inv_scale: float,
+        bboxes_loaded,
+        display_size: tuple[int, int] | None = None,
     ) -> dict | None:
         """The thumbnail's face-weighted square-crop columns, or None to leave them.
 
@@ -1138,6 +1157,8 @@ class FaceExtractionTask(BaseTask):
             loaded_w, loaded_h: The picture as loaded for detection.
             inv_scale: ``load_image_bgr_reduced``'s factor from loaded to source.
             bboxes_loaded: Face boxes in loaded pixels.
+            display_size: The shape a video with stretched pixels plays at,
+                which its bitmap takes (``ImageUtils.render_thumbnail``).
 
         Returns:
             ``{"width", "height", "x", "y", "side"}`` in bitmap pixels.
@@ -1146,16 +1167,20 @@ class FaceExtractionTask(BaseTask):
             return None
         # Recover exif-corrected source dims (the space the boxes live in)
         # from the loaded image and its inverse scale; the bitmap is a
-        # uniform scale of the same source, so its aspect ratio matches.
+        # uniform scale of the same source, so its aspect ratio matches,
+        # unless it took a stretched video's display shape.
         src_w = max(1, int(round(loaded_w * inv_scale)))
         src_h = max(1, int(round(loaded_h * inv_scale)))
-        dims = ImageUtils.thumbnail_bitmap_size(src_w, src_h)
+        dims = ImageUtils.thumbnail_bitmap_size(*(display_size or (src_w, src_h)))
         if dims is None:
             return None
         bmp_w, bmp_h = dims
-        scale = bmp_w / float(loaded_w)
+        sx = bmp_w / float(loaded_w)
+        sy = bmp_h / float(loaded_h) if display_size else sx
         faces_bitmap = [
-            [v * scale for v in b] for b in bboxes_loaded if b and len(b) == 4
+            [b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy]
+            for b in bboxes_loaded
+            if b and len(b) == 4
         ]
         crop_x, crop_y, crop_side = FaceUtils.square_crop_rect(
             bmp_w, bmp_h, faces_bitmap

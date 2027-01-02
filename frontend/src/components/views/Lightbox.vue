@@ -7436,8 +7436,13 @@ function updateLightboxDims() {
     const height = videoRef.value.clientHeight || rect.height || 1;
     lightboxDims.value.width = width;
     lightboxDims.value.height = height;
-    lightboxDims.value.naturalWidth = videoRef.value.videoWidth;
-    lightboxDims.value.naturalHeight = videoRef.value.videoHeight;
+    // Boxes are measured in the stored pixels, and a video can play those
+    // stretched. Before it has loaded, `videoWidth` is 0.
+    const { videoWidth, videoHeight } = videoRef.value;
+    const { width: storedWidth, height: storedHeight } = image.value ?? {};
+    const stored = videoWidth > 0 && storedWidth > 0 && storedHeight > 0;
+    lightboxDims.value.naturalWidth = stored ? storedWidth : videoWidth;
+    lightboxDims.value.naturalHeight = stored ? storedHeight : videoHeight;
     lightboxDims.value.offsetX = videoRef.value.offsetLeft || 0;
     lightboxDims.value.offsetY = videoRef.value.offsetTop || 0;
     const duration = Number.isFinite(videoRef.value.duration)
@@ -7461,17 +7466,19 @@ function syncZoomMeasurements() {
   const containerWidth = (canvas?.clientWidth || 0) - pad.x;
   const containerHeight = (canvas?.clientHeight || 0) - pad.y;
   if (containerWidth <= 1 || containerHeight <= 1) return;
+  const img = openPictureImgEl();
+  // A video is fitted at the size it plays at.
+  const video = img ? null : videoRef.value;
   zoom.setMeasurements({
     containerWidth,
     containerHeight,
-    naturalWidth: lightboxDims.value.naturalWidth,
-    naturalHeight: lightboxDims.value.naturalHeight,
+    naturalWidth: video?.videoWidth || lightboxDims.value.naturalWidth,
+    naturalHeight: video?.videoHeight || lightboxDims.value.naturalHeight,
   });
   stageSize.value = {
     width: containerWidth + pad.x,
     height: containerHeight + pad.y,
   };
-  const img = openPictureImgEl();
   mapPicture.value = {
     id: String(image.value?.id),
     src: img?.getAttribute("src") ?? "",

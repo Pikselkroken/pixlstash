@@ -330,9 +330,13 @@ def register_routes(router, server):
                     )
 
             def build_thumbnail_blocking() -> tuple[str, bytes | None, str | None]:
+                # A video's thumbnail takes the shape it plays at.
+                display = None
                 try:
                     with open_picture_for(vault, request, file_path) as source:
                         img = ImageUtils.load_image_or_video(file_path, source)
+                        if VideoUtils.is_video_file(file_path):
+                            display = VideoUtils.display_size(file_path, source)
                 except OSError as exc:
                     logger.warning(
                         "Could not open the source of an on-demand thumbnail: %s", exc
@@ -344,7 +348,9 @@ def register_routes(router, server):
                 if not isinstance(img, Image.Image):
                     img = Image.fromarray(img)
 
-                thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(img)
+                thumbnail_bytes = ImageUtils.generate_thumbnail_bytes(
+                    img, display_size=display
+                )
                 if not thumbnail_bytes:
                     return "encode-failed", None, None
 
@@ -471,10 +477,13 @@ def register_routes(router, server):
                         frames = VideoUtils.extract_storyboard_frames(
                             file_path, STORYBOARD_FRAMES, source
                         )
+                        # The tiles take the shape the video plays at, like its
+                        # thumbnail.
+                        display = VideoUtils.display_size(file_path, source)
                 except OSError as exc:
                     logger.warning("Storyboard: could not open the source: %s", exc)
                     return None
-                data = ImageUtils.render_storyboard(frames)
+                data = ImageUtils.render_storyboard(frames, display_size=display)
                 if data:
                     ImageUtils.write_derived_media_bytes(
                         vault.image_root, file_path, "storyboard", data
@@ -963,7 +972,10 @@ def register_routes(router, server):
             # ``thumbnail_width / source_width``. The source dimensions are the
             # picture's, but ``picture.width``/``height`` are stored un-rotated:
             # for an EXIF-rotated (90°/270°) image the bitmap swaps them, so pick
-            # whichever orientation shares the bitmap's aspect ratio.
+            # whichever orientation shares the bitmap's aspect ratio. A video's
+            # stored size is already upright (its frames are decoded turned), and
+            # its bitmap may be wider or taller than its frames when the pixels
+            # are stored stretched, so a video never swaps.
             if not bbox or len(bbox) != 4:
                 return bbox, False
             out_w = getattr(picture, "thumbnail_width", None)
@@ -974,9 +986,9 @@ def register_routes(router, server):
                 return bbox, False
             try:
                 target_ar = out_w / float(out_h)
-                if abs((pic_w / float(pic_h)) - target_ar) <= abs(
-                    (pic_h / float(pic_w)) - target_ar
-                ):
+                if getattr(picture, "display_width", None) or abs(
+                    (pic_w / float(pic_h)) - target_ar
+                ) <= abs((pic_h / float(pic_w)) - target_ar):
                     src_w, src_h = float(pic_w), float(pic_h)
                 else:
                     # EXIF 90°/270°: the stored dims are swapped vs the bitmap.
@@ -1018,6 +1030,8 @@ def register_routes(router, server):
                     "detections",
                     "width",
                     "height",
+                    "display_width",
+                    "display_height",
                     "thumbnail_width",
                     "thumbnail_height",
                     "square_crop_x",
@@ -1172,6 +1186,10 @@ def register_routes(router, server):
                     "detections": detection_data,
                     "thumbnail_width": getattr(pic, "thumbnail_width", None),
                     "thumbnail_height": getattr(pic, "thumbnail_height", None),
+                    # The sweep fills a video's play size with its bitmap, so
+                    # the batch hands it to cards loaded before that.
+                    "display_width": getattr(pic, "display_width", None),
+                    "display_height": getattr(pic, "display_height", None),
                     "square_crop_x": getattr(pic, "square_crop_x", None),
                     "square_crop_y": getattr(pic, "square_crop_y", None),
                     "square_crop_side": getattr(pic, "square_crop_side", None),

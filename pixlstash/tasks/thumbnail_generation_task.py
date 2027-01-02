@@ -32,6 +32,7 @@ from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import open_resolved
 
 logger = get_logger(__name__)
@@ -83,6 +84,25 @@ class ThumbnailGenerationTask(BaseTask):
                 bboxes.append([float(v) for v in bbox])
         return bboxes
 
+    def _drop_storyboard(self, file_path: str) -> None:
+        """Remove a stretched video's cached storyboard, cut before its tiles
+        took the shape the video plays at; the storyboard route makes it
+        again on the next request."""
+        cached = ImageUtils.derived_media_path(
+            self._db.image_root, file_path, "storyboard"
+        )
+        if not cached or not os.path.isfile(cached):
+            return
+        try:
+            os.remove(cached)
+        except OSError as exc:
+            logger.warning(
+                "ThumbnailGenerationTask: could not remove the old storyboard %s "
+                "(%s); it keeps showing squeezed tiles until it is removed",
+                cached,
+                exc,
+            )
+
     def _resolve_columns(self, pic) -> dict | None:
         """Regenerate the whole-frame bitmap for one picture; return column values.
 
@@ -102,9 +122,14 @@ class ThumbnailGenerationTask(BaseTask):
                 registry.mark_unreachable(getattr(pic, "id", None), str(resolved))
             return None
 
+        # A video's thumbnail takes the shape it plays at, which differs from
+        # its frames' when the pixels are stored stretched.
+        display = None
         try:
             with self._open_picture(resolved) as source:
                 img = ImageUtils.load_image_or_video(resolved, source)
+                if VideoUtils.is_video_file(resolved):
+                    display = VideoUtils.display_size(resolved, source)
         except OSError as exc:
             logger.warning(
                 "ThumbnailGenerationTask: could not open the source of picture %s: %s",
@@ -136,10 +161,14 @@ class ThumbnailGenerationTask(BaseTask):
         if not isinstance(img, Image.Image):
             img = Image.fromarray(img)
 
-        rendered = ImageUtils.render_thumbnail(img, face_bboxes=self._face_bboxes(pic))
+        rendered = ImageUtils.render_thumbnail(
+            img, face_bboxes=self._face_bboxes(pic), display_size=display
+        )
         if rendered is None:
             return None
         thumbnail_bytes, bmp_w, bmp_h, crop = rendered
+        if display is not None and display != img.size:
+            self._drop_storyboard(file_path)
 
         saved = ImageUtils.write_thumbnail_bytes(
             self._db.image_root, file_path, thumbnail_bytes
@@ -149,7 +178,10 @@ class ThumbnailGenerationTask(BaseTask):
                 "ThumbnailGenerationTask: failed to persist thumbnail for picture %s",
                 getattr(pic, "id", None),
             )
+        display_w, display_h = display or (None, None)
         return {
+            "display_width": display_w,
+            "display_height": display_h,
             "thumbnail_width": bmp_w,
             "thumbnail_height": bmp_h,
             "square_crop_x": crop["x"],

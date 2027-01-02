@@ -11,6 +11,22 @@ describe("pictureGridLabel", () => {
     ).toBe("Picture 雪 portrait.png, 1024 by 768 pixels");
   });
 
+  it("names the size a video with stretched pixels plays at", () => {
+    expect(
+      pictureGridLabel(
+        {
+          id: 7,
+          file_path: "clip.mp4",
+          width: 320,
+          height: 240,
+          display_width: 640,
+          display_height: 240,
+        },
+        { video: true },
+      ),
+    ).toBe("Video clip.mp4, 640 by 240 pixels");
+  });
+
   it("falls back to the stable grid position without exposing a raw path", () => {
     expect(pictureGridLabel({ id: 7, idx: 3 })).toBe("Picture item 4");
     expect(pictureGridLabel({ id: 7 }, { video: true })).toBe("Video ID 7");
