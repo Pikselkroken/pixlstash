@@ -171,6 +171,7 @@ test.describe('deleting from the lightbox', () => {
     page,
     grid,
     lightbox,
+    apiContext,
   }) => {
     const animation = () =>
       page.locator('.lightbox-media-inner').evaluate((el) => getComputedStyle(el).animationName)
@@ -188,6 +189,10 @@ test.describe('deleting from the lightbox', () => {
     await page.keyboard.press('Delete')
     await expect.poll(() => shownPictureId(lightbox)).toBe(order[2])
     expect(await animation()).toMatch(/^lightbox-arrive-fade/)
+
+    // The step comes before the server's answer. A delete that lands after the
+    // clean-up would stay in the Scrapheap for every later spec.
+    await expect.poll(() => scrapheapIds(apiContext)).toContain(order[1])
   })
 
   test('in the Scrapheap, Delete asks first and Cancel stays on the picture', async ({
