@@ -1402,28 +1402,53 @@ class TestResourceScopedReadTokenIsolation:
 
     def test_search_cannot_leak_out_of_scope_pictures(self, env):
         """GET /pictures/search must not return pictures outside the token's set."""
-        r = TestClient(env.server.api).get(
-            f"{API}/pictures/search",
-            params={"query": "picture"},
-            headers={"Authorization": f"Bearer {env.token_a}"},
-        )
-        assert r.status_code == 200, r.text
-        result_ids = {p["id"] for p in r.json()}
-        assert env.pic_b not in result_ids, (
-            "Token for set A returned picture from set B in /pictures/search"
+        for pic in (env.pic_a, env.pic_b):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic}/tags", json={"tag": "picture"}
+            )
+            assert r.status_code == 200, r.text
+
+        def found(client):
+            r = client.get(
+                f"{API}/pictures/search", params={"query": "picture", "threshold": 0}
+            )
+            assert r.status_code == 200, r.text
+            return {p["id"] for p in r.json()}
+
+        token_client = TestClient(env.server.api)
+        token_client.headers["Authorization"] = f"Bearer {env.token_a}"
+        # The owner finds both, so an empty answer cannot pass for a refusal.
+        assert found(env.owner_client) == {env.pic_a, env.pic_b}
+        assert found(token_client) == {env.pic_a}, (
+            "Token for set A found set B's picture in /pictures/search, or lost its own"
         )
 
     def test_likeness_groups_cannot_leak_out_of_scope_pictures(self, env):
         """GET /pictures/likeness-groups must not include pictures outside the token's set."""
-        r = TestClient(env.server.api).get(
-            f"{API}/pictures/likeness-groups",
-            headers={"Authorization": f"Bearer {env.token_a}"},
-        )
-        assert r.status_code == 200, r.text
-        all_ids = {p["id"] for p in r.json()}
-        assert env.pic_b not in all_ids, (
-            "Token for set A returned picture from set B in /pictures/likeness-groups"
-        )
+
+        def _link(session: Session):
+            session.exec(delete(PictureLikeness))
+            low, high = PictureLikeness.canon_pair(env.pic_a, env.pic_b)
+            session.add(
+                PictureLikeness(
+                    picture_id_a=low, picture_id_b=high, likeness=0.9, metric="test"
+                )
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_link)
+        views = (("groups", "/pictures/likeness-groups", {"threshold": 0.5}),)
+        try:
+            # The owner sees the pair, so an empty answer cannot pass for a refusal.
+            assert self._read_views(env, None, views) == {
+                "groups": {env.pic_a, env.pic_b}
+            }
+            # Set A holds one picture of the pair, and one picture is no group.
+            assert self._read_views(env, env.token_a, views) == {"groups": set()}, (
+                "Token for set A saw a pair with set B in /pictures/likeness-groups"
+            )
+        finally:
+            self._remove_test_rows(env, [])
 
     def test_picture_scoped_token_cannot_list_whole_library(self, env):
         """A single-picture share token must only ever resolve its own picture.

@@ -918,6 +918,35 @@ def test_rating_and_hearting_reach_past_the_bound_variable_limit(client, server)
         )
 
 
+def test_a_delete_reaches_past_the_bound_variable_limit(client, server):
+    """The covers of more stacks than SQLite binds per query are deleted, and
+    undo and redo carry everything that one delete recorded."""
+    with _pairs_past_the_variable_limit(server) as pairs:
+        covers, members = map(list, zip(*pairs))
+
+        def shown():
+            return server.vault.db.run_task(
+                lambda session: session.exec(
+                    select(Picture.id)
+                    .where(
+                        Picture.id >= covers[0],
+                        Picture.deleted.is_(False),
+                        Picture.stack_position == 0,
+                    )
+                    .order_by(Picture.id)
+                ).all()
+            )
+
+        resp = client.request("DELETE", f"{API}/pictures", json={"picture_ids": covers})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["deleted_count"] == len(covers)
+        assert shown() == members, "the other picture did not take over the stack"
+        for step, expected in (("undo", covers), ("redo", members)):
+            resp = client.post(f"{API}/operations/{step}")
+            assert resp.status_code == 200, resp.text
+            assert shown() == expected, step
+
+
 def test_set_membership_is_recorded_and_undone(client, server):
     """The membership facet, end to end through the real endpoints."""
     picture_id = _upload(client)

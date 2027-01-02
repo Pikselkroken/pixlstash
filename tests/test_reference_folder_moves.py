@@ -535,20 +535,27 @@ def test_a_changed_file_that_could_not_be_read_is_hashed_at_the_next_scan(
     server.vault._on_reference_folder_fs_changed(folder_id, {edited})
     task = finder.find_task()
 
+    real_scandir = os.scandir
+
     def in_use(path):
         raise PermissionError(13, "in use by another process", path)
 
-    if unreadable == "file":
-        with monkeypatch.context() as m:
+    def not_listed(path="."):
+        if path == os.path.dirname(edited):
+            raise PermissionError(13, "Permission denied", path)
+        return real_scandir(path)
+
+    with monkeypatch.context() as m:
+        if unreadable == "file":
             m.setattr(ImageUtils, "calculate_hash_from_file_path", in_use)
-            task._run_task()
-    else:
-        os.chmod(os.path.dirname(edited), 0o000)
-        try:
-            task._run_task()
-        finally:
-            os.chmod(os.path.dirname(edited), 0o755)
+        else:
+            # Not chmod: root and Windows list the folder all the same.
+            m.setattr(os, "scandir", not_listed)
+        task._run_task()
     finder.on_task_complete(task, None)
+    new_sha = ImageUtils.calculate_hash_from_file_path(edited)
+    [unread] = _pictures(server, folder_dir)
+    assert unread.pixel_sha != new_sha, "the scan read the file after all"
 
     # A later event makes the folder due again; it reports no file itself.
     server.vault._on_reference_folder_fs_changed(folder_id, ())
@@ -557,7 +564,7 @@ def test_a_changed_file_that_could_not_be_read_is_hashed_at_the_next_scan(
     retried._run_task()
 
     [after] = _pictures(server, folder_dir)
-    assert after.pixel_sha == ImageUtils.calculate_hash_from_file_path(edited), (
+    assert after.pixel_sha == new_sha, (
         "the file that could not be read was never hashed again"
     )
 

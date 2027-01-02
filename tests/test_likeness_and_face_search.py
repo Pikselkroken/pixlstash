@@ -261,7 +261,11 @@ def _face_features(seed: int) -> bytes:
 
 
 def _add_face(server, pic_id, char_id, seed, face_index=0):
-    """Insert a Face row with synthetic features directly into the DB."""
+    """Insert a Face row with synthetic features directly into the DB.
+
+    It names the pack in use: the face refresh detects a picture again when an
+    embedded face names none, and would replace this one.
+    """
 
     def _add(session):
         session.add(
@@ -272,6 +276,7 @@ def _add_face(server, pic_id, char_id, seed, face_index=0):
                 character_id=char_id,
                 bbox=[0, 0, 10, 10],
                 features=_face_features(seed),
+                model_pack=model_pack_of(server.vault),
             )
         )
         session.commit()
@@ -488,7 +493,10 @@ def _vector_features(vec) -> bytes:
 
 
 def _add_face_with_features(server, pic_id, char_id, features, face_index=0):
-    """Insert one Face row with the given raw features and return its id."""
+    """Insert one Face row with the given raw features and return its id.
+
+    It names the pack in use, as in :func:`_add_face`.
+    """
     holder = {}
 
     def _add(session):
@@ -499,6 +507,7 @@ def _add_face_with_features(server, pic_id, char_id, features, face_index=0):
             character_id=char_id,
             bbox=[0, 0, 10, 10],
             features=features,
+            model_pack=model_pack_of(server.vault),
         )
         session.add(face)
         session.commit()

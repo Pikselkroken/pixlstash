@@ -1139,7 +1139,9 @@ def test_face_extraction_clears_likeness_rankings():
     vault = Vault.__new__(Vault)
     vault.likeness_rankings = LikenessRankingCache()
     vault._notify_worker_ids_processed = lambda *_args: None
-    vault._process_pending_character_assignments = lambda _ids: None
+    nothing_pending = Future()
+    nothing_pending.set_result(False)
+    vault._process_pending_character_assignments = lambda _ids: nothing_pending
     deferred_write = Future()
     task = SimpleNamespace(
         type="FaceExtractionTask",

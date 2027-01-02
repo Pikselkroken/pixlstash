@@ -432,7 +432,7 @@ def test_a_returning_guest_scores_into_the_session_their_cookie_names():
     """A new page's session_id does not cut a guest off from earlier scores.
 
     Another share link's guest in the same browser still scores into its own
-    session.
+    session, and reads nothing through the first link's cookie.
     """
     with tempfile.TemporaryDirectory() as tmp:
         server, owner_client, read_token = _setup(tmp)
@@ -471,6 +471,7 @@ def test_a_returning_guest_scores_into_the_session_their_cookie_names():
             )
             assert r.status_code == 200, r.text
             other_token = r.json()["token"]
+            assert scores_of(other_token, cookie) == {}
             other_cookie = score(other_token, cookie, "other-link", first, 1)
             assert scores_of(other_token, other_cookie) == {str(first): 1}
             assert scores_of(read_token, cookie) == both
