@@ -104,11 +104,13 @@ _DATABASE_FILES = frozenset(
     }
 )
 
-# Playable video copies (#2807): made again on demand, and possibly larger than
-# the clips themselves. Spelled out rather than imported from ``image_utils``
-# (which pulls in OpenCV, and this module is on the CLI's path); a test asserts
-# it equals ``image_utils.VIDEO_COPY_DIR``.
+# Playable video copies (#2807) and the browser views of HEIC and TIFF pictures:
+# made again on demand, and possibly larger than the originals. Spelled out rather
+# than imported from ``image_utils`` (which pulls in OpenCV, and this module is on
+# the CLI's path); a test asserts they equal ``image_utils.VIDEO_COPY_DIR`` and
+# ``BROWSER_VIEW_DIR``.
 _VIDEO_COPY_DIR = os.path.join(".pixlstash-thumbnails", "video-copies")
+_BROWSER_VIEW_DIR = os.path.join(".pixlstash-thumbnails", "browser-views")
 
 # Second names of the originals, made for a drag or a copy and removed by a later
 # share. Archived, a drag of a whole view would be a second copy of it. Spelled
@@ -291,7 +293,11 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
         ):
             subdirs[:] = []
             continue
-        if relative_directory in (_VIDEO_COPY_DIR, _SHARE_LINKS_DIR):
+        if relative_directory in (
+            _VIDEO_COPY_DIR,
+            _SHARE_LINKS_DIR,
+            _BROWSER_VIEW_DIR,
+        ):
             subdirs[:] = []
             continue
         for dirname in subdirs:

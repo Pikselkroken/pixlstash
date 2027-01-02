@@ -362,7 +362,7 @@ watch(
         role="region"
         aria-labelledby="settings-nav-libraries"
       >
-        <!-- The two lists give way to each other; Video copies never does
+        <!-- The two lists give way to each other; the copies never do
              (#2807, see LibrariesSection's styles). The import folders'
              anchor is its heading, inside the section. -->
         <LibrariesSection :open="dialogOpen && settingsTab === 'libraries'" />

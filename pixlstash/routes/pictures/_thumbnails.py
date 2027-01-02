@@ -42,6 +42,8 @@ from pixlstash.scoring import (
 from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.ffmpeg_utils import ffmpeg_executable
 from pixlstash.utils.image_processing.image_utils import (
+    BROWSER_VIEW_DIR,
+    BROWSER_VIEW_NAME,
     STORYBOARD_FRAMES,
     VIDEO_COPY_DIR,
     VIDEO_COPY_NAME,
@@ -846,20 +848,32 @@ def register_routes(router, server):
         )
 
     def copy_files(vault) -> list[str]:
-        """Every finished copy file of the open library (``VIDEO_COPY_NAME``)."""
-        folder = os.path.join(vault.image_root, VIDEO_COPY_DIR)
-        if not os.path.isdir(folder):
-            return []
-        return [
-            os.path.join(folder, name)
-            for name in os.listdir(folder)
-            if VIDEO_COPY_NAME.match(name)
-        ]
+        """Every finished copy the open library keeps for the browser.
+
+        The playable video copies and the browser views of TIFF and HEIC
+        pictures. Any other file in the two folders is left out.
+        """
+        files = []
+        for kind, pattern in (
+            (VIDEO_COPY_DIR, VIDEO_COPY_NAME),
+            (BROWSER_VIEW_DIR, BROWSER_VIEW_NAME),
+        ):
+            folder = os.path.join(vault.image_root, kind)
+            if os.path.isdir(folder):
+                files += [
+                    os.path.join(folder, name)
+                    for name in os.listdir(folder)
+                    if pattern.search(name)
+                ]
+        return files
 
     @router.get(
         "/library/video-copies",
-        summary="Count the playable video copies",
-        description="How many playable video copies the open library keeps, and their size.",
+        summary="Count the copies kept for the browser",
+        description=(
+            "How many playable video copies and browser views of TIFF and HEIC "
+            "pictures the open library keeps, and their total size."
+        ),
         response_model=dict,
     )
     def get_video_copies():
@@ -871,10 +885,11 @@ def register_routes(router, server):
 
     @router.delete(
         "/library/video-copies",
-        summary="Delete every playable video copy",
+        summary="Delete the copies kept for the browser",
         description=(
-            "Removes every finished playable copy of the open library, file "
-            "and row. A deleted copy is made again when its clip is next opened."
+            "Removes every finished playable video copy of the open library, "
+            "file and row, and every browser view of a TIFF or HEIC picture. A "
+            "deleted copy is made again when its original is next opened."
         ),
         response_model=dict,
     )
@@ -888,11 +903,11 @@ def register_routes(router, server):
                 size = os.path.getsize(path)
                 os.remove(path)
             except OSError as exc:
-                logger.warning("Could not delete video copy %s: %s", path, exc)
+                logger.warning("Could not delete browser copy %s: %s", path, exc)
                 continue
             deleted += 1
             freed += size
-        logger.info("Deleted %s video copies (%s bytes)", deleted, freed)
+        logger.info("Deleted %s browser copies (%s bytes)", deleted, freed)
         return {"deleted": deleted, "bytes": freed}
 
     @router.post(

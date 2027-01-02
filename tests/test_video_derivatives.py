@@ -52,6 +52,7 @@ from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
+    BROWSER_VIEW_DIR,
     STORYBOARD_FRAMES,
     STORYBOARD_TILE_HEIGHT,
     THUMBNAIL_DIR_NAME,
@@ -1851,15 +1852,20 @@ def test_describe_names_the_codec_or_the_container(tmp_path):
 
 
 def test_backups_leave_the_video_copies_out(tmp_path):
-    assert library_backup_service._VIDEO_COPY_DIR == VIDEO_COPY_DIR
+    """And the browser views of HEIC and TIFF pictures."""
     root = str(tmp_path)
     copy = ImageUtils.video_copy_path(root, 3)
-    os.makedirs(os.path.dirname(copy))
-    Path(copy).write_bytes(b"copy")
+    view = ImageUtils.derived_media_path(root, "scan.tif", "view_png")
+    for path in (copy, view):
+        os.makedirs(os.path.dirname(path))
+        Path(path).write_bytes(b"copy")
     thumb = ImageUtils.write_thumbnail_bytes(root, "clip.mp4", b"thumb")
     payload = [path for path, _ in library_backup_service._library_files(root)]
     assert thumb in payload
     assert copy not in payload
+    assert view not in payload
+    assert library_backup_service._VIDEO_COPY_DIR == VIDEO_COPY_DIR
+    assert library_backup_service._BROWSER_VIEW_DIR == BROWSER_VIEW_DIR
 
 
 def _sound_clip(server, tmp_path, name="s.mp4", sound=True) -> int:
@@ -2045,14 +2051,27 @@ def test_settings_count_and_delete_the_copies(copier, server, tmp_path):
     assert copier.get(COPIES).json() == {"count": 0, "bytes": 0}
     pic = _sound_clip(server, tmp_path)
     size = os.path.getsize(_make_copy(copier, pic))
-    stranger = os.path.join(server.vault.image_root, VIDEO_COPY_DIR, "abc.mp4")
-    Path(stranger).write_bytes(b"not ours")
+    root = server.vault.image_root
+    views = [
+        ImageUtils.derived_media_path(root, "scan.tif", "view_png"),
+        ImageUtils.derived_media_path(root, "phone.heic", "view_jpeg"),
+    ]
+    strangers = [
+        os.path.join(root, VIDEO_COPY_DIR, "abc.mp4"),
+        os.path.join(root, BROWSER_VIEW_DIR, "my_view.png"),
+    ]
+    os.makedirs(os.path.join(root, BROWSER_VIEW_DIR), exist_ok=True)
+    for path in views + strangers:
+        Path(path).write_bytes(b"12345")
+    size += 5 * len(views)
     try:
-        assert copier.get(COPIES).json() == {"count": 1, "bytes": size}
-        assert copier.delete(COPIES).json() == {"deleted": 1, "bytes": size}
-        assert os.path.isfile(stranger)
+        assert copier.get(COPIES).json() == {"count": 3, "bytes": size}
+        assert copier.delete(COPIES).json() == {"deleted": 3, "bytes": size}
+        assert not any(map(os.path.exists, views))
+        assert all(map(os.path.isfile, strangers))
     finally:
-        os.remove(stranger)
+        for path in strangers:
+            os.remove(path)
     assert _row(server, pic) is None
     assert _status(copier, pic)["state"] == "none"
 

@@ -1,4 +1,4 @@
-// Settings › Libraries & imports › Video copies (#2807).
+// Settings › Libraries & imports › Copies for the browser (#2807).
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -38,9 +38,9 @@ describe("VideoCopiesSection", () => {
   it("shows the count, the size and what the copies are", async () => {
     fetchVideoCopiesSummary.mockResolvedValue({ count: 7, bytes: 1.4 * 1024 ** 3 });
     const w = await mountSection();
-    expect(w.text()).toContain("Video copies");
+    expect(w.text()).toContain("Copies for the browser");
     expect(w.find(".vc-total").text().replace(/\s+/g, " ")).toBe("7 copies · 1.4 GB");
-    expect(w.text()).toContain("A deleted copy is made again when its clip is next opened.");
+    expect(w.text()).toContain("A deleted copy is made again when its original is next opened.");
     w.unmount();
   });
 

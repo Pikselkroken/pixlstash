@@ -102,6 +102,13 @@ _SWAPPING_TRANSPOSES = frozenset(
 #: strip). The lightbox mirrors the count.
 STORYBOARD_FRAMES = 11
 STORYBOARD_TILE_HEIGHT = 160
+#: Pictures of a format no browser draws, saved in the format they are sent in
+#: (``BROWSER_TRANSCODED_FORMATS`` in the picture route). Made again on the next
+#: open, so backups leave this folder out.
+BROWSER_VIEW_DIR = os.path.join(THUMBNAIL_DIR_NAME, "browser-views")
+#: A finished view's file name. As with ``VIDEO_COPY_NAME``, only these are ever
+#: counted or deleted from Settings.
+BROWSER_VIEW_NAME = re.compile(r"_[0-9a-f]{16}_view\.(png|jpg)$")
 #: Files derived from a picture's file and kept beside its thumbnail, keyed by
 #: the same path hash: kind -> (file-name suffix, folder under the library
 #: root). Deleting and moving a picture handle every kind listed here. A kind
@@ -111,6 +118,10 @@ DERIVED_MEDIA_KINDS = {
     # "-v2": tiles are the frame on screen at each tile's time.
     "storyboard": ("_storyboard-v2.webp", THUMBNAIL_DIR_NAME),
     "waveform": ("_waveform.json", THUMBNAIL_DIR_NAME),
+    # Valid by mtime alone, as the renders below are: a change to what these
+    # hold needs a new suffix, or the old ones are still sent.
+    "view_png": ("_view.png", BROWSER_VIEW_DIR),
+    "view_jpeg": ("_view.jpg", BROWSER_VIEW_DIR),
 }
 #: Derived files earlier versions wrote under names no version reads any more:
 #: (file-name suffix, folder). Deleting or moving a picture removes its own.

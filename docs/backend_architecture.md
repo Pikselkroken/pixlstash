@@ -816,8 +816,8 @@ Public guest scoring and shared-link endpoints.
 | PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                                      |
 | DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                                  |
 | POST   | /api/v1/libraries/{library_uuid}/discard                                      | libraries       | Give a folder back: undo a first import                               |
-| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the playable video copies                                       |
-| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete every playable video copy                                      |
+| GET    | /api/v1/library/video-copies                                                  | pictures        | Count the copies kept for the browser                                 |
+| DELETE | /api/v1/library/video-copies                                                  | pictures        | Delete the copies kept for the browser                                |
 | GET    | /api/v1/login                                                                 | auth            | Check Registration                                                    |
 | POST   | /api/v1/login                                                                 | auth            | Login                                                                 |
 | POST   | /api/v1/logout                                                                | auth            | Logout                                                                |
@@ -6269,6 +6269,7 @@ this record and needs its own independent adversarial sign-off.
 | Thumbnails | Disk, `<library root>/.pixlstash-thumbnails/`, named by a hash of the picture's stored path | Made by the thumbnail task, or on demand by `GET /pictures/thumbnails/{id}.webp` |
 | Video storyboards | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS` in `image_utils.py`) | Made on demand by `GET /pictures/storyboards/{id}.webp` (tile `i` is the frame on screen at `i / 10` of `frame count / fps` after the first frame, by the frames' own timestamps, so a variable frame rate does not move it; a clip of up to `STORYBOARD_READ_THROUGH_MAX_FRAMES` frames is read straight through, a longer one sought tile by tile with `VideoUtils.frame_at`; see "Multi-frame sampling: videos and animated GIFs"). The file is `{stem}_storyboard-v2.webp`; the retired `{stem}_storyboard.webp` (`RETIRED_DERIVED_MEDIA`) is deleted with the thumbnail and when it moves; deleted and moved with the thumbnail (below) |
 | Video waveforms | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS`, `_waveform.json`) | Made on demand by `GET /pictures/waveforms/{id}.json`; a silent clip's null answer is cached too |
+| Browser views | Disk, `<library root>/.pixlstash-thumbnails/browser-views/` (`DERIVED_MEDIA_KINDS`, `_view.png` and `_view.jpg`) | The PNG of a TIFF and the JPEG of a HEIC, saved the first time `GET /pictures/{id}.{ext}` or a share link sends one, reference-folder pictures included. Valid while at least as new as the picture. A watermark link and a download (`?original=1`) neither read nor write it. Not in backups |
 | Playable video copies | Disk, `<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4`, plus a `video_copy` row | Made by `POST /pictures/video-copies/{id}` (below); kept for the picture's lifetime; not in backups |
 | Watermarks | In-memory rendered images | Seed-keyed |
 | Quality stats | In-memory (≈60 s TTL) | Used by aggregate endpoints |
@@ -6307,7 +6308,9 @@ and every unfinished `.copy-tmp-*` file, and nothing else (`VIDEO_COPY_NAME`;
 logged; start-up carries on. Backups skip the folder
 (`library_backup_service._library_files`); snapshots copy only the database, so
 a restored row without its file is simply no copy. Settings counts and clears
-them through `GET`/`DELETE /library/video-copies`. Known limit: on Windows
+them through `GET`/`DELETE /library/video-copies`, together with the browser
+views of TIFF and HEIC pictures (`BROWSER_VIEW_NAME`). Neither folder has a
+size cap: a picture has at most one copy, and it goes with the picture. Known limit: on Windows
 `os.replace` onto a copy that a response is still streaming fails, so that job
 fails and the next open retries.
 
@@ -8192,9 +8195,10 @@ worth knowing:
   TIFF). Pillow cannot strip a HEIC, so a turned, watermarked or stripped HEIC
   download is the JPEG render, as it was before. PNG keeps a TIFF's alpha and 16-bit grey; a
   mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA, a CMYK one
-  through its own colour profile (`convert_for_display`). These renders
-  are not disk-cached, because a cache hit takes its media type from the
-  stored file's extension.
+  through its own colour profile (`convert_for_display`). The plain
+  render is saved as a browser view (Caches), under a name of its own rather
+  than the stored file's extension, since a cache hit takes its media type from
+  the format sent. A link that strips metadata gets the saved bytes stripped.
 
 `tests/test_inline_rotate.py` asserts this on the **response bytes**, not on the
 file or the column: both of those were correct throughout, which is precisely

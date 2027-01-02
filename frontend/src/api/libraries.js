@@ -218,8 +218,9 @@ export async function openLibraryFolder(path) {
 }
 
 /**
- * How many playable video copies the open library holds, and their size
- * (#2807). Owner only.
+ * How many copies the open library keeps for the browser, and their size: the
+ * playable video copies (#2807) and the views of TIFF and HEIC pictures. Owner
+ * only.
  *
  * @returns {Promise<{count: number, bytes: number}>}
  */
@@ -228,8 +229,8 @@ export async function fetchVideoCopiesSummary() {
 }
 
 /**
- * Delete every finished video copy in the open library. Each is made again
- * when its clip is next opened. Owner only.
+ * Delete every finished copy the open library keeps for the browser. Each is
+ * made again when its original is next opened. Owner only.
  *
  * @returns {Promise<{deleted: number, bytes: number}>}
  */

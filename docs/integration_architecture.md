@@ -2421,8 +2421,8 @@ object:
 | `GET /pictures/video-copies/{id}/status` | The status. Never starts anything. |
 | `POST /pictures/video-copies/{id}` `{"confirm": bool}` | `confirm: false` starts a copy estimated at 10 s or less (`preparing`) and only offers a longer one (`offered`, nothing started); `confirm: true` starts it regardless. A copy already made or being made is answered, not restarted. |
 | `GET /pictures/video-copies/{id}.mp4` | The copy (`FileResponse`, so Range and seeking work); 404 when there is none; 403 for a token that must show the watermark. |
-| `GET /library/video-copies` | Owner only: `{"count", "bytes"}` of the open library's copies. |
-| `DELETE /library/video-copies` | Owner only: removes every finished copy, `{"deleted", "bytes"}`. |
+| `GET /library/video-copies` | Owner only: `{"count", "bytes"}` of the open library's copies, the browser views of TIFF and HEIC pictures included. |
+| `DELETE /library/video-copies` | Owner only: removes every finished copy and every browser view, `{"deleted", "bytes"}`. |
 
 `none` carries `estimate_seconds` when OpenCV can read the frame count;
 `preparing` carries `estimate_seconds` and `remaining_seconds` (the estimate
