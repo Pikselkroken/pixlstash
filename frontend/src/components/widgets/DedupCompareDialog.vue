@@ -62,7 +62,7 @@
  * cursor-anchored scale arithmetic, and a copy of it would drift the moment
  * either surface was touched.
  */
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, useId, watch } from "vue";
 import {
   anchorZoomScroll,
   atFitFloor,
@@ -1317,6 +1317,32 @@ function zoomTo(index) {
   }
 }
 
+// The picker is a tablist: the tab for the picture on screen is selected, and
+// the only one Tab stops on. The ids tie the tabs to the picture panel.
+const zoomTabsId = `dc-zv-${useId()}`;
+const zoomFlipEl = ref(null);
+
+/** Said once, politely, when the picture on screen changes. Kept apart from
+ * the caption, which also changes when a row lands, so only a flip is heard.
+ * Opening the zoom is not a flip and says nothing. */
+const zoomFlipAnnouncement = ref("");
+
+watch(zoomId, (id, previous) => {
+  if (id === null || previous === null || zoomIndex.value === null) {
+    zoomFlipAnnouncement.value = "";
+    return;
+  }
+  const n = zoomPictures.value.length;
+  zoomFlipAnnouncement.value = `Picture ${zoomIndex.value + 1} of ${n}. ${zoomMetaText.value}`;
+  // The keyboard model flips on the arrows wherever focus is. If it is on a
+  // tab, it follows the selection there, as in a tablist.
+  if (zoomFlipEl.value?.contains(document.activeElement)) {
+    nextTick(() => {
+      zoomFlipEl.value?.querySelector('[aria-selected="true"]')?.focus();
+    });
+  }
+});
+
 /** Where a card's own zoom button lands: that unit's leader. */
 function unitZoomStart(unitIndex) {
   const unit = units.value[unitIndex];
@@ -2228,11 +2254,21 @@ function onZoomContextMenu() {
   <StackLayer :open="zoomOpen">
     <div v-if="zoomOpen" class="dc-zv" data-testid="dedup-zoom">
       <div class="dc-zv-top">
-        <div class="dc-zv-flip" role="tablist" aria-label="Picture">
+        <div
+          ref="zoomFlipEl"
+          class="dc-zv-flip"
+          role="tablist"
+          aria-label="Picture"
+        >
           <button
             v-for="(entry, index) in zoomPictures"
+            :id="`${zoomTabsId}-tab-${index}`"
             :key="entry.id"
             type="button"
+            role="tab"
+            :aria-selected="index === zoomIndex ? 'true' : 'false'"
+            :aria-controls="`${zoomTabsId}-panel`"
+            :tabindex="index === zoomIndex ? 0 : -1"
             :class="{ 'dc-zv-on': index === zoomIndex }"
             @click="zoomTo(index)"
           >
@@ -2295,7 +2331,10 @@ function onZoomContextMenu() {
         </button>
       </div>
       <div
+        :id="`${zoomTabsId}-panel`"
         ref="zoomScrollEl"
+        role="tabpanel"
+        :aria-labelledby="`${zoomTabsId}-tab-${zoomIndex}`"
         class="dc-zv-img"
         :class="{ 'dc-zv-img--pannable': zoomOverflowing }"
         @wheel="onZoomWheel"
@@ -2334,6 +2373,9 @@ function onZoomContextMenu() {
         <span><kbd>K</kbd> {{ isMixed ? "keep" : "keep separate" }}</span>
         <span><kbd>Esc</kbd> back</span>
       </div>
+      <span class="visually-hidden" role="status" aria-live="polite">{{
+        zoomFlipAnnouncement
+      }}</span>
     </div>
   </StackLayer>
 </template>
