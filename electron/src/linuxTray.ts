@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 
 const WATCHER = 'org.kde.StatusNotifierWatcher';
 const PROPERTY = 'IsStatusNotifierHostRegistered';
@@ -17,13 +17,16 @@ const QUERIES: [string, string[]][] = [
 ];
 
 /** Run a command: its stdout, '' when it failed, or null when it is not installed. */
-export type RunCommand = (command: string, args: string[]) => string | null;
+export type RunCommand = (command: string, args: string[]) => Promise<string | null>;
 
-const runCommand: RunCommand = (command, args) => {
-  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 2000 });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return null;
-  return result.status === 0 ? result.stdout : '';
-};
+// Not spawnSync: a session bus that hangs would hold up the window until the timeout.
+const runCommand: RunCommand = (command, args) =>
+  new Promise((resolve) => {
+    execFile(command, args, { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
+      if (error?.code === 'ENOENT') resolve(null);
+      else resolve(error ? '' : stdout);
+    });
+  });
 
 /**
  * Whether this Linux desktop can show a tray icon. Electron does not say: with
@@ -35,12 +38,12 @@ const runCommand: RunCommand = (command, args) => {
  *    it is assumed on X11 (small window managers have only that one), except
  *    where it cannot exist: a Wayland session, and GNOME, which removed it.
  */
-export function linuxTrayAvailable(
+export async function linuxTrayAvailable(
   env: NodeJS.ProcessEnv = process.env,
   run: RunCommand = runCommand,
-): boolean {
+): Promise<boolean> {
   for (const [command, args] of QUERIES) {
-    const reply = run(command, args);
+    const reply = await run(command, args);
     if (reply === null) continue;
     if (/\btrue\b/.test(reply)) return true;
     break;

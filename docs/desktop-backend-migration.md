@@ -46,7 +46,7 @@ elevation. So GPU wheels must land in a **writable overlay under `userData/`**.
     --target <userData>/backends/<accel> \
     torch==<bundled-ver> torchvision==<bundled-ver> --index-url <accel index> \
     onnxruntime-gpu[cuda]==<pinned>
-# launch: PYTHONPATH=<userData>/backends/<accel> prepended so the GPU torch
+# launch: PYTHONPATH=<userData>/backends/<accel>, so the GPU torch
 # shadows the bundled CPU torch (PYTHONPATH precedes base site-packages).
 ```
 On Windows the launch also prepends the overlay's CUDA DLL folders to `PATH`

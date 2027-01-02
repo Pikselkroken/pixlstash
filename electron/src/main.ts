@@ -55,7 +55,7 @@ import {
   devRepoRoot,
   overlayMayBeAtFault,
 } from './backend/ServerProcess';
-import { SAFE_PATH } from './backend/pythonFlags';
+import { SAFE_PATH, dropUserPythonSetup } from './backend/pythonFlags';
 import {
   isPermissionRepairRequired,
   mkdirPrivateIfMissing,
@@ -176,6 +176,9 @@ app.setPath(
   'userData',
   process.env.PIXLSTASH_DESKTOP_USER_DATA || join(app.getPath('appData'), 'pixlstash-desktop'),
 );
+
+// Before anything starts Python. A dev run keeps them: see devPythonPath.
+if (!isDevBackend()) dropUserPythonSetup(process.env);
 
 const manager = new BackendManager();
 let serverProcess: ServerProcess | null = null;
@@ -493,12 +496,13 @@ function showWindow(): void {
  * AppIndicator support can't show one), in which case the caller keeps the
  * default quit-on-close behavior so the app is never left unreachable.
  */
-function createTray(): boolean {
+async function createTray(): Promise<boolean> {
   if (process.platform === 'darwin') return false; // macOS keeps the dock icon
-  if (process.platform === 'linux' && !linuxTrayAvailable()) {
+  if (process.platform === 'linux' && !(await linuxTrayAvailable())) {
     console.warn('[tray] this desktop has no system tray; keeping quit-on-close');
     return false;
   }
+  if (quitting) return false; // the window was closed while the session bus was asked
   try {
     tray = new Tray(APP_ICON.isEmpty() ? nativeImage.createEmpty() : APP_ICON);
   } catch (e) {
@@ -2584,7 +2588,7 @@ if (cliArgs !== null) {
     registerPermissionPolicy();
     registerIpc();
     createMainWindow();
-    createTray();
+    void createTray();
     // Kick off boot once the splash has loaded so phase events aren't missed.
     mainWindow?.webContents.once('did-finish-load', () => {
       void boot();
