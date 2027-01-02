@@ -17,6 +17,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.service.scope_table import scope_id_subquery, without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
@@ -43,9 +44,11 @@ class MissingTagFinder(BaseTaskFinder):
         self,
         database,
         engine_getter: Callable,
+        resolve_source,
     ):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         # Per tagger name: a tagger that fails says nothing about the others, so
         # the next one the user picks or asks a retag of starts at once.
@@ -131,11 +134,11 @@ class MissingTagFinder(BaseTaskFinder):
             self._failed_alone.discard(task.tagger)
 
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU, or a GPU that was briefly full, says
-        # nothing about the tagger.
+        # A stop to make room on the GPU, a GPU that was briefly full or a folder
+        # list that cannot be read says nothing about the tagger.
         if (
             error is not None
-            and not isinstance(error, TaskCancelledError)
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
             and not is_vram_oom(error)
         ):
             with self._claim_lock:
@@ -233,6 +236,7 @@ class MissingTagFinder(BaseTaskFinder):
             database=self._db,
             tagging_workflow=tagging_workflow,
             pictures=selected,
+            resolve_source=self._resolve_source,
             engine_override=first_engine,
             tagger=first_engine or active_tag_plugin,
             reset_generation=reset_generation,

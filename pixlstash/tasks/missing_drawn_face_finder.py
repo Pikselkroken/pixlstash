@@ -15,6 +15,7 @@ from pixlstash.tasks.device_release_task import DeviceReleaseTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.model_file_watch import ModelFileWatch
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -33,8 +34,9 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
     and appends rather than racing it.
     """
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__(database)
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         self._paused_until = 0.0
         self._model_files = ModelFileWatch(model_path)
@@ -76,15 +78,18 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
 
     def _create_task(self, pictures: list):
         return DrawnFaceTask(
-            database=self._db, engine=self._engine_getter(), pictures=pictures
+            database=self._db,
+            engine=self._engine_getter(),
+            pictures=pictures,
+            resolve_source=self._resolve_source,
         )
 
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU, or a GPU that was briefly full, says
-        # nothing about the detector.
+        # A stop to make room on the GPU, a GPU that was briefly full or a folder
+        # list that cannot be read says nothing about the detector.
         if (
             error is not None
-            and not isinstance(error, TaskCancelledError)
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
             and not is_vram_oom(error)
         ):
             self._model_files.note_failure()

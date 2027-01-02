@@ -2,7 +2,7 @@
 
 import os
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -298,19 +298,9 @@ class LikenessParameterUtils:
         return quality_by_id
 
     @staticmethod
-    def fetch_picture_params_for_ids(
-        session: Session,
-        ids: List[int],
-        image_root: str,
-    ) -> Tuple[Dict[int, Dict[str, float]], Dict[int, Dict[str, object]]]:
-        """
-        Fetch picture-level parameters (aspect ratio, phash, date) for a list of IDs.
-
-        Returns a tuple of ``(params_by_id, updates_by_id)`` where ``updates_by_id``
-        maps picture IDs to fields that were inferred on the fly and should be
-        written back to the database.
-        """
-        rows = session.exec(
+    def fetch_picture_rows_for_ids(session: Session, ids: List[int]) -> list:
+        """Fetch the columns :meth:`picture_params_for_rows` reads, for *ids*."""
+        return session.exec(
             select(
                 Picture.id,
                 Picture.width,
@@ -329,6 +319,25 @@ class LikenessParameterUtils:
                 Picture.file_path,
             )
         ).all()
+
+    @staticmethod
+    def picture_params_for_rows(
+        rows: list,
+        resolve_source: Callable[..., Optional[str]],
+    ) -> Tuple[Dict[int, Dict[str, float]], Dict[int, Dict[str, object]]]:
+        """
+        Picture-level parameters (aspect ratio, phash, date) for the rows of
+        :meth:`fetch_picture_rows_for_ids`.
+
+        Call it outside a read session: *resolve_source* reads the database.
+        Raises ``LibraryRootsUnavailable`` when the folder list cannot be read.
+        A picture outside the library is not read: a date or hash the database
+        lacks becomes the sentinel, which no code reads.
+
+        Returns a tuple of ``(params_by_id, updates_by_id)`` where ``updates_by_id``
+        maps picture IDs to fields that were inferred on the fly and should be
+        written back to the database.
+        """
         params_by_id: Dict[int, Dict[str, float]] = {}
         updates_by_id: Dict[int, Dict[str, object]] = {}
         for (
@@ -343,7 +352,7 @@ class LikenessParameterUtils:
             phash_value = phash
             full_path = None
             if file_path and (created_at_value is None or not phash_value):
-                full_path = ImageUtils.resolve_picture_path(image_root, file_path)
+                full_path = resolve_source(file_path, raise_if_unknown=True)
                 if full_path and os.path.exists(full_path):
                     if created_at_value is None:
                         created_at_value = (

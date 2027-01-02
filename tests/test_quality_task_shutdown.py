@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from tests.utils import joined_picture_path
 
 
 class _FakeDb:
@@ -16,7 +17,11 @@ def test_quality_task_on_cancel_stops_preload_thread(monkeypatch):
     PRELOAD_START_WAIT_SECONDS = SLOW_LOADER_DELAY_SECONDS * 4
 
     pictures = [SimpleNamespace(id=i, file_path=f"img-{i}.jpg") for i in range(1, 100)]
-    task = QualityTask(database=_FakeDb(), pictures=pictures)
+    task = QualityTask(
+        database=_FakeDb(),
+        pictures=pictures,
+        resolve_source=joined_picture_path("/tmp"),
+    )
 
     monkeypatch.setattr(
         ImageUtils,

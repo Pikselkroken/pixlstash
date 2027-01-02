@@ -28,6 +28,7 @@ from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from tests.utils import quiesce_background_work
 
 # ── the merge rule ───────────────────────────────────────────────────────────
@@ -233,7 +234,12 @@ def _run(server, ids, *names):
         )
         if name in names
     ]
-    return DrawnFaceTask(server.vault.db, server.vault._engine, pics)._run_task()
+    return DrawnFaceTask(
+        server.vault.db,
+        server.vault._engine,
+        pics,
+        resolve_source=server.vault.library_picture_path,
+    )._run_task()
 
 
 def _state(server, picture_id):
@@ -333,7 +339,9 @@ def test_an_unreadable_picture_is_left_unchecked_and_suppressed(server, pictures
     assert after["checked"] is None
     assert server.vault.db.unprocessable_images.is_suppressed(pictures["broken"])
     # Still unchecked, so only the held set keeps it out of the finder's query.
-    finder = MissingDrawnFaceFinder(server.vault.db, lambda: None)
+    finder = MissingDrawnFaceFinder(
+        server.vault.db, lambda: None, resolve_source=server.vault.library_picture_path
+    )
     offered = server.vault.db.run_immediate_read_task(
         lambda session: {p.id for p in finder._fetch_candidates(session, 1000)}
     )
@@ -391,7 +399,11 @@ def test_a_picture_already_checked_is_never_written_again(server, pictures, stub
 
 
 def test_the_finder_offers_unchecked_pictures_that_have_faces(server, pictures):
-    finder = MissingDrawnFaceFinder(server.vault.db, lambda: server.vault._engine)
+    finder = MissingDrawnFaceFinder(
+        server.vault.db,
+        lambda: server.vault._engine,
+        resolve_source=server.vault.library_picture_path,
+    )
 
     def candidates(session: Session):
         return {p.id for p in finder._fetch_candidates(session, 1000)}
@@ -406,13 +418,24 @@ def test_the_finder_offers_unchecked_pictures_that_have_faces(server, pictures):
 
 def test_a_failed_task_pauses_the_finder(server):
     engine = object()  # any engine: the guard only asks that there is one
-    finder = MissingDrawnFaceFinder(server.vault.db, lambda: engine)
+    finder = MissingDrawnFaceFinder(
+        server.vault.db,
+        lambda: engine,
+        resolve_source=server.vault.library_picture_path,
+    )
     assert finder._guard()
-    task = DrawnFaceTask(server.vault.db, None, [])
-    # Neither says anything about the detector.
+    task = DrawnFaceTask(
+        server.vault.db, None, [], resolve_source=server.vault.library_picture_path
+    )
+    # None of them says anything about the detector.
     finder.on_task_complete(task, TaskCancelledError("fake: ComfyUI took the GPU"))
     finder.on_task_complete(task, RuntimeError("CUDA out of memory"))
-    assert finder._guard(), "a stop or a full GPU paused the pass"
+    finder.on_task_complete(
+        task, LibraryRootsUnavailable("the folder list cannot be read")
+    )
+    assert finder._guard(), (
+        "a stop, a full GPU or an unreadable folder list paused the pass"
+    )
     finder.on_task_complete(task, OSError("x"))
     assert not finder._guard()
 
@@ -444,7 +467,9 @@ def test_a_face_drawn_or_a_purge_during_detection_costs_the_batch_nothing(
     before = _state(server, pictures["photo"])
     detected = [5, 5, 25, 25]
     crop = {"width": 400, "height": 300, "x": 100, "y": 0, "side": 300}
-    FaceExtractionTask(server.vault.db, None, [])._flush_to_db(
+    FaceExtractionTask(
+        server.vault.db, None, [], resolve_source=server.vault.library_picture_path
+    )._flush_to_db(
         [
             Face(picture_id=pid, frame_index=0, face_index=0, bbox=detected)
             for pid in (pictures["photo"], purged, pictures["unextracted"])

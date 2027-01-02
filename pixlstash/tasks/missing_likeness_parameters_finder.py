@@ -1,6 +1,7 @@
 from sqlmodel import Session
 
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.worker_config import LIKENESS_PARAMETERS_MAX_INFLIGHT
 
 from .base_task_finder import BaseTaskFinder
@@ -18,9 +19,10 @@ class MissingLikenessParametersFinder(BaseTaskFinder):
     ready-to-write payloads and never touch the serialised DB queue for reads.
     """
 
-    def __init__(self, database):
+    def __init__(self, database, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
 
     def finder_name(self) -> str:
         return "MissingLikenessParametersFinder"
@@ -37,16 +39,25 @@ class MissingLikenessParametersFinder(BaseTaskFinder):
         #
         # Discover work and pre-fetch all required data inside a single
         # immediate read session - no write-queue involvement.
-        work = self._db.run_immediate_read_task(
-            self._find_and_prefetch,
-            self._db.image_root,
-        )
+        work = self._db.run_immediate_read_task(self._find_and_prefetch)
         if work is None:
             return None
 
-        ids, payload = work
+        ids, payload, picture_rows = work
         if not ids:
             return None
+        # After the session: the resolver reads the database itself.
+        try:
+            payload["picture_by_id"], payload["picture_updates"] = (
+                LikenessParameterUtils.picture_params_for_rows(
+                    picture_rows, self._resolve_source
+                )
+            )
+        except LibraryRootsUnavailable:
+            # No task carries these ids, so nothing else releases them.
+            with self._claim_lock:
+                self._claimed_picture_ids.difference_update(ids)
+            raise
 
         return LikenessParametersTask(
             database=self._db,
@@ -54,7 +65,7 @@ class MissingLikenessParametersFinder(BaseTaskFinder):
             payload=payload,
         )
 
-    def _find_and_prefetch(self, session: Session, image_root: str):
+    def _find_and_prefetch(self, session: Session):
         """Run inside a read session: find next work batch and pre-fetch all data."""
         id_wh_list = LikenessParameterUtils.find_next_work(
             session, LikenessParametersTask.SCAN_LIMIT
@@ -75,17 +86,12 @@ class MissingLikenessParametersFinder(BaseTaskFinder):
             if pid in id_set
         }
         quality_by_id = LikenessParameterUtils.fetch_quality_for_ids(session, ids)
-        picture_by_id, picture_updates = (
-            LikenessParameterUtils.fetch_picture_params_for_ids(
-                session, ids, image_root
-            )
+        picture_rows = LikenessParameterUtils.fetch_picture_rows_for_ids(session, ids)
+        return (
+            ids,
+            {"size_bin_by_id": size_bin_by_id, "quality_by_id": quality_by_id},
+            picture_rows,
         )
-        return ids, {
-            "size_bin_by_id": size_bin_by_id,
-            "quality_by_id": quality_by_id,
-            "picture_by_id": picture_by_id,
-            "picture_updates": picture_updates,
-        }
 
     def _claim_ids(self, ids: list) -> list:
         """Claim IDs atomically; return only unclaimed ones."""

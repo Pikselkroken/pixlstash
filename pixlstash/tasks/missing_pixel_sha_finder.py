@@ -13,8 +13,9 @@ class MissingPixelShaFinder(SimpleMissingFinder):
     the way.
     """
 
-    def __init__(self, database):
+    def __init__(self, database, resolve_source):
         super().__init__(database)
+        self._resolve_source = resolve_source
         self._suppressed_ids: set[int] = set()
 
     def finder_name(self) -> str:
@@ -38,4 +39,6 @@ class MissingPixelShaFinder(SimpleMissingFinder):
         )
 
     def _create_task(self, pictures: list):
-        return PixelShaTask(database=self._db, pictures=pictures)
+        return PixelShaTask(
+            database=self._db, pictures=pictures, resolve_source=self._resolve_source
+        )

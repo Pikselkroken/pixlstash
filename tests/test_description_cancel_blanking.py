@@ -40,6 +40,7 @@ from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks import missing_description_finder
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
@@ -188,6 +189,7 @@ def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
 
     class _FailingWorkflow:
         tagger_settings = {"active_description_plugin": "florence2"}
+        resolve_source = staticmethod(lambda stored: stored)
 
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             # Florence answers None for each file it cannot open.
@@ -236,7 +238,9 @@ def test_a_captioner_that_cannot_load_leaves_the_pictures_waiting(
         ensure_captioning_ready=service.ensure_ready,
         florence_service=service,
     )
-    task = DescriptionTask(db, DescriptionWorkflow(engine, image_root=None), pics)
+    task = DescriptionTask(
+        db, DescriptionWorkflow(engine, resolve_source=lambda stored, **_: stored), pics
+    )
 
     with contextlib.suppress(RuntimeError):
         task.run()
@@ -281,7 +285,7 @@ def test_a_requested_captioner_that_cannot_load_keeps_the_request(monkeypatch):
     pics = [types.SimpleNamespace(id=pid, description=sentinel, file_path=None)]
     task = DescriptionTask(
         db,
-        DescriptionWorkflow(engine, image_root=None),
+        DescriptionWorkflow(engine, resolve_source=lambda stored, **_: stored),
         pics,
         engine_override="offline_captioner",
     )
@@ -297,8 +301,9 @@ def test_a_requested_captioner_that_cannot_load_keeps_the_request(monkeypatch):
 
 def test_a_failed_caption_task_pauses_the_finder_and_a_cancel_does_not():
     """Without a pause a captioner that cannot load is tried again on every
-    planner sweep. A cancel (ComfyUI taking the GPU) or a full GPU says nothing
-    about the captioner, so those endings leave the finder running."""
+    planner sweep. A cancel (ComfyUI taking the GPU), a full GPU or a folder
+    list that cannot be read says nothing about the captioner, so those endings
+    leave the finder running."""
     db = _StubDB()
     _seed(db, 1)
     engine = types.SimpleNamespace(
@@ -312,6 +317,7 @@ def test_a_failed_caption_task_pauses_the_finder_and_a_cancel_does_not():
     for ending in (
         TaskCancelledError("fake: preempted for ComfyUI"),
         RuntimeError("fake: CUDA_ERROR_OUT_OF_MEMORY"),
+        LibraryRootsUnavailable("fake: the folder list cannot be read"),
     ):
         finder.on_task_complete(task, ending)
         task = finder.find_task()
@@ -646,6 +652,7 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
 
     class _NothingOpens:
         tagger_settings = {"active_description_plugin": "florence2"}
+        resolve_source = staticmethod(lambda stored: stored)
 
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             return {pic.id: None for pic in pictures}
@@ -703,6 +710,7 @@ def test_a_description_a_person_writes_while_the_batch_runs_is_kept(
 
     class _EditedMidBatchWorkflow:
         tagger_settings = {"active_description_plugin": "florence2"}
+        resolve_source = staticmethod(lambda stored: stored)
 
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             def write(session):
@@ -750,9 +758,9 @@ def test_a_cancel_stops_the_florence_video_loop_before_the_next_video():
         types.SimpleNamespace(id=2, file_path="/nonexistent/two.mp4"),
     ]
 
-    results = DescriptionWorkflow(engine, image_root=None).generate_batch(
-        pictures, stop_event=stop
-    )
+    results = DescriptionWorkflow(
+        engine, resolve_source=lambda stored: stored
+    ).generate_batch(pictures, stop_event=stop)
 
     assert captioned == ["/nonexistent/one.mp4"], (
         "the cancelled batch captioned a second video: the stop event is not "

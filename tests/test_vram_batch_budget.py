@@ -243,6 +243,7 @@ def test_missing_tags_finder_uses_suggested_task_size():
     finder = MissingTagFinder(
         database=FakeDB(),
         engine_getter=lambda: FakeEngine(),
+        resolve_source=None,
     )
 
     task = finder.find_task()

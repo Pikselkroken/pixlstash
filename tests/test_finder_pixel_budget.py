@@ -15,7 +15,9 @@ def _pic(pid, width, height):
 
 
 def _claim(pictures, batch_limit, pixel_budget=None):
-    finder = MissingTagFinder(database=None, engine_getter=lambda: None)
+    finder = MissingTagFinder(
+        database=None, engine_getter=lambda: None, resolve_source=None
+    )
     return [p.id for p in finder._filter_and_claim(pictures, batch_limit, pixel_budget)]
 
 
@@ -77,7 +79,7 @@ def test_tag_finder_cuts_a_batch_of_large_photos():
     engine = SimpleNamespace(
         tagger_settings={"active_tag_plugin": "wd14"}, tagging_workflow=workflow
     )
-    task = MissingTagFinder(_Db(rows), lambda: engine).find_task()
+    task = MissingTagFinder(_Db(rows), lambda: engine, resolve_source=None).find_task()
     assert task.params["picture_ids"] == list(
         range(1, IMAGE_TASK_PIXEL_BUDGET // per + 1)
     )
@@ -92,7 +94,9 @@ def test_embedding_finder_cuts_by_size_and_hands_the_task_pairs():
     ]
     workflow = SimpleNamespace(suggested_batch_size=lambda: 128)
     engine = SimpleNamespace(clip_embedding_workflow=workflow)
-    task = MissingImageEmbeddingFinder(_Db(rows), lambda: engine).find_task()
+    task = MissingImageEmbeddingFinder(
+        _Db(rows), lambda: engine, resolve_source=None
+    ).find_task()
     count = IMAGE_TASK_PIXEL_BUDGET // per
     assert task.params["picture_ids"] == list(range(1, count + 1))
     assert task._batch == [(i, f"p{i}.jpg") for i in range(1, count + 1)]

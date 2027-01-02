@@ -865,6 +865,7 @@ def _tag_task_reading(server, pic_id):
         database=server.vault.db,
         tagging_workflow=None,
         pictures=[SimpleNamespace(id=pic_id)],
+        resolve_source=server.vault.library_picture_path,
     )
 
 

@@ -47,6 +47,7 @@ from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import joined_picture_path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "pixlstash"
 
@@ -256,8 +257,12 @@ def test_the_wd14_session_says_so_when_it_did_not_get_the_accelerator(monkeypatc
 
 
 def test_the_two_maintenance_finders_still_declare_depends_on():
-    refresh = MissingFaceModelRefreshFinder(database=None, engine_getter=lambda: None)
-    backfill = MissingTagPredictionFinder(database=None, engine_getter=lambda: None)
+    refresh = MissingFaceModelRefreshFinder(
+        database=None, engine_getter=lambda: None, resolve_source=None
+    )
+    backfill = MissingTagPredictionFinder(
+        database=None, engine_getter=lambda: None, resolve_source=None
+    )
     assert refresh.depends_on() == [TaskType.FACE_EXTRACTION]
     assert backfill.depends_on() == [TaskType.FACE_EXTRACTION, TaskType.TAGGER]
 
@@ -316,7 +321,9 @@ def test_a_face_task_that_raises_leaves_its_pictures_to_the_face_stage(
         broken_a, broken_b, sibling = _seed_pending(
             vault, tmp_path, ["a.png", "b.png", "c.png"]
         )
-        finder = MissingFaceExtractionFinder(vault.db, _Engine)
+        finder = MissingFaceExtractionFinder(
+            vault.db, _Engine, resolve_source=vault.library_picture_path
+        )
 
         def boom(self):
             raise RuntimeError("model pack download failed")
@@ -357,7 +364,9 @@ def test_a_finished_face_batch_is_not_re_selected_while_its_rows_are_in_flight(
 ):
     with Vault(image_root=str(tmp_path)) as vault:
         ids = _seed_pending(vault, tmp_path, ["a.png", "b.png"])
-        finder = MissingFaceExtractionFinder(vault.db, _Engine)
+        finder = MissingFaceExtractionFinder(
+            vault.db, _Engine, resolve_source=vault.library_picture_path
+        )
         task = finder.find_task()
         assert task is not None and set(task.params["picture_ids"]) == set(ids)
 
@@ -516,6 +525,7 @@ def _clip_task(tmp_path, frames, detector=None):
         # What decides ``need_faces`` when the relationship is not loaded.
         run_immediate_read_task=lambda _fetch: False,
     )
+    task._resolve_source = joined_picture_path(str(tmp_path))
     task._engine = SimpleNamespace(insightface_model_pack="buffalo_l")
     task._stop_event = threading.Event()
     task._insightface_app = SimpleNamespace(det_model=detector, models={})
@@ -633,6 +643,7 @@ def _still_task(tmp_path, monkeypatch):
             insightface_model_pack="buffalo_l", keep_models_in_memory=True
         ),
         pictures=[pic],
+        resolve_source=joined_picture_path(str(tmp_path)),
     )
     task._preloaded_images = {
         str(tmp_path / "still.png"): (np.zeros((64, 64, 3), dtype=np.uint8), 1.0)
@@ -881,7 +892,9 @@ def test_undecodable_pictures_do_not_crowd_the_tag_candidate_window(tmp_path):
             )
         good = ids[-1]
 
-        finder = MissingTagFinder(vault.db, _TagEngine)
+        finder = MissingTagFinder(
+            vault.db, _TagEngine, resolve_source=vault.library_picture_path
+        )
         task = finder.find_task()
 
         assert task is not None, (
@@ -923,7 +936,9 @@ def test_held_pictures_do_not_crowd_the_face_refresh_window(tmp_path, monkeypatc
         good = ids[-1]
 
         finder = MissingFaceModelRefreshFinder(
-            vault.db, lambda: SimpleNamespace(insightface_model_pack="auraface")
+            vault.db,
+            lambda: SimpleNamespace(insightface_model_pack="auraface"),
+            resolve_source=vault.library_picture_path,
         )
         task = finder.find_task()
 
@@ -990,6 +1005,7 @@ _WINDOWED_FINDERS = [
                 tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
                 tagging_workflow=_PredictionWorkflow(),
             ),
+            resolve_source=vault.library_picture_path,
         ),
         _give_a_tag,
         id="tag-predictions",
@@ -1095,7 +1111,9 @@ def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
         gone.rmdir()
         good = ids[-1]
 
-        finder = MissingTagFinder(vault.db, _TagEngine)
+        finder = MissingTagFinder(
+            vault.db, _TagEngine, resolve_source=vault.library_picture_path
+        )
         offered = set()
         for _sweep in range(6):
             task = finder.find_task()
@@ -1165,7 +1183,9 @@ def test_the_tag_finder_captures_the_reset_generation_before_its_read(
         monkeypatch.setattr(
             MissingTagFinder, "fetch_missing_tags", staticmethod(fetch_then_retag)
         )
-        task = MissingTagFinder(vault.db, _TagEngine).find_task()
+        task = MissingTagFinder(
+            vault.db, _TagEngine, resolve_source=vault.library_picture_path
+        ).find_task()
 
         assert task is not None and task.params["picture_ids"] == [pid]
         assert task._reset_since_capture([pid]) == {pid}
@@ -1196,7 +1216,9 @@ def test_a_whole_batch_transient_failure_deletes_nothing(tmp_path):
         stalled.tag_images = lambda image_paths, out_raw_scores=None, **_k: {}
         engine.tagging_workflow = stalled
 
-        finder = MissingTagFinder(vault.db, lambda: engine)
+        finder = MissingTagFinder(
+            vault.db, lambda: engine, resolve_source=vault.library_picture_path
+        )
         for _sweep in range(3):
             task = finder.find_task()
             assert task is not None, "a transient stall must not retire the batch"
@@ -1233,7 +1255,9 @@ def test_transient_batch_failures_keep_pending_tag_sentinels_for_retry(tmp_path)
 
         vault.db.run_task(add_face_row)
 
-        finder = MissingTagFinder(vault.db, _FailingTagEngine)
+        finder = MissingTagFinder(
+            vault.db, _FailingTagEngine, resolve_source=vault.library_picture_path
+        )
         task = finder.find_task()
         assert task is not None
         assert task.params["picture_ids"] == [pid]

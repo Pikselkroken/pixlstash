@@ -737,7 +737,11 @@ def test_a_turned_picture_backfilled_without_a_size_records_its_stored_size(tmp_
     )
 
     with Vault(image_root=str(tmp_path)) as vault:
-        task = QualityTask(database=vault.db, pictures=[picture])
+        task = QualityTask(
+            database=vault.db,
+            pictures=[picture],
+            resolve_source=vault.library_picture_path,
+        )
         task._backfill_missing_picture_metadata([picture])
 
     assert (picture.width, picture.height) == (80, 60)
@@ -772,7 +776,11 @@ def test_a_video_backfilled_without_a_size_is_decoded_once(tmp_path, monkeypatch
 
     with Vault(image_root=str(tmp_path)) as vault:
         monkeypatch.setattr(cv2, "VideoCapture", capture)
-        task = QualityTask(database=vault.db, pictures=[picture])
+        task = QualityTask(
+            database=vault.db,
+            pictures=[picture],
+            resolve_source=vault.library_picture_path,
+        )
         task._backfill_missing_picture_metadata([picture])
 
     assert (picture.width, picture.height) == (32, 16)

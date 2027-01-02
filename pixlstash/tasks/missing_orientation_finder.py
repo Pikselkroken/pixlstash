@@ -14,6 +14,10 @@ class MissingOrientationFinder(SimpleMissingFinder):
     out of the way.
     """
 
+    def __init__(self, database, resolve_source):
+        super().__init__(database)
+        self._resolve_source = resolve_source
+
     def finder_name(self) -> str:
         return "MissingOrientationFinder"
 
@@ -29,4 +33,6 @@ class MissingOrientationFinder(SimpleMissingFinder):
         )
 
     def _create_task(self, pictures: list):
-        return OrientationTask(database=self._db, pictures=pictures)
+        return OrientationTask(
+            database=self._db, pictures=pictures, resolve_source=self._resolve_source
+        )

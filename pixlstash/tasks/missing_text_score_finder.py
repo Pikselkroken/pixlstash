@@ -13,6 +13,10 @@ class MissingTextScoreFinder(SimpleMissingFinder):
     runs the MSER computation.
     """
 
+    def __init__(self, database, resolve_source):
+        super().__init__(database)
+        self._resolve_source = resolve_source
+
     def finder_name(self) -> str:
         return "MissingTextScoreFinder"
 
@@ -28,4 +32,6 @@ class MissingTextScoreFinder(SimpleMissingFinder):
         )
 
     def _create_task(self, pictures: list):
-        return TextScoreTask(database=self._db, pictures=pictures)
+        return TextScoreTask(
+            database=self._db, pictures=pictures, resolve_source=self._resolve_source
+        )

@@ -2004,6 +2004,7 @@ def test_duplicate_import_with_sidecar_replaces_existing_tags(
         database=server.vault.db,
         tagging_workflow=None,
         pictures=[SimpleNamespace(id=picture_id)],
+        resolve_source=server.vault.library_picture_path,
     )
 
     dup_files = [

@@ -43,13 +43,14 @@ class DrawnFaceTask(BaseTask):
 
     BATCH_SIZE = 64
 
-    def __init__(self, database, engine, pictures: list):
+    def __init__(self, database, engine, pictures: list, resolve_source):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="DrawnFaceTask",
             params={"picture_ids": picture_ids, "batch_size": len(picture_ids)},
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._cpu_spillover = False
@@ -78,9 +79,13 @@ class DrawnFaceTask(BaseTask):
         for pic in self._pictures:
             if self._cancel_event.is_set():
                 break
-            path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+            path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
             ext = os.path.splitext(path)[1].lower()
             if (
                 ext not in FaceExtractionTask._IMAGE_EXTS

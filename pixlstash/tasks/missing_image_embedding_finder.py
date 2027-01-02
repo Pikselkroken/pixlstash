@@ -22,10 +22,11 @@ RETRY_AFTER_FAILURE_S = 600.0
 class MissingImageEmbeddingFinder(BaseTaskFinder):
     """Find pending image embedding work and create an ImageEmbeddingTask."""
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__()
         self._paused_until = 0.0
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         # Pictures a task reported as ``deferred`` (CLIP gave them a non-finite
         # vector, or could not embed them), or whose batch failed: left out for
@@ -84,6 +85,7 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
             database=self._db,
             clip_workflow=engine.clip_embedding_workflow,
             batch=[(row.id, row.file_path) for row in selected],
+            resolve_source=self._resolve_source,
         )
 
     def on_task_complete(self, task, error) -> None:

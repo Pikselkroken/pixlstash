@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK, model_pack_dir
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -40,9 +41,10 @@ def face_model_watch(engine_getter: Callable) -> ModelFileWatch:
 class MissingFaceExtractionFinder(BaseTaskFinder):
     """Find pictures missing faces and create a feature extraction task."""
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         self._paused_until = 0.0
         self._model_files = face_model_watch(engine_getter)
@@ -98,6 +100,7 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
             database=self._db,
             engine=engine,
             pictures=selected,
+            resolve_source=self._resolve_source,
         )
 
     def on_task_complete(self, task, error) -> None:
@@ -114,11 +117,12 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         inside the task, so a failure means the face model did not load, and
         handing the same batch out again would only load it again. The pause
         ends early when the model's files change. A stop to make room on the
-        GPU, or a GPU that was full for a moment, is no pause.
+        GPU, a GPU that was full for a moment or a folder list that cannot be
+        read is no pause.
         """
         if (
             error is not None
-            and not isinstance(error, TaskCancelledError)
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
             and not is_vram_oom(error)
         ):
             self._model_files.note_failure()

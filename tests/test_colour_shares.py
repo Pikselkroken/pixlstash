@@ -438,7 +438,9 @@ def test_the_route_rejects_a_bad_swatch_with_422(client):
 
 
 def test_finder_and_task_fill_the_column_and_stop_selecting(server, pictures):
-    finder = MissingColourSharesFinder(server.vault.db)
+    finder = MissingColourSharesFinder(
+        server.vault.db, server.vault.library_picture_path
+    )
 
     def candidates(session: Session):
         return {p.id for p in finder._fetch_candidates(session, 1000)}
@@ -461,7 +463,9 @@ def test_finder_and_task_fill_the_column_and_stop_selecting(server, pictures):
             ("todo_missing", "colour/missing.webp"),
         )
     ]
-    ColourSharesTask(server.vault.db, todo)._run_task()
+    ColourSharesTask(
+        server.vault.db, todo, server.vault.library_picture_path
+    )._run_task()
 
     def read(session: Session):
         return {
@@ -503,6 +507,7 @@ def test_the_task_never_overwrites_a_value_already_stored(server, pictures):
     ColourSharesTask(
         server.vault.db,
         [Picture(id=pictures["blue14"], file_path="colour/red.webp")],
+        server.vault.library_picture_path,
     )._run_task()
 
     def read(session: Session):
@@ -579,6 +584,7 @@ def test_the_tasks_tab_counts_what_is_left(server, pictures):
     ColourSharesTask(
         server.vault.db,
         [Picture(id=pictures["todo_red"], file_path="colour/red.webp")],
+        server.vault.library_picture_path,
     )._run_task()
     assert server.vault.db.run_immediate_read_task(count, held) == left - 1
 

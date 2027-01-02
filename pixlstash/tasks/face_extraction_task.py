@@ -97,7 +97,9 @@ class FaceExtractionTask(BaseTask):
     _last_preload_s: float = 0.0
     _last_batch_size: int = 0
 
-    def __init__(self, database, engine: InferenceEngine, pictures: list):
+    def __init__(
+        self, database, engine: InferenceEngine, pictures: list, resolve_source
+    ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="FaceExtractionTask",
@@ -107,6 +109,7 @@ class FaceExtractionTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._insightface_app = None
@@ -164,9 +167,9 @@ class FaceExtractionTask(BaseTask):
             if self._preload_cancel.is_set():
                 return None, None, 1.0
             try:
-                file_path = str(
-                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-                )
+                file_path = self._resolve_source(pic.file_path)
+                if file_path is None:
+                    return None, None, 1.0
                 if self._is_multiframe(file_path):
                     try:
                         return (file_path, *self._read_video_frames(file_path))
@@ -762,10 +765,11 @@ class FaceExtractionTask(BaseTask):
         # crops - O(chunks × images) wasted work and proportionally higher
         # peak GPU activation memory.
         _setup_start = time.time()
-        chunk_paths: set[str] = {
-            str(ImageUtils.resolve_picture_path(self._db.image_root, p.file_path))
-            for p in pics
-        }
+        # A refused path is "": the picture is held in the loop below.
+        sources = [
+            self._resolve_source(p.file_path, raise_if_unknown=True) or "" for p in pics
+        ]
+        chunk_paths: set[str] = set(sources)
         _batch_paths: list[str] = []
         _batch_imgs: list = []
         for _p, (_bimg, _) in preloaded.items():
@@ -801,10 +805,7 @@ class FaceExtractionTask(BaseTask):
         ] = []  # (pic_id, src_path, img, bboxes_loaded, inv_scale)
 
         _loop_start = time.time()
-        for pic in pics:
-            file_path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+        for pic, file_path in zip(pics, sources):
             ext = os.path.splitext(file_path)[1].lower()
             is_multiframe = self._is_multiframe(file_path)
             if self._stop_event.is_set():
@@ -818,6 +819,12 @@ class FaceExtractionTask(BaseTask):
                 logger.warning(
                     "Skipping feature extraction for %s: missing picture id",
                     getattr(pic, "file_path", "<unknown>"),
+                )
+                continue
+            if not file_path and pic.file_path:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
                 )
                 continue
 
@@ -998,7 +1005,7 @@ class FaceExtractionTask(BaseTask):
                                 inv_scale,
                             )
                         )
-            else:
+            elif file_path:
                 logger.warning(
                     "Unsupported file extension for feature extraction: %s",
                     file_path,

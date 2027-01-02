@@ -62,7 +62,12 @@ from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, Video
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from pixlstash.vault import Vault
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
-from tests.utils import closure_vars, named_pipe, reset_owner_auth
+from tests.utils import (
+    closure_vars,
+    joined_picture_path,
+    named_pipe,
+    reset_owner_auth,
+)
 
 API = "/api/v1"
 STORYBOARD = API + "/pictures/storyboards/{id}.webp"
@@ -931,10 +936,11 @@ def _refresh_of(clip, face_frames=None) -> list:
         database=SimpleNamespace(image_root=os.path.dirname(clip)),
         engine=None,
         pictures=[],
+        resolve_source=joined_picture_path(os.path.dirname(clip)),
     )
     refresh._face_frames = {1: face_frames or {}}
     picture = SimpleNamespace(id=1, file_path=os.path.basename(clip))
-    return refresh._load_detection_units(picture)
+    return refresh._load_detection_units(picture, clip)
 
 
 def _shown_at(kind, target_ms) -> int:
@@ -1163,6 +1169,7 @@ def test_a_refresh_keeps_the_person_on_a_face_release_2_1_1_stored(
             vault.db,
             SimpleNamespace(insightface_model_pack="auraface"),
             [SimpleNamespace(id=picture_id, file_path=clip)],
+            joined_picture_path(vault.image_root),
         )
         monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
         task._run_task()

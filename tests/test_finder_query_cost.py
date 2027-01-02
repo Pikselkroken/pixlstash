@@ -588,7 +588,9 @@ def test_the_face_finder_can_fill_every_slot_it_says_it_has(tmp_path):
             count=FACE_EXTRACTION_BATCH_LIMIT + 5,
             with_faces=False,
         )
-        finder = MissingFaceExtractionFinder(vault.db, _StubEngine)
+        finder = MissingFaceExtractionFinder(
+            vault.db, _StubEngine, resolve_source=vault.library_picture_path
+        )
 
         first = finder.find_task()
         assert first is not None
@@ -630,7 +632,9 @@ def test_undecodable_pictures_cannot_wedge_the_face_finder(tmp_path):
                 str(tmp_path / f"p{picture_id}.png"),
                 reason="test: undecodable",
             )
-        finder = MissingFaceExtractionFinder(vault.db, _StubEngine)
+        finder = MissingFaceExtractionFinder(
+            vault.db, _StubEngine, resolve_source=vault.library_picture_path
+        )
 
         task = finder.find_task()
         assert task is not None, "the three good pictures behind the bad ones"
@@ -647,7 +651,9 @@ def test_keeping_models_in_memory_survives_the_finder_running_dry(tmp_path):
     released = []
     with Vault(image_root=str(tmp_path)) as vault:
         finder = MissingFaceExtractionFinder(
-            vault.db, lambda: _StubEngine(keep_models_in_memory=True)
+            vault.db,
+            lambda: _StubEngine(keep_models_in_memory=True),
+            resolve_source=vault.library_picture_path,
         )
         original = FaceExtractionTask.release_detection_models
         FaceExtractionTask.release_detection_models = classmethod(
@@ -658,7 +664,9 @@ def test_keeping_models_in_memory_survives_the_finder_running_dry(tmp_path):
             assert released == [], "the owner asked for the models to stay resident"
 
             dropping = MissingFaceExtractionFinder(
-                vault.db, lambda: _StubEngine(keep_models_in_memory=False)
+                vault.db,
+                lambda: _StubEngine(keep_models_in_memory=False),
+                resolve_source=vault.library_picture_path,
             )
             release = dropping.on_all_tasks_complete()
             # Handed to the planner for the GPU worker, not run on its thread:
@@ -670,7 +678,9 @@ def test_keeping_models_in_memory_survives_the_finder_running_dry(tmp_path):
 
             # Switched on while the release waited on the GPU queue.
             engine = _StubEngine(keep_models_in_memory=False)
-            waiting = MissingFaceExtractionFinder(vault.db, lambda: engine)
+            waiting = MissingFaceExtractionFinder(
+                vault.db, lambda: engine, resolve_source=vault.library_picture_path
+            )
             release = waiting.on_all_tasks_complete()
             engine.keep_models_in_memory = True
             release.run()
@@ -699,7 +709,11 @@ def test_a_tag_drain_leaves_wd14_to_the_idle_sweep(tmp_path):
 
     with Vault(image_root=str(tmp_path)) as vault:
         for keep in (True, False):
-            MissingTagFinder(vault.db, lambda: _Engine(keep)).on_all_tasks_complete()
+            MissingTagFinder(
+                vault.db,
+                lambda: _Engine(keep),
+                resolve_source=vault.library_picture_path,
+            ).on_all_tasks_complete()
         assert unloads == [], "a drain must not reload the model on the next batch"
 
         original_engine = vault._engine
@@ -764,7 +778,9 @@ def test_image_embedding_needs_nothing_upstream(tmp_path):
             return picture.id
 
         picture_id = vault.db.run_task(seed)
-        finder = MissingImageEmbeddingFinder(vault.db, lambda: _Engine())
+        finder = MissingImageEmbeddingFinder(
+            vault.db, lambda: _Engine(), resolve_source=vault.library_picture_path
+        )
         assert finder.depends_on() == []
 
         task = finder.find_task()
@@ -1030,7 +1046,9 @@ def test_likeness_parameters_wait_per_picture_for_quality(tmp_path):
         )
         assert _likeness_candidates(vault) == {done}
 
-        finder = MissingLikenessParametersFinder(vault.db)
+        finder = MissingLikenessParametersFinder(
+            vault.db, resolve_source=vault.library_picture_path
+        )
         assert finder.depends_on() == []
         task = finder.find_task()
         assert task is not None and task.params["picture_ids"] == [done], (

@@ -337,7 +337,7 @@ def _stand_in_vault(monkeypatch, seen):
         _engine_build_lock=threading.Lock(),
         _disable_background_workers=False,
         _planner_finders=None,
-        image_root="unused",
+        library_picture_path=None,
         _force_cpu=False,
         _fast_captions=True,
         _max_vram_gb=None,

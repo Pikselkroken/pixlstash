@@ -30,7 +30,7 @@ class TextScoreTask(BaseTask):
     def priority(self) -> TaskPriority:
         return TaskPriority.LOW
 
-    def __init__(self, database, pictures: list):
+    def __init__(self, database, pictures: list, resolve_source):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="TextScoreTask",
@@ -40,6 +40,7 @@ class TextScoreTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._pictures = pictures or []
 
     def _run_task(self):
@@ -47,16 +48,18 @@ class TextScoreTask(BaseTask):
         updates: list[tuple[int, float]] = []
 
         for pic in self._pictures:
-            file_path = ImageUtils.resolve_picture_path(
-                self._db.image_root, pic.file_path
-            )
-            img = ImageUtils.load_image_or_video(str(file_path))
+            file_path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if file_path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
+            img = ImageUtils.load_image_or_video(file_path)
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.
-                if self._db.unprocessable_images.hold_if_unreachable(
-                    pic.id, str(file_path)
-                ):
+                if self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path):
                     continue
                 score = -1.0
             else:

@@ -198,6 +198,9 @@ def _folders_above(path: str) -> Iterator[tuple[str, tuple[object, ...]]]:
 
 def _folder_keys(folder: str) -> tuple[object, ...]:
     """What a folder above a target is matched on: its spelling, then its number."""
+    if "\x00" in folder:
+        # `realpath` raises on it. No folder has such a name, so it matches none.
+        return (folder,)
     spelling = canonical_path(folder)
     number = _file_number(spelling)
     return (spelling,) if number is None else (spelling, number)

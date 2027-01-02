@@ -200,7 +200,7 @@ def _embedded_loras(server, request: Request, pic_id: int) -> list[dict] | None:
 
     The API chunk only: rebuilding an editor graph needs ComfyUI's node
     definitions, and this read never asks ComfyUI. ``None`` when the file has
-    no such chunk or cannot be read.
+    no such chunk, cannot be read or is not one the library holds.
     """
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]

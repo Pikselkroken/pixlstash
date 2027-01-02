@@ -143,7 +143,9 @@ def test_preempted_running_and_queued_tasks_end_as_cancelled(runner):
 
 def test_a_preempted_batch_is_found_again_rather_than_deferred(runner):
     """What the finder makes of the ending: its pictures stay eligible."""
-    finder = MissingOcrFinder(database=None, engine_getter=lambda: None)
+    finder = MissingOcrFinder(
+        database=None, engine_getter=lambda: None, resolve_source=None
+    )
     running = _GpuTask("OcrTask")
     runner.runner.add_task_complete_callback(
         lambda task, error: finder.on_task_complete(task, error)

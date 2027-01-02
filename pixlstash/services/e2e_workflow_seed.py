@@ -121,8 +121,8 @@ def seed_workflows(server, path: str) -> None:
         picture_ids = server.vault.db.run_task(add_pictures_in_session, pictures)
         ComfyUIExtractionTask(
             database=server.vault.db,
-            image_root=server.vault.image_root,
             pictures=[SimpleNamespace(id=picture_id) for picture_id in picture_ids],
+            resolve_source=server.vault.library_picture_path,
             hub=server.hub,
             library_uuid=library_uuid,
         )._run_task()

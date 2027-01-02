@@ -39,13 +39,14 @@ class ColourSharesTask(BaseTask):
     def priority(self) -> TaskPriority:
         return TaskPriority.LOW
 
-    def __init__(self, database, pictures: list):
+    def __init__(self, database, pictures: list, resolve_source):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="ColourSharesTask",
             params={"picture_ids": picture_ids, "batch_size": len(picture_ids)},
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._pictures = pictures or []
 
     def _run_task(self):
@@ -73,10 +74,15 @@ class ColourSharesTask(BaseTask):
         thumb_path = ImageUtils.find_thumbnail(self._db.image_root, pic.file_path)
         if not thumb_path:
             # Pinned to the source: a new source makes a new thumbnail.
+            source = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if source is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                return None
             self._mark_unreadable(
-                pic,
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
-                "no thumbnail on disk for its colour summary",
+                pic, source, "no thumbnail on disk for its colour summary"
             )
             return None
         try:

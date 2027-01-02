@@ -127,6 +127,7 @@ def register_routes(router, server):
             server.vault.db,
             engine,
             [SimpleNamespace(id=pic_id, file_path=file_path)],
+            resolve_source=server.vault.library_picture_path,
             interactive=True,
         )
         if server.vault.submit_task(task) is None:

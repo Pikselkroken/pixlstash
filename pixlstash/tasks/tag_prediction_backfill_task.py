@@ -54,6 +54,7 @@ class TagPredictionBackfillTask(BaseTask):
         database,
         tagging_workflow: TaggingWorkflow,
         pictures: list,
+        resolve_source,
         reset_generation: int | None = None,
         tagger_failures: dict[int, int] | None = None,
     ):
@@ -66,6 +67,7 @@ class TagPredictionBackfillTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._tagging_workflow = tagging_workflow
         self._pictures = pictures or []
         # `database.tag_resets.current()` read BEFORE the pictures were, as for
@@ -106,7 +108,13 @@ class TagPredictionBackfillTask(BaseTask):
         for pic in self._pictures:
             if not getattr(pic, "file_path", None) or pic.id is None:
                 continue
-            path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+            path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                continue
             image_paths.append(path)
             pic_by_path[path] = pic
             attempted_pic_ids.append(pic.id)

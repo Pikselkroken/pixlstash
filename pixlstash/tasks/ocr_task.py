@@ -44,9 +44,10 @@ class OcrTask(BaseTask):
 
     Every picture handed in gets ``ocr_text`` written, ``""`` when nothing was
     read or its file could not be opened, so it is not selected again. A picture
-    on an unplugged drive is held instead, and read once the drive is back. When
-    the reader returns nothing for the whole batch the task fails and writes
-    nothing: that is the model, not the pictures.
+    on an unplugged drive is held instead, and read once the drive is back. So is
+    one whose file is outside the library folders. When the reader returns
+    nothing for the whole batch the task fails and writes nothing: that is the
+    model, not the pictures.
 
     Args:
         database: Vault database instance.
@@ -63,6 +64,7 @@ class OcrTask(BaseTask):
         database,
         engine: "InferenceEngine",
         pictures: list,
+        resolve_source,
         interactive: bool = False,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
@@ -71,6 +73,7 @@ class OcrTask(BaseTask):
             params={"picture_ids": picture_ids, "batch_size": len(picture_ids)},
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._interactive = interactive
@@ -112,9 +115,14 @@ class OcrTask(BaseTask):
         for pic in self._pictures:
             if pic.id is None or not getattr(pic, "file_path", None):
                 continue
-            path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+            path = self._resolve_source(pic.file_path, raise_if_unknown=True)
+            if path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pic.id,
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path),
+                )
+                held.add(pic.id)
+                continue
             if os.path.splitext(path)[1].lower() not in SUPPORTED_IMAGE_EXTS:
                 continue
             # Settled before the read: a batch made only of files on an unplugged

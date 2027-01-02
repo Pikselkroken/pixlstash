@@ -24,6 +24,7 @@ from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
+from tests.utils import joined_picture_path
 
 
 logger = get_logger(__name__)
@@ -291,7 +292,12 @@ def test_video_preload_picks_the_frames_the_batch_loop_seeked():
         pictures = [
             SimpleNamespace(id=i + 1, file_path=name) for i, name in enumerate(clips)
         ]
-        task = FaceExtractionTask(SimpleNamespace(image_root=temp_dir), None, pictures)
+        task = FaceExtractionTask(
+            SimpleNamespace(image_root=temp_dir),
+            None,
+            pictures,
+            resolve_source=joined_picture_path(temp_dir),
+        )
 
         task._preload_images()
 
@@ -399,7 +405,12 @@ def test_video_face_rows_identical_with_and_without_preload():
                     key=lambda r: (r[0], r[1], r[2]),
                 )
 
-            preloaded_task = FaceExtractionTask(server.vault.db, engine, pictures)
+            preloaded_task = FaceExtractionTask(
+                server.vault.db,
+                engine,
+                pictures,
+                resolve_source=server.vault.library_picture_path,
+            )
             preloaded_task.on_queued()
             preloaded_task._wait_for_preload()
             assert set(preloaded_task._preloaded_images) == {
@@ -417,7 +428,12 @@ def test_video_face_rows_identical_with_and_without_preload():
             )
             preloaded_rows = rows(preloaded_task)
 
-            sync_task = FaceExtractionTask(server.vault.db, engine, pictures)
+            sync_task = FaceExtractionTask(
+                server.vault.db,
+                engine,
+                pictures,
+                resolve_source=server.vault.library_picture_path,
+            )
             assert sync_task._preloaded_images == {}
             sync_rows = rows(sync_task)
 

@@ -20,6 +20,7 @@ from pixlstash.db_models import Detection, Picture
 from pixlstash.tasks.detection_task import DetectionTask
 from pixlstash.tasks.orientation_task import OrientationTask
 from pixlstash.utils.service.export_utils import ExportUtils
+from tests.utils import joined_picture_path
 
 
 def _make_engine():
@@ -153,6 +154,7 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
             SimpleNamespace(id=i, file_path=f"{n}.jpg", orientation=1)
             for i, n in zip(ids, names)
         ],
+        resolve_source=joined_picture_path("/images"),
     )
 
     assert task.run()["picture_ids"] == [ids[0]]
@@ -198,7 +200,11 @@ def test_old_boxes_are_turned_when_the_orientation_is_first_read(tmp_path):
     unsized = _seed_photo(engine, tmp_path, 6, box, width=None)
     db = SimpleNamespace(image_root=str(tmp_path), run_task=_runner(engine))
 
-    OrientationTask(db, [*turned.values(), tiff, unsized]).run()
+    OrientationTask(
+        db,
+        [*turned.values(), tiff, unsized],
+        resolve_source=joined_picture_path(db.image_root),
+    ).run()
 
     expected = {}
     for orientation in turned:
@@ -226,8 +232,10 @@ def test_new_boxes_are_not_turned_when_the_orientation_is_first_read(tmp_path):
         florence_service=SimpleNamespace(description_batch_size=lambda: 1),
     )
 
-    DetectionTask(db, inference, [pic]).run()
-    OrientationTask(db, [pic]).run()
+    DetectionTask(
+        db, inference, [pic], resolve_source=joined_picture_path(db.image_root)
+    ).run()
+    OrientationTask(db, [pic], resolve_source=joined_picture_path(db.image_root)).run()
 
     assert _stored(engine, pic) == (6, [[2, 4, 20, 30]])
 

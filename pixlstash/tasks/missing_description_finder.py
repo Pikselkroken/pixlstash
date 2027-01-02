@@ -15,6 +15,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -146,9 +147,12 @@ class MissingDescriptionFinder(BaseTaskFinder):
         if error is None:
             with self._claim_lock:
                 self._failed_tries.pop(captioner, None)
-        # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
-        # about the captioner, so the next sweep may try again at once.
-        elif not isinstance(error, TaskCancelledError) and not is_vram_oom(error):
+        # A cancel (the GPU taken for ComfyUI), a full GPU or a folder list that
+        # cannot be read says nothing about the captioner, so the next sweep may
+        # try again at once.
+        elif not isinstance(
+            error, (TaskCancelledError, LibraryRootsUnavailable)
+        ) and not is_vram_oom(error):
             with self._claim_lock:
                 tries = self._failed_tries.get(captioner, 0) + 1
                 self._failed_tries[captioner] = tries

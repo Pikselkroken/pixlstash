@@ -16,6 +16,7 @@ from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.vault import Vault
 from pixlstash.work_planner import WorkPlanner
+from tests.utils import joined_picture_path
 
 
 class _FakeTask:
@@ -1246,6 +1247,7 @@ def test_embed_timing_line_carries_every_field(caplog):
         database=_EmbedDb(),
         clip_workflow=_FakeClipWorkflow(),
         batch=[(1, "a.png"), (2, "b.png")],
+        resolve_source=joined_picture_path(_EmbedDb.image_root),
     )
     img = Image.new("RGB", (16, 16))
     with caplog.at_level(logging.DEBUG):
@@ -1357,6 +1359,7 @@ def test_tag_timing_line_splits_the_models_and_the_crop_build(caplog, tmp_path):
         tagging_workflow=_FakeTaggingWorkflow(),
         pictures=[SimpleNamespace(id=1, file_path=str(png))],
         engine_override="wd14",
+        resolve_source=joined_picture_path(str(tmp_path)),
     )
 
     with caplog.at_level(logging.INFO):

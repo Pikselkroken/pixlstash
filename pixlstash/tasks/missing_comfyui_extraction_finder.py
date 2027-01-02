@@ -28,10 +28,15 @@ class MissingComfyUIExtractionFinder(SimpleMissingFinder):
     """
 
     def __init__(
-        self, database, image_root: str, hub=None, library_uuid=None, vault=None
+        self,
+        database,
+        resolve_source,
+        hub=None,
+        library_uuid=None,
+        vault=None,
     ):
         super().__init__(database)
-        self._image_root = image_root
+        self._resolve_source = resolve_source
         self._hub = hub
         self._library_uuid = library_uuid
         # Where a batch that filed pictures onto workflows says so
@@ -70,8 +75,8 @@ class MissingComfyUIExtractionFinder(SimpleMissingFinder):
     def _create_task(self, pictures: list):
         return ComfyUIExtractionTask(
             database=self._db,
-            image_root=self._image_root,
             pictures=pictures,
+            resolve_source=self._resolve_source,
             hub=self._hub if self._scanning_workflows else None,
             on_hub_failure=self.stand_down,
             library_uuid=self._library_uuid,

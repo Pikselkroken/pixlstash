@@ -63,7 +63,12 @@ def test_face_extraction_speed_cpu():
                     import_done - import_start,
                 )
 
-                task = FaceExtractionTask(server.vault.db, None, pictures)
+                task = FaceExtractionTask(
+                    server.vault.db,
+                    None,
+                    pictures,
+                    resolve_source=server.vault.library_picture_path,
+                )
                 prepare_start = time()
                 task._insightface_app = insightface.app.FaceAnalysis()
                 task._insightface_app.prepare(
@@ -142,7 +147,12 @@ def test_face_extraction_speed_gpu():
                     import_done - import_start,
                 )
 
-                task = FaceExtractionTask(server.vault.db, None, pictures)
+                task = FaceExtractionTask(
+                    server.vault.db,
+                    None,
+                    pictures,
+                    resolve_source=server.vault.library_picture_path,
+                )
                 prepare_start = time()
                 task._insightface_app = insightface.app.FaceAnalysis(
                     providers=["CUDAExecutionProvider", "CPUExecutionProvider"]

@@ -385,6 +385,32 @@ class UnprocessableImageRegistry:
         )
         return True
 
+    def mark_outside_library(
+        self, picture_id: "int | None", file_path: "str | None"
+    ) -> bool:
+        """Hold *picture_id*, whose stored path resolves outside the library
+        folders, pinned to *file_path*'s signature like an undecodable file.
+        If *file_path*'s location is gone it is held as unreachable instead,
+        since there is no file to pin a mark to.
+
+        Args:
+            picture_id: The picture whose file is refused.
+            file_path: The stored path joined to the image root. It is only
+                stat'd: the refusal is passed as the error, so the file is not
+                opened to find one.
+
+        Returns:
+            ``True`` if the picture is held or a new mark was recorded.
+        """
+        return self.hold_if_unreachable(
+            picture_id, file_path
+        ) or self.mark_unprocessable(
+            picture_id,
+            file_path,
+            reason="it is outside the library folders",
+            error=PermissionError(errno.EACCES, "outside the library folders"),
+        )
+
     def mark_unreachable(
         self, picture_id: "int | None", file_path: "str | None", *, reason: str = ""
     ) -> bool:

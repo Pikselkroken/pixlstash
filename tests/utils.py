@@ -30,6 +30,7 @@ from pixlstash.db_models.project import Project
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import FaceLandmarks
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 API_PREFIX = "/api/v1"
 
@@ -548,6 +549,18 @@ def fake_ort(providers):
 def closure_vars(fn):
     """Map each free variable of the closure *fn* to its current value."""
     return dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__)))
+
+
+def joined_picture_path(image_root):
+    """A ``resolve_source`` for a task built without a ``Vault``, or on
+    pictures a test keeps outside the library folders.
+
+    It joins a stored path to *image_root* and checks nothing, where
+    ``Vault.library_picture_path`` refuses a path outside the library folders.
+    """
+    return lambda stored, raise_if_unknown=False: ImageUtils.resolve_picture_path(
+        image_root, stored
+    )
 
 
 @contextlib.contextmanager

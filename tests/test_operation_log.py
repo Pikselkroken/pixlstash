@@ -3636,11 +3636,21 @@ def test_a_task_that_read_the_picture_before_a_retag_writes_nothing(client, serv
     writer's and the picture ends up with both models' output."""
     picture_id = _upload(client)
     picture = [SimpleNamespace(id=picture_id)]
-    stale = TagTask(database=server.vault.db, tagging_workflow=None, pictures=picture)
+    stale = TagTask(
+        database=server.vault.db,
+        tagging_workflow=None,
+        pictures=picture,
+        resolve_source=server.vault.library_picture_path,
+    )
     tag_prediction_service.reset_pictures_tags(
         server.vault, [picture_id], engine_name="fresh_plugin"
     )
-    fresh = TagTask(database=server.vault.db, tagging_workflow=None, pictures=picture)
+    fresh = TagTask(
+        database=server.vault.db,
+        tagging_workflow=None,
+        pictures=picture,
+        resolve_source=server.vault.library_picture_path,
+    )
 
     written = server.vault.db.run_task(
         stale._add_tags_unless_reset,

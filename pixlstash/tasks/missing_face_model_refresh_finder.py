@@ -21,6 +21,7 @@ from sqlalchemy.orm import selectinload
 from pixlstash.db_models import Picture
 from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -40,9 +41,10 @@ logger = get_logger(__name__)
 class MissingFaceModelRefreshFinder(BaseTaskFinder):
     """Find pictures with stale-pack faces and create a refresh task."""
 
-    def __init__(self, database, engine_getter: Callable):
+    def __init__(self, database, engine_getter: Callable, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._engine_getter = engine_getter
         self._paused_until = 0.0
         self._model_files = face_model_watch(engine_getter)
@@ -86,14 +88,16 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             database=self._db,
             engine=engine,
             pictures=selected,
+            resolve_source=self._resolve_source,
         )
 
     def on_task_complete(self, task, error) -> None:
         # The same rule as face extraction: a failure means the face model did
-        # not load, so pause rather than hand the batch out again each sweep.
+        # not load, so pause rather than hand the batch out again each sweep. A
+        # folder list that cannot be read says nothing about the model.
         if (
             error is not None
-            and not isinstance(error, TaskCancelledError)
+            and not isinstance(error, (TaskCancelledError, LibraryRootsUnavailable))
             and not is_vram_oom(error)
         ):
             self._model_files.note_failure()

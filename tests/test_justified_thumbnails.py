@@ -24,6 +24,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.service.user_settings_utils import apply_user_config_patch
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
+from tests.utils import joined_picture_path
 
 
 def _solid_image(w, h, colour=(120, 60, 200)):
@@ -241,7 +242,7 @@ class _FakeDB:
 
 def _in_root(tmp_path):
     """A stand-in for ``Vault.library_picture_path`` over *tmp_path*."""
-    return lambda stored: ImageUtils.resolve_picture_path(str(tmp_path), stored)
+    return joined_picture_path(str(tmp_path))
 
 
 def _write_source(tmp_path, name, w, h):

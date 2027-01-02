@@ -72,7 +72,7 @@ from pixlstash.utils.unprocessable_image_registry import (
     read_error_is_transient,
 )
 from pixlstash.vault import Vault
-from tests.utils import named_pipe
+from tests.utils import joined_picture_path, named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -143,6 +143,7 @@ def _run_failed_decode(vault, pic_id: int, file_path: str) -> None:
         database=vault.db,
         clip_workflow=None,
         batch=[(pic_id, file_path)],
+        resolve_source=vault.library_picture_path,
     )
     task._process_preloaded([(pic_id, file_path, None)])
 
@@ -172,7 +173,9 @@ def test_585_corrupt_image_is_suppressed_after_failed_decode(tmp_path):
 
         # The finder now excludes it at the shared claim choke point...
         finder = MissingImageEmbeddingFinder(
-            database=vault.db, engine_getter=lambda: None
+            database=vault.db,
+            engine_getter=lambda: None,
+            resolve_source=vault.library_picture_path,
         )
         rows = vault.db.run_task(
             lambda session: ImageEmbeddingTask.fetch_work(
@@ -201,7 +204,10 @@ def test_a_video_opencv_cannot_open_is_suppressed_after_one_pass(tmp_path):
         assert VideoUtils.extract_representative_video_frames(path) == []
 
         task = ImageEmbeddingTask(
-            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+            database=vault.db,
+            clip_workflow=None,
+            batch=[(pic_id, path)],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         task._process_preloaded(task._preloaded_images)
@@ -226,7 +232,10 @@ def test_a_video_the_machine_cannot_read_just_now_is_not_marked(tmp_path, monkey
         pic_id = _seed_picture(vault, path)
 
         task = ImageEmbeddingTask(
-            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+            database=vault.db,
+            clip_workflow=None,
+            batch=[(pic_id, path)],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         task._process_preloaded(task._preloaded_images)
@@ -259,7 +268,9 @@ def test_585_suppression_lifts_when_file_is_modified(tmp_path):
 
         # It is selectable again: the finder claims it and it counts as remaining.
         finder = MissingImageEmbeddingFinder(
-            database=vault.db, engine_getter=lambda: None
+            database=vault.db,
+            engine_getter=lambda: None,
+            resolve_source=vault.library_picture_path,
         )
         rows = vault.db.run_task(
             lambda session: ImageEmbeddingTask.fetch_work(
@@ -298,7 +309,9 @@ def test_585_filter_and_claim_never_reads_file_path(tmp_path):
 
     with Vault(image_root=str(tmp_path)) as vault:
         finder = MissingImageEmbeddingFinder(
-            database=vault.db, engine_getter=lambda: None
+            database=vault.db,
+            engine_getter=lambda: None,
+            resolve_source=vault.library_picture_path,
         )
         candidates = [_FilePathExplodes(1), _FilePathExplodes(2)]
         selected = finder._filter_and_claim(candidates, batch_limit=10)
@@ -367,7 +380,11 @@ def test_585_quality_metadata_backfill_marks_instead_of_raising(tmp_path):
     valid_pic = _MetadatalessPic(2, valid_path)
 
     with Vault(image_root=str(tmp_path)) as vault:
-        task = QualityTask(database=vault.db, pictures=[corrupt_pic, valid_pic])
+        task = QualityTask(
+            database=vault.db,
+            pictures=[corrupt_pic, valid_pic],
+            resolve_source=vault.library_picture_path,
+        )
 
         # Corrupt picture first: the loop must survive it and reach the valid one.
         task._backfill_missing_picture_metadata([corrupt_pic, valid_pic])
@@ -404,7 +421,11 @@ def test_585_quality_metadata_backfill_marks_a_file_cut_short_after_the_decode(
     ]
 
     with Vault(image_root=str(tmp_path)) as vault:
-        task = QualityTask(database=vault.db, pictures=pictures)
+        task = QualityTask(
+            database=vault.db,
+            pictures=pictures,
+            resolve_source=vault.library_picture_path,
+        )
         task._backfill_missing_picture_metadata(pictures)
 
         assert vault.db.unprocessable_images.is_suppressed(1)
@@ -506,12 +527,14 @@ def unmounted_vault(tmp_path_factory):
     "make_task",
     [
         lambda db, pic: ThumbnailGenerationTask(
-            db,
-            [pic],
-            lambda stored: ImageUtils.resolve_picture_path(db.image_root, stored),
+            db, [pic], resolve_source=joined_picture_path(db.image_root)
         ),
-        lambda db, pic: ColourSharesTask(db, [pic]),
-        lambda db, pic: DrawnFaceTask(db, None, [pic]),
+        lambda db, pic: ColourSharesTask(
+            db, [pic], resolve_source=joined_picture_path(db.image_root)
+        ),
+        lambda db, pic: DrawnFaceTask(
+            db, None, [pic], resolve_source=joined_picture_path(db.image_root)
+        ),
     ],
     ids=["thumbnail", "colour-shares", "drawn-faces"],
 )
@@ -539,6 +562,7 @@ class _NoCaptionWorkflow:
     """
 
     tagger_settings = {"active_description_plugin": "florence2"}
+    resolve_source = staticmethod(lambda stored: stored)
 
     def __init__(self, per_picture: bool):
         self._per_picture = per_picture
@@ -551,19 +575,25 @@ class _NoCaptionWorkflow:
     "make_task, stored",
     [
         pytest.param(
-            lambda db, pic: OrientationTask(db, [pic]),
+            lambda db, pic: OrientationTask(
+                db, [pic], resolve_source=joined_picture_path(db.image_root)
+            ),
             lambda session, pid: session.get(Picture, pid).orientation,
             id="orientation",
         ),
         pytest.param(
-            lambda db, pic: QualityTask(db, [pic]),
+            lambda db, pic: QualityTask(
+                db, [pic], resolve_source=joined_picture_path(db.image_root)
+            ),
             lambda session, pid: session.exec(
                 select(Quality.sharpness).where(Quality.picture_id == pid)
             ).first(),
             id="quality",
         ),
         pytest.param(
-            lambda db, pic: TextScoreTask(db, [pic]),
+            lambda db, pic: TextScoreTask(
+                db, [pic], resolve_source=joined_picture_path(db.image_root)
+            ),
             lambda session, pid: session.get(Picture, pid).text_score,
             id="text-score",
         ),
@@ -582,7 +612,11 @@ class _NoCaptionWorkflow:
             id="description-per-picture",
         ),
         pytest.param(
-            lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
+            lambda db, pic: ComfyUIExtractionTask(
+                db,
+                [pic],
+                resolve_source=joined_picture_path(db.image_root),
+            ),
             lambda session, pid: session.get(Picture, pid).comfyui_models,
             id="comfyui",
         ),
@@ -634,6 +668,7 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
         vault.db,
         SimpleNamespace(keep_models_in_memory=True),
         [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+        resolve_source=joined_picture_path(vault.image_root),
     )
     # No model is loaded: a file that is not there never reaches detection.
     task._init_insightface_app = lambda: None
@@ -676,16 +711,23 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         if size_recorded:
             assert vault.db.unprocessable_images.mark_unprocessable(pic_id, path)
 
-        QualityTask(vault.db, [pic])._run_task()
-        TextScoreTask(vault.db, [pic])._run_task()
+        QualityTask(
+            vault.db, [pic], resolve_source=vault.library_picture_path
+        )._run_task()
+        TextScoreTask(
+            vault.db, [pic], resolve_source=vault.library_picture_path
+        )._run_task()
         DescriptionTask(
             vault.db, _NoCaptionWorkflow(per_picture=True), [pic]
         )._run_task()
-        OrientationTask(vault.db, [pic])._run_task()
+        OrientationTask(
+            vault.db, [pic], resolve_source=vault.library_picture_path
+        )._run_task()
         faces = FaceExtractionTask(
             vault.db,
             SimpleNamespace(keep_models_in_memory=True),
             [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+            resolve_source=vault.library_picture_path,
         )
         # No model is loaded: a file that will not decode never reaches
         # detection.
@@ -730,7 +772,9 @@ def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
         not_a_file = _seed_picture(vault, str(tmp_path / "folder.jpg"))
         readable = _seed_picture(vault, str(tmp_path / "b.jpg"))
         shutil.rmtree(drive)
-        finder = MissingPixelShaFinder(vault.db)
+        finder = MissingPixelShaFinder(
+            vault.db, resolve_source=joined_picture_path(vault.image_root)
+        )
 
         handed_out = []
         for _ in range(6):
@@ -760,7 +804,9 @@ def test_a_hash_read_that_fails_for_want_of_file_handles_is_retried(
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
 
-        MissingPixelShaFinder(vault.db).find_task().run()
+        MissingPixelShaFinder(
+            vault.db, resolve_source=vault.library_picture_path
+        ).find_task().run()
 
         assert not vault.db.unprocessable_images.is_suppressed(pic_id)
 
@@ -777,7 +823,9 @@ def test_a_hash_read_refused_for_permission_holds_the_picture(tmp_path, monkeypa
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
 
-        MissingPixelShaFinder(vault.db).find_task().run()
+        MissingPixelShaFinder(
+            vault.db, resolve_source=vault.library_picture_path
+        ).find_task().run()
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
@@ -801,7 +849,9 @@ def test_a_refused_hash_read_is_judged_by_its_own_error(tmp_path, monkeypatch):
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
 
-        MissingPixelShaFinder(vault.db).find_task().run()
+        MissingPixelShaFinder(
+            vault.db, resolve_source=vault.library_picture_path
+        ).find_task().run()
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
@@ -820,7 +870,9 @@ def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
         registry = vault.db.unprocessable_images
-        finder = MissingPixelShaFinder(vault.db)
+        finder = MissingPixelShaFinder(
+            vault.db, resolve_source=vault.library_picture_path
+        )
 
         for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
             assert not registry.is_suppressed(pic_id)
@@ -859,7 +911,10 @@ def test_an_embedding_read_is_retried_only_when_the_machine_failed(
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(path))
         task = ImageEmbeddingTask(
-            database=vault.db, clip_workflow=None, batch=[(pic_id, str(path))]
+            database=vault.db,
+            clip_workflow=None,
+            batch=[(pic_id, str(path))],
+            resolve_source=vault.library_picture_path,
         )
 
         task._preload_images_task()
@@ -893,7 +948,9 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(path))
         registry = vault.db.unprocessable_images
-        finder = MissingImageEmbeddingFinder(vault.db, lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db, lambda: engine, resolve_source=vault.library_picture_path
+        )
 
         for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
             assert not registry.is_suppressed(pic_id)
@@ -928,7 +985,10 @@ def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monke
             nonlocal reads_fail
             reads_fail = fail
             task = ImageEmbeddingTask(
-                database=vault.db, clip_workflow=None, batch=[(pic_id, str(path))]
+                database=vault.db,
+                clip_workflow=None,
+                batch=[(pic_id, str(path))],
+                resolve_source=vault.library_picture_path,
             )
             task._preload_images_task()
             if fail:
@@ -1045,7 +1105,10 @@ def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path, nam
     with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
         pic_id = _seed_picture(vault, path)
         task = ImageEmbeddingTask(
-            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+            database=vault.db,
+            clip_workflow=None,
+            batch=[(pic_id, path)],
+            resolve_source=vault.library_picture_path,
         )
 
         task._preload_images_task()
@@ -1119,7 +1182,7 @@ def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
         monkeypatch.setattr(db, "run_immediate_read_task", _read)
         monkeypatch.setattr(registry, "active_suppressed_ids", _build)
 
-        MissingPixelShaFinder(db).find_task()
+        MissingPixelShaFinder(db, resolve_source=vault.library_picture_path).find_task()
 
         assert built_while_reading == [False]
 
@@ -1231,9 +1294,9 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: MissingOrientationFinder(vault.db)._fetch_candidates(
-            session, 10
-        ),
+        lambda vault, session, _: MissingOrientationFinder(
+            vault.db, resolve_source=vault.library_picture_path
+        )._fetch_candidates(session, 10),
         id="orientation",
     ),
     pytest.param(
@@ -1306,7 +1369,7 @@ _HELD_SET_QUERIES = [
     pytest.param(
         None,
         lambda vault, session, _: MissingComfyUIExtractionFinder(
-            vault.db, vault.image_root
+            vault.db, resolve_source=vault.library_picture_path
         )._fetch_candidates(session, 10),
         id="comfyui",
     ),
@@ -1320,7 +1383,7 @@ _HELD_SET_QUERIES = [
     pytest.param(
         _give_a_text_score,
         lambda vault, session, _: MissingOcrFinder(
-            vault.db, engine_getter=object
+            vault.db, engine_getter=object, resolve_source=vault.library_picture_path
         )._fetch_candidates(session, 10),
         id="ocr",
     ),
@@ -1539,7 +1602,9 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
         pictures.append(SimpleNamespace(id=readable, file_path=readable_path))
     reader = _ReadsOnlyFilesThatAreThere()
 
-    OcrTask(vault.db, reader, pictures)._run_task()
+    OcrTask(
+        vault.db, reader, pictures, resolve_source=joined_picture_path(vault.image_root)
+    )._run_task()
 
     assert vault.db.unprocessable_images.is_suppressed(held)
     assert held_path not in reader.asked

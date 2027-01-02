@@ -14,6 +14,7 @@ from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.vram_utils import is_vram_oom
 
 if TYPE_CHECKING:
@@ -85,18 +86,13 @@ class DescriptionTask(BaseTask):
         self._cpu_spillover_enabled = True
 
     @classmethod
-    def _acquire_cpu_spillover_engine(
-        cls, image_root: str, tagger_settings: dict
-    ) -> "InferenceEngine":
+    def _acquire_cpu_spillover_engine(cls, tagger_settings: dict) -> "InferenceEngine":
         with cls._cpu_spillover_lock:
             if cls._cpu_spillover_engine is None:
                 from pixlstash.inference.engine import InferenceEngine
 
                 logger.debug("DescriptionTask: creating CPU spillover InferenceEngine.")
-                cls._cpu_spillover_engine = InferenceEngine.create(
-                    device="cpu",
-                    image_root=image_root,
-                )
+                cls._cpu_spillover_engine = InferenceEngine.create(device="cpu")
             # The configured captioner and its settings, not the defaults.
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
             cls._cpu_spillover_last_used_at = time.perf_counter()
@@ -222,12 +218,12 @@ class DescriptionTask(BaseTask):
                 picture_ids,
             )
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
-                self._db.image_root, self._workflow.tagger_settings
+                self._workflow.tagger_settings
             )
-            # Built for this batch: the engine is shared, also with a batch of
-            # the library that was open before.
+            # Built for every batch with this task's resolver: the spillover
+            # engine is shared by every DescriptionTask.
             active_workflow = DescriptionWorkflow(
-                cpu_spillover_engine, self._db.image_root
+                cpu_spillover_engine, self._workflow.resolve_source
             )
         if self._engine_override is None:
             # The active captioner can change while the task waits.
@@ -246,6 +242,16 @@ class DescriptionTask(BaseTask):
                 engine_override=self._engine_override,
                 stop_event=self._cancel_event,
             )
+        except LibraryRootsUnavailable as exc:
+            # Nothing is known about these pictures either, as with the full
+            # GPU below: leave every description as it was for the next sweep.
+            logger.warning(
+                "DescriptionTask could not list the library's folders for ids=%s; "
+                "descriptions left unchanged: %s",
+                picture_ids,
+                exc,
+            )
+            raise
         except Exception as exc:
             if is_vram_oom(exc):
                 # The GPU was full, so nothing is known about these pictures.
@@ -282,8 +288,9 @@ class DescriptionTask(BaseTask):
         # or a ``__description::`` sentinel, so an empty string is a permanent
         # exclusion. A cancel is not a failure: it says nothing about these
         # pictures, so leave them exactly as they were and let the finder pick
-        # them up on the next run. Nor is an unplugged drive: such a picture is
-        # held until its folder is back, and the finder leaves it out meanwhile.
+        # them up on the next run. Nor is an unplugged drive or a file outside
+        # the library folders: such a picture is held, and the finder leaves it
+        # out meanwhile.
         cancelled = self._cancel_event.is_set()
 
         if not batch_results:
@@ -297,7 +304,7 @@ class DescriptionTask(BaseTask):
                     picture_ids,
                 )
             for pic in pictures:
-                if self._hold_if_unreachable(pic):
+                if self._hold_if_unreadable(pic):
                     continue
                 pic.description = ""
                 descriptions_generated.append(pic)
@@ -307,9 +314,9 @@ class DescriptionTask(BaseTask):
             description = batch_results.get(pic.id)
             if description:
                 pic.description = description
-            elif cancelled or self._hold_if_unreachable(pic):
-                # Skipped by the cancel, never attempted, or on an unplugged
-                # drive. Persist nothing.
+            elif cancelled or self._hold_if_unreadable(pic):
+                # Skipped by the cancel, never attempted, on an unplugged drive
+                # or outside the library folders. Persist nothing.
                 continue
             else:
                 logger.error("Failed to generate description for picture %s", pic.id)
@@ -317,12 +324,17 @@ class DescriptionTask(BaseTask):
             descriptions_generated.append(pic)
         return descriptions_generated
 
-    def _hold_if_unreachable(self, pic: Picture) -> bool:
-        """Hold *pic* when its drive is unplugged; ``True`` if it is held.
+    def _hold_if_unreadable(self, pic: Picture) -> bool:
+        """Hold *pic* when its drive is unplugged or its file is outside the
+        library folders; ``True`` if its description must stay unset.
 
         Another stage may have held it first, so an existing hold counts too.
         """
         file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
         if file_path is None:
             return False
-        return self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)
+        registry = self._db.unprocessable_images
+        if self._workflow.resolve_source(pic.file_path) is None:
+            registry.mark_outside_library(pic.id, file_path)
+            return True
+        return registry.hold_if_unreachable(pic.id, file_path)

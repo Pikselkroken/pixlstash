@@ -44,9 +44,10 @@ class MissingQualityFinder(BaseTaskFinder):
     # Reset to initial batch if idle for this many seconds (cold disk cache).
     _IDLE_RESET_S = 5.0
 
-    def __init__(self, database):
+    def __init__(self, database, resolve_source):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._ema_preload_rate: float | None = None  # images/s (with parallelism)
         self._prev_batch_size: int = self._INITIAL_BATCH_SIZE
         self._last_find_task_at: float = 0.0
@@ -109,4 +110,6 @@ class MissingQualityFinder(BaseTaskFinder):
         if not selected:
             return None
 
-        return QualityTask(database=self._db, pictures=selected)
+        return QualityTask(
+            database=self._db, pictures=selected, resolve_source=self._resolve_source
+        )

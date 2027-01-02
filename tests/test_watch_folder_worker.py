@@ -649,7 +649,7 @@ def test_claim_if_settled_requires_a_wall_clock_quiet_window():
         MissingWatchFolderImportFinder,
     )
 
-    finder = MissingWatchFolderImportFinder(database=None)
+    finder = MissingWatchFolderImportFinder(database=None, resolve_source=None)
     settle = MissingWatchFolderImportFinder.SETTLE_SECONDS
     path = os.path.normcase(os.path.abspath("watch/in-flight.png"))
     partial = (1024, 100.0, 100.0)
@@ -726,6 +726,7 @@ def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
             None,
             [{"file_path": pipe, "resolved_folder": str(tmp_path)}],
             total_candidates=1,
+            resolve_source=None,
         )
         result = task.run()
 
@@ -739,7 +740,7 @@ def _import_watch_folder(tmp_path, monkeypatch, watch):
     with Server(str(tmp_path / "server-config.json")) as server:
         _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -759,7 +760,7 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -803,7 +804,7 @@ def test_files_of_an_import_cancelled_while_queued_are_offered_again(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         monkeypatch.setattr(
@@ -843,7 +844,9 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -911,7 +914,9 @@ def test_a_copy_the_library_scan_indexed_before_the_save_is_one_picture(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, resolve_source=server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -983,7 +988,9 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
         set_caption_sync(db, sync_tags=True, sync_descriptions=True)
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, resolve_source=server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -1117,7 +1124,9 @@ def test_a_flaw_tag_the_import_adds_clears_the_scanned_rows_smart_score(
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
         set_caption_sync(db, sync_tags=True)
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, resolve_source=server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -1187,7 +1196,9 @@ def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeyp
 
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -1253,7 +1264,9 @@ def test_a_file_whose_import_fails_after_its_copy_is_written_leaves_no_copy(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
@@ -1297,7 +1310,7 @@ def test_a_watched_file_that_is_not_a_picture_waits_until_it_changes(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, resolve_source=server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -1390,7 +1403,7 @@ def _scan_with_a_new_finder(server, monkeypatch, rows):
     """Scan *rows* with a finder that has seen nothing, as after a restart, and
     run the import it hands out."""
     finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-        server.vault.db
+        server.vault.db, resolve_source=server.vault.library_picture_path
     )
     monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
     finder._find_task_from_db(rows)
@@ -1545,7 +1558,9 @@ def test_a_file_edited_while_it_is_imported_is_stored_under_the_hash_of_its_copy
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         monkeypatch.setattr(watch_folder_import_task, "open_within", open_then_edit)
         finder._find_task_from_db(rows)
@@ -1624,7 +1639,9 @@ def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
     )
     # macOS keeps tmp_path under /private/var, which the aliases let through.
     monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
-    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        None, resolve_source=None
+    )
     monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
     rows = [
@@ -1659,7 +1676,9 @@ def test_a_finder_without_a_vault_says_its_scan_skips_the_overlap_check(
     for index, name in enumerate(("one", "two"), 1):
         (tmp_path / name).mkdir()
         rows.append(ImportFolder(id=index, folder=str(tmp_path / name), label=name))
-    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        None, resolve_source=None
+    )
     monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
     logger_name = missing_watch_folder_import_finder.logger.name
 
@@ -1683,7 +1702,9 @@ def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeyp
         link.symlink_to(real, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
-    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        None, resolve_source=None
+    )
     monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
     rows = [ImportFolder(id=1, folder=str(link), label="link")]
@@ -1708,7 +1729,9 @@ def test_a_name_that_cannot_be_stored_is_left_out_of_a_watch_folder(
     odd_dir = os.path.join(raw, b"\xe9t\xe9")
     os.mkdir(odd_dir)
     Path(os.fsdecode(os.path.join(odd_dir, b"inside.png"))).write_bytes(b"png")
-    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        None, resolve_source=None
+    )
     monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
     rows = [ImportFolder(id=1, folder=str(tmp_path), label="odd")]
@@ -1940,7 +1963,9 @@ def test_a_watch_folder_the_server_cannot_read_is_said_once(
     for folder in (locked, behind, *unlisted):
         folder.mkdir(parents=True)
     (part / "picture.png").write_bytes(b"png")
-    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        None, resolve_source=None
+    )
     monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
     rows = [
@@ -2083,7 +2108,7 @@ def test_a_watched_caption_files_tags_are_a_persons(tmp_path, monkeypatch):
     with Server(str(tmp_path / "server-config.json")) as server:
         _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, resolve_source=server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -2139,7 +2164,7 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     with Server(str(tmp_path / "server-config.json")) as server:
         _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -2195,7 +2220,7 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -2293,7 +2318,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -2348,7 +2373,7 @@ def test_a_watch_folder_under_a_folder_that_cannot_be_listed_is_deleted_from(
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         above.chmod(0o111)
@@ -2381,6 +2406,7 @@ def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
                 },
             ],
             total_candidates=2,
+            resolve_source=server.vault.library_picture_path,
         ).run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
@@ -2433,7 +2459,7 @@ def test_a_watch_folder_reads_no_prompt_file_while_the_caption_switch_is_off(
             if read_captions:
                 _read_captions(server)
             finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-                server.vault.db
+                server.vault.db, resolve_source=server.vault.library_picture_path
             )
             monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
             finder._find_task_from_db(rows)
@@ -2480,7 +2506,7 @@ def test_a_watch_folder_reads_tags_by_the_librarys_stored_suffix(
             sync_descriptions=False,
         )
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, resolve_source=server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -2508,7 +2534,7 @@ def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=Fa
     with Server(str(tmp_path / "server-config.json")) as server:
         _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
-            server.vault.db
+            server.vault.db, server.vault.library_picture_path
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
@@ -2827,7 +2853,9 @@ def test_delete_after_import_leaves_a_file_that_changed_since_it_was_read(
     ]
     with Server(str(tmp_path / "server-config.json")) as server:
         db = server.vault.db
-        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            db, server.vault.library_picture_path
+        )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         with monkeypatch.context() as patch:

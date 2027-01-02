@@ -18,6 +18,10 @@ class MissingColourSharesFinder(SimpleMissingFinder):
     should take the CPU lightly.
     """
 
+    def __init__(self, database, resolve_source):
+        super().__init__(database)
+        self._resolve_source = resolve_source
+
     def finder_name(self) -> str:
         return "MissingColourSharesFinder"
 
@@ -54,4 +58,8 @@ class MissingColourSharesFinder(SimpleMissingFinder):
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
 
     def _create_task(self, pictures: list):
-        return ColourSharesTask(database=self._db, pictures=pictures)
+        return ColourSharesTask(
+            database=self._db,
+            pictures=pictures,
+            resolve_source=self._resolve_source,
+        )

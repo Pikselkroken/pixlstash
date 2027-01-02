@@ -729,7 +729,7 @@ class Vault:
             self._planner_work_finders[TaskType.COMFYUI_EXTRACTION] = (
                 MissingComfyUIExtractionFinder(
                     database=self.db,
-                    image_root=self.image_root,
+                    resolve_source=self.library_picture_path,
                     hub=registered_hub,
                     library_uuid=self._library_uuid,
                     vault=self,
@@ -742,7 +742,11 @@ class Vault:
             )
 
             self._planner_work_finders[TaskType.WATCH_FOLDERS] = (
-                MissingWatchFolderImportFinder(database=self.db, vault=self)
+                MissingWatchFolderImportFinder(
+                    database=self.db,
+                    resolve_source=self.library_picture_path,
+                    vault=self,
+                )
             )
             # A training run's previews are files in its folder, so nothing
             # else finds their faces; the live view scores them against the
@@ -895,7 +899,11 @@ class Vault:
             The engine, ready to publish.
         """
         engine = InferenceEngine.create(
-            image_root=self.image_root,
+            # A caption that cannot be generated is stored blank and never
+            # retried, so a folder list that cannot be read must fail the batch.
+            resolve_source=lambda stored: self.library_picture_path(
+                stored, raise_if_unknown=True
+            ),
             force_cpu=self._force_cpu,
             fast_captions=self._fast_captions,
             max_vram_gb=self._max_vram_gb,
@@ -1562,7 +1570,9 @@ class Vault:
             )
         return open_resolved(path)
 
-    def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+    def library_picture_path(
+        self, stored_path: Optional[str], *, raise_if_unknown: bool = False
+    ) -> Optional[str]:
         """The on-disk path of a stored picture path, when this library holds it.
 
         The one resolution for a sink that reads a picture's original or builds
@@ -1574,16 +1584,27 @@ class Vault:
         §13, "Stored path containment"); a share link's recipient reads through
         :meth:`open_contained_picture`.
         Anything else answers ``None``, which every caller already reads as a
-        missing source. So does a list that cannot be read: for an allowlist an
-        unknown answer refuses.
+        missing source. A path under ``image_root`` is answered without reading
+        the reference folder list; for any other path a list that cannot be read
+        answers ``None`` too: for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
+            raise_if_unknown: Raise when the folder list cannot be read instead
+                of answering ``None``, for a caller that stores what ``None``
+                leads to and must not store it for a picture it could not check.
 
         Returns:
             The path to open, or ``None``.
+
+        Raises:
+            LibraryRootsUnavailable: Only with ``raise_if_unknown``, when the
+                library or reference folder list could not be read for a path
+                outside ``image_root``.
         """
-        return self._picture_path(stored_path, cached_bitmap=False)
+        return self._picture_path(
+            stored_path, cached_bitmap=False, raise_if_unknown=raise_if_unknown
+        )
 
     def cached_bitmap_source(self, stored_path: Optional[str]) -> Optional[str]:
         """:meth:`library_picture_path` for serving a bitmap already built from
@@ -1598,7 +1619,10 @@ class Vault:
         return self._picture_path(stored_path, cached_bitmap=True)
 
     def _picture_path(
-        self, stored_path: Optional[str], cached_bitmap: bool
+        self,
+        stored_path: Optional[str],
+        cached_bitmap: bool,
+        raise_if_unknown: bool = False,
     ) -> Optional[str]:
         """:meth:`library_picture_path`, or :meth:`cached_bitmap_source`."""
         joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
@@ -1609,7 +1633,9 @@ class Vault:
         # would otherwise mean one path to the check and another to the read.
         resolved = os.path.normpath(joined)
         if lexically_within(resolved, (self.image_root,)):
-            # The library's own file: no reference folder has a say in it.
+            # The library's own file: no reference folder has a say in it, so a
+            # list that cannot be read does not refuse it either. A ghost's seed
+            # is read from such a file just before the purge deletes it.
             return resolved
         try:
             reference_folders = self.reference_folder_roots(
@@ -1622,6 +1648,8 @@ class Vault:
                 return resolved
             refusal = self.picture_link_refusal(resolved, reference_folders)
         except LibraryRootsUnavailable as exc:
+            if raise_if_unknown:
+                raise
             logger.warning(
                 "Not reading picture %s: the library's folders could not be listed: %s",
                 stored_path,
@@ -1689,27 +1717,50 @@ class Vault:
         A reference picture (one outside ``image_root``) is held only by a
         reference folder that does not hold ``image_root``. A folder of
         PixlStash's own nearer to the file than the root is refused, as
-        :meth:`picture_link_refusal` does.
+        :meth:`picture_link_refusal` does. A library picture that ``image_root``
+        itself holds is answered without reading the reference folder list; for
+        any other file a list that cannot be read answers ``None``, as in
+        :meth:`library_picture_path`.
         """
-        if lexically_within(path, (self.image_root,)):
-            roots = list(self.library_picture_roots())
-        else:
-            roots = [
-                root
-                for root in self.reference_folder_roots()
-                if folder_holding(self.image_root, [root]) is None
-            ]
         target = real_path(path)
+        try:
+            if lexically_within(path, (self.image_root,)):
+                if self._held_by_root(target, [self.image_root]):
+                    return target
+                roots = list(self.reference_folder_roots())
+            else:
+                roots = [
+                    root
+                    for root in self.reference_folder_roots()
+                    if folder_holding(self.image_root, [root]) is None
+                ]
+            return target if self._held_by_root(target, roots) else None
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Not reading picture %s for a share link: the library's folders "
+                "could not be listed: %s",
+                path,
+                exc,
+            )
+            return None
+
+    def _held_by_root(self, target: str, roots: list[str]) -> bool:
+        """Whether the folder nearest to *target* is one of *roots*, and not one
+        of PixlStash's own.
+
+        Raises:
+            LibraryRootsUnavailable: The hub's library list could not be read.
+        """
         for _ in range(2):
             data, _, known = self._own_folder_checks()
             held = folder_holding(target, [*roots, *data], {**known, **self._root_keys})
             if held is not None and held[0] in roots:
-                return target
+                return True
             # Held by a folder of PixlStash's own: believed once the folders
             # are looked up again unchanged.
             if held is None or not self._own_folders_changed():
-                return None
-        return None
+                return False
+        return False
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.
@@ -2629,6 +2680,7 @@ class Vault:
                 database=self.db,
                 tagging_workflow=self._engine.tagging_workflow,
                 pictures=[pic],
+                resolve_source=self.library_picture_path,
                 interactive=True,
                 engine_override=engine_name,
                 reset_generation=reset_generation,

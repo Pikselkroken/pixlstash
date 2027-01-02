@@ -37,6 +37,7 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import cv2
 import pytest
@@ -49,23 +50,44 @@ import pixlstash.vault as vault_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    DeletedFileLog,
     Face,
     Picture,
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
+    Quality,
 )
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap as hub_bootstrap
 from pixlstash.hub import registry as hub_registry
+from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.routes.pictures import _misc, _thumbnails
 from pixlstash.server import Server
 from pixlstash.services import share_service
 from pixlstash.services.operation_log_service import apply_orientation
+from pixlstash.tasks.colour_shares_task import ColourSharesTask
+from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
+from pixlstash.tasks.detection_task import DetectionTask
+from pixlstash.tasks.drawn_face_task import DrawnFaceTask
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.missing_likeness_parameters_finder import (
+    MissingLikenessParametersFinder,
+)
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.ocr_task import OcrTask
+from pixlstash.tasks.orientation_task import OrientationTask
+from pixlstash.tasks.pixel_sha_task import PixelShaTask
+from pixlstash.tasks.quality_task import QualityTask
+from pixlstash.tasks.tag_prediction_backfill_task import TagPredictionBackfillTask
+from pixlstash.tasks.tag_task import TagTask
+from pixlstash.tasks.text_score_task import TextScoreTask
+from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
     AnomalyRegionResult,
@@ -76,8 +98,13 @@ from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
 )
 from pixlstash.services.scrapheap_service import (
+    purge_scrapheap_pictures,
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
+)
+from pixlstash.services.workflow_ghost_service import (
+    GHOST_RETENTION_ON,
+    apply_purge_to_hub,
 )
 from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_mapper import PathMapper
@@ -91,7 +118,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils import reference_folder_validator
+from pixlstash.utils import path_utils, reference_folder_validator
 from pixlstash.utils.path_utils import (
     lexically_within,
     path_is_within,
@@ -2063,6 +2090,37 @@ def test_library_picture_path_is_the_containment_every_derivative_uses(
     assert server.vault.library_picture_path(str(ok)) is None, "unknown refuses"
 
 
+def test_a_share_link_still_opens_a_library_picture_when_the_folder_list_is_unreadable(
+    server, tmp_path, monkeypatch
+):
+    """The reference folder list decides nothing for a file inside image_root.
+    A reference picture, which only the list can place, is refused as an
+    unreadable file is (OSError), not with an error of its own."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    reference = folder / "ok.png"
+    _write_png(str(reference))
+    _add_reference_folder(server, str(folder))
+    inside = os.path.join(server.vault.image_root, "listed", "in.png")
+    _write_png(inside)
+    link = os.path.join(server.vault.image_root, "listed", "to-reference.png")
+    os.symlink(reference, link)
+
+    assert server.vault.contained_picture_path(link) == link, "the list is readable"
+
+    def unreadable(*args, **kwargs):
+        raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    assert server.vault.contained_picture_path(inside) == inside
+    with server.vault.open_contained_picture(inside) as handle:
+        assert handle.read(4) == b"\x89PNG"
+    for refused in (str(reference), link):
+        assert server.vault.contained_picture_path(refused) is None
+        with pytest.raises(OSError):
+            server.vault.open_contained_picture(refused)
+
+
 def _write_distinct_png(path, pnginfo=None) -> None:
     """A PNG whose bytes differ from _write_png's, so a byte match means a leak."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2452,6 +2510,403 @@ def test_the_thumbnail_sweep_never_renders_an_outside_file(server, tmp_path):
     assert refused.status_code == 404
 
 
+class _TagWorkflow:
+    """The built-in tagger's surface, with a model that only records its input."""
+
+    is_pixlstash_tagger_enabled = True
+    tagger_settings: dict = {}
+
+    def __init__(self, saw):
+        self._saw = saw
+
+    def active_plugin_name(self, engine_override=None):
+        return "pixlstash_tagger"
+
+    def active_model_version(self, engine_override=None):
+        return "pixlstash_tagger:v1"
+
+    def ensure_active_plugin_ready(self, engine_override=None):
+        pass
+
+    def full_pass_input(self, image, engine_override=None):
+        return None
+
+    def whole_face_crop(self):
+        return True
+
+    def pixlstash_tagger_image_size_quality_crop(self):
+        return 32
+
+    def tag_images(self, image_paths, out_raw_scores=None, **_kwargs):
+        self._saw(image_paths)
+        for path in image_paths:
+            out_raw_scores[path] = {"tag": 0.5}
+        return {}
+
+    def tag_quality_crops(self, items, out_raw_scores=None, **_kwargs):
+        return {}
+
+
+def _stored_results(server, picture_id: int) -> dict:
+    """What the background tasks have stored for *picture_id*, by column or table."""
+
+    def read(session):
+        pic = session.get(Picture, picture_id)
+        return {
+            "orientation": pic.orientation,
+            "text_score": pic.text_score,
+            "ocr_text": pic.ocr_text,
+            "comfyui_models": pic.comfyui_models,
+            "colour_shares": pic.colour_shares,
+            "thumbnail_width": pic.thumbnail_width,
+            "quality": session.exec(
+                select(Quality).where(Quality.picture_id == picture_id)
+            ).all(),
+            "faces": session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all(),
+        }
+
+    return server.vault.db.run_immediate_read_task(read)
+
+
+_NOTHING_STORED = {
+    "orientation": None,
+    "text_score": None,
+    "ocr_text": None,
+    "comfyui_models": None,
+    "colour_shares": None,
+    "thumbnail_width": None,
+    "quality": [],
+    "faces": [],
+}
+
+
+def _tasks_that_read(server, monkeypatch, stored: str, *, after=None) -> set[str]:
+    """Run each background task that reads a picture's file on one picture
+    stored at *stored*, and return the names of those that opened the file or
+    passed its path to a model. *after*, if given, is called after each task
+    with its name, the picture's id and whether that task held the picture."""
+    db = server.vault.db
+    resolve = server.vault.library_picture_path
+    target = os.path.normpath(stored)
+    running = {"name": ""}
+    readers: set[str] = set()
+
+    def saw(paths):
+        if any(os.path.normpath(os.fspath(p)) == target for p in paths if p):
+            readers.add(running["name"])
+
+    real_open = builtins.open
+
+    def spying_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            saw([file])
+        return real_open(file, *args, **kwargs)
+
+    # The other way in: it walks down to the file without naming the whole path.
+    real_open_within = path_utils.open_within
+
+    def spying_open_within(path, folder):
+        saw([path])
+        return real_open_within(path, folder)
+
+    monkeypatch.setattr(builtins, "open", spying_open)
+    monkeypatch.setattr(path_utils, "open_within", spying_open_within)
+    monkeypatch.setattr(
+        AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
+    )
+    monkeypatch.setattr(
+        AnimeFaceDetector, "detect", staticmethod(lambda session, img: [])
+    )
+    monkeypatch.setattr(
+        FaceExtractionTask,
+        "detect_faces_in_images",
+        staticmethod(lambda app, images, **_kwargs: [[] for _ in images]),
+    )
+
+    def add(session):
+        # Sized, so the likeness finder offers it once its quality is in.
+        pic = Picture(file_path=stored, format="PNG", width=8, height=8)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    pid = db.run_task(add)
+
+    def pics():
+        # No size or format, so the quality task reads the file for them.
+        return [
+            types.SimpleNamespace(
+                id=pid,
+                file_path=stored,
+                format=None,
+                width=None,
+                height=None,
+                orientation=None,
+                description=None,
+            )
+        ]
+
+    detector = types.SimpleNamespace(
+        detect_objects=lambda chunk, prompt=None: saw(chunk) or {},
+        florence_service=types.SimpleNamespace(description_batch_size=lambda: 1),
+    )
+    reader = types.SimpleNamespace(
+        read_text=lambda paths: saw(paths) or {p: [] for p in paths}
+    )
+    tagging = _TagWorkflow(saw)
+
+    def quality():
+        task = QualityTask(db, pics(), resolve)
+        task._preload_images()
+        task._run_task()
+
+    def faces():
+        task = FaceExtractionTask(
+            db, types.SimpleNamespace(keep_models_in_memory=True), pics(), resolve
+        )
+        task._init_insightface_app = lambda: None
+        task._preload_images()
+        task._run_task()
+        for write in task.pending_writes:
+            write.result()
+
+    def face_refresh():
+        task = FaceModelRefreshTask(db, None, pics(), resolve)
+        task._init_insightface_app = lambda: None
+        task._run_task()
+
+    def tags():
+        task = TagTask(db, tagging, pics(), resolve)
+        task._preload_images()
+        task._run_task()
+
+    def likeness():
+        # The finder offers only a picture whose quality is in. A held picture
+        # has none here, but it does when it was scored on an earlier start.
+        def score(session):
+            if session.exec(select(Quality).where(Quality.picture_id == pid)).first():
+                return None
+            row = Quality(picture_id=pid, sharpness=0.5)
+            session.add(row)
+            session.commit()
+            return row.id
+
+        def unscore(session):
+            session.delete(session.get(Quality, added))
+            session.commit()
+
+        added = db.run_task(score)
+        try:
+            offered = MissingLikenessParametersFinder(db, resolve).find_task()
+        finally:
+            if added is not None:
+                db.run_task(unscore)
+        assert pid in offered.params["picture_ids"]
+
+    runs = {
+        "quality": quality,
+        "pixel_sha": lambda: PixelShaTask(db, pics(), resolve)._run_task(),
+        "orientation": lambda: OrientationTask(db, pics(), resolve)._run_task(),
+        "text_score": lambda: TextScoreTask(db, pics(), resolve)._run_task(),
+        "comfyui": lambda: ComfyUIExtractionTask(
+            database=db,
+            pictures=pics(),
+            resolve_source=resolve,
+        )._run_task(),
+        "detection": lambda: DetectionTask(db, detector, pics(), resolve)._run_task(),
+        "ocr": lambda: OcrTask(db, reader, pics(), resolve)._run_task(),
+        "drawn_faces": lambda: DrawnFaceTask(db, None, pics(), resolve)._run_task(),
+        "faces": faces,
+        "face_refresh": face_refresh,
+        "tags": tags,
+        "tag_backfill": lambda: TagPredictionBackfillTask(
+            db, tagging, pics(), resolve
+        )._run_task(),
+        "embedding": lambda: ImageEmbeddingTask(
+            db, None, [(pid, stored)], resolve
+        )._preload_images_task(),
+        "likeness": likeness,
+        # Before the thumbnail: this one opens the file only while there is none.
+        "colour_shares": lambda: ColourSharesTask(db, pics(), resolve)._run_task(),
+        "thumbnail": lambda: ThumbnailGenerationTask(db, pics(), resolve)._run_task(),
+    }
+    try:
+        for name, run in runs.items():
+            running["name"] = name
+            # A task that cannot list the library's folders fails its batch.
+            with contextlib.suppress(LibraryRootsUnavailable):
+                run()
+            held = pid in db.unprocessable_images.active_suppressed_ids()
+            # So that the next task has to hold the picture by itself.
+            db.unprocessable_images.discard(pid)
+            if after is not None:
+                after(name, pid, held)
+    finally:
+        # Picture ids come round again in this module's database.
+        db.unprocessable_images.discard(pid)
+    return readers
+
+
+def test_no_background_task_reads_a_picture_stored_outside_the_library(
+    server, tmp_path, monkeypatch
+):
+    """A restored archive, a faulty import or a bug can make a stored path
+    point anywhere on the host. Every task that reads a picture's file leaves
+    a readable file outside the library and its reference folders unopened,
+    and hands its path to no model."""
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+
+    assert _tasks_that_read(server, monkeypatch, str(outside_file)) == set()
+
+
+def test_background_tasks_still_read_a_reference_folder_picture(
+    server, tmp_path, monkeypatch
+):
+    """Positive control for the test above: a picture under a reference folder
+    outside the image root is read by every one of those tasks."""
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    _add_reference_folder(server, str(folder))
+
+    assert _tasks_that_read(server, monkeypatch, str(ok)) == {
+        "quality",
+        "pixel_sha",
+        "orientation",
+        "text_score",
+        "comfyui",
+        "detection",
+        "ocr",
+        "drawn_faces",
+        "faces",
+        "face_refresh",
+        "tags",
+        "tag_backfill",
+        "embedding",
+        "likeness",
+        "colour_shares",
+        "thumbnail",
+    }
+
+
+def test_a_folder_row_with_a_nul_does_not_stop_the_background_tasks(server, tmp_path):
+    """A restored archive can hold a reference folder whose path has a NUL. The
+    pictures of the other reference folders are still read."""
+    folder = tmp_path / "refs"
+    ok = str(folder / "ok.png")
+    _write_png(ok)
+    pid = _add_picture(server, ok, _add_reference_folder(server, str(folder)))
+    _add_reference_folder(server, str(tmp_path / "bad\x00name"))
+    vault = server.vault
+    pics = vault.db.run_task(
+        lambda s: list(s.exec(select(Picture).where(Picture.id == pid)).all())
+    )
+
+    done = OrientationTask(vault.db, pics, vault.library_picture_path)._run_task()
+
+    assert done["changed_count"] == 1
+
+
+def test_each_background_task_holds_a_picture_stored_outside_the_library(
+    server, tmp_path, monkeypatch
+):
+    """A refused picture may only look refused: a folder can be missing from the
+    server's settings for one start. So each task holds the picture, and none
+    stores the final value it stores for a picture it cannot read. Two do not
+    hold it: detection runs when a person asks for it, and the likeness
+    parameters come from what the database already has."""
+    outside_file = tmp_path / "outside" / "held.png"
+    _write_distinct_png(outside_file)
+    holds = {}
+    seen = {}
+
+    def after(name, pid, held):
+        holds[name] = held
+        seen[name] = _stored_results(server, pid)
+
+    _tasks_that_read(server, monkeypatch, str(outside_file), after=after)
+
+    assert {name for name, held in holds.items() if not held} == {
+        "detection",
+        "likeness",
+    }
+    assert seen == dict.fromkeys(holds, _NOTHING_STORED)
+
+
+def test_an_unreadable_folder_list_leaves_a_reference_picture_unmarked_and_pending(
+    server, tmp_path, monkeypatch
+):
+    """A task that cannot list the library's folders cannot tell whether a
+    reference picture is inside them. It neither holds the picture nor stores
+    the value it stores for a picture it cannot read, so the next sweep offers
+    it again. A picture under the image root needs no list."""
+    folder = tmp_path / "refs"
+    unlisted = str(folder / "unlisted.png")
+    _write_png(unlisted)
+    _add_reference_folder(server, str(folder))
+
+    def unreadable(*args, **kwargs):
+        raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    held_by = set()
+    seen = {}
+
+    def after(name, pid, held):
+        if held:
+            held_by.add(name)
+        seen.update(_stored_results(server, pid))
+
+    _tasks_that_read(server, monkeypatch, unlisted, after=after)
+
+    assert held_by == set()
+    assert seen == _NOTHING_STORED
+
+
+def test_an_unreadable_folder_list_leaves_likeness_parameters_pending(
+    server, tmp_path, monkeypatch
+):
+    """The likeness finder reads a picture's file for its date and hash. When
+    it cannot list the library's folders to check a reference picture, it
+    offers no batch, so nothing is stored for the picture, and it offers the
+    picture once the list reads."""
+    db = server.vault.db
+    folder = tmp_path / "refs"
+    undated = str(folder / "undated.png")
+    _write_png(undated)
+    rf_id = _add_reference_folder(server, str(folder))
+
+    def add(session):
+        pic = Picture(
+            file_path=undated,
+            reference_folder_id=rf_id,
+            format="PNG",
+            width=8,
+            height=8,
+        )
+        session.add(pic)
+        session.flush()
+        session.add(Quality(picture_id=pic.id, sharpness=0.5))
+        session.commit()
+        return pic.id
+
+    pid = db.run_task(add)
+    finder = MissingLikenessParametersFinder(db, server.vault.library_picture_path)
+
+    def unreadable(*args, **kwargs):
+        raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server.vault, "reference_folder_roots", unreadable)
+        with pytest.raises(LibraryRootsUnavailable):
+            finder.find_task()
+
+    assert pid in finder.find_task().params["picture_ids"]
+
+
 def test_a_cached_bitmap_of_an_outside_file_is_never_served(server, tmp_path):
     """N3: whatever put it there (an older sweep, a restored archive), a bitmap
     cached under a refused row's path is not served: the thumbnail and the
@@ -2652,6 +3107,409 @@ def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
     assert read == str(ok)
     with pytest.raises(ValueError, match="Picture file missing"):
         _load_input_images(server, [outside_id])
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_settings_folder_inside_the_library_stays_closed_to_a_share_link(
+    server, monkeypatch, readable
+):
+    """The folder of ``server-config.json`` can lie inside the library. It is
+    nearer to a file in it than ``image_root``, so a share link is refused that
+    file, also when the reference folder list cannot be read. Positive control:
+    a picture beside that folder opens."""
+    shown = os.path.join(server.vault.image_root, "closed", "in.png")
+    private = os.path.join(server.vault.image_root, "closed", "settings", "own.png")
+    for path in (shown, private):
+        _write_png(path)
+    monkeypatch.setattr(
+        server.vault,
+        "_server_config_path",
+        os.path.join(os.path.dirname(private), "server-config.json"),
+    )
+    if not readable:
+
+        def unreadable(*args, **kwargs):
+            raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+        monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+
+    server.vault.open_contained_picture(shown).close()
+    assert server.vault.contained_picture_path(private) is None
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(private)
+
+
+def test_import_dedup_matches_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A duplicate candidate is hashed only from a file the library holds.
+    Positive control: the same bytes as a reference picture are a duplicate."""
+    from pixlstash.routes.pictures._helpers import _create_picture_imports
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    def give_content_keys(session):
+        for pic_id, path in ((ok_id, ok), (outside_id, outside_file)):
+            pic = session.get(Picture, pic_id)
+            pic.pixel_sha = ImageUtils.calculate_hash_from_bytes(path.read_bytes())
+            pic.size_bytes = path.stat().st_size
+        session.commit()
+
+    server.vault.db.run_task(give_content_keys)
+
+    _fingerprints, existing, _scrapheaped, new = _create_picture_imports(
+        server,
+        [
+            (ok.read_bytes(), ".png", "ok.png"),
+            (outside_file.read_bytes(), ".png", "elsewhere.png"),
+        ],
+        str(tmp_path / "imported"),
+    )
+    assert [match.id for match in existing.values()] == [ok_id]
+    assert len(new) == 1
+
+
+def test_a_ghost_keeps_the_seed_of_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A retained ghost's seed is read only from a file the library holds.
+    Positive control: a reference picture's seed is kept."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from pixlstash.hub.db import HubDatabase
+    from pixlstash.services.workflow_ghost_service import (
+        GHOST_RETENTION_ON,
+        GhostCandidate,
+        GhostPurgeContext,
+        apply_purge_to_hub,
+    )
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    thumbnails = []
+    for path in (ok, outside_file):
+        path.parent.mkdir()
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(path, pnginfo=graph)
+        thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, str(path))
+        os.makedirs(os.path.dirname(thumb), exist_ok=True)
+        Path(thumb).write_bytes(b"thumbnail")
+        thumbnails.append(thumb)
+    _add_reference_folder(server, str(folder))
+    candidates = [
+        GhostCandidate(1, "sha-ok", "instance", None, None, str(ok)),
+        GhostCandidate(2, "sha-outside", "instance", None, None, str(outside_file)),
+    ]
+    try:
+        with HubDatabase(str(tmp_path / "hub.db")) as hub:
+            apply_purge_to_hub(
+                hub,
+                "11111111-2222-4333-8444-555555555555",
+                server.vault.image_root,
+                GHOST_RETENTION_ON,
+                GhostPurgeContext(candidates, surviving_instance_hashes=set()),
+                {1, 2},
+                resolve_source=server.vault.library_picture_path,
+            )
+            seeds = dict(
+                hub.fetchall("SELECT pixel_sha, seed FROM workflow_picture_ghost")
+            )
+    finally:
+        _cleanup(*thumbnails)
+    assert seeds == {"sha-ok": "4242", "sha-outside": None}
+
+
+def test_an_unreadable_folder_list_keeps_a_library_ghosts_seed(
+    server, tmp_path, monkeypatch
+):
+    """The purge deletes a library picture's file even when the folder list
+    cannot be read, so its retained ghost must keep the seed then too. A file
+    outside the library is still not read."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from pixlstash.hub.db import HubDatabase
+    from pixlstash.services.workflow_ghost_service import (
+        GHOST_RETENTION_ON,
+        GhostCandidate,
+        GhostPurgeContext,
+        apply_purge_to_hub,
+    )
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    library_file = os.path.join(server.vault.image_root, "ghost-seed.png")
+    outside_file = str(tmp_path / "outside" / "elsewhere.png")
+    made = []
+    for path, stored in (
+        (library_file, "ghost-seed.png"),
+        (outside_file, outside_file),
+    ):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(path, pnginfo=graph)
+        thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, stored)
+        os.makedirs(os.path.dirname(thumb), exist_ok=True)
+        Path(thumb).write_bytes(b"thumbnail")
+        made.append(thumb)
+    made.append(library_file)
+    candidates = [
+        GhostCandidate(1, "sha-library", "instance", None, None, "ghost-seed.png"),
+        GhostCandidate(2, "sha-outside", "instance", None, None, outside_file),
+    ]
+
+    def unreadable(**_):
+        raise LibraryRootsUnavailable("the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    try:
+        with HubDatabase(str(tmp_path / "hub.db")) as hub:
+            apply_purge_to_hub(
+                hub,
+                "11111111-2222-4333-8444-555555555555",
+                server.vault.image_root,
+                GHOST_RETENTION_ON,
+                GhostPurgeContext(candidates, surviving_instance_hashes=set()),
+                {1, 2},
+                resolve_source=server.vault.library_picture_path,
+            )
+            seeds = dict(
+                hub.fetchall("SELECT pixel_sha, seed FROM workflow_picture_ghost")
+            )
+    finally:
+        _cleanup(*made)
+    assert seeds == {"sha-library": "4242", "sha-outside": None}
+
+
+def test_a_purge_keeps_a_reference_file_whose_ghost_seed_it_could_not_read(
+    server, tmp_path, monkeypatch
+):
+    """The ghost step and the file removal read the folder list apart. When only
+    the ghost step's read fails, the ghost is kept without its seed, so the file
+    that still holds the seed is kept too, and its ledger row says so."""
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    seeded = folder / "seeded.png"
+    Image.new("RGB", (8, 8), (200, 30, 30)).save(seeded, pnginfo=graph)
+    thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, str(seeded))
+    os.makedirs(os.path.dirname(thumb), exist_ok=True)
+    Path(thumb).write_bytes(b"thumbnail")
+    picture_id = _add_picture(
+        server, str(seeded), _add_reference_folder(server, str(folder))
+    )
+
+    def scrapheap(session):
+        picture = session.get(Picture, picture_id)
+        picture.pixel_sha = ImageUtils.calculate_hash_from_file_path(str(seeded))
+        picture.workflow_instance_hash = "instance-seedless"
+        picture.deleted = True
+        session.commit()
+
+    server.vault.db.run_task(scrapheap)
+    read_roots = server.vault.reference_folder_roots
+    in_ghost_step = False
+
+    def roots(**kwargs):
+        if in_ghost_step:
+            raise LibraryRootsUnavailable("the folder list cannot be read")
+        return read_roots(**kwargs)
+
+    def ghost_step(*args, **kwargs):
+        nonlocal in_ghost_step
+        in_ghost_step = True
+        try:
+            return apply_purge_to_hub(*args, **kwargs)
+        finally:
+            in_ghost_step = False
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", roots)
+    monkeypatch.setattr(
+        "pixlstash.services.scrapheap_service.apply_purge_to_hub", ghost_step
+    )
+    retention = server.vault.ghost_retention
+    server.vault.set_ghost_retention(GHOST_RETENTION_ON)
+    try:
+        purge_scrapheap_pictures(server.vault, [picture_id], include_protected=True)
+        ledger = server.vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(DeletedFileLog.file_removed).where(
+                    DeletedFileLog.path_sha == DeletedFileLog.hash_path(str(seeded))
+                )
+            ).all()
+        )
+    finally:
+        server.vault.set_ghost_retention(retention)
+        _cleanup(thumb)
+    assert seeded.is_file(), "the only copy of the ghost's seed was deleted"
+    assert ledger == [False]
+
+
+def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A picture is captioned only from a file the library holds.
+    Positive control: a reference picture is captioned."""
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_png(str(ok))
+    _write_png(str(outside_file))
+    _add_reference_folder(server, str(folder))
+    read = []
+
+    def generate_captions_batch(paths, stop_event=None):
+        read.extend(paths)
+        return {path: "a caption" for path in paths}
+
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
+            description_batch_size=lambda: 8,
+            generate_captions_batch=generate_captions_batch,
+        ),
+    )
+    pictures = [
+        types.SimpleNamespace(id=1, file_path=str(ok)),
+        types.SimpleNamespace(id=2, file_path=str(outside_file)),
+    ]
+
+    workflow = DescriptionWorkflow(engine, server.vault.library_picture_path)
+    results = workflow.generate_batch(pictures)
+
+    assert read == [str(ok)]
+    assert results == {1: "a caption", 2: None}
+
+
+def test_a_picture_outside_the_library_is_held_and_its_caption_stays_unset(
+    server, tmp_path
+):
+    """The workflow answers no caption for a picture outside the library, as it
+    does for one the model cannot read. Only the second gets the blank that
+    stops the sweep from asking again: the first is held."""
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    outside_file = tmp_path / "outside" / "caption.png"
+    _write_png(str(outside_file))
+    unread_file = tmp_path / "refs" / "caption-unread.png"
+    _write_png(str(unread_file))
+    unread = _add_picture(
+        server, str(unread_file), _add_reference_folder(server, str(tmp_path / "refs"))
+    )
+    refused = _add_picture(server, str(outside_file))
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
+            description_batch_size=lambda: 8,
+            generate_captions_batch=lambda paths, stop_event=None: {
+                path: None for path in paths
+            },
+        ),
+    )
+    db = server.vault.db
+    pictures = [
+        types.SimpleNamespace(id=pid, file_path=path, description=None)
+        for pid, path in (
+            (unread, str(unread_file)),
+            (refused, str(outside_file)),
+        )
+    ]
+
+    try:
+        DescriptionTask(
+            db,
+            DescriptionWorkflow(engine, server.vault.library_picture_path),
+            pictures,
+        ).run()
+        held = db.unprocessable_images.active_suppressed_ids() & {unread, refused}
+    finally:
+        db.unprocessable_images.discard(refused)
+
+    descriptions = db.run_immediate_read_task(
+        lambda session: {
+            pid: session.get(Picture, pid).description for pid in (unread, refused)
+        }
+    )
+    assert descriptions == {unread: "", refused: None}
+    assert held == {refused}
+
+
+def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(
+    server, tmp_path, monkeypatch
+):
+    """A folder list that cannot be read says nothing about a reference picture,
+    so its description stays unset for a later sweep; a blank one is never
+    retried."""
+    import pixlstash.vault as vault_module
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    folder = tmp_path / "refs"
+    pending = str(folder / "caption-pending.png")
+    _write_png(pending)
+    picture_id = _add_picture(
+        server, pending, _add_reference_folder(server, str(folder))
+    )
+
+    def create(resolve_source, **_):
+        return types.SimpleNamespace(
+            query_encoders=None,
+            description_workflow=DescriptionWorkflow(engine, resolve_source),
+        )
+
+    # The engine the vault builds, with its own resolver, minus the models.
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
+            description_batch_size=lambda: 8,
+            generate_captions_batch=lambda paths, stop_event=None: {
+                path: "a caption" for path in paths
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        vault_module, "InferenceEngine", types.SimpleNamespace(create=create)
+    )
+    workflow = server.vault._create_engine().description_workflow
+
+    def unreadable(**_):
+        raise LibraryRootsUnavailable("the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    picture = types.SimpleNamespace(id=picture_id, file_path=pending, description=None)
+    with pytest.raises(LibraryRootsUnavailable):
+        DescriptionTask(server.vault.db, workflow, [picture]).run()
+
+    description = server.vault.db.run_immediate_read_task(
+        lambda session: session.get(Picture, picture_id).description
+    )
+    assert description is None
 
 
 def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
@@ -2901,7 +3759,6 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     three share_service functions, which are stood in for here so the route's own
     containment is what is under test. Positive control: the reference picture is
     served with its bytes."""
-    from types import SimpleNamespace
 
     from pixlstash.services import share_service
 
@@ -3687,6 +4544,49 @@ def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_
     )
     assert orientations == {ok_id: 6, new_id: None, known_id: 6}
     assert read == [str(ok)]
+
+
+def test_the_lora_list_is_read_from_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A picture's LoRA list is read only from a file the library holds.
+    Positive control: a reference picture's LoRAs are listed."""
+    from pixlstash.routes.pictures._misc import _embedded_loras
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps(
+            {
+                "1": {
+                    "class_type": "CheckpointLoaderSimple",
+                    "inputs": {"ckpt_name": "model.safetensors"},
+                },
+                "2": {
+                    "class_type": "LoraLoader",
+                    "inputs": {
+                        "lora_name": "style.safetensors",
+                        "strength_model": 1.0,
+                        "strength_clip": 1.0,
+                        "model": ["1", 0],
+                        "clip": ["1", 1],
+                    },
+                },
+            }
+        ),
+    )
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    for path in (ok, outside_file):
+        path.parent.mkdir()
+        Image.new("RGB", (8, 8)).save(path, pnginfo=graph)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    owner = SimpleNamespace(state=SimpleNamespace(token_scope=None))
+    assert _embedded_loras(server, owner, ok_id) == [{"node_id": "2", "name": "style"}]
+    assert _embedded_loras(server, owner, outside_id) is None
 
 
 # ---------------------------------------------------------------------------

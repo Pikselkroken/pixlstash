@@ -12,7 +12,6 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Detection, Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 
@@ -50,6 +49,7 @@ class DetectionTask(BaseTask):
         database,
         engine: "InferenceEngine",
         pictures: list,
+        resolve_source,
         prompt: str | None = None,
         origin_client_id: str | None = None,
     ):
@@ -66,6 +66,7 @@ class DetectionTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._engine = engine
         self._pictures = pictures or []
         self._prompt = (prompt or "").strip()
@@ -118,9 +119,9 @@ class DetectionTask(BaseTask):
         for pic in self._pictures:
             if pic.id is None or not getattr(pic, "file_path", None):
                 continue
-            file_path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
+            file_path = self._resolve_source(pic.file_path)
+            if file_path is None:
+                continue
             ext = os.path.splitext(file_path)[1].lower()
             if ext not in _IMAGE_EXTS:
                 logger.debug("DetectionTask: skipping non-image %s", file_path)

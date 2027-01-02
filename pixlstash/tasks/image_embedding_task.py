@@ -25,7 +25,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.path_utils import LibraryRootsUnavailable, require_regular_file
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
@@ -85,7 +85,7 @@ class ImageEmbeddingTask(BaseTask):
     # time.monotonic() before which a failed scorer load is not tried again.
     _aesthetic_retry_at = 0.0
 
-    def __init__(self, database, clip_workflow, batch: list):
+    def __init__(self, database, clip_workflow, batch: list, resolve_source):
         """
         Args:
             clip_workflow: A :class:`~pixlstash.inference.workflows.clip_embedding.ClipEmbeddingWorkflow`
@@ -94,6 +94,7 @@ class ImageEmbeddingTask(BaseTask):
             batch: List of ``(picture_id, file_path)`` pairs pre-fetched by the
                 finder.  Images are loaded from disk in ``on_queued()`` so that
                 I/O overlaps with the previous task's GPU inference.
+            resolve_source: ``Vault.library_picture_path``.
         """
         picture_ids = [pid for pid, _ in (batch or [])]
         super().__init__(
@@ -104,6 +105,7 @@ class ImageEmbeddingTask(BaseTask):
             },
         )
         self._db = database
+        self._resolve_source = resolve_source
         self._clip_workflow = clip_workflow
         self._batch = batch or []
         self.model = None
@@ -160,7 +162,23 @@ class ImageEmbeddingTask(BaseTask):
             if self._preload_cancel.is_set():
                 return []
             try:
-                full_path = os.path.join(self._db.image_root, file_path)
+                full_path = self._resolve_source(file_path, raise_if_unknown=True)
+            except LibraryRootsUnavailable as exc:
+                # Left out of the batch, like a file that cannot be read just
+                # now: whether it is outside the library is not known.
+                logger.warning(
+                    "Not embedding picture id=%s for now: the library's folders "
+                    "could not be listed: %s",
+                    pid,
+                    exc,
+                )
+                return []
+            if full_path is None:
+                self._db.unprocessable_images.mark_outside_library(
+                    pid, ImageUtils.resolve_picture_path(self._db.image_root, file_path)
+                )
+                return []
+            try:
                 if VideoUtils.is_multiframe_file(full_path):
                     images = [
                         frame.convert("RGB")

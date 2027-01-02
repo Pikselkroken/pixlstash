@@ -103,7 +103,12 @@ def test_empty_embedding_blob_is_work_again_after_the_0112_reset(tmp_path):
         assert vault.db.run_task(fetch) == ({missing_id}, 1)
 
         # The task itself now stores NULL for a failure, never an empty blob.
-        task = ImageEmbeddingTask(database=vault.db, clip_workflow=None, batch=[])
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=None,
+            batch=[],
+            resolve_source=vault.library_picture_path,
+        )
         assert task._build_failure_updates({empty_id})[0][1] is None
 
         def reset(session: Session):  # the 0112 one-time NULL-reset
@@ -225,6 +230,7 @@ def test_the_preload_pool_does_the_cpu_work_and_keeps_batch_order(tmp_path):
             database=vault.db,
             clip_workflow=workflow,
             batch=[(i + 1, name) for i, name in enumerate(names)],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         preloaded = task._preloaded_images
@@ -287,6 +293,7 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
             database=vault.db,
             clip_workflow=workflow,
             batch=[(i + 1, name) for i, name in enumerate(names)],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         preloaded = task._preloaded_images
@@ -419,6 +426,7 @@ def test_an_animated_gif_preloads_three_frames_and_a_still_gif_one(tmp_path):
             database=vault.db,
             clip_workflow=_RecordingWorkflow(),
             batch=[(1, "anim.gif"), (2, "still.gif")],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
 
@@ -453,6 +461,7 @@ def test_a_photo_stored_on_its_side_is_embedded_and_hashed_upright(tmp_path):
             database=vault.db,
             clip_workflow=_RecordingWorkflow(),
             batch=[(1, "side.jpg")],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         ((_pid, _name, held, dhash, _tensor),) = task._preloaded_images
@@ -476,7 +485,12 @@ def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch)
     img = PILImage.new("RGB", (32, 24), "blue")
     with Vault(image_root=str(tmp_path)) as vault:
         workflow = _RecordingWorkflow()
-        task = ImageEmbeddingTask(database=vault.db, clip_workflow=workflow, batch=[])
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=workflow,
+            batch=[],
+            resolve_source=vault.library_picture_path,
+        )
         monkeypatch.setattr(
             ImageEmbeddingTask,
             "_compute_dhash",
@@ -540,7 +554,11 @@ def test_a_clip_that_cannot_load_pauses_embedding(monkeypatch, tmp_path):
 
         vault.db.run_task(seed)
         engine = SimpleNamespace(clip_embedding_workflow=_ClipThatCannotLoad())
-        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db,
+            engine_getter=lambda: engine,
+            resolve_source=vault.library_picture_path,
+        )
 
         finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
         task = finder.find_task()
@@ -613,7 +631,11 @@ def test_one_picture_clip_cannot_embed_costs_only_that_picture(monkeypatch, tmp_
     with Vault(image_root=str(tmp_path)) as vault:
         a_id, b_id, c_id = _seed_unembedded(vault, ["a.png", "b.png", "c.png"])
         engine = SimpleNamespace(clip_embedding_workflow=_ClipThatCannotTakeRed())
-        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db,
+            engine_getter=lambda: engine,
+            resolve_source=vault.library_picture_path,
+        )
 
         task = finder.find_task()
         error = _run(task)
@@ -652,7 +674,11 @@ def test_a_picture_clip_cannot_embed_alone_in_its_batch_is_set_aside(
         (a_id,) = _seed_unembedded(vault, [name])
         workflow = _ClipThatCannotTakeRed()
         engine = SimpleNamespace(clip_embedding_workflow=workflow)
-        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db,
+            engine_getter=lambda: engine,
+            resolve_source=vault.library_picture_path,
+        )
 
         task = finder.find_task()
         assert task.params["picture_ids"] == [a_id]
@@ -684,7 +710,11 @@ def test_a_batch_error_sets_the_batch_aside_and_a_full_gpu_does_neither(
     with Vault(image_root=str(tmp_path)) as vault:
         a_id, b_id = _seed_unembedded(vault, ["a.png", "b.png"])
         engine = SimpleNamespace(clip_embedding_workflow=_ClipThatCannotTakeRed())
-        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db,
+            engine_getter=lambda: engine,
+            resolve_source=vault.library_picture_path,
+        )
 
         task = finder.find_task()
         assert task.params["picture_ids"] == [a_id, b_id]
@@ -714,7 +744,11 @@ def test_a_clip_that_fails_on_every_picture_alone_pauses_embedding(
         _seed_unembedded(vault, ["a.png", "b.png"])
         workflow = _ClipThatCannotTakeRed()
         engine = SimpleNamespace(clip_embedding_workflow=workflow)
-        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db,
+            engine_getter=lambda: engine,
+            resolve_source=vault.library_picture_path,
+        )
 
         task = finder.find_task()
         error = _run(task)
@@ -751,7 +785,11 @@ def test_a_full_gpu_neither_sets_pictures_aside_nor_pauses_embedding(
         a_id, b_id = _seed_unembedded(vault, ["a.png", "b.png"])
         workflow = _ClipWithAFullGpu()
         engine = SimpleNamespace(clip_embedding_workflow=workflow)
-        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db,
+            engine_getter=lambda: engine,
+            resolve_source=vault.library_picture_path,
+        )
 
         task = finder.find_task()
         error = _run(task)
@@ -778,7 +816,9 @@ def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
             "_aesthetic_config",
             classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
         )
-        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+        ImageEmbeddingTask(
+            database=None, clip_workflow=None, batch=[], resolve_source=None
+        )._ensure_model()
     assert not path.exists()
 
 
@@ -804,7 +844,9 @@ def test_a_scorer_download_that_cannot_be_saved_leaves_no_partial_file(
             "_aesthetic_config",
             classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
         )
-        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+        ImageEmbeddingTask(
+            database=None, clip_workflow=None, batch=[], resolve_source=None
+        )._ensure_model()
     assert ImageEmbeddingTask._aesthetic_model is None
     assert list(tmp_path.iterdir()) == []
 
@@ -834,7 +876,9 @@ def test_a_scorer_download_whose_file_cannot_be_created_warns_of_no_cleanup(
             "_aesthetic_config",
             classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
         )
-        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+        ImageEmbeddingTask(
+            database=None, clip_workflow=None, batch=[], resolve_source=None
+        )._ensure_model()
     assert ImageEmbeddingTask._aesthetic_model is None
     assert [
         r.getMessage()
@@ -853,7 +897,9 @@ def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
-    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+    task = ImageEmbeddingTask(
+        database=None, clip_workflow=None, batch=[], resolve_source=None
+    )
     pin = hashlib.sha256(weights.getvalue()).hexdigest()
 
     def load_from(body, status=200):
@@ -912,7 +958,9 @@ def test_a_scorer_file_cannot_call_code_when_it_is_loaded(monkeypatch, tmp_path)
         ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
     )
 
-    ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    ImageEmbeddingTask(
+        database=None, clip_workflow=None, batch=[], resolve_source=None
+    )._ensure_model()
 
     assert _CALLS_FROM_SCORER_FILE == []
     assert ImageEmbeddingTask._aesthetic_model is None
@@ -931,7 +979,9 @@ def test_a_scorer_file_with_the_wrong_hash_is_refused_and_replaced(
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
-    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+    task = ImageEmbeddingTask(
+        database=None, clip_workflow=None, batch=[], resolve_source=None
+    )
 
     with serve_bytes(pinned.getvalue()) as url:
         config = {"url": url, "path": str(path), "dim": 4, "sha256": pin}
@@ -1004,6 +1054,7 @@ def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
             database=vault.db,
             clip_workflow=workflow,
             batch=[(a_id, "a.png"), (b_id, "b.png")],
+            resolve_source=vault.library_picture_path,
         )
         task._preload_images_task()
         task._run_task()
@@ -1068,7 +1119,9 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
 
         pid = vault.db.run_task(seed)
         engine = SimpleNamespace(clip_embedding_workflow=_NanWorkflow())
-        finder = MissingImageEmbeddingFinder(vault.db, lambda: engine)
+        finder = MissingImageEmbeddingFinder(
+            vault.db, lambda: engine, resolve_source=vault.library_picture_path
+        )
         task = finder.find_task()
         task._preload_images_task()
         task.run()

@@ -26,8 +26,9 @@ from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_finder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
-from tests.utils import named_pipe
+from tests.utils import joined_picture_path, named_pipe
 
 
 def test_centre_crop_whitelist_excludes_face_tags():
@@ -171,6 +172,7 @@ class _RecordingRegistry:
 def _task_for(db):
     task = TagTask.__new__(TagTask)
     task._db = db
+    task._resolve_source = joined_picture_path(db.image_root)
     return task
 
 
@@ -370,6 +372,7 @@ def _prediction_task(db, workflow, pictures):
     task = TagTask.__new__(TagTask)
     task.id = "test-provenance"
     task._db = db
+    task._resolve_source = joined_picture_path(db.image_root)
     task._pictures = pictures
     task._tagging_workflow = workflow
     task._engine_override = None
@@ -549,10 +552,13 @@ def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not(
         tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
         tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
     )
-    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine, resolve_source=None)
 
     finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
     finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
+    finder.on_task_complete(
+        finder.find_task(), LibraryRootsUnavailable("the folder list cannot be read")
+    )
     task = finder.find_task()
     assert task is not None
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
@@ -584,7 +590,7 @@ def test_a_paused_tagger_starts_again_when_it_is_resumed():
         tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
         tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
     )
-    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine, resolve_source=None)
     finder.on_task_complete(finder.find_task(), RuntimeError("no model files"))
     assert finder.find_task() is None
 
@@ -625,7 +631,9 @@ def test_a_failed_tagger_does_not_hold_up_another(tmp_path):
         tagger_settings=settings,
         tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
     )
-    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    finder = MissingTagFinder(
+        _Db(), engine_getter=lambda: inference, resolve_source=None
+    )
     task = finder.find_task()
     assert task.params["picture_ids"] == [1]
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
@@ -669,7 +677,9 @@ def test_a_picture_a_tagger_fails_on_is_left_out_of_that_taggers_work(tmp_path):
         tagger_settings={"active_tag_plugin": "stub"},
         tagging_workflow=SimpleNamespace(suggested_task_size=lambda: size[0]),
     )
-    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    finder = MissingTagFinder(
+        _Db(), engine_getter=lambda: inference, resolve_source=None
+    )
 
     def handed_out():
         task = finder.find_task()
@@ -745,7 +755,9 @@ def test_a_picture_that_failed_during_the_read_is_not_handed_out_again(tmp_path)
         tagger_settings={"active_tag_plugin": "stub"},
         tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 2),
     )
-    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    finder = MissingTagFinder(
+        _Db(), engine_getter=lambda: inference, resolve_source=None
+    )
     first = finder.find_task()
     assert first.params["picture_ids"] == [1, 2]
     first.result = {"deferred": [1]}
@@ -761,7 +773,7 @@ def test_a_picture_that_failed_during_the_read_is_not_handed_out_again(tmp_path)
 def test_a_resume_is_not_undone_by_a_task_that_ends_with_it():
     """Wrong if a settings save that lands while a failed picture is being set
     aside leaves the earlier ones set aside until a restart."""
-    finder = MissingTagFinder(None, engine_getter=lambda: None)
+    finder = MissingTagFinder(None, engine_getter=lambda: None, resolve_source=None)
     resumes = []
 
     class _ResumedMidway(dict):
@@ -840,7 +852,9 @@ def test_a_tag_task_names_the_tagger_it_runs_when_the_settings_change():
             engine.tagger_settings = {"active_tag_plugin": "wd14"}
             return [picture]
 
-    task = MissingTagFinder(_Db(), engine_getter=lambda: engine).find_task()
+    task = MissingTagFinder(
+        _Db(), engine_getter=lambda: engine, resolve_source=None
+    ).find_task()
     assert task._tagging_workflow.runs == task.tagger
 
 
@@ -1485,7 +1499,12 @@ def test_a_named_pipe_is_left_out_of_the_batch_and_marked(tmp_path):
     db.unprocessable_images = registry = _RecordingRegistry()
     workflow = _PluginWorkflow()
     workflow.ensure_active_plugin_ready = lambda engine_override=None: None
-    task = TagTask(database=db, tagging_workflow=workflow, pictures=pictures)
+    task = TagTask(
+        database=db,
+        tagging_workflow=workflow,
+        pictures=pictures,
+        resolve_source=joined_picture_path(db.image_root),
+    )
 
     with named_pipe(pipe_path) as freed:
         task.on_queued()
