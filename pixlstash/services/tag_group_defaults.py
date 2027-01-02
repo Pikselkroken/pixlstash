@@ -155,6 +155,12 @@ SUBCATEGORY_GROUPS: dict[tuple[str, str], Optional[str]] = {
     ("Artwork", "Brushwork"): "Style & meta",
     ("Artwork", "Art Genre"): "Style & meta",
     ("Artwork", "Artist Style"): "Style & meta",
+    # The toolkit leaves the subcategory empty on a few rows. They join the
+    # default group their category mostly maps to, not a second group beside it.
+    ("Person", ""): "People",
+    ("Environment", ""): "Setting",
+    ("Items", ""): "Objects",
+    ("Artwork", ""): "Style & meta",
 }
 
 # A whole category, any subcategory, onto a default group. Characters and artists

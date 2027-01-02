@@ -541,6 +541,17 @@ def test_artist_and_character_categories_map_to_their_groups():
     assert group_for("bad anatomy", "Anime Character", "") == ANOMALY
 
 
+def test_a_row_without_a_subcategory_joins_the_default_group_of_its_category():
+    # The toolkit's own file leaves the subcategory empty on a few rows. They
+    # must not open a second group beside the default one of the same category.
+    assert group_for("apocalypse", "Items", "") == "Objects"
+    assert group_for("procreate (software)", "Artwork", "") == "Style & meta"
+    assert group_for("bodily fluids", "Person", "") == "People"
+    assert group_for("environment", "Environment", "") == "Setting"
+    # A category the mapping does not know still keeps its own name.
+    assert group_for("some tag", "My Own Category", "") == "My Own Category"
+
+
 def test_adult_rows_are_ungrouped_in_the_build_and_filed_when_an_import_asks():
     # The defaults build passes no adult group, so an adult row gives no group.
     assert group_for("x", "Person", "Chest") is None
