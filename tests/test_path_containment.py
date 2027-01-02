@@ -3463,6 +3463,8 @@ def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
                 break
             time.sleep(0.1)
         assert status.get("status") == "completed", status
+        if status.get("empty"):  # It wrote nothing, so there is no ZIP
+            return []
         downloaded = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
         with zipfile.ZipFile(BytesIO(downloaded.content)) as zf:
             return [zf.read(name) for name in zf.namelist()]
