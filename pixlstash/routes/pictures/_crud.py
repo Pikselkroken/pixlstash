@@ -113,6 +113,22 @@ ROTATE_MAX_IDS = 200
 # listed - they stay editable per the lock semantics.
 _LOCK_SENSITIVE_PATCH_FIELDS = frozenset({"description", "score"})
 
+# What a PATCH may write: the values a person edits. Everything else on a
+# picture is the server's own (where the file is, Scrapheap state, hashes,
+# analysis results) and is ignored, so a new column is out of reach until it is
+# listed here.
+_EDITABLE_PATCH_FIELDS = frozenset(
+    {
+        "description",
+        "score",
+        "favourite",
+        "tags",
+        "project_id",
+        "stack_id",
+        "stack_position",
+    }
+)
+
 
 class SetProjectForPicturesResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -1456,13 +1472,10 @@ def register_routes(router, server):
         updated_fields = {}
         new_tag_values: list[str] | None = None
         for key, value in params.items():
-            # Validate the key against the mapped CLASS, not the instance:
-            # hasattr(pic, "tags") lazy-loads the tags relationship, which raises
-            # DetachedInstanceError (a 500) when pic is detached from its session.
-            # The class exposes the same mapped attributes without a DB access.
-            if not hasattr(type(pic), key):
+            if key not in _EDITABLE_PATCH_FIELDS:
                 logger.warning(
-                    f"Picture does not have key '{key}' in PATCH request. Ignoring."
+                    "Picture field '%s' cannot be edited in a PATCH request. Ignoring.",
+                    key,
                 )
                 continue
             if key == "tags":

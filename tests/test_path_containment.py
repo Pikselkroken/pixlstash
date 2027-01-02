@@ -55,6 +55,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureSetProjectMember,
+    Tag,
 )
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
@@ -2032,6 +2033,67 @@ def test_a_library_picture_stored_relative_is_still_served(server):
         shutil.rmtree(
             os.path.join(server.vault.image_root, "fs3-positive"), ignore_errors=True
         )
+
+
+def test_a_picture_patch_leaves_the_columns_the_server_owns(server, tmp_path):
+    """PATCH /pictures/{id} does not move a picture's stored path, folder,
+    caption file, Scrapheap state, hash or faces; every field a person edits is
+    still saved from the same request."""
+    rel = "patch-owned/kept.png"
+    pic_id = _add_picture(server, rel)
+    rf_id = _add_reference_folder(server, str(tmp_path / "refs"))
+    owner = _log_in(server)
+    try:
+        project = owner.post("/projects", json={"name": "patch-owned-project"})
+        assert project.status_code == 200, project.text
+        project_id = project.json()["id"]
+        members = [_add_picture(server, f"patch-owned/{n}.png") for n in "ab"]
+        stack = owner.post("/stacks", json={"picture_ids": members})
+        assert stack.status_code == 200, stack.text
+        stack_id = stack.json()["id"]
+
+        patched = owner.patch(
+            f"/pictures/{pic_id}",
+            json={
+                "file_path": str(tmp_path / "elsewhere.png"),
+                "reference_folder_id": rf_id,
+                "tags_file": str(tmp_path / "elsewhere_tags.txt"),
+                "deleted": True,
+                "pixel_sha": "test-forged",
+                "faces": [{"id": 1}],
+                "description": "test-kept",
+                "score": 4,
+                "favourite": True,
+                "tags": ["test-kept-tag"],
+                "project_id": project_id,
+                "stack_id": stack_id,
+                "stack_position": 2,
+            },
+        )
+    finally:
+        owner.close()
+
+    assert patched.status_code == 200, patched.text
+    stored = server.vault.db.run_task(lambda s: s.get(Picture, pic_id))
+    assert (
+        stored.file_path,
+        stored.reference_folder_id,
+        stored.tags_file,
+        stored.deleted,
+        stored.pixel_sha,
+    ) == (rel, None, None, False, None)
+    assert (
+        stored.description,
+        stored.score,
+        stored.favourite,
+        stored.project_id,
+        stored.stack_id,
+        stored.stack_position,
+    ) == ("test-kept", 4, True, project_id, stack_id, 2)
+    tags = server.vault.db.run_task(
+        lambda s: s.exec(select(Tag.tag).where(Tag.picture_id == pic_id)).all()
+    )
+    assert tags == ["test-kept-tag"]
 
 
 # ---------------------------------------------------------------------------
