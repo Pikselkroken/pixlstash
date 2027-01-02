@@ -54,6 +54,8 @@ from pixlstash.utils.service.filter_helpers import (
     redact_generation_fields,
 )
 from pixlstash.utils.query.predicate_filter import (
+    _SQLITE_MAX_INT,
+    _SQLITE_MIN_INT,
     NOT_MADE_BY,
     ONLY_MADE_BY,
     RUN_VARIANT,
@@ -365,10 +367,18 @@ class PictureListFilters:
             ),
         ),
         min_score: int | None = Query(
-            None, description="Minimum star score.", examples=[3]
+            None,
+            ge=_SQLITE_MIN_INT,
+            le=_SQLITE_MAX_INT,
+            description="Minimum star score.",
+            examples=[3],
         ),
         max_score: int | None = Query(
-            None, description="Maximum star score.", examples=[5]
+            None,
+            ge=_SQLITE_MIN_INT,
+            le=_SQLITE_MAX_INT,
+            description="Maximum star score.",
+            examples=[5],
         ),
         unscored: bool = Query(
             False,
@@ -879,6 +889,10 @@ def select_pictures_for_listing(
         raise HTTPException(
             status_code=422, detail="Invalid min_score: must be an integer"
         ) from exc
+    if min_score is not None and not _SQLITE_MIN_INT <= min_score <= _SQLITE_MAX_INT:
+        raise HTTPException(
+            status_code=422, detail="Invalid min_score: must be a 64-bit integer"
+        )
     max_score_raw = query_params.pop("max_score", None)
     try:
         max_score = int(max_score_raw) if max_score_raw is not None else None
@@ -886,6 +900,10 @@ def select_pictures_for_listing(
         raise HTTPException(
             status_code=422, detail="Invalid max_score: must be an integer"
         ) from exc
+    if max_score is not None and not _SQLITE_MIN_INT <= max_score <= _SQLITE_MAX_INT:
+        raise HTTPException(
+            status_code=422, detail="Invalid max_score: must be a 64-bit integer"
+        )
     # Popped, not left in ``query_params``: the leftovers are splatted into
     # ``Picture.find(**search)``, whose ``hasattr`` fallthrough silently drops any
     # key that is not a Picture column, so the filter would do nothing at all.

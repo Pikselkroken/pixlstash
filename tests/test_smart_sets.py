@@ -134,6 +134,7 @@ def test_the_rule_keeps_only_what_says_which_pictures():
         ("unscored=%201", "Invalid boolean ' 1'"),
         ("min_score=high", "Invalid min_score"),
         ("max_score=4.5", "Invalid max_score"),
+        (f"min_score={2**63}", "Invalid min_score: must be a 64-bit integer"),
         ("inbox=soon", "Invalid inbox"),
         ("inbox=7d&character_id=3&face_cluster=1", "needs one person's character_id"),
         ("set_mode=maybe", "Invalid set_mode"),
@@ -161,6 +162,11 @@ def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad, refusal):
     refused for its own value, not for another key in the rule."""
     with pytest.raises(SmartFilterError, match=re.escape(refusal)):
         normalise_filter(f"tag=portrait&{bad}")
+
+
+def test_a_rule_keeps_the_lowest_64_bit_score_bound():
+    rule = f"tag=portrait&min_score=-{2**63}"
+    assert normalise_filter(rule) == rule
 
 
 def test_a_rule_keeps_the_values_the_grid_sends():
@@ -432,18 +438,25 @@ def test_a_locked_custom_set_refuses_a_reset(env):
     assert _members(client, set_id) == {b}
 
 
-def test_a_stored_rule_the_listing_refuses_is_logged_once(env, caplog):
+@pytest.mark.parametrize(
+    ("tag", "refused"),
+    [
+        ("smart-refused", "tag_confidence_below=hat%3A1.5"),
+        ("score-refused", f"min_score={2**63}"),
+    ],
+)
+def test_a_stored_rule_the_listing_refuses_is_logged_once(env, caplog, tag, refused):
     """A rule saved before the listing refused one of its values fails every
     refresh the same way: one warning, without a traceback."""
     server, client = env
-    [picture] = _pictures(server, "smart-refused", [5])
-    set_id = _smart(client, "Refused", "tag=smart-refused")
+    [picture] = _pictures(server, tag, [5])
+    set_id = _smart(client, "Refused", f"tag={tag}")
 
     def store_refused_rule(session):
         picture_set = session.get(PictureSet, set_id)
         picture_set.smart = {
             **picture_set.smart,
-            "filter": "tag=smart-refused&tag_confidence_below=hat%3A1.5",
+            "filter": f"tag={tag}&{refused}",
         }
         session.commit()
 

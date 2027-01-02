@@ -39,6 +39,8 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.query.predicate_filter import (
+    _SQLITE_MAX_INT,
+    _SQLITE_MIN_INT,
     inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
@@ -149,11 +151,13 @@ def normalise_filter(query: str) -> str:
                 is_truthy_flag(value)
             elif key in ("min_score", "max_score"):
                 try:
-                    int(value)
+                    bound = int(value)
                 except ValueError as exc:
                     raise SmartFilterError(
                         f"Invalid {key}: must be an integer"
                     ) from exc
+                if not _SQLITE_MIN_INT <= bound <= _SQLITE_MAX_INT:
+                    raise SmartFilterError(f"Invalid {key}: must be a 64-bit integer")
             elif key == "character_ids":
                 if not numeric_id(value):
                     raise SmartFilterError(

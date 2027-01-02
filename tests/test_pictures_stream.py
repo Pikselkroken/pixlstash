@@ -872,6 +872,35 @@ def test_listing_routes_refuse_a_score_that_is_not_an_integer():
         gc.collect()
 
 
+def test_score_routes_refuse_a_bound_past_64_bits():
+    """SQLite's INTEGER is 64-bit, so a score bound past it is a 422."""
+    tmp, client, server = _setup_server()
+    try:
+        _seed_pictures(server, total=1)
+        resp = client.post("/picture_sets", json={"name": "Scored"})
+        set_id = resp.json()["picture_set"]["id"]
+        for url in (
+            f"/pictures?min_score={2**63}",
+            f"/pictures/stats?max_score={2**63}",
+            f"/pictures/likeness-groups?min_score={2**63}",
+            f"/picture_sets/{set_id}?max_score=-{2**63 + 1}",
+        ):
+            resp = client.get(url)
+            assert resp.status_code == 422, (url, resp.text)
+        lowest = (
+            f"/pictures?min_score=-{2**63}",
+            f"/pictures/stats?min_score=-{2**63}",
+            f"/pictures/likeness-groups?min_score=-{2**63}",
+            f"/picture_sets/{set_id}?min_score=-{2**63}",
+        )
+        statuses = {url: client.get(url).status_code for url in lowest}
+        assert statuses == dict.fromkeys(lowest, 200)
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
 def test_pictures_endpoint_paginates_correctly():
     """The non-stream /pictures endpoint must return all pictures when the
     caller advances offset by limit until fewer than limit results come back.

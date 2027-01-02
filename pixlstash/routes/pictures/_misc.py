@@ -62,6 +62,8 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
 )
 from pixlstash.utils.query.predicate_filter import (
+    _SQLITE_MAX_INT,
+    _SQLITE_MIN_INT,
     PredicateFilter,
     inbox_character_id,
     is_truthy_flag,
@@ -568,8 +570,8 @@ def register_routes(router, server):
         tag_confidence_below: list[str] = Query(None),
         comfyui_model: list[str] = Query(None),
         comfyui_lora: list[str] = Query(None),
-        min_score: int = Query(None),
-        max_score: int = Query(None),
+        min_score: int = Query(None, ge=_SQLITE_MIN_INT, le=_SQLITE_MAX_INT),
+        max_score: int = Query(None, ge=_SQLITE_MIN_INT, le=_SQLITE_MAX_INT),
         unscored: bool = Query(False),
         favourite: bool = Query(False),
     ):
