@@ -58,6 +58,9 @@ _ANIMATION_EXTENSIONS = {"GIF": ".gif", "WEBP": ".webp", "PNG": ".png"}
 # Standard TIFF/EXIF tag id for the Orientation field.
 _EXIF_ORIENTATION_TAG = 0x0112
 
+# The PNG text chunks that can hold an EXIF block.
+_PNG_EXIF_TEXT_KEYS = ("exif", "Raw profile type exif")
+
 # EXIF fields that describe the *source's* pixel geometry. A plugin is allowed
 # to change geometry (scaling upscales, rotate swaps the axes), so carrying
 # these onto the output would publish a measurement that is simply wrong.
@@ -346,13 +349,18 @@ def _restore_alpha(output: Any, source: Image.Image, plugin_name: str) -> Any:
     return restored
 
 
-def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
+def _source_png_text(
+    source_path: str | None, *, without_exif: bool = False
+) -> PngImagePlugin.PngInfo | None:
     """Rebuild the source PNG's text chunks so provenance follows the output.
 
     ``metadata["png"]["workflow"]`` / ``["prompt"]`` - the ComfyUI graph this
     product recovers in :mod:`pixlstash.utils.comfyui_utilities` - live in those
     chunks and nowhere else, so a plugin run that dropped them destroyed them.
     Returns ``None`` when the source has no text chunks; never fabricates.
+
+    *without_exif* leaves out the chunks that hold an EXIF block, for an output
+    that carries the source's EXIF in an ``eXIf`` chunk already.
     """
     if not source_path:
         return None
@@ -392,6 +400,9 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
             exc,
         )
         return None
+    if without_exif:
+        for key in _PNG_EXIF_TEXT_KEYS:
+            text.pop(key, None)
     if not text:
         return None
     info = PngImagePlugin.PngInfo()
@@ -407,24 +418,28 @@ def _source_exif_bytes(source_path: str | None) -> bytes | None:
     ``ImageOps.exif_transpose`` on load, so the pixels a plugin hands back are
     already upright and re-stamping the source's orientation would rotate the
     output a second time on display.
+
+    A TIFF gives ``None``: it has no EXIF block apart from the tags of the file
+    itself, which describe how it stores its pixels and can hold every layer.
     """
     if not source_path:
         return None
     try:
         with Image.open(source_path) as src:
-            exif = src.getexif()
-            if not exif:
+            if src.format == "TIFF":
                 return None
+            exif = src.getexif()
             for tag in (_EXIF_ORIENTATION_TAG, *_EXIF_GEOMETRY_TAGS):
                 exif.pop(tag, None)
+            if not exif:
+                return None
             sub_ifd = exif.get_ifd(ExifTags.IFD.Exif)
             for tag in _EXIF_SUBIFD_GEOMETRY_TAGS:
                 sub_ifd.pop(tag, None)
             return exif.tobytes()
     except Exception as exc:
         logger.warning(
-            "Could not read EXIF from %s; plugin output will carry no embedded "
-            "metadata: %s",
+            "Could not read EXIF from %s; plugin output will carry no EXIF block: %s",
             source_path,
             exc,
         )
@@ -525,14 +540,14 @@ def _save_output_images(
     out = image.convert("RGBA" if keeps_alpha else "RGB")
     buf = BytesIO()
     save_kwargs: dict[str, Any] = {}
-    if save_format == "PNG":
-        pnginfo = _source_png_text(source_path)
-        if pnginfo is not None:
-            save_kwargs["pnginfo"] = pnginfo
-    elif save_format in {"JPEG", "WEBP"}:
+    if save_format in {"JPEG", "WEBP", "PNG"}:
         exif_bytes = _source_exif_bytes(source_path)
         if exif_bytes:
             save_kwargs["exif"] = exif_bytes
+    if save_format == "PNG":
+        pnginfo = _source_png_text(source_path, without_exif="exif" in save_kwargs)
+        if pnginfo is not None:
+            save_kwargs["pnginfo"] = pnginfo
     if save_format == "JPEG":
         save_kwargs["quality"] = 95
     out.save(buf, format=save_format, **save_kwargs)

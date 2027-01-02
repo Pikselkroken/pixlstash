@@ -2009,7 +2009,7 @@ carried in the 4-tuples `_load_input_images` returns and threaded into the save.
 
 | Output format | Carried | Mechanism |
 |---|---|---|
-| PNG | all tEXt/zTXt/iTXt chunks (`workflow`, `prompt`, `parameters`, …) | `_source_png_text` → `pnginfo=` |
+| PNG | all tEXt/zTXt/iTXt chunks (`workflow`, `prompt`, `parameters`, …), and the EXIF as for a JPEG | `_source_png_text` → `pnginfo=`, `_source_exif_bytes` → `exif=` |
 | JPEG, WebP | EXIF IFD0 + Exif sub-IFD, minus the fields below | `_source_exif_bytes` → `exif=` |
 | BMP, TIFF | nothing | — |
 | video source, or bytes a plugin already encoded | nothing — returned untouched | early return |
@@ -2019,8 +2019,8 @@ An image with alpha (`Image.has_transparency_data`: `RGBA`, `LA`, `P` with a
 `transparency` entry, and so on) would lose it in the flatten to RGB that every
 other output goes through, and a JPEG source would then give a JPEG. This is
 what lets a background-removal plugin (#2150) return a cut-out. It carries the
-source's PNG text chunks as any PNG output does. A JPEG or WebP source's EXIF
-is not written into it. Thumbnails flatten the alpha onto white
+source's PNG text chunks and EXIF as any PNG output does. Thumbnails flatten
+the alpha onto white
 (`opaque_rgb`, below), so the grid shows the cut-out on white, never the RGB
 the plugin left under the transparent pixels. The lightbox shows the PNG
 itself.

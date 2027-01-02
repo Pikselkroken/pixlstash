@@ -16,12 +16,14 @@ from io import BytesIO
 
 from fastapi.testclient import TestClient
 from PIL import Image
+from pillow_heif import register_heif_opener
 from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.server import Server
 from pixlstash.services import plugin_service
@@ -842,6 +844,114 @@ def test_plugin_png_output_keeps_a_text_chunk_written_after_an_animated_pngs_fra
             assert out.text.get("workflow") == workflow.decode()
 
 
+def _camera_exif(orientation: int) -> Image.Exif:
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    exif[0x0110] = "PixlCam 9000"  # Model
+    sub_ifd = exif.get_ifd(0x8769)
+    sub_ifd[0x9003] = "2019:05:06 07:08:09"  # DateTimeOriginal
+    sub_ifd[0x9011] = "+00:00"  # OffsetTimeOriginal
+    return exif
+
+
+def _assert_dated_once_and_upright(png: bytes) -> None:
+    taken = datetime(2019, 5, 6, 7, 8, 9, tzinfo=timezone.utc)
+    assert ImageUtils.extract_created_at_from_metadata(png) == taken
+    with Image.open(BytesIO(png)) as out:
+        assert out.format == "PNG"
+        assert out.getexif().get(0x0110) == "PixlCam 9000"
+        assert out.getexif().get(0x0112, 1) == 1, (
+            "output carried the source's orientation and will be double-rotated"
+        )
+        assert not {"exif", "Raw profile type exif"} & set(out.text), (
+            "output carries its EXIF twice"
+        )
+    # What a share link or an export sends when metadata is off.
+    assert ImageUtils.extract_created_at_from_metadata(strip_generation_data(png)) is (
+        None
+    )
+
+
+@pytest.mark.parametrize("source_format", ["HEIF", "AVIF", "MPO", "PNG"])
+def test_a_png_output_keeps_the_sources_capture_date(source_format):
+    """These are edited into a PNG. ``MPO`` is a JPEG with a second picture in
+    it, as many phones write one."""
+    register_heif_opener()
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "photo")
+        image = Image.new("RGB", (64, 32), color=(90, 90, 90))
+        second = (
+            {"save_all": True, "append_images": [image]}
+            if source_format == "MPO"
+            else {}
+        )
+        image.save(source, format=source_format, exif=_camera_exif(6), **second)
+        _assert_dated_once_and_upright(_rotate_output_bytes(source, source_format))
+
+
+@pytest.mark.parametrize("source_format", ["JPEG", "WEBP"])
+def test_a_transparent_output_keeps_the_sources_capture_date(source_format):
+    """A cut-out of a JPEG or WebP photo is written as a PNG too."""
+    from pixlstash.image_plugins.service import _save_output_images
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "photo")
+        Image.new("RGB", (64, 32), color=(90, 90, 90)).save(
+            source, format=source_format, exif=_camera_exif(6)
+        )
+        cut_out = Image.new("RGBA", (32, 64), color=(90, 90, 90, 0))
+        output_bytes, ext = _save_output_images(cut_out, source_format, source)
+        assert ext == ".png"
+        _assert_dated_once_and_upright(output_bytes)
+
+
+@pytest.mark.parametrize("text_key", ["exif", "Raw profile type exif"])
+def test_a_png_output_carries_exif_once_when_the_source_has_it_twice(text_key):
+    """Some tools write a PNG's EXIF as an ``eXIf`` chunk and as text. The
+    other text chunks still come over."""
+    from PIL import PngImagePlugin
+
+    from pixlstash.image_plugins.service import _save_output_images
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "twice.png")
+        exif = _camera_exif(6)
+        raw = exif.tobytes()
+        info = PngImagePlugin.PngInfo()
+        info.add_text(
+            text_key,
+            raw if text_key == "exif" else f"\nexif\n{len(raw):8}\n{raw.hex()}\n",
+        )
+        info.add_text("parameters", "a prompt, steps: 20")
+        pixels = Image.new("RGB", (40, 20), color=(200, 30, 30))
+        pixels.save(source, pnginfo=info, exif=exif)
+
+        output_bytes, _ext = _save_output_images(pixels, "PNG", source)
+        _assert_dated_once_and_upright(output_bytes)
+        with Image.open(BytesIO(output_bytes)) as out:
+            assert out.text == {"parameters": "a prompt, steps: 20"}
+
+
+def test_a_png_output_takes_none_of_a_tiffs_own_tags():
+    """They describe how the TIFF stores its pixels, and can hold every layer
+    of the original."""
+    from PIL import TiffImagePlugin
+
+    from pixlstash.image_plugins.service import _save_output_images
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "layered.tiff")
+        tags = TiffImagePlugin.ImageFileDirectory_v2()
+        tags[0x935C] = b"8BIM" * 1000  # ImageSourceData, Photoshop's layers
+        tags.tagtype[0x935C] = 7
+        cut_out = Image.new("RGBA", (24, 32), color=(5, 5, 5, 0))
+        cut_out.save(source, tiffinfo=tags)
+        output_bytes, ext = _save_output_images(cut_out, "TIFF", source)
+        assert ext == ".png"
+        with Image.open(BytesIO(output_bytes)) as out:
+            assert not out.getexif()
+
+
 def test_plugin_output_invents_no_metadata_when_the_source_has_none():
     with tempfile.TemporaryDirectory() as temp_dir:
         for name, fmt in (("plain.png", "PNG"), ("plain.jpg", "JPEG")):
@@ -850,6 +960,13 @@ def test_plugin_output_invents_no_metadata_when_the_source_has_none():
             with Image.open(BytesIO(_rotate_output_bytes(source, fmt))) as out:
                 assert not getattr(out, "text", None)
                 assert not out.getexif()
+        # An orientation alone, as a turn in PixlStash writes it, is used up.
+        turned = Image.Exif()
+        turned[0x0112] = 6
+        source = os.path.join(temp_dir, "turned.png")
+        Image.new("RGB", (24, 32), color=(5, 5, 5)).save(source, exif=turned)
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert "exif" not in out.info
 
 
 def test_an_output_alike_only_in_the_sampled_hash_windows_is_kept():
