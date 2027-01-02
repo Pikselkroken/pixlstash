@@ -357,6 +357,54 @@ def test_an_image_scales_own_size_sets_the_target():
     assert (inputs["output_target_width"], inputs["output_target_height"]) == (512, 768)
 
 
+@pytest.mark.parametrize(
+    ("resize", "target"),
+    [
+        ({"class_type": "FluxKontextImageScale", "inputs": {"image": ["4", 0]}}, 1024),
+        (
+            {
+                "class_type": "ResizeImageMaskNode",
+                "inputs": {
+                    "input": ["4", 0],
+                    "resize_type": "scale total pixels",
+                    "resize_type.megapixels": 2.25,
+                    "scale_method": "lanczos",
+                },
+            },
+            1536,
+        ),
+        (
+            {
+                "class_type": "ResizeImageMaskNode",
+                "inputs": {
+                    "input": ["4", 0],
+                    "resize_type": "scale dimensions",
+                    "resize_type.width": 768,
+                    "resize_type.height": 768,
+                    "resize_type.crop": "center",
+                    "scale_method": "lanczos",
+                },
+            },
+            768,
+        ),
+    ],
+)
+def test_the_resize_nodes_of_comfyuis_edit_workflows_are_resizes(resize, target):
+    """Its Qwen Image Edit and FireRed templates encode the picture after one."""
+    graph = _sdxl_img2img()
+    graph["9"] = resize
+    graph["5"]["inputs"]["pixels"] = ["9", 0]
+    converted = convert_to_inpaint(graph)
+    crop = _one(converted, "InpaintCropImproved")
+    assert "9" not in converted
+    assert converted["5"]["inputs"]["pixels"] == [crop, 1]
+    inputs = converted[crop]["inputs"]
+    assert (inputs["output_target_width"], inputs["output_target_height"]) == (
+        target,
+        target,
+    )
+
+
 def test_the_last_resize_in_a_chain_sets_the_target():
     """Ids chosen so the intermediate resize sorts first as a string."""
     graph = _sdxl_img2img()
@@ -993,14 +1041,19 @@ def test_an_inpaint_model_is_given_its_picture_and_mask():
     assert out[node_id]["inputs"]["mask"] == [part["crop_id"], 2]
 
 
-def test_a_reference_to_the_detailed_picture_reads_the_crop():
+@pytest.mark.parametrize(
+    ("resize", "takes"),
+    [
+        ("ImageScaleToTotalPixels", "image"),
+        ("FluxKontextImageScale", "image"),
+        ("ResizeImageMaskNode", "input"),
+    ],
+)
+def test_a_reference_to_the_detailed_picture_reads_the_crop(resize, takes):
     """An edit model's reference, through the resize it had."""
     graph = _impact()
     graph["20"] = {"class_type": "LoadImage", "inputs": {"image": "me.png"}}
-    graph["21"] = {
-        "class_type": "ImageScaleToTotalPixels",
-        "inputs": {"image": ["20", 0], "megapixels": 1.0},
-    }
+    graph["21"] = {"class_type": resize, "inputs": {takes: ["20", 0]}}
     graph["22"] = {
         "class_type": "TextEncodeQwenImageEdit",
         "inputs": {"clip": ["1", 1], "image": ["20", 0], "prompt": "the same face"},

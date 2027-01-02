@@ -41,7 +41,7 @@ from pixlstash.services.operation_guide import SAVE_STEP, operation_guide
 from pixlstash.services.workflow_declared_parameters import DECLARATION_KEY
 from pixlstash.services.workflow_hash import WorkflowGraphError, is_link
 from pixlstash.services.workflow_identity import DECLARED_TYPE_KEY, DETAILER
-from pixlstash.services.workflow_io import is_picture_loader
+from pixlstash.services.workflow_io import is_picture_loader, resize_picture_input
 
 # The Impact Pack's nodes that crop to a region, redraw it and paste it back.
 # The AnimateDiff one redraws the frames of a video.
@@ -355,9 +355,10 @@ def _picture_links(nodes: dict, link) -> list:
     while is_link(link) and link not in found:
         found.append(link)
         node = nodes.get(link[0])
-        if node is None or not node["class_type"].startswith("ImageScale"):
+        name = resize_picture_input(node["class_type"]) if node else None
+        if name is None:
             break
-        link = node["inputs"].get("image")
+        link = node["inputs"].get(name)
     return found
 
 

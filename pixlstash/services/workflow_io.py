@@ -68,6 +68,13 @@ PICTURE_INPUT_FIELDS: dict[str, tuple[str, ...]] = {
     "Image Load": ("image_path",),
 }
 
+# ComfyUI's own resize nodes not named ``ImageScale*``, and the input each one
+# takes its picture through.
+_OTHER_RESIZE_INPUTS = {
+    "FluxKontextImageScale": "image",
+    "ResizeImageMaskNode": "input",
+}
+
 
 def is_picture_loader(class_type: str) -> bool:
     """True for a node that loads the picture a run starts from."""
@@ -75,6 +82,16 @@ def is_picture_loader(class_type: str) -> bool:
         "loadimage" in class_type.lower().replace(" ", "")
         or class_type in _PICTURE_INPUT_CLASSES
     )
+
+
+def resize_picture_input(class_type: str) -> str | None:
+    """The input through which a node that only resizes a picture takes it.
+
+    ``None`` for any other node. Every such node gives the picture on output 0.
+    """
+    if class_type.startswith("ImageScale"):
+        return "image"
+    return _OTHER_RESIZE_INPUTS.get(class_type)
 
 
 def picture_fields(class_type: str) -> tuple[str, ...]:
