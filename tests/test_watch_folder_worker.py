@@ -12,6 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -199,8 +200,13 @@ def _assert_inbox_round_trip(client, server, pictures):
     assert stats.json()["total"] == inbox_count()
 
 
-def test_watch_folder_delete_after_import():
+def test_watch_folder_delete_after_import(monkeypatch):
     """Test watch folder delete_after_import removes source files after import."""
+    monkeypatch.setattr(
+        missing_watch_folder_import_finder.MissingWatchFolderImportFinder,
+        "DELETE_SETTLE_SECONDS",
+        missing_watch_folder_import_finder.MissingWatchFolderImportFinder.SETTLE_SECONDS,
+    )
     with tempfile.TemporaryDirectory() as temp_dir:
         server_config_path = f"{temp_dir}/server-config.json"
         source_dir = os.path.abspath(
@@ -669,6 +675,46 @@ def test_claim_if_settled_requires_a_wall_clock_quiet_window():
 
     # Claimed once. Later scans of the same bytes must not offer it again.
     assert finder._claim_if_settled(path, complete, 2 * settle + 60.0) is False
+
+
+def test_a_folder_that_deletes_its_originals_waits_out_a_stalled_copy(
+    tmp_path, monkeypatch
+):
+    """A copy that stalls looks finished, and a folder that deletes its originals
+    then removes a file that is still being written. Wrong if such a folder
+    offers a file that has stood still for less than ``DELETE_SETTLE_SECONDS``,
+    if the wait does not start again when the copy goes on, or if a folder that
+    keeps its originals waits as long."""
+    kept, moved = tmp_path / "kept" / "a.mkv", tmp_path / "moved" / "b.mkv"
+    for path in (kept, moved):
+        path.parent.mkdir()
+        path.write_bytes(bytes(1024))
+    rows = [
+        ImportFolder(id=1, folder=str(kept.parent), label="kept"),
+        ImportFolder(
+            id=2, folder=str(moved.parent), label="moved", delete_after_import=True
+        ),
+    ]
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        SimpleNamespace(run_task=lambda *args, **kwargs: None)
+    )
+    clock = SimpleNamespace(time=time.time, monotonic=None)
+    monkeypatch.setattr(missing_watch_folder_import_finder, "time", clock)
+
+    def offered(at):
+        clock.monotonic = lambda: at
+        task = finder._find_task_from_db(rows)
+        return [Path(path).name for path in task.candidate_paths] if task else []
+
+    settle = finder.DELETE_SETTLE_SECONDS
+    assert offered(0.0) == []
+    assert offered(finder.SETTLE_SECONDS) == ["a.mkv"]
+    assert offered(settle - 1) == []
+
+    moved.write_bytes(bytes(2048))
+    assert offered(settle) == []
+    assert offered(2 * settle - 1) == []
+    assert offered(2 * settle) == ["b.mkv"]
 
 
 def test_watch_folder_listing_refuses_rather_than_reporting_none():
@@ -1393,6 +1439,7 @@ def _scan_with_a_new_finder(server, monkeypatch, rows):
         server.vault.db
     )
     monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "DELETE_SETTLE_SECONDS", 0)
     finder._find_task_from_db(rows)
     task = finder._find_task_from_db(rows)
     assert task is not None, "the new finder offered no file"
@@ -2198,6 +2245,7 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
             server.vault.db
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "DELETE_SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
         watch.rename(tmp_path / "scanned")
@@ -2296,6 +2344,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
             server.vault.db
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "DELETE_SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
         if moment == "read":
@@ -2351,6 +2400,7 @@ def test_a_watch_folder_under_a_folder_that_cannot_be_listed_is_deleted_from(
             server.vault.db
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "DELETE_SETTLE_SECONDS", 0)
         above.chmod(0o111)
         try:
             finder._find_task_from_db(rows)
@@ -2511,6 +2561,7 @@ def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=Fa
             server.vault.db
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "DELETE_SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
         assert task is not None
@@ -2829,6 +2880,7 @@ def test_delete_after_import_leaves_a_file_that_changed_since_it_was_read(
         db = server.vault.db
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "DELETE_SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         with monkeypatch.context() as patch:
             patch.setattr(ImageUtils, "create_picture_from_bytes", create_then_change)

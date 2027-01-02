@@ -136,7 +136,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
 
     A file is only imported once its size and timestamps have stopped changing
     for ``SETTLE_SECONDS``, so a copy that is still in flight is never read
-    half-written. See ``_claim_if_settled``.
+    half-written. In a folder that deletes its originals the wait is
+    ``DELETE_SETTLE_SECONDS``. See ``_claim_if_settled``.
     """
 
     # How long a file's stat signature must stay unchanged before the file is
@@ -151,6 +152,14 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
     # cycling. The cost is that a newly arrived file waits this long before it
     # is imported.
     SETTLE_SECONDS = 2.0
+
+    # The same wait in a folder that deletes its originals. There a copy taken
+    # for finished is also lost: many videos and animated pictures import from
+    # their first part, and the delete then removes a file that is still being
+    # written. A stalled copy looks the same as a finished one, so only a longer
+    # wait tells them apart. A network copy can stand still for tens of seconds
+    # before it goes on.
+    DELETE_SETTLE_SECONDS = 60.0
 
     _supported_image_exts = SUPPORTED_IMAGE_EXTS
 
@@ -299,7 +308,9 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                     normalized = os.path.normcase(os.path.abspath(file_path))
                     observed_paths.add(normalized)
 
-                    if self._claim_if_settled(normalized, signature, scan_started):
+                    if self._claim_if_settled(
+                        normalized, signature, scan_started, delete_after_import
+                    ):
                         total_candidates += 1
                         candidate_files.append(
                             {
@@ -405,6 +416,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         normalized: str,
         signature: tuple[int, float, float],
         now: float,
+        delete_after_import: bool = False,
     ) -> bool:
         """Claim *normalized* for import if it has stopped changing on disk.
 
@@ -412,9 +424,10 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         recording it as dispatched so a later scan does not offer it again.
 
         A path qualifies only once the same stat signature has been observed for
-        ``SETTLE_SECONDS`` of wall-clock time. A file that is still being copied
-        into the watch folder changes size (and mtime), so it is held back until
-        the copy has been quiet for that long. Without this, the importer hashes
+        ``SETTLE_SECONDS`` of wall-clock time, or for ``DELETE_SETTLE_SECONDS``
+        with *delete_after_import*. A file that is still being copied into the
+        watch folder changes size (and mtime), so it is held back until the copy
+        has been quiet for that long. Without this, the importer hashes
         the bytes written so far, stores a ``pixel_sha`` that does not describe
         the finished file, and then imports the file a second time once it
         settles, because the settled content hashes differently and the
@@ -444,7 +457,12 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                 self._pending_stats[normalized] = (signature, now)
                 return False
 
-            if now - previous[1] < self.SETTLE_SECONDS:
+            settle = (
+                self.DELETE_SETTLE_SECONDS
+                if delete_after_import
+                else self.SETTLE_SECONDS
+            )
+            if now - previous[1] < settle:
                 # Unchanged so far, but not for long enough to call the write
                 # finished. Keep the original first-seen time so the window
                 # measures how long the file has been quiet, not how long since
