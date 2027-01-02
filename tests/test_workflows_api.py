@@ -3647,6 +3647,11 @@ def test_start_up_revokes_the_key_of_a_comfyui_on_another_computer(
         f"{API}/users/me/config", json={"comfyui_url": elsewhere}
     )
     assert r.status_code == 200, r.text
+    # Any other spelling of it is a change, and checked.
+    r = workflow_env.owner.patch(
+        f"{API}/users/me/config", json={"comfyui_url": elsewhere.upper()}
+    )
+    assert r.status_code == 400, r.text
     # The owner can still remove it.
     r = workflow_env.owner.delete(f"{API}/comfyui/connections/{elsewhere_id}")
     assert r.status_code == 200, r.text

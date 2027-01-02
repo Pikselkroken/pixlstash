@@ -787,7 +787,8 @@ def create_router(server) -> APIRouter:
             if value in ("", None, "null"):
                 return
             new = str(value).strip()
-            if new.rstrip("/").lower() == (user.comfyui_url or "").rstrip("/").lower():
+            # Exact but for the trailing slash: any other change is checked.
+            if new.rstrip("/") == (user.comfyui_url or "").rstrip("/"):
                 return
             try:
                 require_this_computer(new)
