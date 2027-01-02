@@ -1723,24 +1723,30 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
 
 
 def _create_edit_picture(
-    output_dir: str, stem: str, ext: str, create: Callable[..., Picture]
+    output_dir: str,
+    stem: str,
+    ext: str,
+    create: Callable[..., Picture],
+    indexed_paths: set[str],
 ) -> Picture:
     """Create the picture as ``{stem}_edit{n}{ext}`` with the first n >= 1 free.
 
-    *create* takes the name as ``picture_uuid`` and raises ``FileExistsError``
+    A name is taken by a file or by a row in *indexed_paths*, whose file may be
+    gone. *create* takes the name as ``picture_uuid`` and raises ``FileExistsError``
     when the name is taken, as it is when another edit of the same picture
     wrote it after this one found it free; the next n is then tried.
     """
     n = 1
     while True:
         candidate = f"{stem}_edit{n}{ext}"
-        if not os.path.exists(os.path.join(output_dir, candidate)):
+        path = os.path.join(output_dir, candidate)
+        if path not in indexed_paths and not os.path.exists(path):
             try:
                 return create(picture_uuid=candidate)
             except FileExistsError:
                 # Raised for something else in the way, such as a file where
                 # the folder should be, which no other number gets past.
-                if not os.path.lexists(os.path.join(output_dir, candidate)):
+                if not os.path.lexists(path):
                     raise
         n += 1
 
@@ -1782,6 +1788,12 @@ def _import_comfyui_outputs(
     # assignment below lands.
     subfolder = resolve_placement(server.vault.db, output_dir)
 
+    indexed_paths: set[str] = set()
+    if output_dir:
+        indexed_paths = server.vault.db.run_immediate_read_task(
+            import_dedup_service.indexed_paths_in_session, "_edit"
+        )
+
     new_picture_map = {}
     for (img_bytes, ext), fingerprint in zip(image_entries, fingerprints):
         if fingerprint in existing_map or fingerprint in new_picture_map:
@@ -1798,7 +1810,7 @@ def _import_comfyui_outputs(
         )
         if output_dir and source_file_stem:
             new_picture_map[fingerprint] = _create_edit_picture(
-                output_dir, source_file_stem, ext, create
+                output_dir, source_file_stem, ext, create, indexed_paths
             )
         else:
             new_picture_map[fingerprint] = create(picture_uuid=f"{uuid.uuid4()}{ext}")

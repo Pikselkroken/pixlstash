@@ -339,6 +339,23 @@ def store_full_shas_in_session(session: Session, learned: LearnedShas) -> None:
     session.commit()
 
 
+def indexed_paths_in_session(session: Session, part: str) -> set[str]:
+    """The path of every picture with *part* in it, Scrapheap included.
+
+    For a caller that looks for a free file name. A row outlives a file deleted
+    outside PixlStash, so a name is only free when no row holds it either: a new
+    file there would give that path two pictures. ``file_path`` has no index, so
+    ask once for a run.
+    """
+    return set(
+        session.exec(
+            select(Picture.file_path).where(
+                Picture.file_path.contains(part, autoescape=True)
+            )
+        )
+    )
+
+
 # What an import reads from the source file and its sidecars, which the library
 # scan cannot read from the library copy.
 _IMPORT_READ_COLUMNS = (
@@ -384,9 +401,8 @@ def insert_or_adopt_in_session(
     its name, date and caption sidecars.
 
     The scan's row is one outside the Scrapheap with the file's path, hash and
-    size. A row that shares only the path belongs to an earlier file: an edit
-    in a reference folder takes the first ``<stem>_edit<n>`` free on disk,
-    which can be the name of one the owner deleted by hand.
+    size. A row that shares only the path belongs to an earlier file of that
+    name, one the owner deleted by hand.
 
     Args:
         session: The writer session; flushed here, committed by the caller.

@@ -7606,7 +7606,11 @@ and updates `file_path` on the existing row instead.
   description already on the picture is kept, and a picture in a locked set
   keeps its own name, date and captions). The scan's row is one outside the
   Scrapheap with the same path, hash and size; a row that shares only the path
-  belongs to an earlier file of that name and is left alone.
+  belongs to an earlier file of that name and is left alone. An edit written
+  beside a reference-folder picture takes the first `{stem}_edit{n}{ext}` that
+  neither a file nor a row holds (`indexed_paths_in_session`), because a row
+  outlives a file deleted outside PixlStash. A picture that
+  `POST /reference-folders/{id}/move-pictures` moves takes its name the same way.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
@@ -10424,6 +10428,10 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   it the engine is entitled to destroy. A taken destination is *declined*, never
   uniquified: renaming the owner's file to make room is a bigger liberty than
   not moving.
+  A name that a picture row still holds counts as taken (`path_holders`): a row
+  outlives a file deleted outside PixlStash. The rule and "Move to match" decline
+  such a name, an undo leaves the file where it is, and the migration takes the
+  next suffix.
 - **The rollback covers the caller's whole transaction, not the move loop.**
   Everything after `apply_moves` can raise — two state captures, the operation
   row, the flag clear, the commit — and the writer thread then rolls the session

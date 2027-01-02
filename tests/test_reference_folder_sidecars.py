@@ -2643,6 +2643,33 @@ def test_move_reference_picture_auto_renames_on_collision(server, tmp_path):
     assert os.path.isfile(pic.file_path)
 
 
+def test_move_reference_picture_passes_the_name_of_a_file_deleted_by_hand(
+    server, tmp_path
+):
+    """The row of a deleted file still names it, so a picture moved there would
+    give one file two pictures."""
+    client = _login_client(server)
+    source_dir = str(tmp_path / "source")
+    dest_dir = str(tmp_path / "dest_100%")
+    source_folder_id = _make_folder(server, source_dir)
+    dest_folder_id = _make_folder(server, dest_dir)
+    img = _make_image(source_dir, "same.png")
+    pic_id = _index_picture(server, source_folder_id, img)
+    gone = _make_image(dest_dir, "same.png")
+    gone_id = _index_picture(server, dest_folder_id, gone)
+    os.remove(gone)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200
+    assert _picture(server, gone_id).file_path == gone
+    pic = _picture(server, pic_id)
+    assert pic.file_path == os.path.join(dest_dir, "same_1.png")
+    assert os.path.isfile(pic.file_path)
+
+
 @pytest.mark.skipif(
     os.name == "nt",
     reason="Windows normalises cat\\.. away before it follows a link, and so does "

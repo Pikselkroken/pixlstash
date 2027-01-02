@@ -913,6 +913,51 @@ def test_undo_puts_the_file_back(library):
     assert picture.file_path == "2024 Shoots/Mira/2026-08/0412.png"
 
 
+def test_undo_does_not_take_a_name_the_row_of_a_deleted_file_still_holds(library):
+    session, root = library["session"], library["root"]
+    picture_id = library["picture_id"]
+    old_place = "2024 Shoots/Mira/2026-08/0412.png"
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [picture_id], root)
+    engine.apply_moves(session, plan, image_root=root)
+    moved_to = session.get(Picture, picture_id).file_path
+    assert moved_to != old_place
+    # Another picture got the old name, and its file was deleted by hand.
+    gone = Picture(file_path=old_place, original_file_name="0412.png", deleted=True)
+    session.add(gone)
+    session.commit()
+
+    def undo():
+        state = {str(picture_id): {FACET_LOCATION: old_place}}
+        apply_state_in_session(session, state, "undo", image_root=root)
+        session.commit()
+        return session.get(Picture, picture_id).file_path
+
+    assert undo() == moved_to
+    assert os.path.isfile(os.path.join(root, moved_to))
+
+    # The Scrapheap was emptied, and the name is free.
+    session.delete(gone)
+    session.commit()
+    assert undo() == old_place
+
+
+def test_undo_takes_a_name_the_same_undo_has_just_freed(library):
+    session, root = library["session"], library["root"]
+    first = _plant(library, "a.png")
+    second = _plant(library, "b.png")
+    state = {
+        str(second): {FACET_LOCATION: "c.png"},
+        str(first): {FACET_LOCATION: "b.png"},
+    }
+
+    apply_state_in_session(session, state, "undo", image_root=root)
+    session.commit()
+
+    assert session.get(Picture, second).file_path == "c.png"
+    assert session.get(Picture, first).file_path == "b.png"
+
+
 def test_a_move_and_its_undo_drop_the_renders_at_the_path_they_leave(library):
     """A file at one of the picture's render names may be a picture renamed
     there instead, and that one stays."""
@@ -2787,6 +2832,66 @@ def test_a_collision_is_suffixed_and_never_overwrites_the_file_already_there(lib
         assert handle.read() == b"somebody else's file"
     for name in ("0001-2.png", "0001-3.png", "0001-4.png"):
         assert os.path.isfile(os.path.join(root, "2024 Shoots", "Mira", name))
+
+
+@pytest.mark.parametrize(
+    "planner, landing",
+    [
+        ("rule", "Client · Nordvik/Mira/2026-08/0412.png"),
+        ("offer", "Client · Nordvik/Mira/2026-08/0412.png"),
+    ],
+)
+def test_a_name_the_row_of_a_deleted_file_still_holds_is_declined(
+    library, planner, landing
+):
+    session, root = library["session"], library["root"]
+    picture_id = library["picture_id"]
+    _swap_project(library)
+    if planner == "offer":
+        # Its old folder is still true, so the move is only offered.
+        session.add(
+            PictureProjectMember(
+                picture_id=picture_id, project_id=library["project_id"]
+            )
+        )
+    gone = Picture(file_path=landing, original_file_name="0412.png")
+    session.add(gone)
+    session.commit()
+
+    def plan_moves():
+        if planner == "rule":
+            return engine.plan_moves(session, [picture_id], root)
+        return engine.plan_match_moves(session, [picture_id], root)
+
+    assert plan_moves() == ([], [(picture_id, "destination_taken")])
+
+    # The scan takes the row away, and the name is free.
+    session.delete(gone)
+    session.commit()
+    plan, skipped = plan_moves()
+    assert [move.stored_path for move in plan] == [landing]
+    assert skipped == []
+
+
+def test_the_migration_passes_the_names_the_rows_of_deleted_files_still_hold(library):
+    session, root = library["session"], library["root"]
+    # Nothing is at these paths on the disk.
+    for name in ("0412.png", "0412-2.png"):
+        session.add(
+            Picture(
+                file_path=f"2024 Shoots/Mira/{name}",
+                original_file_name=name,
+                deleted=True,
+            )
+        )
+    session.commit()
+
+    plan, skipped = migration.plan_migration(session, root)[:2]
+
+    assert [(move.picture_id, move.stored_path) for move in plan] == [
+        (library["picture_id"], "2024 Shoots/Mira/0412-3.png")
+    ]
+    assert skipped == []
 
 
 def test_the_automatic_path_still_refuses_a_taken_destination(library):

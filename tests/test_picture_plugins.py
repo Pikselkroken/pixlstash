@@ -24,7 +24,7 @@ from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.server import Server
-from pixlstash.services import plugin_service
+from pixlstash.services import import_dedup_service, plugin_service
 from pixlstash.services.library_generation_coordinator import (
     LibraryGenerationCoordinator,
 )
@@ -1153,14 +1153,32 @@ def test_an_edit_the_reference_scan_indexed_first_is_one_picture(monkeypatch):
     assert [os.path.basename(p) for p in edit_paths] == ["photo_edit1.png"]
 
 
-def test_an_edit_that_reuses_a_deleted_files_name_is_a_new_picture():
+@pytest.mark.parametrize(
+    ("import_edit", "rows_read", "names"),
+    [
+        (_plugin_edit, True, ["photo_edit3.png", "photo_edit4.png"]),
+        (_generation_edit, True, ["photo_edit3.png", "photo_edit4.png"]),
+        # The run read the names before the old rows were there.
+        (_plugin_edit, False, ["photo_edit1.png", "photo_edit2.png"]),
+    ],
+)
+def test_an_edit_after_a_deleted_one_is_a_new_picture(
+    monkeypatch, import_edit, rows_read, names
+):
     """The owner deleted two earlier edits by hand, and the folder has not been
     rescanned, so their rows still name ``photo_edit1`` and ``photo_edit2``.
-    Wrong if an edit written under one of those names takes the old row: its
-    tags and score belong to another picture, and a row in the Scrapheap would
-    hide the edit."""
+    Wrong if a new edit takes one of those names, which gives one file two
+    pictures. Wrong too if an edit that got one of them all the same takes the
+    old row: its tags and score belong to another picture, and a row in the
+    Scrapheap would hide the edit."""
     from pixlstash.db_models import Picture, ReferenceFolder, Tag
 
+    if not rows_read:
+        monkeypatch.setattr(
+            import_dedup_service,
+            "indexed_paths_in_session",
+            lambda session, part: set(),
+        )
     first = _make_png_bytes((200, 0, 0))
     second = _make_png_bytes((0, 0, 200))
 
@@ -1216,7 +1234,7 @@ def test_an_edit_that_reuses_a_deleted_files_name_is_a_new_picture():
             new_ids = [
                 picture_id
                 for data in (first, second)
-                for picture_id in _plugin_edit(server, source, data)
+                for picture_id in import_edit(server, source, data)
             ]
 
             def read(session: Session) -> list[tuple]:
@@ -1234,10 +1252,7 @@ def test_an_edit_that_reuses_a_deleted_files_name_is_a_new_picture():
             stored = server.vault.db.run_task(read)
 
     assert not set(new_ids) & set(old_ids)
-    assert stored == [
-        ("photo_edit1.png", False, None, []),
-        ("photo_edit2.png", False, None, []),
-    ]
+    assert stored == [(name, False, None, []) for name in names]
 
 
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
