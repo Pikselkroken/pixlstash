@@ -3,11 +3,15 @@
 Extracted verbatim from ``pixlstash.server`` (Phase 2, §4.1 of the backend
 refactor). ``MaintenanceMixin`` provides the startup housekeeping jobs the
 lifespan runs in a worker thread: pruning picture rows whose source files have
-disappeared and sweeping leftover video copies. ``Server`` inherits the mixin,
-so the methods keep their original ``self.``-bound call sites unchanged.
+disappeared and sweeping leftover video copies and import staging folders.
+``Server`` inherits the mixin, so the methods keep their original
+``self.``-bound call sites unchanged.
 """
 
 import os
+import re
+import shutil
+import time
 
 from sqlmodel import select
 
@@ -30,9 +34,18 @@ from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 
 logger = get_logger(__name__)
 
+# An upload session's folder under ``<image_root>/.staging`` is named by its id.
+_STAGING_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+# A committed import reads its files without writing the folder while it
+# waits and runs, and nothing bounds how long that takes, so the cutoff is set
+# far past any real import rather than derived from one.
+_STAGING_LEFTOVER_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+
 
 class MaintenanceMixin:
-    """Startup missing-picture cleanup and video-copy sweep for ``Server``."""
+    """Startup missing-picture cleanup and leftover sweeps for ``Server``."""
 
     def _cleanup_missing_pictures(self):
         def fetch_pictures(session):
@@ -162,3 +175,41 @@ class MaintenanceMixin:
                 logger.info("Removed a leftover video copy file %s", path)
             except OSError as exc:
                 logger.warning("Could not remove leftover video copy %s: %s", path, exc)
+
+    def _sweep_staging_leftovers(self):
+        """Remove upload staging folders a stopped server left behind.
+
+        A session's folder is removed through that server's record of it, which
+        a restart loses. Nothing stops a second server from working on the same
+        library, so only folders untouched for
+        ``_STAGING_LEFTOVER_MAX_AGE_SECONDS`` go. A failure is logged, never
+        raised.
+        """
+        root = os.path.join(self.vault.image_root, ".staging")
+        # A sweep that deletes must not follow a link out of the library.
+        if os.path.islink(root):
+            logger.warning("Not sweeping import staging %s: it is a link", root)
+            return
+        try:
+            entries = list(os.scandir(root))
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.warning("Could not list import staging in %s: %s", root, exc)
+            return
+        cutoff = time.time() - _STAGING_LEFTOVER_MAX_AGE_SECONDS
+        for entry in entries:
+            if not _STAGING_ID.fullmatch(entry.name):
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                    continue
+                shutil.rmtree(entry.path)
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove import staging %s: %s", entry.path, exc
+                )
+                continue
+            logger.info("Removed import staging %s left by an earlier run", entry.path)

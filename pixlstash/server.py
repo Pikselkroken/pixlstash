@@ -1613,6 +1613,7 @@ class Server(
         if Server.DEFAULT_CLEANUP_MISSING_PICTURES:
             await loop.run_in_executor(None, self._cleanup_missing_pictures)
         await loop.run_in_executor(None, self._sweep_video_copies)
+        await loop.run_in_executor(None, self._sweep_staging_leftovers)
         # Thumbnail generation is NOT run here anymore. It used to block startup
         # (awaited before vault.start()), which on a large library - or after the
         # v1.8.0 upgrade reset thumbnails to NULL - held the server unusable for
