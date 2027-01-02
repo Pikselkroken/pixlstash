@@ -122,7 +122,7 @@ describe("Lightbox opened before the grid streams in", () => {
         ?.stack_count,
     ).toBe(3);
     expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
-      "1 of 3 in this stack",
+      "1 / 3 in this stack",
     );
   });
 });
@@ -174,7 +174,7 @@ describe("Lightbox opened while the grid streams in", () => {
         ?.stack_count,
     ).toBe(3);
     expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
-      "1 of 3 in this stack",
+      "1 / 3 in this stack",
     );
   });
 });

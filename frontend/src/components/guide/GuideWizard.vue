@@ -71,6 +71,9 @@ watch(step, () => (scrolledTo = null));
 let frame = 0;
 const PAD = 4;
 
+const foldedHead = (el) =>
+  el.closest(".fold-section__clip[inert]")?.previousElementSibling ?? el;
+
 function visibleMatches(selector) {
   let nodes;
   try {
@@ -79,7 +82,8 @@ function visibleMatches(selector) {
     console.error("Guide: a step's target is not a valid selector:", selector, e);
     return [];
   }
-  return [...nodes].filter((el) => {
+  // A control in a folded section (FoldSection) is reached by its head.
+  return [...nodes].map(foldedHead).filter((el) => {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && !el.closest(".gwz");
   });
