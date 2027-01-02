@@ -130,6 +130,7 @@
       :keep-cover-only-stack-count="keepCoverOnlyStackCount"
       :keep-cover-only-lock-reason="keepCoverOnlyLockReason"
       :grouping-lock-reason="partialStackGroupingReason"
+      :selected-closed-stack-ids="selectedClosedStackIds"
       :rotate-block-reason="selectionRotateBlockReason"
       :compare-block-reason="selectionCompareBlockReason"
       :seed-cluster-reason="seedClusterReason"
@@ -1274,6 +1275,7 @@
           :keep-cover-only-stack-count="keepCoverOnlyStackCount"
           :keep-cover-only-lock-reason="keepCoverOnlyLockReason"
           :grouping-lock-reason="partialStackGroupingReason"
+          :selected-closed-stack-ids="selectedClosedStackIds"
           :rotate-block-reason="selectionRotateBlockReason"
           :compare-block-reason="selectionCompareBlockReason"
           :seed-cluster-reason="seedClusterReason"
@@ -3797,9 +3799,27 @@ async function removeFromGroup() {
     selectionStore.selectedCharacter !== UNASSIGNED_PICTURES_ID
   ) {
     const requests = [];
-    if (pictureIds.length) {
+    // One id for the whole gesture, so it is one undo step.
+    const batchId = newOperationBatchId();
+    // A closed stack's cover stands for all its members. One picture of an
+    // opened stack, or of a stack the view lists picture by picture, is
+    // just itself.
+    const covers = selectedClosedStackIds.value;
+    const coverIds = new Set(covers);
+    const singles = pictureIds.filter((id) => !coverIds.has(id));
+    if (covers.length) {
       requests.push(
-        removeCharacterFaces(selectionStore.selectedCharacter, pictureIds),
+        removeCharacterFaces(selectionStore.selectedCharacter, covers, {
+          expandStacks: true,
+          batchId,
+        }),
+      );
+    }
+    if (singles.length) {
+      requests.push(
+        removeCharacterFaces(selectionStore.selectedCharacter, singles, {
+          batchId,
+        }),
       );
     }
     if (faceIds.length) {
@@ -3807,6 +3827,7 @@ async function removeFromGroup() {
         removeCharacterFacesByFaceId(
           selectionStore.selectedCharacter,
           faceIds,
+          { batchId },
         ),
       );
     }
@@ -5863,6 +5884,14 @@ const selectedExpandedCount = computed(() => {
   }
   return total;
 });
+
+// The selected cards that stand for a whole closed stack, for the menus whose
+// person picker removes from the same selection as removeFromGroup.
+const selectedClosedStackIds = computed(() =>
+  selectedImageIds.value.filter((id) =>
+    deleteTakesWholeStack(gridCardById.value.get(String(id))),
+  ),
+);
 
 // What the Scrapheap button will take, counted the way deleteSelected resolves
 // the selection: a collapsed stack whole, any other tile alone. In the

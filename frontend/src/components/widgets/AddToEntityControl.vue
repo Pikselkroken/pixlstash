@@ -298,7 +298,7 @@ import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { ancestorsOf } from "../../utils/setTree.js";
 import { errorDetail } from "../../utils/apiError";
-import { API_BASE_URL } from "../../utils/apiClient";
+import { API_BASE_URL, newOperationBatchId } from "../../utils/apiClient";
 import {
   assignmentMessage,
   faceAssignmentOutcome,
@@ -362,6 +362,9 @@ const props = defineProps({
   lastSetKey: { type: String, default: "" },
   includeDeletedMembers: { type: Boolean, default: false },
   expandStacks: { type: Boolean, default: true },
+  // People: which subjects are closed stacks, so unticking a person takes the
+  // whole stack. Every other subject stands for itself; only the grid knows.
+  closedStackIds: { type: Array, default: () => [] },
   placement: { type: String, default: "bottom" },
   forceDark: { type: Boolean, default: false },
   // Ids of locked sets. A locked set can't take or drop members, so its row is
@@ -1494,8 +1497,22 @@ async function toggleCharacter(item) {
 
   if (state === "checked") {
     statusMessage.value = "Removing...";
+    const closed = new Set(props.closedStackIds.map(String));
+    const covers = ids.filter((id) => closed.has(id));
+    const singles = ids.filter((id) => !closed.has(id));
+    // One id for the whole gesture, so it is one undo step.
+    const batchId = newOperationBatchId();
+    const requests = [];
+    if (covers.length) {
+      requests.push(
+        removeCharacterFaces(item.id, covers, { expandStacks: true, batchId }),
+      );
+    }
+    if (singles.length) {
+      requests.push(removeCharacterFaces(item.id, singles, { batchId }));
+    }
     try {
-      await removeCharacterFaces(item.id, ids);
+      await Promise.all(requests);
       statusMessage.value = `Removed from ${item.name}`;
       emit("removed", { characterId: item.id, pictureIds: ids });
       applyOptimisticMembership(item.key, "removed", ids);

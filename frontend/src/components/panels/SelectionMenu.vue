@@ -41,6 +41,7 @@
             type="character"
             placement="right"
             :subject-ids="selectedImageIds"
+            :closed-stack-ids="selectedClosedStackIds"
             :disabled="selectedCount === 0 || !!groupingLockReason"
             :readonly="isReadOnly"
             @added="$emit('add-to-character', $event)"
@@ -573,6 +574,8 @@ const props = defineProps({
   isReadOnly: Boolean,
   isScrapheapView: Boolean,
   groupingLockReason: { type: String, default: null },
+  // The selected cards that stand for a whole closed stack.
+  selectedClosedStackIds: { type: Array, default: () => [] },
   taggerPlugins: { type: Array, default: () => [] },
   captionerPlugins: { type: Array, default: () => [] },
   comfyuiConfigured: Boolean,

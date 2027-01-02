@@ -1065,6 +1065,33 @@ def test_remove_character_face_ids_branch_denied(env, monkeypatch):
     assert r.status_code == 403, r.text
 
 
+def test_remove_character_denied_when_a_stack_sibling_is_out_of_scope(env, monkeypatch):
+    """Asking for the whole stack must authorize the whole expanded mutation."""
+    server, client, picture_ids, character_id = env
+    in_scope, out_of_scope = picture_ids[0], picture_ids[1]
+    _scope_to(monkeypatch, [characters_faces_module], None)
+    stacked = client.post(
+        f"{API}/stacks", json={"picture_ids": [in_scope, out_of_scope]}
+    )
+    assert stacked.status_code == 200, stacked.text
+
+    _scope_to(monkeypatch, [characters_faces_module], {in_scope})
+    whole_stack = client.request(
+        "DELETE",
+        f"{API}/characters/{character_id}/faces",
+        json={"picture_ids": [in_scope], "expand_stacks": True},
+    )
+    assert whole_stack.status_code == 403, whole_stack.text
+
+    # The in-scope picture by itself is still allowed.
+    one_picture = client.request(
+        "DELETE",
+        f"{API}/characters/{character_id}/faces",
+        json={"picture_ids": [in_scope]},
+    )
+    assert one_picture.status_code == 200, one_picture.text
+
+
 def test_assign_face_owner_not_blocked(env, monkeypatch):
     """Owner / unscoped token is not blocked by the face-mutation guard."""
     server, client, picture_ids, character_id = env

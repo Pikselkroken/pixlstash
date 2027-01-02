@@ -261,6 +261,7 @@
             :is-read-only="isReadOnly"
             :is-scrapheap-view="isScrapheapView"
             :grouping-lock-reason="props.groupingLockReason"
+            :selected-closed-stack-ids="props.selectedClosedStackIds"
             :tagger-plugins="props.taggerPlugins"
             :captioner-plugins="props.captionerPlugins"
             :comfyui-configured="props.comfyuiConfigured"
@@ -404,6 +405,8 @@ const props = defineProps({
   seedClusterReason: { type: String, default: null },
   seedPersonName: { type: String, default: null },
   groupingLockReason: { type: String, default: null },
+  // The selected cards that stand for a whole closed stack.
+  selectedClosedStackIds: { type: Array, default: () => [] },
   availablePlugins: { type: Array, default: () => [] },
   taggerPlugins: { type: Array, default: () => [] },
   captionerPlugins: { type: Array, default: () => [] },

@@ -553,6 +553,91 @@ describe("the Scrapheap button's count", () => {
   });
 });
 
+describe("removing a selection from the open person", () => {
+  // A closed stack's cover stands for the whole stack. A tile of an opened one,
+  // or of any stack under a sort that does not fold them, stands for itself.
+  const pictures = [
+    { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+    { id: 3, stack_id: 8, stack_position: 0, stack_count: 2, tags: [] },
+    { id: 4, stack_id: 8, stack_position: 1, stack_count: 2, tags: [] },
+    { id: 5, stack_id: null, tags: [] },
+  ];
+
+  async function preparePerson(selected, stubs) {
+    await prepareGrid(stubs);
+    const grid = wrapper.vm.$.setupState;
+    useSelectionStore().selectedCharacter = 9;
+    await flushPromises();
+    wrapper.vm.allGridImages = pictures;
+    grid.lastFetchedGridImages = pictures;
+    grid.expandedStackIds = new Set(["8"]);
+    wrapper.vm.selectedImageIds = selected;
+    apiDelete.mockClear();
+    return grid;
+  }
+
+  it("takes the person off all of a closed stack and one picture of an opened one", async () => {
+    const grid = await preparePerson([1, 3, 5]);
+    grid.selectedFaceIds = [{ imageId: 6, faceIdx: 0, faceId: 77 }];
+
+    await grid.removeFromGroup();
+    await flushPromises();
+
+    expect(apiDelete.mock.calls.map(([url, config]) => [url, config.data])).toEqual([
+      ["/characters/9/faces", { picture_ids: [1], expand_stacks: true }],
+      ["/characters/9/faces", { picture_ids: [3, 5] }],
+      ["/characters/9/faces", { face_ids: [77] }],
+    ]);
+    // One click is one undo step.
+    const batchIds = apiDelete.mock.calls.map(
+      ([, config]) => config.headers["X-Operation-Batch-Id"],
+    );
+    expect(batchIds[0]).toMatch(/^cli-/);
+    expect(new Set(batchIds).size).toBe(1);
+  });
+
+  it("takes the person off only the selected picture when the sort does not fold stacks", async () => {
+    const grid = await preparePerson([1]);
+    grid.loadFoldsStacks = false;
+
+    await grid.removeFromGroup();
+    await flushPromises();
+
+    expect(apiDelete.mock.calls.map(([, config]) => config.data)).toEqual([
+      { picture_ids: [1] },
+    ]);
+  });
+
+  // Unticking the person in a menu is the same removal, and only the grid knows
+  // which cards are closed stacks.
+  it("tells the person picker of both menus which selected cards are closed stacks", async () => {
+    const slots = (...names) => ({
+      template: `<div>${names.map((n) => `<slot name="${n}" :props="{}" />`).join("")}<slot /></div>`,
+    });
+    const grid = await preparePerson([1, 3, 5], {
+      GridActionPill: slots("selection"),
+      ImageGridContextMenu: false,
+      SelectionBar: false,
+      SelectionMenu: false,
+      Tooltip: slots("activator"),
+      teleport: true,
+    });
+    grid.contextMenuVisible = true;
+    await flushPromises();
+    const told = () =>
+      wrapper
+        .findAllComponents({ name: "AddToEntityControl" })
+        .filter((picker) => picker.props("type") === "character")
+        .map((picker) => picker.props("closedStackIds"));
+
+    expect(told()).toEqual([[1], [1]]);
+
+    grid.loadFoldsStacks = false;
+    await flushPromises();
+    expect(told()).toEqual([[], []]);
+  });
+});
+
 describe("rapid lightbox deletes", () => {
   it("previews distinct gestures immediately and commits them in order", async () => {
     await prepareGrid();

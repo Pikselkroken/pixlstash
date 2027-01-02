@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 vi.mock("../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
   apiClient: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  operationBatchHeaders: (batchId) => (batchId ? { headers: { batchId } } : {}),
 }));
 
 import { apiClient } from "../utils/apiClient";
@@ -124,6 +125,17 @@ describe("api/characters", () => {
     await removeCharacterFaces(2, [7, 8]);
     expect(apiClient.delete).toHaveBeenCalledWith("/characters/2/faces", {
       data: { picture_ids: [7, 8] },
+    });
+  });
+
+  // The server takes ids as named unless the caller says one stands for its
+  // whole stack.
+  it("removeCharacterFaces asks for whole stacks only when told to", async () => {
+    apiClient.delete.mockResolvedValue({ data: {} });
+    await removeCharacterFaces(2, [7], { expandStacks: true, batchId: "cli-1" });
+    expect(apiClient.delete).toHaveBeenCalledWith("/characters/2/faces", {
+      data: { picture_ids: [7], expand_stacks: true },
+      headers: { batchId: "cli-1" },
     });
   });
 

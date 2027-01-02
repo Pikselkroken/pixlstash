@@ -598,7 +598,12 @@ def create_router(server) -> APIRouter:
     @router.delete(
         "/characters/{character_id}/faces",
         summary="Unassign faces from character",
-        description="Removes character assignment from provided face ids or from faces in provided picture ids.",
+        description=(
+            "Removes character assignment from provided face ids or from faces in "
+            "provided picture ids. `picture_ids` names exactly those pictures; send "
+            "`expand_stacks: true` to also take the character off every other live "
+            "picture in their stacks."
+        ),
         response_model=CharacterFaceAssignmentResponse,
     )
     def remove_character_from_faces(
@@ -607,16 +612,23 @@ def create_router(server) -> APIRouter:
         origin_client_id = getattr(request.state, "origin_client_id", None)
         face_ids = payload.get("face_ids", None)
         picture_ids = payload.get("picture_ids", None)
+        expand_stacks = payload.get("expand_stacks", False)
         if not isinstance(face_ids, list) and not isinstance(picture_ids, list):
             raise HTTPException(
                 status_code=400,
                 detail="Must send a list of picture_ids or face_ids",
             )
+        if not isinstance(expand_stacks, bool):
+            raise HTTPException(status_code=400, detail="expand_stacks must be a bool")
         # Scope guard (BOLA): a write-capable resource-scoped token may only
         # unassign faces on pictures within its granted resource. Covers both
         # the face_ids and picture_ids branches.
         _enforce_face_mutation_scope(
-            server, request, face_ids=face_ids, picture_ids=picture_ids
+            server,
+            request,
+            face_ids=face_ids,
+            picture_ids=picture_ids,
+            expand_stacks=expand_stacks,
         )
 
         def remove_faces_from_character(
@@ -627,6 +639,8 @@ def create_router(server) -> APIRouter:
         ):
             faces = []
             if picture_ids:
+                if expand_stacks:
+                    picture_ids = expand_picture_ids_to_stacks(session, picture_ids)
                 for pic_id in picture_ids:
                     pic_faces = Face.find(session, picture_id=pic_id)
                     for face in pic_faces:
@@ -644,9 +658,10 @@ def create_router(server) -> APIRouter:
             session.flush()
             return [face.picture_id for face in faces]
 
-        # Unlike the assign above, this handler does not expand to stacks, so the
-        # snapshot covers exactly the requested pictures - plus the pictures of a
-        # face-id-addressed request, resolved on the mutation's own session.
+        # Unlike the assign above, this handler expands to stacks only on request:
+        # the grid removes one member of an opened stack by itself. The snapshot
+        # covers the same pictures - plus the pictures of a face-id-addressed
+        # request, resolved on the mutation's own session.
         unassigned_picture_ids, _operation = (
             operation_log_service.run_recorded_metadata_task(
                 server.vault,
@@ -657,6 +672,7 @@ def create_router(server) -> APIRouter:
                 op_type="characters.unassign",
                 picture_ids=picture_ids,
                 resolve_picture_ids=_picture_ids_for_faces(face_ids),
+                expand_stacks=expand_stacks,
                 summary="Unassigned pictures from a character",
                 **operation_log_service.request_context(request),
             )

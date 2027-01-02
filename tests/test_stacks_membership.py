@@ -260,6 +260,49 @@ def test_dragging_stack_to_character_moves_every_member():
         gc.collect()
 
 
+def test_removing_a_person_takes_the_whole_stack_only_when_asked():
+    """The grid names a closed stack by its cover and one member of an opened
+    stack by that member, so the unassign route has to serve both. Undo brings
+    back every member the removal reached."""
+    temp_dir, client, server = _setup()
+    try:
+        ids = _import_pictures(
+            client, ["Reference1.png", "Reference2.png", "Reference3.png"]
+        )
+        person = client.post("/characters", json={"name": "Person"}).json()[
+            "character"
+        ]["id"]
+        for pid in ids:
+            _add_face(server, pid, person)
+        _stack(client, ids)
+        everyone = {pid: person for pid in ids}
+        nobody = {pid: None for pid in ids}
+        faces_url = f"/api/v1/characters/{person}/faces"
+
+        resp = client.request(
+            "DELETE", faces_url, json={"picture_ids": [ids[0]], "expand_stacks": True}
+        )
+        assert resp.status_code == 200, resp.text
+        assert _face_character_ids(server, ids) == nobody
+
+        resp = client.post("/operations/undo", json={})
+        assert resp.status_code == 200, resp.text
+        assert _face_character_ids(server, ids) == everyone
+
+        resp = client.request("DELETE", faces_url, json={"picture_ids": [ids[1]]})
+        assert resp.status_code == 200, resp.text
+        assert _face_character_ids(server, ids) == {**everyone, ids[1]: None}
+
+        resp = client.request(
+            "DELETE", faces_url, json={"picture_ids": [ids[0]], "expand_stacks": "no"}
+        )
+        assert resp.status_code == 400, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_stacking_unions_project_membership():
     """A picture joining a stack reconciles the stack to the union of members'
     project memberships (so the stack is consistent again)."""

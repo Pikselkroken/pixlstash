@@ -14,6 +14,7 @@ vi.mock("../../utils/apiClient", async () => {
     API_BASE_URL: "/api/v1",
     apiClient: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
     isReadOnly: ref(false),
+    newOperationBatchId: () => "cli-1",
     onSessionReset: () => () => {},
     sessionContext: ref(null),
   };
@@ -38,7 +39,7 @@ vi.mock("../../api/projects", () => ({
 
 import AddToEntityControl from "./AddToEntityControl.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
-import { addCharacterFaces } from "../../api/characters";
+import { addCharacterFaces, removeCharacterFaces } from "../../api/characters";
 
 const PEOPLE = [
   { id: 7, name: "Wren" },
@@ -55,13 +56,14 @@ beforeEach(() => {
   membership.character_assignments = {};
 });
 
-async function openPicker() {
+async function openPicker(props = {}) {
   const wrapper = mount(AddToEntityControl, {
     props: {
       type: "set",
       subjectIds: ["10", "11"],
       backendUrl: "http://x",
       allowCreate: true,
+      ...props,
     },
     global: {
       stubs: { "v-icon": true, Tooltip: true, teleport: true },
@@ -141,6 +143,37 @@ describe("the pinned person block", () => {
     await create.trigger("click");
     expect(wrapper.emitted("create")).toEqual([[{ characterId: null, name: "" }]]);
     wrapper.unmount();
+  });
+});
+
+describe("unticking a person", () => {
+  async function untick(props) {
+    membership.character_assignments = { 8: ["10", "11"] };
+    membership.pictures_with_faces = ["10", "11"];
+    removeCharacterFaces.mockClear();
+    const wrapper = await openPicker({ type: "character", ...props });
+    await wrapper
+      .findAll(".ate-item")
+      .find((b) => b.text().includes("Juno"))
+      .trigger("click");
+    await flushPromises();
+    wrapper.unmount();
+    return removeCharacterFaces.mock.calls;
+  }
+
+  // Under a sort that does not fold stacks every member is its own card, so
+  // the pictures beside it in its stack were not picked.
+  it("takes only the pictures named when none is a closed stack", async () => {
+    const calls = await untick();
+    expect(calls).toEqual([[8, ["10", "11"], { batchId: "cli-1" }]]);
+  });
+
+  it("takes a closed stack whole and a single picture alone, as one undo step", async () => {
+    const calls = await untick({ closedStackIds: [10] });
+    expect(calls).toEqual([
+      [8, ["10"], { expandStacks: true, batchId: "cli-1" }],
+      [8, ["11"], { batchId: "cli-1" }],
+    ]);
   });
 });
 

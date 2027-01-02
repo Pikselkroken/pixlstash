@@ -397,6 +397,7 @@
               placement="right"
               allow-create
               :subject-ids="selectedImageIds"
+              :closed-stack-ids="selectedClosedStackIds"
               :disabled="!selectedImageIds.length || !!groupingLockReason"
               :readonly="isReadOnly"
               @added="emit('add-to-character', $event)"
@@ -1013,6 +1014,8 @@ const props = defineProps({
   // the same rule the shipped Delete item follows.
   keepCoverOnlyLockReason: { type: String, default: null },
   groupingLockReason: { type: String, default: null },
+  // The selected cards that stand for a whole closed stack.
+  selectedClosedStackIds: { type: Array, default: () => [] },
   // Reason string when NOTHING in the selection can be rotated in place (every
   // picture is a WebP/TIFF/BMP/GIF/video, or lives in a reference folder), used
   // as the rotate items' tooltip. Null while at least one can: a mixed

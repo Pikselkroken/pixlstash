@@ -1,0 +1,1 @@
+- Removing a closed stack from a person now takes every picture of the stack off that person, not only the cover.
