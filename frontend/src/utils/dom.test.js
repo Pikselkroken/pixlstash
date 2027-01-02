@@ -1,6 +1,11 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 
-import { cssDurationMs, cssLengthPx } from "./dom.js";
+import {
+  cssDurationMs,
+  cssLengthPx,
+  focusedControlOwnsKey,
+  isTypingTarget,
+} from "./dom.js";
 
 const styleOf = (value) => ({ getPropertyValue: () => value });
 
@@ -38,5 +43,49 @@ describe("cssLengthPx", () => {
 
   it("falls back when nothing is laid out", () => {
     expect(cssLengthPx("--control-h-bar", 32)).toBe(32);
+  });
+});
+
+const element = (html) => {
+  const host = document.createElement("div");
+  host.innerHTML = html;
+  return host.firstElementChild;
+};
+
+describe("isTypingTarget", () => {
+  it("counts a text field and the controls that own their letters or arrows", () => {
+    for (const html of [
+      "<input>",
+      '<input type="search">',
+      '<input type="radio">',
+      "<textarea></textarea>",
+      "<select></select>",
+      '<div role="textbox"></div>',
+    ]) {
+      expect(isTypingTarget(element(html)), html).toBe(true);
+    }
+  });
+
+  it("does not count a checkbox, which takes no text", () => {
+    expect(isTypingTarget(element('<input type="checkbox">'))).toBe(false);
+    expect(
+      isTypingTarget(element('<input type="checkbox" role="switch">')),
+    ).toBe(false);
+  });
+
+  it("does not count a slider, which takes no text", () => {
+    expect(isTypingTarget(element('<input type="range">'))).toBe(false);
+  });
+});
+
+describe("focusedControlOwnsKey", () => {
+  it("leaves a slider the keys that move it, and no letter", () => {
+    const slider = element('<input type="range">');
+    const button = element("<button></button>");
+    for (const key of ["ArrowLeft", "ArrowUp", "Home", "PageDown"]) {
+      expect(focusedControlOwnsKey({ key, target: slider }), key).toBe(true);
+      expect(focusedControlOwnsKey({ key, target: button }), key).toBe(false);
+    }
+    expect(focusedControlOwnsKey({ key: "f", target: slider })).toBe(false);
   });
 });

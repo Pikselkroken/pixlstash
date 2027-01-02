@@ -235,7 +235,11 @@ const SessionStub = {
     const handleKey = vi.fn(() => true);
     expose({ handleKey });
     SessionStub.lastHandleKey = handleKey;
-    return () => h("div", { class: "session-stub" });
+    return () =>
+      h("div", { class: "session-stub" }, [
+        h("input", { type: "checkbox" }),
+        h("input", { type: "text" }),
+      ]);
   },
 };
 
@@ -267,14 +271,14 @@ async function mountOverlayWithSession() {
   return { store, w };
 }
 
-function press(key, init = {}) {
+function press(key, init = {}, target = window) {
   const event = new KeyboardEvent("keydown", {
     key,
     bubbles: true,
     cancelable: true,
     ...init,
   });
-  window.dispatchEvent(event);
+  target.dispatchEvent(event);
   return event;
 }
 
@@ -456,5 +460,48 @@ describe("ReviewSessionsOverlay - the tag panel", () => {
       trigger.remove();
       w.unmount();
     }
+  });
+});
+
+// "Pretend this is fun" is a checkbox beside the decision buttons, and it
+// keeps focus once ticked.
+describe("ReviewSessionsOverlay - decision keys with a checkbox focused", () => {
+  it("still sends the decision keys to the card", async () => {
+    const { w } = await mountOverlayWithSession();
+    const box = w.find('input[type="checkbox"]').element;
+    box.focus();
+
+    const event = press("y", {}, box);
+    expect(SessionStub.lastHandleKey).toHaveBeenCalledWith("y");
+    expect(event.defaultPrevented).toBe(true);
+    w.unmount();
+  });
+
+  it("leaves the keys to a text field", async () => {
+    const { w } = await mountOverlayWithSession();
+    const field = w.find('input[type="text"]').element;
+    field.focus();
+
+    const event = press("y", {}, field);
+    expect(SessionStub.lastHandleKey).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+    w.unmount();
+  });
+});
+
+describe("review completion", () => {
+  it("opens the tips of its buttons below them, clear of the tally above", async () => {
+    // Focus moves to End review when the queue runs dry, and a tip opens on
+    // focus. One above the button covered the review's result.
+    const store = seedEmpty(useReviewSessionsStore());
+    store.queues = { sess1: { items: [], loading: false, error: null } };
+    const w = mountSession();
+    await nextTick();
+
+    const row = w.find(".rs-state--done .rs-state-actions");
+    const tips = row.findAllComponents(TooltipStub);
+    expect(tips.length).toBeGreaterThan(0);
+    for (const tip of tips) expect(tip.props("location")).toBe("bottom");
+    w.unmount();
   });
 });

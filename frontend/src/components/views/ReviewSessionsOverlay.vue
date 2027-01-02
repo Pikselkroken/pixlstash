@@ -195,6 +195,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useProjectStore } from "../../stores/useProjectStore";
+import { isEditableElement } from "../../utils/dom.js";
 import { undoKeyHint } from "../../utils/shortcutHints";
 import { API_BASE_URL, isReadOnly } from "../../utils/apiClient";
 import { useOperationStore } from "../../stores/useOperationStore";
@@ -512,10 +513,7 @@ function onZoomClick() {
 // Genuine text entry only - NOT <select> (see the old overlay's select-blur
 // fix: a focused select must not swallow decision keys into its type-ahead).
 function isEditable(el) {
-  if (!(el instanceof HTMLElement)) return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA";
+  return isEditableElement(el) && el.tagName !== "SELECT";
 }
 
 /**

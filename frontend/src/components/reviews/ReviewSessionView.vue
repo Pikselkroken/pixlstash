@@ -112,6 +112,7 @@
             <Tooltip
               text="End the review and go back to the board"
               activator="parent"
+              location="bottom"
             />
             <v-icon size="16">mdi-stop-circle-outline</v-icon> End review
           </button>
@@ -160,6 +161,7 @@
             <Tooltip
               text="End the review and go back to the board"
               activator="parent"
+              location="bottom"
             />
             <v-icon size="16">mdi-stop-circle-outline</v-icon> End review
           </button>
@@ -172,6 +174,7 @@
             <Tooltip
               text="Put the cards you skipped back in the queue"
               activator="parent"
+              location="bottom"
             />
             <v-icon size="16">mdi-restart</v-icon> Reopen
             {{ reopenableSkips }} skipped
