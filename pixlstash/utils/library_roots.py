@@ -108,6 +108,16 @@ ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL = (
 )
 
 
+#: Said of an added watch folder that deletes after import, on its row, when it
+#: overlaps a reference folder of another library. That folder is not named, for
+#: the reason above.
+ADDED_FOLDER_WOULD_DELETE_ANOTHER_LIBRARYS_FILES_DETAIL = (
+    "Another library shows the pictures in this folder from where they are, and "
+    "this watch folder deletes the originals after import, so nothing is "
+    "imported from it. Set After import to Keep original to import them."
+)
+
+
 def added_folder_overlaps_folder_detail(other: str) -> str:
     """Said of an added watch folder, on its row, when it overlaps *other*.
 
@@ -165,14 +175,17 @@ def watch_and_reference_folders(vault) -> list[str]:
     ]
 
 
-def other_libraries_watch_and_reference_folders(registry, vault) -> list[str]:
+def other_libraries_watch_and_reference_folders(
+    registry, vault, kinds: tuple[str, ...] = ("import_folder", "reference_folder")
+) -> list[str]:
     """The watch and reference folders of every registered library but *vault*.
 
     Read from each library's vault file, as the registry's own overlap check
     reads them. A folder export into another library's reference folder comes
     back as duplicates on that library's next scan, and into its watch folder
     is imported, or deleted after import, there (#4574). Detached libraries
-    count, for the reason :func:`library_folders` gives.
+    count, for the reason :func:`library_folders` gives. *kinds* is passed to
+    :func:`~pixlstash.hub.registry.read_vault_folder_roots`.
 
     Raises:
         LibraryError: A vault could not be read just now (locked, busy).
@@ -184,7 +197,7 @@ def other_libraries_watch_and_reference_folders(registry, vault) -> list[str]:
         # The active library's folders come from its open vault instead.
         if os.path.realpath(library.path) == active:
             continue
-        roots.extend(read_vault_folder_roots(library.path))
+        roots.extend(read_vault_folder_roots(library.path, kinds))
     return roots
 
 
@@ -326,9 +339,12 @@ def refuse_overlapping_folder(
     Callers hold :data:`~pixlstash.hub.registry.FOLDER_OVERLAP_LOCK` from this
     check until their write commits; see :func:`holding_folder_overlap_lock`.
 
-    Only the active library's watch and reference folders are known here;
-    another library's live in ITS vault, which is the same limit
-    :func:`library_content_roots` documents.
+    Only the active library's watch and reference folders are checked: two
+    libraries may show the same folder. The one harmful pair, a watch folder that
+    deletes after import over another library's reference folder, is refused by
+    the scan
+    (:func:`~pixlstash.tasks.missing_watch_folder_import_finder.watch_folder_refusal`),
+    since deleting can be turned on later.
 
     Args:
         path: The folder a caller wants to register or repoint to.

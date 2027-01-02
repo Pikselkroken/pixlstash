@@ -40,8 +40,13 @@ from fastapi.testclient import TestClient
 from pixlstash.cli import EXIT_OK
 from pixlstash.cli import main as cli_main
 
+from pixlstash.db_models.import_folder import ImportFolder
+from pixlstash.hub.registry import LibraryError
 from pixlstash.server import Server
 from pixlstash.services import folder_structure_commit_service as svc
+from pixlstash.tasks.missing_watch_folder_import_finder import (
+    MissingWatchFolderImportFinder,
+)
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 
 
@@ -441,8 +446,6 @@ def test_a_folder_export_refuses_another_librarys_watch_and_reference_folders(
     duplicates on that library's next scan; in its watch folder they are
     imported there, or deleted after import.
     """
-    from pixlstash.hub.registry import LibraryError
-
     other = server.library_registry.create(
         os.path.join(workspace, "library-with-folders-of-its-own"), "OtherFolders"
     )
@@ -483,6 +486,73 @@ def test_a_folder_export_refuses_another_librarys_watch_and_reference_folders(
     ):
         unknown = client.post("/pictures/export/folder", params={"destination": beside})
     assert unknown.status_code == 503, unknown.text
+
+
+def test_a_deleting_watch_folder_leaves_another_librarys_reference_folder_alone(
+    client, server, workspace, monkeypatch
+):
+    """Another library shows the files of its reference folder from where they
+    are. Wrong if a watch folder that deletes after import is scanned at, inside
+    or around such a folder, or if its row does not say why it is not; or if the
+    same folder is refused without deleting, or a deleting one elsewhere is."""
+    other = server.library_registry.create(
+        os.path.join(workspace, "library-with-originals"), "WithOriginals"
+    )
+    around = _mkdir(workspace, "holds-originals")
+    originals = _mkdir(around, "originals")
+    inside = _mkdir(originals, "2024")
+    elsewhere = _mkdir(workspace, "camera-card")
+    _insert_folder_row(
+        os.path.join(other.path, "vault.db"), "reference_folder", originals
+    )
+    for folder in (originals, inside, elsewhere):
+        with open(os.path.join(folder, "own.png"), "wb") as fh:
+            fh.write(b"png")
+
+    def scanned(folder, *, delete_after_import):
+        finder = MissingWatchFolderImportFinder(None, vault=server.vault)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+        rows = [
+            ImportFolder(
+                id=1,
+                folder=folder,
+                label="watched",
+                delete_after_import=delete_after_import,
+            )
+        ]
+        tasks = [finder._find_task_from_db(rows) for _ in range(2)]
+        return any(task is not None for task in tasks)
+
+    for folder in (originals, inside, around):
+        assert not scanned(folder, delete_after_import=True), folder
+        assert scanned(folder, delete_after_import=False), folder
+    assert scanned(elsewhere, delete_after_import=True)
+
+    # While that library cannot be read, its folders are unknown.
+    with mock.patch(
+        "pixlstash.utils.library_roots.read_vault_folder_roots",
+        side_effect=LibraryError("test-induced vault read failure"),
+    ):
+        assert not scanned(elsewhere, delete_after_import=True)
+        assert scanned(elsewhere, delete_after_import=False)
+
+    # Its row says why. Deleting is turned on after the add, which the add's
+    # check cannot see, and the folder is empty, so nothing is imported here.
+    empty = _mkdir(originals, "empty")
+    added = _add_import_folder(client, empty, "over-originals")
+    assert added.status_code == 200, added.text
+
+    def reason():
+        rows = client.get("/import-folders").json()["folders"]
+        return next(row["refused"] for row in rows if row["folder"] == empty)
+
+    assert reason() is None
+    changed = client.patch(
+        f"/import-folders/{added.json()['id']}", json={"delete_after_import": True}
+    )
+    assert changed.status_code == 200, changed.text
+    assert "Another library shows the pictures in this folder" in reason()
 
 
 def test_other_libraries_folders_skip_the_open_library(server, workspace):
