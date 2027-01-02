@@ -1,0 +1,1 @@
+- Fixed: a link made from the sidebar opens on the set, person or project it shares. Before, it opened on the page you were on when you made it.

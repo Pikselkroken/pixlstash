@@ -103,3 +103,46 @@ it("ends a link at the end of the chosen day on this device", async () => {
     vi.unstubAllEnvs();
   }
 });
+
+// The sidebar shares any row from any page, so the page behind the dialog says
+// nothing about what the link covers.
+describe("the address of a new link", () => {
+  async function linkFor(props) {
+    window.history.pushState({}, "", "/duplicates");
+    try {
+      const wrapper = await dialog(props);
+      await create(wrapper);
+      return wrapper.find(".share-dialog-url").text();
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  }
+
+  it.each([
+    ["picture_set", 9, "/set/9"],
+    ["character", 7, "/character/7"],
+    ["project", 5, "/project/5"],
+    [null, null, "/"],
+  ])("opens a %s link (id %s) on %s", async (resourceType, resourceId, path) => {
+    expect(await linkFor({ resourceType, resourceId })).toBe(
+      `${window.location.origin}${path}?token=test-token`,
+    );
+  });
+
+  // The config file can hold a public URL with spaces or a trailing slash.
+  it.each([
+    [
+      "gallery",
+      { resourceType: "picture_set", resourceId: 9 },
+      "https://share.example.com/set/9?token=test-token",
+    ],
+    [
+      "direct picture",
+      { resourceFormat: "PNG" },
+      "https://share.example.com/share/test-token.png",
+    ],
+  ])("trims the public URL of a %s link", async (_kind, props, expected) => {
+    const publicUrl = " https://share.example.com/ ";
+    expect(await linkFor({ ...props, publicUrl })).toBe(expected);
+  });
+});

@@ -9,6 +9,7 @@ import {
   firstExpiryDay,
   lastExpiryDay,
 } from "../../utils/expiryDay";
+import { galleryShareUrl, shareOrigin } from "../../utils/shareLink";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppInput from "../widgets/AppInput.vue";
@@ -105,11 +106,15 @@ async function confirmCreate() {
     const tok = created?.token
     if (!tok) throw new Error('No token returned')
 
-    const origin = props.publicUrl || window.location.origin
     if (props.resourceFormat) {
-      url.value = `${origin}/share/${tok}.${props.resourceFormat.toLowerCase()}`
+      url.value = `${shareOrigin(props.publicUrl)}/share/${tok}.${props.resourceFormat.toLowerCase()}`
     } else {
-      url.value = `${origin}${window.location.pathname}?token=${tok}`
+      url.value = galleryShareUrl({
+        publicUrl: props.publicUrl,
+        resourceType: props.resourceType,
+        resourceId: props.resourceId,
+        token: tok,
+      })
     }
     token.value = tok
 

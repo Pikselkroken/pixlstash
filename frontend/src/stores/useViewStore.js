@@ -322,11 +322,11 @@ function sameNumIds(a, b) {
  * Narrow a parsed view's PROJECT scope to what the current credential may ask
  * for (issue #717).
  *
- * A share link carries whatever pathname the owner happened to be standing on
- * when they minted it: Settings is a dialog rather than a route, so a token
- * created while browsing `/project/5` produces `/project/5?token=…`. The route
- * stays the single source of truth for what the grid shows, but only within
- * what the credential can see. A `character` / `picture_set` / `picture` token
+ * A share link can name a page its token does not cover: links used to carry
+ * the page the owner was standing on (`/project/5?token=…` for a set), those are
+ * still out there, and a recipient can type any URL. The route stays the single
+ * source of truth for what the grid shows, but only within what the credential
+ * can see. A `character` / `picture_set` / `picture` token
  * has an empty visible-project set server-side, so `project_id` from such a
  * session is a guaranteed 403 and a silently empty grid.
  *
@@ -365,9 +365,9 @@ function scopeProjectToSession(view, ctx) {
  * filter by.
  *
  * The server refuses a scoped token's set filter for a set outside the token's
- * own sets, and a person, set or project link shared from the sidebar carries
- * the owner's current page (see `scopeProjectToSession`), so it can open on
- * `/set/5?token=…`. The URL's sets the token can see are kept and the rest
+ * own sets, and a link can name a page its token does not cover (see
+ * `scopeProjectToSession`), so it can open on `/set/5?token=…`.
+ * The URL's sets the token can see are kept and the rest
  * dropped: a `picture_set` token sees its own set (and filters by it when the
  * URL names none it can see), a `project` token sees the sets linked to its
  * project, which are the sets `GET /picture_sets` returned it, and keeps every

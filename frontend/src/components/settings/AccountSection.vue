@@ -24,6 +24,7 @@ import SettingsSection from "./SettingsSection.vue";
 import ConnectAgentDialog from "./ConnectAgentDialog.vue";
 import { errorDetail } from "../../utils/apiError";
 import { expiryDayError, expiryTime } from "../../utils/expiryDay";
+import { galleryShareUrl } from "../../utils/shareLink";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
@@ -74,11 +75,11 @@ const shareLinkCopied = ref(false);
 // that token, not whatever the form says afterwards. Null is the whole library.
 const createdShareResource = ref(null);
 
-// The route and the reveal wording for each kind of resource a share covers.
-const SHARE_RESOURCES = {
-  picture_set: { route: "set", label: "picture set" },
-  character: { route: "character", label: "character" },
-  project: { route: "project", label: "project" },
+// The reveal wording for each kind of resource a share covers.
+const SHARE_LABELS = {
+  picture_set: "picture set",
+  character: "character",
+  project: "project",
 };
 
 
@@ -196,25 +197,20 @@ async function loadShareResourceOptions(type) {
 
 const shareUrl = computed(() => {
   if (!newlyCreatedToken.value || tokenScope.value !== "READ") return null;
-  // Prefer the configured public URL (Settings › Privacy & sharing) so the
-  // link works from outside the LAN.
-  // Trimmed here too: the store holds whatever the config file says, and a
-  // trailing slash there would double the one the path starts with.
-  const origin =
-    prefs.publicUrl?.trim().replace(/\/$/, "") || window.location.origin;
-  // The link opens on what the token covers, never on the page behind
-  // Settings: a whole-library link minted on /set/10 looked like a share of
-  // set 10, and a set link minted there opened on the wrong set.
   const res = createdShareResource.value;
-  const path = res ? `/${SHARE_RESOURCES[res.type].route}/${res.id}` : "/";
-  return `${origin}${path}?token=${newlyCreatedToken.value}`;
+  return galleryShareUrl({
+    publicUrl: prefs.publicUrl,
+    resourceType: res?.type,
+    resourceId: res?.id,
+    token: newlyCreatedToken.value,
+  });
 });
 
 // What the reveal says the link gives access to.
 const shareAccessText = computed(() => {
   const res = createdShareResource.value;
   return res
-    ? `the chosen ${SHARE_RESOURCES[res.type].label}`
+    ? `the chosen ${SHARE_LABELS[res.type]}`
     : "your whole library";
 });
 
