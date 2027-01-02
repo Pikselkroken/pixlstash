@@ -1487,6 +1487,15 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
       );
       await flush();
       expect(activeConfirm.value).not.toBeNull();
+      // Its keys are the question's: Escape neither clears the selection nor
+      // is taken from the dialog, and Q asks nothing more.
+      for (const key of ["Escape", "q"]) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+      await flush();
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
       // The dialog is teleported out of the panel: Cancel is a press outside it.
       document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       resolveConfirm(false);

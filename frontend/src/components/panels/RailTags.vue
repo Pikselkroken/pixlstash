@@ -1297,8 +1297,9 @@ function onWindowPointerdown(e) {
  */
 function onWindowKeydown(e) {
   if (!hasSelection.value || e.altKey || hidden()) return;
-  // The chip menu, its naming field, or a dialog over the panel takes its own keys.
-  if (contextOpen.value) return;
+  // The chip menu, its naming field, or a dialog over the panel takes its own
+  // keys; so does the question Q or R asks, from the moment it is asked.
+  if (contextOpen.value || askingKey) return;
   if (document.querySelector(".v-overlay--active.v-menu, .v-overlay--active.v-dialog")) {
     return;
   }
