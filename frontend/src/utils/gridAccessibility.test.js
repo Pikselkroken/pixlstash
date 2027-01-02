@@ -11,6 +11,30 @@ describe("pictureGridLabel", () => {
     ).toBe("Picture 雪 portrait.png, 1024 by 768 pixels");
   });
 
+  it("reads the name the picture was imported with, as Info shows it", () => {
+    expect(
+      pictureGridLabel(
+        {
+          id: 7,
+          idx: 3,
+          file_path: "0b7c6a1e-4f2d-4c1a-9e8b-3d5f7a9c1e2b.mp4",
+          original_file_name: "beach day.mp4",
+          width: 320,
+          height: 240,
+        },
+        { video: true },
+      ),
+    ).toBe("Video beach day.mp4, 320 by 240 pixels");
+    // No imported name (a generated picture): the stored file's name, as Info.
+    expect(
+      pictureGridLabel({
+        id: 8,
+        file_path: "C:\\vault\\gen.png",
+        original_file_name: null,
+      }),
+    ).toBe("Picture gen.png");
+  });
+
   it("falls back to the stable grid position without exposing a raw path", () => {
     expect(pictureGridLabel({ id: 7, idx: 3 })).toBe("Picture item 4");
     expect(pictureGridLabel({ id: 7 }, { video: true })).toBe("Video ID 7");

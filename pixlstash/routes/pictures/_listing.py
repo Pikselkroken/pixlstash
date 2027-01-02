@@ -52,6 +52,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
     redact_generation_fields,
+    withhold_original_file_names,
 )
 from pixlstash.utils.query.predicate_filter import (
     NOT_MADE_BY,
@@ -187,6 +188,13 @@ class GridPicture(BaseModel):
     )
     reference_folder_id: int | None = Field(
         None, description="Source reference-folder id for externally-referenced files."
+    )
+    original_file_name: str | None = Field(
+        None,
+        description=(
+            "The file name the picture was imported with, as Info shows it. "
+            "Null when there is none, and for a resource-scoped token."
+        ),
     )
     orientation: int | None = Field(
         None,
@@ -2066,6 +2074,7 @@ def register_routes(router, server):
         )
         _narrow_stack_fields(server, request, pictures)
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        withhold_original_file_names(request, pictures)
         if fields == "grid":
             attach_picture_set_ids(server, request, pictures)
         return pictures
@@ -2188,6 +2197,7 @@ def register_routes(router, server):
         )
         _narrow_stack_fields(server, request, pictures)
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        withhold_original_file_names(request, pictures)
         if fields == "grid":
             attach_picture_set_ids(server, request, pictures)
         sql_count = int(stream_state.get("sql_count", 0))

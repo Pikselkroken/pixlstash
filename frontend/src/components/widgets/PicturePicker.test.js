@@ -201,6 +201,29 @@ describe("choosing", () => {
   });
 });
 
+describe("a tile's name", () => {
+  it("is the name the picture was imported with, as Info shows it", async () => {
+    streamPictures.mockResolvedValue({
+      pictures: [
+        {
+          id: 1,
+          file_path: "/pics/0b7c6a1e-4f2d-4c1a-9e8b-3d5f7a9c1e2b.png",
+          original_file_name: "beach day.png",
+        },
+        { id: 2, file_path: "/pics/generated.png", original_file_name: null },
+      ],
+      done: true,
+      next_offset: 2,
+    });
+    const w = await mountPicker();
+    expect(lastStreamQuery().get("fields")).toBe(
+      "id,file_path,original_file_name",
+    );
+    const names = w.findAll(".pp-cell").map((c) => c.attributes("aria-label"));
+    expect(names).toEqual(["beach day.png", "generated.png"]);
+  });
+});
+
 describe("search", () => {
   it("is the escape hatch: a different endpoint, the same scope", async () => {
     const w = await mountPicker();

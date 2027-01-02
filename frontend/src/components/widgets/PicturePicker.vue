@@ -310,6 +310,7 @@ import {
   streamPictures,
 } from "../../api/pictures";
 import { errorDetail } from "../../utils/apiError";
+import { pictureFileName } from "../../utils/gridAccessibility";
 import { PIL_IMAGE_EXTENSIONS } from "../../utils/media";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -500,11 +501,9 @@ function thumbUrl(pic) {
   return pictureThumbnailUrl(pic.id);
 }
 
-/** What to call a tile in its tooltip: the file's own name, never its path. */
+/** What to call a tile in its tooltip: the name Info shows, never a path. */
 function tileName(pic) {
-  const path = pic.file_path || "";
-  const name = path.split(/[\\/]/).pop();
-  return name || `Picture ${pic.id}`;
+  return pictureFileName(pic) || `Picture ${pic.id}`;
 }
 
 /** The tile's accessible name, which has to carry the unavailable state too. */
@@ -656,7 +655,7 @@ async function load({ append = false } = {}) {
     // (`_listing.py`) - a picker that cannot offer a stacked variant, with
     // nothing on screen saying so, and a list that would then disagree with
     // what the same query returns through search.
-    params.set("fields", "id,file_path");
+    params.set("fields", "id,file_path,original_file_name");
     params.set("sort", "DATE");
     params.set("descending", "true");
     const batch = await streamPictures(params.toString(), {

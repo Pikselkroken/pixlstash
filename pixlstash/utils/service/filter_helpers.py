@@ -775,6 +775,23 @@ def redact_generation_fields(request, payloads: Iterable[dict]) -> None:
                 row[field] = None
 
 
+def withhold_original_file_names(request, payloads: Iterable[dict]) -> None:
+    """Leave ``original_file_name`` out of grid rows, in place, for a
+    resource-scoped token.
+
+    The grid reads the name a picture was imported with as the tile's
+    screen-reader name. A token scoped to a set, project, character or picture
+    gets the rows it was always sent, without the name; the key stays absent,
+    which the routes' ``GridPicture`` model serialises as ``null``. The owner
+    and unscoped tokens are left alone.
+    """
+    if not is_resource_scoped_request(request):
+        return
+    for row in payloads:
+        if isinstance(row, dict):
+            row.pop("original_file_name", None)
+
+
 def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> None:
     """Narrow the scalar ``project_id`` on serialised picture rows, in place.
 
