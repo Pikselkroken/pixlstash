@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { computed, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
+import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useGridStore } from "../../stores/useGridStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 
@@ -115,9 +116,10 @@ describe("grid version refresh throttle", () => {
     wrapper.unmount();
   });
 
-  // A realtime reload that finds the grid scrolled is skipped. When the
-  // window holds it together with a caller's own bump, the caller still gets
-  // its read; a skipped realtime bump on its own still gives none.
+  // A realtime reload that finds the grid scrolled reads in place and skips the
+  // bump that comes with it. When the window holds that bump together with a
+  // caller's own, the caller still gets its read; on its own it gives no
+  // second one.
   it.each([
     ["a held caller bump still reads", true],
     ["a held scrolled realtime bump alone does not", false],
@@ -137,21 +139,64 @@ describe("grid version refresh throttle", () => {
     await settle(3000);
 
     gridStore.refreshGridVersion();
-    await settle(1000);
-    const afterFirst = gridQueryCount();
+    await settle(100);
 
-    // What the realtime layer does, with the scroll check's verdict.
+    // What the realtime layer does, in a grid scrolled down.
+    wrapper.vm.gridEl.scrollTop = 5000;
     gridStore.wsUpdateKey = Date.now();
-    wrapper.vm.skipNextWsRefresh = true;
     gridStore.refreshGridVersion();
-    await settle(50);
+    // The read in place has gone out; the window still holds the bump.
+    await settle(1050);
+    const afterInPlace = gridQueryCount();
     if (withCallerBump) gridStore.refreshGridVersion();
     await settle(3000);
     if (withCallerBump) {
-      expect(gridQueryCount()).toBeGreaterThan(afterFirst);
+      expect(gridQueryCount()).toBeGreaterThan(afterInPlace);
     } else {
-      expect(gridQueryCount()).toBe(afterFirst);
+      expect(gridQueryCount()).toBe(afterInPlace);
     }
+    expect(wrapper.vm.preserveScrollOnNextFetch).toBe(false);
+    wrapper.unmount();
+  });
+
+  // The place a reload keeps belongs to the view it reloads. The next filter
+  // starts at the top, whoever asked for that reload.
+  it.each([
+    [
+      "a scrolled realtime reload",
+      (_vm, gridStore) => {
+        gridStore.wsUpdateKey = Date.now();
+        gridStore.refreshGridVersion();
+      },
+    ],
+    [
+      "a stack change",
+      (vm) => vm.handleLightboxChange({ imageId: 1, fields: { stack: true } }),
+    ],
+  ])("a filter change after %s keeps no place", async (_label, reload) => {
+    const wrapper = mount(ImageGrid, {
+      shallow: true,
+      global: {
+        config: {
+          compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
+        },
+      },
+      props: { backendUrl: "/api/v1" },
+    });
+    await settle(3000);
+    wrapper.vm.gridEl.scrollTop = 5000;
+    reload(wrapper.vm, useGridStore());
+    await settle(3000);
+    // A streamed reload leaves its place behind, for its own view only. Take it
+    // out of the way: a place set below would be the new view's.
+    wrapper.vm.pendingScrollTop = null;
+
+    wrapper.vm.gridEl.scrollTop = 5000;
+    // The new view's load stays open: a finished one uses its place up.
+    apiGet.mockImplementation(() => new Promise(() => {}));
+    useFilterStore().favouriteOnlyFilter = true;
+    await flushPromises();
+    expect(wrapper.vm.pendingScrollTop).toBe(null);
     wrapper.unmount();
   });
 });

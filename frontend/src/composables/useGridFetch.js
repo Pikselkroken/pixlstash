@@ -708,9 +708,11 @@ export function useGridFetch(
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
     // A debounced call brings the intent it was asked with (`preserveScroll`).
+    // A load for another view passes false: the flag can still be set for a
+    // reload of the old one.
     const fetchStartedWithPreserveScroll =
       !options?.swapImages &&
-      (options?.preserveScroll === true || preserveScrollOnNextFetch.value);
+      (options?.preserveScroll ?? preserveScrollOnNextFetch.value);
     // A new sort keeps the old pictures until the new order has arrived, and
     // swaps it in itself: `swapImages(apply)` runs `apply` and owns the scroll
     // position, so nothing here moves the view for it.
@@ -2017,7 +2019,8 @@ export function useGridFetch(
         force: debouncedOptions?.force === true || options.force === true,
         preserveScroll:
           debouncedOptions?.preserveScroll === true ||
-          options.preserveScroll === true,
+          options.preserveScroll === true ||
+          undefined, // left to the flag
       };
     }
     runDebouncedFetch();

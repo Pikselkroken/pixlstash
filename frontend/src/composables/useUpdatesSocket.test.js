@@ -88,7 +88,10 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 import { useWsStore } from "../stores/useWsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useGridStore } from "../stores/useGridStore";
+import { useFilterStore } from "../stores/useFilterStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
+import { useSortStore } from "../stores/useSortStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
@@ -465,6 +468,109 @@ describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
     expect(onCharactersChanged).not.toHaveBeenCalled();
     receive({ type: "characters_changed" });
     expect(onCharactersChanged).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A person's page and "Unassigned" list pictures by whose faces they hold.
+describe("useUpdatesSocket: faces moved in another window", () => {
+  const moved = {
+    type: "characters_changed",
+    picture_ids: [7, 8],
+    origin_client_id: "another-window",
+  };
+
+  // Each opens on All pictures, as those routes do.
+  it.each([
+    ["a person", () => (useSelectionStore().selectedCharacter = 42)],
+    ["Unassigned", () => (useSelectionStore().selectedCharacter = "UNASSIGNED")],
+    [
+      'the "No character" filter',
+      () => (useFilterStore().noCharacterFilter = true),
+    ],
+    [
+      "the Inbox",
+      () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
+    ],
+    ["a project", () => (useProjectStore().projectViewMode = "project")],
+    // `/set/3?project=none`: a set's page has no person chosen.
+    [
+      'a set\'s "Not in a project" pictures',
+      () => {
+        Object.assign(useSelectionStore(), {
+          selectedCharacter: null,
+          selectedSet: 3,
+          selectedSetIds: [3],
+        });
+        useProjectStore().projectViewMode = "project";
+      },
+    ],
+    [
+      "the likeness to a person",
+      () => (useSortStore().selectedSort = "CHARACTER_LIKENESS"),
+    ],
+  ])("offer a refresh to a grid that shows %s", (_label, open) => {
+    connect();
+    open();
+    receive(moved);
+    expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
+  });
+
+  it("offer the refresh at once while a tagging pass runs", () => {
+    connect();
+    useSelectionStore().selectedCharacter = 42;
+    useTasksStore().workerSnapshots = { TagTask: { active: true, total: 800 } };
+    receive(moved);
+    expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
+  });
+
+  // The filmstrip stays as it was opened, and closing it reads the grid again.
+  it("leave the refresh to the close of an open lightbox", () => {
+    const markLightboxDeferredRefresh = vi.fn();
+    const isLightboxOpen = vi.fn(() => true);
+    connect({
+      gridContainer: ref({ isLightboxOpen, markLightboxDeferredRefresh }),
+    });
+    useSelectionStore().selectedCharacter = 42;
+    // A rename moves no picture, so it asks for no read.
+    receive({ ...moved, picture_ids: [] });
+    expect(markLightboxDeferredRefresh).not.toHaveBeenCalled();
+    receive(moved);
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledOnce();
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
+
+    isLightboxOpen.mockReturnValue(false);
+    receive(moved);
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledOnce();
+    expect(useWsStore().sortChangedExternalIds).toEqual([7, 8]);
+  });
+
+  it("offer none where faces do not decide the view, or nobody moved one", () => {
+    connect();
+    const selection = useSelectionStore();
+    for (const selected of ["ALL", "SCRAPHEAP", null]) {
+      selection.selectedCharacter = selected;
+      receive(moved);
+    }
+    // The Scrapheap is listed whole, also with a project still chosen.
+    selection.selectedCharacter = "SCRAPHEAP";
+    useProjectStore().projectViewMode = "project";
+    receive(moved);
+    useProjectStore().projectViewMode = "global";
+    selection.selectedCharacter = null;
+    // A set's page leaves the filter out, and "In no set" asks for no person.
+    useFilterStore().noCharacterFilter = true;
+    receive(moved);
+    useFilterStore().noCharacterFilter = false;
+    selection.selectedCharacter = "ALL";
+    useFilterStore().noSetFilter = true;
+    receive(moved);
+    selection.selectedCharacter = 42;
+    receive({ ...moved, origin_client_id: useWsStore().clientId });
+    // Background work names no window.
+    receive({ ...moved, origin_client_id: null });
+    // A rename moves no picture.
+    receive({ ...moved, picture_ids: [] });
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
   });
 });
 
@@ -1031,12 +1137,12 @@ describe("vramOomNotice names the process holding the card", () => {
 
 describe("the view-changed pill while the tagger runs", () => {
   /** Mount the composable and hand back its API plus the stores it drives. */
-  function mountApi() {
+  function mountApi(gridContainer = ref(null)) {
     let api = null;
     host = mount({
       setup() {
         api = useUpdatesSocket({
-          gridContainer: ref(null),
+          gridContainer,
           refreshSidebar: vi.fn(),
           refreshSidebarPicturesDebounced: vi.fn(),
         });
@@ -1060,6 +1166,38 @@ describe("the view-changed pill while the tagger runs", () => {
     await host.vm.$nextTick();
     expect(tasksStore.taggingActive).toBe(false);
     expect([...wsStore.sortChangedExternalIds].sort()).toEqual([1, 2, 3]);
+  });
+
+  it("leaves the held ids to the close of a lightbox open when it ends", async () => {
+    const markLightboxDeferredRefresh = vi.fn();
+    const { api, wsStore, tasksStore } = mountApi(
+      ref({ isLightboxOpen: () => true, markLightboxDeferredRefresh }),
+    );
+    tasksStore.workerSnapshots = { TagTask: { active: true, total: 800 } };
+    await host.vm.$nextTick();
+    api.onFlagSortChanged([1, 2]);
+
+    tasksStore.workerSnapshots = { TagTask: { active: false, total: 800 } };
+    await host.vm.$nextTick();
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledOnce();
+    expect(wsStore.sortChangedExternalIds).toEqual([]);
+  });
+
+  it("raises the pill at once for a tag edit made in another window", async () => {
+    const { api, wsStore, tasksStore } = mountApi();
+    api.connectUpdatesSocket();
+    tasksStore.workerSnapshots = { TagTask: { active: true, total: 800 } };
+    // What the grid does with a tag change from outside, under a tag filter.
+    const landTags = (picture_ids, origin_client_id) => {
+      receive({ type: "tags_changed", picture_ids, origin_client_id });
+      const { pictureIds, background } = wsStore.wsTagUpdate;
+      api.onFlagSortChanged(pictureIds, background);
+    };
+
+    landTags([4], null);
+    expect(wsStore.sortChangedExternalIds).toEqual([]);
+    landTags([7], "another-window");
+    expect(wsStore.sortChangedExternalIds).toEqual([7]);
   });
 
   it("raises the pill at once when nothing is tagging", () => {

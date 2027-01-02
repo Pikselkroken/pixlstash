@@ -2877,12 +2877,15 @@ watch(
     }
     const scrollTop = scrollWrapper.value?.scrollTop ?? 0;
     const threshold = rowHeight.value * 0.5;
-    if (scrollTop > threshold) {
-      skipNextWsRefresh.value = true;
-      preserveScrollOnNextFetch.value = false;
-      return;
-    }
+    const scrolled = scrollTop > threshold;
     highlightNextFetch.value = true;
+    // The version bump that follows this key streams the grid again from the
+    // top. A scrolled grid is read again in place instead, and skips the bump.
+    // Written both ways: a rating in this window can leave the flag set, and it
+    // must not swallow this reload.
+    skipNextWsRefresh.value = scrolled;
+    if (scrolled) refetchInPlace();
+    // For that bump alone: `refreshForGridVersion` clears it again.
     preserveScrollOnNextFetch.value = true;
   },
 );
@@ -2967,7 +2970,8 @@ watch(
       // another owner tab). Don't reshuffle the user's filtered view under them:
       // raise the click-to-refresh pill, the same contract as external picture
       // changes. Only this tab's own edits refresh the filtered grid in place.
-      if (pictureIds.length) emit("flag-sort-changed", pictureIds);
+      if (pictureIds.length)
+        emit("flag-sort-changed", pictureIds, payload.background);
       return;
     }
     // Coalesce all task-driven tag updates into an infrequent full refresh to
@@ -6423,14 +6427,12 @@ function runDeferredGridRefreshAfterImport() {
     return;
   }
   pendingGridRefreshAfterImport.value = false;
-  preserveScrollOnNextFetch.value = true;
   debouncedFetchAllGridImages({ force: true, preserveScroll: true });
   fetchAllPicturesCount();
 }
 
-// Re-read the view and keep the scroll position. Unlike a live update's
-// reload, this is not skipped for a scrolled grid: the caller has nothing else
-// that tells it what changed.
+// Re-read the view and keep the scroll position: after a reconnect, and for a
+// live update's reload in a scrolled grid.
 function refetchInPlace() {
   pendingGridRefreshAfterImport.value = true;
   if (pauseGridAutoUpdates.value) return;
@@ -6495,9 +6497,9 @@ function scheduleWsTagFullRefresh() {
 // has no other way to get its read.
 let gridVersionTrailingTimer = null;
 // A realtime reload sets wsUpdateKey before it bumps gridVersion, and a reload
-// that finds the grid scrolled sets skipNextWsRefresh. A bump with no new key
-// is a caller's own refresh: when the window coalesces it with a skipped
-// realtime bump, the skip must not swallow it.
+// that finds the grid scrolled reads in place and sets skipNextWsRefresh. A
+// bump with no new key is a caller's own refresh: when the window coalesces it
+// with a skipped realtime bump, the skip must not swallow it.
 let wsKeyAtLastBump = gridStore.wsUpdateKey;
 let explicitRefreshPending = false;
 watch(
@@ -6536,12 +6538,18 @@ function refreshForGridVersion() {
   explicitRefreshPending = false;
   if (skipNextWsRefresh.value) {
     skipNextWsRefresh.value = false;
-    if (!explicit) return;
+    if (!explicit) {
+      preserveScrollOnNextFetch.value = false;
+      return;
+    }
   }
   if (lightboxOpen.value) {
     // Lightbox is open - quietly refresh in the background without clearing
     // allGridImages, so the lightbox doesn't lose focus or state mid-edit.
-    debouncedFetchAllGridImages();
+    debouncedFetchAllGridImages({
+      preserveScroll: preserveScrollOnNextFetch.value,
+    });
+    preserveScrollOnNextFetch.value = false;
     fetchAllPicturesCount();
     return;
   }
@@ -8564,9 +8572,11 @@ watch(
     const fetchKey = buildGridFetchKey();
     const fetched = roundSelection
       ? resortRoundSelection()
-      : fetchAllGridImages({ force: true, showProgress: true }).then(
-          (result) => ({ result, swapped: false }),
-        );
+      : fetchAllGridImages({
+          force: true,
+          showProgress: true,
+          preserveScroll: false,
+        }).then((result) => ({ result, swapped: false }));
     if (sortOnly) {
       fetched.then(({ result, swapped }) => {
         // A newer view change owns the grid now, and it prunes or clears the
@@ -8631,7 +8641,11 @@ watch(
     _resetGridState();
     visibleStart.value = 0;
     visibleEnd.value = 0;
-    fetchAllGridImages({ force: true, showProgress: true }).then(() => {
+    fetchAllGridImages({
+      force: true,
+      showProgress: true,
+      preserveScroll: false,
+    }).then(() => {
       updateVisibleThumbnails();
     });
   },

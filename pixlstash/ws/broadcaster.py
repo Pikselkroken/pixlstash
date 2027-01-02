@@ -312,6 +312,7 @@ class WsBroadcasterMixin:
             payload = {
                 "type": "characters_changed",
                 "event": event_type.name,
+                "picture_ids": self._picture_ids_from(data),
             }
         elif event_type == EventType.CHANGED_DESCRIPTIONS:
             picture_ids = self._picture_ids_from(data)

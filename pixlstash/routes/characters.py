@@ -1272,6 +1272,7 @@ def create_router(server) -> APIRouter:
                 faces = session.exec(
                     select(Face).where(Face.character_id == character_id)
                 ).all()
+                freed_picture_ids = sorted({face.picture_id for face in faces})
                 for face in faces:
                     face.character_id = None
                     session.add(face)
@@ -1297,7 +1298,7 @@ def create_router(server) -> APIRouter:
                 deleted["character"].append(character_id)
 
                 if reference_set_id is None:
-                    return
+                    return freed_picture_ids
 
                 members = session.exec(
                     select(PictureSetMember).where(
@@ -1313,9 +1314,10 @@ def create_router(server) -> APIRouter:
                     session.delete(reference_set)
                 session.commit()
                 deleted["picture_set"].append(reference_set_id)
+                return freed_picture_ids
 
             try:
-                server.vault.db.run_task(
+                freed_picture_ids = server.vault.db.run_task(
                     clear_character_and_nullify_faces,
                     id,
                     priority=DBPriority.IMMEDIATE,
@@ -1325,9 +1327,14 @@ def create_router(server) -> APIRouter:
                     server.vault.revoke_share_links(resource_type, ids)
             # The person's skin-detail rows went with the cascade; their map files go with the folder.
             remove_character_maps(server.vault.image_root, id)
+            # Their pictures now belong to nobody: another window whose view
+            # depends on faces offers a refresh for them.
             server.vault.notify(
                 EventType.CHANGED_CHARACTERS,
-                {"origin_client_id": origin_client_id},
+                {
+                    "origin_client_id": origin_client_id,
+                    "picture_ids": freed_picture_ids,
+                },
             )
             return {"status": "success", "deleted_id": id}
         except KeyError:

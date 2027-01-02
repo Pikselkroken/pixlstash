@@ -2378,8 +2378,8 @@ it cannot know: Reset to automatic, unlocking a smart set, changing its
 projects, deleting any project (the set list may already have been read
 again without it), and saving a smart set (new or existing) in the editor.
 The grid holds a read asked for inside its 1200 ms refresh window until the
-window ends, so two quick actions both get one, and a realtime reload skipped
-because the grid was scrolled does not cancel a read held with it. A
+window ends, so two quick actions both get one, and a realtime reload that a
+scrolled grid reads in place does not cancel a read held with it. A
 background refresh has no `origin_client_id`, so every tab treats it
 as an external change.
 Backend: the *Smart sets* paragraph in §5 of the backend document.
@@ -2769,7 +2769,7 @@ Per-type payload specifics (all carry the envelope fields above):
 |-------------|---------|---------------|--------------------|
 | `pictures_changed` | Picture metadata/score/quality updated | optional `fields: string[]` | Routed through the decision rule (§8.2). When `fields` is present and **none** of the named fields affect the SPA's current sort/filters (e.g. `["smart_score"]` under a date sort), a same-view change is applied silently or ignored. Omit `fields` for changes that may affect any view (user edits) so the SPA always reconciles. |
 | `picture_imported` | New picture entered the vault (ComfyUI, watch folder, API) | — | Slick in-place insert for the initiating tab, targeted insert for a foreign owner tab, or the **"New pictures"** pill for external imports (§8.2). |
-| `characters_changed` | Character created/updated/deleted or face reassigned | — | Refresh sidebar (character list), and the Studio's overview while the Studio is shown |
+| `characters_changed` | Character created/updated/deleted or face reassigned | `picture_ids`: the pictures whose faces a request moved, or freed by deleting their person, else empty | Refresh sidebar (character list), and the Studio's overview while the Studio is shown. With `picture_ids` from another window, a grid that faces decide (a person, Unassigned, "No character", the Inbox, a project or the likeness sort) raises the "View changed externally" pill |
 | `tags_changed` | Tags or tag predictions changed | `picture_ids: number[]` | Bump `wsTagUpdate` so affected grid cards re-render |
 | `descriptions_changed` | A picture's description changed. Every server path that writes one sends it with the changed ids: a caption run, a description saved or read in from its file through `PATCH /pictures/{id}`, a reset to "Generating description" (one picture or many), a reference folder's metadata import and its scan reading in a changed description file, and the undo or redo of an edit | `picture_ids: number[]` | Refresh affected descriptions. The grid's rail and an open lightbox hold their picture's description apart from the card and re-read it on this event (the rail also on `tags_changed`). Grid cards show no description: above 50 ids the grid re-reads no card |
 | `plugin_progress` | Image plugin run progress; with `plugin: "ComfyUI"`, how a run ended (`status` `completed` or `failed`, `run_id` `comfyui-<prompt_id>`, `workflow_id` the workflow that ran; a `failed` one carries the sentence to show in `message`, naming the node that failed and why, and `stopped: true` when the run was interrupted or taken off ComfyUI's queue; a `completed` one carries `notice`, null or the sentence saying it made a picture the library already had, counted only for pictures imported before the run began so a watched output folder's import of the run's own file is not one) | `plugin`, `progress`, `total`, `picture_id` | Update `wsPluginProgress` for the plugin progress UI (not for `plugin: "ai-toolkit"`, a training run, whose progress is its lease's row in the Tasks tab); for a ComfyUI run `App.vue` asks `useTasksStore` for a poll at once, so the run's row goes with its ending (the row itself is `GET /workers/progress`'s `runs`), raises a failure as a notice (and a `completed` run's `notice` as an info one), and records it on its workflow (`useRunDialogStore.failures`), which the workflow's card and the Workflow tab show until it is dismissed or run again |
@@ -2816,7 +2816,7 @@ The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/com
    - `removed` → removed **silently** in place (never leave a 404-clickable card); an open lightbox steps past the removed pictures too, for this and the foreign-UI `removed` alike;
    - `updated` with `pictureChangeAffectsView(fields) === true` (would reorder the grid) → the sibling **"Sort order changed externally — click to refresh"** pill, instead of reshuffling under the user;
    - `updated` with known fields that are **invisible** to the current sort/filter → **ignored** (e.g. a background `smart_score` recompute under a date sort) to avoid a per-card `/metadata` + thumbnail **refetch storm** for values that aren't even displayed.
-4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback.
+4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback. A grid scrolled past half a row takes this reload, and the one a pill click asks for, in place: the old cards stay up and the place is kept.
 
 Three field classes are decided **before** the origin dispatch, because for
 all of them the origin makes no difference to what has to happen:

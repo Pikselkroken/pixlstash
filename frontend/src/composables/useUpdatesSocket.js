@@ -12,6 +12,7 @@ import { useWsStore } from "../stores/useWsStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useOperationStore } from "../stores/useOperationStore";
@@ -30,6 +31,7 @@ import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { useFilterListsStore } from "../stores/useFilterListsStore";
+import { ALL_PICTURES_ID, SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore";
 import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
@@ -184,6 +186,7 @@ export function useUpdatesSocket({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const selectionStore = useSelectionStore();
+  const projectStore = useProjectStore();
   const searchStore = useSearchStore();
   const operationStore = useOperationStore();
   const snapshotsStore = useSnapshotsStore();
@@ -593,6 +596,14 @@ export function useUpdatesSocket({
       } else if (payload?.type === "characters_changed") {
         // A face auto-assignment arrives as two of these back to back.
         refreshSidebarDebounced();
+        if (
+          payload.origin_client_id &&
+          payload.origin_client_id !== wsStore.clientId &&
+          facesDecideTheView()
+        ) {
+          // Moved by hand: offered at once, also while the tagger runs.
+          offerRefresh(payload.picture_ids);
+        }
         // A sheet's panels join their person only once face extraction has
         // read them, after the Studio's own re-read: its cast card follows.
         onCharactersChanged?.();
@@ -614,7 +625,13 @@ export function useUpdatesSocket({
           payload.origin_client_id === wsStore.clientId
         );
         const nextKey = (wsStore.wsTagUpdate?.key || 0) + 1;
-        wsStore.wsTagUpdate = { key: nextKey, pictureIds, external: !isOwn };
+        wsStore.wsTagUpdate = {
+          key: nextKey,
+          pictureIds,
+          external: !isOwn,
+          // Background tagging names no window; an edit made by hand does.
+          background: !payload.origin_client_id,
+        };
         // The search field's tag suggestions carry counts, and an undo can
         // bring back a tag the list no longer has: read it again on next use.
         filterListsStore.markStale("tags");
@@ -885,9 +902,9 @@ export function useUpdatesSocket({
   /**
    * Re-read every store the stream feeds, for a socket that has reopened.
    *
-   * The grid is re-read in place, not through fullGridReload, which a grid
-   * scrolled past half a row skips. A share session is sent no events, so it
-   * has missed none, and most of these reads are owner-only.
+   * The grid is re-read in place, not through fullGridReload, which streams a
+   * grid at the top again. A share session is sent no events, so it has missed
+   * none, and most of these reads are owner-only.
    */
   function resyncStores() {
     if (isReadOnly.value) return;
@@ -951,13 +968,25 @@ export function useUpdatesSocket({
   // tag change under an active tag filter (instead of reshuffling the filtered
   // grid under the user).
   //
-  // While the tagger is running the ids are held instead: a pass over a
-  // library changes tags in eight-picture batches, and raising the pill per
-  // batch had it back on screen seconds after every refresh for as long as the
-  // run lasted. One pill when the run ends says the same thing once.
+  // While the tagger is running, ids from background work are held instead: a
+  // pass over a library changes tags in eight-picture batches, and raising the
+  // pill per batch had it back on screen seconds after every refresh for as
+  // long as the run lasted. One pill when the run ends says the same thing
+  // once. A change made by hand in another window is offered at once.
   // A Set, so a long pass costs one insert per id rather than a rebuild of
   // everything held so far on every eight-picture batch.
   const heldSortChangedIds = new Set();
+
+  /** Raise the pill, or leave the change to the lightbox's close: no pill
+   *  under an open one, as in useGridRealtimeSync. */
+  function offerRefresh(ids) {
+    if (!ids?.length) return;
+    if (gridApi.isLightboxOpen()) {
+      gridApi.markLightboxDeferredRefresh();
+      return;
+    }
+    wsStore.addSortChangedExternalIds(ids);
+  }
 
   /** Hand whatever is held to the store. Bypasses the hold test on purpose:
    *  the two callers below release BECAUSE the reason to hold has gone (the
@@ -968,12 +997,31 @@ export function useUpdatesSocket({
     if (!heldSortChangedIds.size) return;
     const ids = Array.from(heldSortChangedIds);
     heldSortChangedIds.clear();
-    wsStore.addSortChangedExternalIds(ids);
+    offerRefresh(ids);
   }
 
-  function onFlagSortChanged(ids) {
+  /** Whether faces moved between people can change what the grid shows. */
+  function facesDecideTheView() {
+    // Measured against the faces the chosen person holds, in every view.
+    if (sortStore.selectedSort === "CHARACTER_LIKENESS") return true;
+    const current = selectionStore.selectedCharacter;
+    // Listed whole, with no person and no project.
+    if (String(current) === SCRAPHEAP_PICTURES_ID) return false;
+    // A picture given to a person joins that person's projects, so it can
+    // enter or leave any view a project narrows, a set's too.
+    if (projectStore.projectViewMode === "project") return true;
+    if (current == null || selectionStore.selectedSet) return false;
+    // One person, several, or Unassigned.
+    if (String(current) !== ALL_PICTURES_ID) return true;
+    return !!(
+      filterStore.noCharacterFilter ||
+      selectionStore.selectedFolderFilter?.inbox
+    );
+  }
+
+  function onFlagSortChanged(ids, background = true) {
     if (!Array.isArray(ids) || !ids.length) return;
-    if (tasksStore.taggingActive) {
+    if (background && tasksStore.taggingActive) {
       for (const id of ids) heldSortChangedIds.add(id);
       return;
     }

@@ -29,6 +29,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from pixlstash.auth import AuthService, WebSocketAuth
+from pixlstash.db_models import Character, Face, Picture
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.ws import broadcaster as broadcaster_module
@@ -664,6 +665,49 @@ def test_every_broadcast_carries_envelope(server, event_type):
     # Bare list / no envelope data → background/external defaults.
     assert payload["source"] == "external"
     assert payload["origin_client_id"] is None
+
+
+def test_moved_faces_name_their_pictures(server, owner_client):
+    """Another window on a person's page offers a refresh from these ids.
+
+    Deleting the person frees their faces, so it names the pictures too.
+    """
+
+    def seed(session):
+        person = Character(name="Moved")
+        picture = Picture(file_path="moved-face.png")
+        session.add_all([person, picture])
+        session.flush()
+        face = Face(picture_id=picture.id, bbox=[0, 0, 10, 10])
+        session.add(face)
+        session.commit()
+        return person.id, picture.id, face.id
+
+    person_id, picture_id, face_id = server.vault.db.run_task(seed)
+    faces_url = f"{API}/characters/{person_id}/faces"
+    with owner_client.websocket_connect(WS_UPDATES) as websocket:
+        assert websocket.receive_json()["type"] == "connected"
+        for method in ("POST", "DELETE", "POST"):
+            response = owner_client.request(
+                method,
+                faces_url,
+                json={"face_ids": [face_id]},
+                headers={"X-Client-Id": "tab-faces"},
+            )
+            assert response.status_code == 200, response.text
+            frames = [websocket.receive_json() for _ in range(2)]
+            assert {frame["type"] for frame in frames} == {"characters_changed"}
+            assert {frame["origin_client_id"] for frame in frames} == {"tab-faces"}
+            # Two frames, and the ids once.
+            assert [frame["picture_ids"] for frame in frames] == [[], [picture_id]]
+        response = owner_client.delete(
+            f"{API}/characters/{person_id}", headers={"X-Client-Id": "tab-faces"}
+        )
+        assert response.status_code == 200, response.text
+        frame = websocket.receive_json()
+        assert frame["type"] == "characters_changed"
+        assert frame["origin_client_id"] == "tab-faces"
+        assert frame["picture_ids"] == [picture_id]
 
 
 def test_import_envelope_ui_source_and_origin(server):

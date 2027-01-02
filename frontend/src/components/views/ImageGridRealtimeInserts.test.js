@@ -432,11 +432,59 @@ describe("the View changed externally pill", () => {
   });
 });
 
+// A change too large for single cards, a restore, and the click on the "View
+// changed externally" pill all ask for this reload.
+describe("a realtime reload", () => {
+  it.each([
+    ["in a grid scrolled down", (vm) => (vm.gridEl.scrollTop = 5000)],
+    [
+      "at the top, after a rating in this window",
+      (vm) => vm.applyScore({ id: 2 }, 3),
+    ],
+  ])("%s reads the pictures again", async (_label, before) => {
+    let rows = [
+      { id: 1, score: 0 },
+      { id: 2, score: 0 },
+    ];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith("/pictures/search")
+          ? { data: rows }
+          : { data: { count: rows.length, total: rows.length } },
+      ),
+    );
+    const wrapper = mountGrid();
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([1, 2]);
+    await before(wrapper.vm);
+    rows = [
+      { id: 1, score: 5 },
+      { id: 2, score: 3 },
+    ];
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 2000);
+      // `fullGridReload` in useUpdatesSocket.js.
+      useGridStore().wsUpdateKey = Date.now();
+      useGridStore().refreshGridVersion();
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await settle(wrapper);
+
+    expect(wrapper.vm.allGridImages.map((img) => img.score)).toEqual([5, 3]);
+    wrapper.unmount();
+  });
+});
+
 describe("the re-read after missed updates", () => {
   it("reads a scrolled grid's view again", async () => {
     const wrapper = mountGrid();
     await settle(wrapper);
-    // Past half a row, where a live update's reload is skipped.
+    // Past half a row, where a plain reload would lose the place.
     wrapper.vm.gridEl.scrollTop = 5000;
     apiGet.mockClear();
 

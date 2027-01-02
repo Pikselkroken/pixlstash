@@ -581,12 +581,15 @@ def create_router(server) -> APIRouter:
         server.vault.notify(
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )
-        # CHANGED_FACES serializes to the ``characters_changed`` wire type, whose
-        # payload carries no picture_ids/change_kind (the frontend reacts with a
-        # sidebar refresh). Only origin_client_id is read into the envelope.
+        # CHANGED_FACES serializes to the ``characters_changed`` wire type. The
+        # sidebar refreshes on it, and another window whose view depends on
+        # faces offers a refresh for these pictures.
         server.vault.notify(
             EventType.CHANGED_FACES,
-            {"origin_client_id": origin_client_id},
+            {
+                "origin_client_id": origin_client_id,
+                "picture_ids": sorted({face["picture_id"] for face in faces}),
+            },
         )
         return {
             "status": "success",
@@ -668,12 +671,15 @@ def create_router(server) -> APIRouter:
         server.vault.notify(
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )
-        # CHANGED_FACES serializes to the ``characters_changed`` wire type, whose
-        # payload carries no picture_ids/change_kind (the frontend reacts with a
-        # sidebar refresh). Only origin_client_id is read into the envelope.
+        # CHANGED_FACES serializes to the ``characters_changed`` wire type. The
+        # sidebar refreshes on it, and another window whose view depends on
+        # faces offers a refresh for these pictures.
         server.vault.notify(
             EventType.CHANGED_FACES,
-            {"origin_client_id": origin_client_id},
+            {
+                "origin_client_id": origin_client_id,
+                "picture_ids": unassigned_picture_ids,
+            },
         )
         return {
             "status": "success",

@@ -243,6 +243,30 @@ describe("a re-read that changes what the grid shows", () => {
   });
 });
 
+describe("a tag edit from outside this tab", () => {
+  it("asks for the refresh button, and says whether background work made it", async () => {
+    useFilterStore().tagFilter = ["beach"];
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    const land = async (key, background) => {
+      useWsStore().wsTagUpdate = {
+        key,
+        pictureIds: [7],
+        external: true,
+        background,
+      };
+      await vi.advanceTimersByTimeAsync(100);
+    };
+    await land(1, false);
+    await land(2, true);
+    expect(wrapper.emitted("flag-sort-changed")).toEqual([
+      [[7], false],
+      [[7], true],
+    ]);
+    wrapper.unmount();
+  });
+});
+
 describe("a descriptions_changed event", () => {
   // Cards show no description, so a bulk event (a reset of the whole
   // selection, a folder's sidecar read-in) must not read every card again.
