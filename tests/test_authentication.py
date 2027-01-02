@@ -1,21 +1,28 @@
 import ipaddress
 import logging
+import sqlite3
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash import auth as auth_module
 from pixlstash.auth import _MAX_LOGIN_SOURCES
 from pixlstash.server import Server
 from tests.network_vectors import LAN_IPV4, PRIVATE_172_IPV4
-from tests.utils import ensure_share_target, reset_owner_auth
+from tests.utils import (
+    backdate_token_expiry,
+    ensure_share_target,
+    reset_owner_auth,
+)
 
 API_PREFIX = "/api/v1"
 
@@ -179,6 +186,15 @@ def _claim_owner(client) -> None:
     assert response.status_code == 200
 
 
+def _change_password(client, current: str, new: str) -> None:
+    """Change the owner's password through the API."""
+    response = client.post(
+        f"{API_PREFIX}/users/me/auth",
+        json={"current_password": current, "new_password": new},
+    )
+    assert response.status_code == 200, response.text
+
+
 def _create_token(client, **payload) -> dict:
     """Create a token via the owner API and return the response body."""
     response = client.post(f"{API_PREFIX}/users/me/token", json=payload)
@@ -249,9 +265,176 @@ def test_login_refuses_an_expired_token(server):
             owner,
             description="expired",
             scope="ALL",
-            expires_at="2020-01-01T12:00:00",
+            expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
         )
+    backdate_token_expiry(
+        server, created["token_id"], datetime(2020, 1, 1, 12, tzinfo=timezone.utc)
+    )
     _assert_login_refused(server, created["token"])
+
+
+def test_a_wrong_token_login_runs_no_bcrypt_check(server, monkeypatch):
+    """An unknown token is ruled out by its prefix, not by hashing every row."""
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        for n in range(3):
+            _create_token(owner, description=f"owner {n}", scope="ALL")
+
+    verifies = []
+    real_verify = auth_module.bcrypt.verify
+
+    def counting_verify(secret, hashed):
+        verifies.append(hashed)
+        return real_verify(secret, hashed)
+
+    monkeypatch.setattr(auth_module.bcrypt, "verify", counting_verify)
+    _assert_login_refused(server, "test-not-a-minted-token")
+    assert verifies == []
+
+
+# --- The expiry a new token may be given -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "expires_at",
+    [
+        "2020-01-01T12:00:00",
+        "2020-01-01",
+        # A minute ago, in an offset the server converts.
+        "minute_ago",
+    ],
+)
+def test_creating_a_token_refuses_an_expiry_in_the_past(server, expires_at):
+    """The API holds a client to what the dialogs offer: no expiry already past."""
+    if expires_at == "minute_ago":
+        expires_at = (
+            (datetime.now(timezone.utc) - timedelta(minutes=1))
+            .astimezone(timezone(timedelta(hours=5)))
+            .isoformat()
+        )
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        response = owner.post(
+            f"{API_PREFIX}/users/me/token",
+            json={"description": "past", "scope": "ALL", "expires_at": expires_at},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == "The expiry date must be in the future."
+        assert owner.get(f"{API_PREFIX}/users/me/token").json() == []
+
+
+@pytest.mark.parametrize("days", [369, 400, 365 * 100])
+def test_creating_a_token_refuses_an_expiry_more_than_a_year_ahead(server, days):
+    """Nor an expiry further ahead than the dialogs' one year."""
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        for scope, restriction in (
+            ("ALL", {}),
+            ("READ", {"resource_type": "picture_set", "resource_id": 1}),
+        ):
+            if restriction:
+                ensure_share_target(server, "picture_set", 1)
+            response = owner.post(
+                f"{API_PREFIX}/users/me/token",
+                json={
+                    "description": "too far",
+                    "scope": scope,
+                    "expires_at": expires_at,
+                    **restriction,
+                },
+            )
+            assert response.status_code == 400, response.text
+            assert (
+                response.json()["detail"]
+                == "The expiry date cannot be more than a year from now."
+            )
+        assert owner.get(f"{API_PREFIX}/users/me/token").json() == []
+
+
+def _furthest_dialog_date(now: datetime) -> str:
+    """The last date the dialogs offer, for a browser at UTC+14 at *now*.
+
+    The furthest ahead of UTC a browser can be, so its "same date next year"
+    is the latest the server must take.
+    """
+    local = (now + timedelta(hours=14)).date()
+    try:
+        return local.replace(year=local.year + 1).isoformat()
+    except ValueError:
+        return local.replace(year=local.year + 1, month=3, day=1).isoformat()
+
+
+@pytest.mark.parametrize(
+    "expires_at",
+    ["in_an_hour", "today", "furthest_dialog_date", "none"],
+)
+def test_creating_a_token_accepts_an_expiry_the_dialogs_offer(server, expires_at):
+    """Every expiry the dialogs can send is still taken, and no expiry at all."""
+    now = datetime.now(timezone.utc)
+    value = {
+        "in_an_hour": (now + timedelta(hours=1)).isoformat(),
+        "today": now.date().isoformat(),
+        "furthest_dialog_date": _furthest_dialog_date(now),
+        "none": None,
+    }[expires_at]
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        created = _create_token(
+            owner, description="fine", scope="ALL", expires_at=value
+        )
+    if value is None:
+        assert created["expires_at"] is None
+    else:
+        assert created["expires_at"] is not None
+    with TestClient(server.api) as client:
+        response = client.post(f"{API_PREFIX}/login", json={"token": created["token"]})
+        assert response.status_code == 200, response.text
+
+
+def test_creating_a_token_takes_the_latest_expiry_and_refuses_one_second_more(
+    server,
+):
+    """The upper limit is exact: its last second is taken, the next refused."""
+    latest = auth_module.latest_token_expiry(datetime.now(timezone.utc))
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        created = _create_token(
+            owner, description="edge", scope="ALL", expires_at=latest.isoformat()
+        )
+        assert datetime.fromisoformat(created["expires_at"]) == latest
+        response = owner.post(
+            f"{API_PREFIX}/users/me/token",
+            json={
+                "description": "past the edge",
+                "scope": "ALL",
+                "expires_at": (latest + timedelta(seconds=1)).isoformat(),
+            },
+        )
+        assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize(
+    ("now", "latest"),
+    [
+        (
+            datetime(2026, 12, 23, 10, tzinfo=timezone.utc),
+            datetime(2027, 12, 24, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+        # From 29 February the browser's same date next year is 1 March.
+        (
+            datetime(2028, 2, 29, 10, tzinfo=timezone.utc),
+            datetime(2029, 3, 2, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+        # A time in another offset is read on its UTC date.
+        (
+            datetime(2026, 12, 31, 23, tzinfo=timezone(timedelta(hours=-5))),
+            datetime(2028, 1, 2, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_latest_token_expiry(now, latest):
+    assert auth_module.latest_token_expiry(now) == latest
 
 
 def test_login_accepts_an_unscoped_owner_token(server):
@@ -409,6 +592,71 @@ def test_a_token_removed_mid_login_leaves_no_usable_session(server, monkeypatch)
     # not linked to any token.)
     assert server.auth._sessions_by_token_public_id == {}
     assert server.auth._token_public_id_by_session == {}
+
+
+@pytest.mark.parametrize("ending", ["changed", "removed"])
+def test_a_password_replaced_mid_login_leaves_no_usable_session(
+    server, monkeypatch, ending
+):
+    """A password changed or removed during the sign-in window ends the session.
+
+    The password twin of the token test above. The change lands right before
+    the login registers its session: too early to find that session and end
+    it, and too late for any check made earlier in the sign-in to see it.
+    """
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+
+        real_register = server.auth._register_session
+        fired = []
+
+        def replace_then_register(*args, **kwargs):
+            fired.append(ending)
+            if ending == "changed":
+                _change_password(owner, "testpassword", "example-new-pw")
+            else:
+                server.auth.remove_password_hash()
+            real_register(*args, **kwargs)
+
+        monkeypatch.setattr(server.auth, "_register_session", replace_then_register)
+
+        with TestClient(server.api) as racer:
+            response = racer.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": "testpassword"},
+            )
+            assert fired, (
+                "the change did not land inside the sign-in window, so this "
+                "test is not exercising what it claims to"
+            )
+            assert response.status_code == 401, response.text
+            assert response.json()["detail"] == "Invalid password"
+            assert "session_id" not in response.cookies
+            assert racer.get(f"{API_PREFIX}/protected").status_code == 401
+
+    assert server.auth.active_session_ids == {}
+
+
+def test_the_new_password_signs_in_right_after_a_change(server):
+    """The current password signs in before and after a change, the old one not."""
+    with TestClient(server.api) as owner, TestClient(server.api) as client:
+        _claim_owner(owner)
+
+        def sign_in(password):
+            answer = client.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": password},
+            )
+            return answer.status_code
+
+        assert sign_in("testpassword") == 200
+        assert client.get(f"{API_PREFIX}/protected").status_code == 200
+
+        _change_password(owner, "testpassword", "example-new-pw")
+        assert client.get(f"{API_PREFIX}/protected").status_code == 401
+        assert sign_in("testpassword") == 401
+        assert sign_in("example-new-pw") == 200
+        assert client.get(f"{API_PREFIX}/protected").status_code == 200
 
 
 # --- A removed token stops authenticating straight away ---------------------
@@ -761,6 +1009,162 @@ def test_change_password_on_claimed_account_allowed_from_lan(server, monkeypatch
     assert result["status"] == "success"
 
 
+# --- An owner account with only a password, or only a username, can be finished
+
+
+def _login(server, monkeypatch, host, username, password):
+    monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: host)
+    return TestClient(server.api).post(
+        f"{API_PREFIX}/login", json={"username": username, "password": password}
+    )
+
+
+def _stored_credentials(server):
+    user = server.auth.get_user()
+    return user.username, user.password_hash
+
+
+def _set_first_password(server, monkeypatch, password):
+    """Set a password the way the desktop owner does, before any username."""
+    with monkeypatch.context() as desktop:
+        owner = server.auth.get_user()
+        desktop.setattr(server.auth, "get_user_for_request", lambda request: owner)
+        server.auth.change_password(
+            _fake_request("127.0.0.1"),
+            SimpleNamespace(current_password=None, new_password=password),
+        )
+    username, password_hash = _stored_credentials(server)
+    assert username is None and password_hash
+    return password_hash
+
+
+def test_owner_who_set_only_a_password_signs_in_with_it(server, monkeypatch):
+    """The password proves the owner, and the username given is stored with it."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    response = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert response.status_code == 200, response.text
+    assert _stored_credentials(server) == ("owner", password_hash)
+
+    again = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert again.json()["message"] == "Login successful."
+
+
+def test_a_password_without_a_username_is_not_claimable_without_it(server, monkeypatch):
+    """A wrong password, or the right one from the LAN, changes nothing."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    wrong = _login(server, monkeypatch, "127.0.0.1", "other", "test-other-password")
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"] == "Invalid username or password"
+    assert "session_id" not in wrong.cookies
+    assert server.auth._login_failures["127.0.0.1"][0] == 1
+
+    remote = _login(server, monkeypatch, LAN_IPV4, "other", "test-first-password")
+    assert remote.status_code == 403
+
+    assert _stored_credentials(server) == (None, password_hash)
+
+
+def test_owner_with_only_a_username_sets_the_password_for_it(server, monkeypatch):
+    """Setup stopped after the username: only that name can be given a password."""
+    server.auth.set_username("owner")
+
+    other = _login(server, monkeypatch, "127.0.0.1", "other", "test-first-password")
+    assert other.status_code == 401
+    remote = _login(server, monkeypatch, LAN_IPV4, "owner", "test-first-password")
+    assert remote.status_code == 403
+    assert _stored_credentials(server) == ("owner", None)
+
+    response = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert response.status_code == 200, response.text
+    assert _stored_credentials(server)[0] == "owner"
+    assert _stored_credentials(server)[1]
+
+
+@pytest.mark.parametrize(
+    "password_first, new_name, new_hash",
+    [
+        pytest.param(False, "winner", "test-newer-hash", id="empty-account-claimed"),
+        pytest.param(True, None, "test-newer-hash", id="password-replaced"),
+        pytest.param(True, "winner", None, id="username-stored"),
+    ],
+)
+def test_a_change_made_while_a_claim_is_checked_is_kept(
+    server, monkeypatch, password_first, new_name, new_hash
+):
+    """The row is written only if it is still the one the claim was checked on.
+
+    Another client claims the empty account meanwhile, replaces the password
+    after the old one was verified, or stores its own username with the same
+    password.
+    """
+    stored_hash = None
+    if password_first:
+        stored_hash = _set_first_password(server, monkeypatch, "test-first-password")
+    real_bcrypt = auth_module.bcrypt
+
+    def _change_the_row_then(work):
+        def _run(*args):
+            if new_name:
+                server.auth.set_username(new_name)
+            if new_hash:
+                server.auth.set_password_hash(new_hash)
+            return work(*args)
+
+        return _run
+
+    monkeypatch.setattr(
+        auth_module,
+        "bcrypt",
+        SimpleNamespace(
+            hash=_change_the_row_then(real_bcrypt.hash),
+            verify=_change_the_row_then(real_bcrypt.verify),
+        ),
+    )
+
+    response = _login(server, monkeypatch, "127.0.0.1", "loser", "test-first-password")
+    assert response.status_code == 401
+    assert "session_id" not in response.cookies
+    assert _stored_credentials(server) == (new_name, new_hash or stored_hash)
+
+
+def test_two_claims_at_once_have_one_winner(server, monkeypatch):
+    """A claim cannot land between another claim's last read and its write.
+
+    The hub runs every login in its own thread, so nothing but the database
+    lock keeps the second claim out of that gap.
+    """
+    rival_won = []
+
+    def _rival_claims(_conn, _cursor, statement, *_rest):
+        if rival_won or not statement.startswith("UPDATE user "):
+            return
+        # No wait for the lock: the claim that holds it runs in this thread.
+        with closing(sqlite3.connect(server.hub_engine.path, timeout=0)) as rival:
+            try:
+                with rival:
+                    rival.execute(
+                        "UPDATE user SET username = 'rival', "
+                        "password_hash = 'test-rival-hash'"
+                    )
+                rival_won.append(True)
+            except sqlite3.OperationalError as exc:
+                assert "locked" in str(exc)
+                rival_won.append(False)
+
+    engine = server.hub_engine.engine
+    event.listen(engine, "before_cursor_execute", _rival_claims)
+    try:
+        response = _login(server, monkeypatch, "127.0.0.1", "first", "test-password")
+    finally:
+        event.remove(engine, "before_cursor_execute", _rival_claims)
+
+    first_won = response.status_code == 200
+    assert rival_won == [not first_won]
+    assert _stored_credentials(server)[0] == ("first" if first_won else "rival")
+
+
 def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
     """A 422 names the field that failed, never the values the caller sent.
 
@@ -909,6 +1313,19 @@ def test_env_claim_never_touches_claimed_account(server, monkeypatch, caplog):
     assert unchanged.username == "realowner"
     assert unchanged.password_hash == original_hash
     assert any("already claimed" in r.getMessage() for r in caplog.records)
+
+
+def test_env_claim_finishes_an_account_only_with_its_password(server, monkeypatch):
+    """A password without a username: the env password has to match it."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    _set_initial_creds(monkeypatch, server, "attacker", "test-other-password")
+    assert server.auth.claim_owner_from_env() is False
+    assert _stored_credentials(server) == (None, password_hash)
+
+    _set_initial_creds(monkeypatch, server, "dockerowner", "test-first-password")
+    assert server.auth.claim_owner_from_env() is True
+    assert _stored_credentials(server) == ("dockerowner", password_hash)
 
 
 def test_env_claim_with_only_one_var_claims_nothing(server, monkeypatch, caplog):

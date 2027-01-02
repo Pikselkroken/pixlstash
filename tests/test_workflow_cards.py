@@ -527,6 +527,44 @@ def test_data_step_20_re_reads_a_seedvr2_topology(tmp_path, monkeypatch):
         hub.close()
 
 
+def test_data_step_27_re_reads_a_cached_upscale_stage(tmp_path, monkeypatch):
+    """An input resize cached as the upscale stage is re-read by the specials
+    pass, and a graph upscaling its result keeps the stage."""
+    hub = HubDatabase(str(tmp_path / "hub.db"))
+    resized = record_api_graph(hub, make_graph(img2img=True))
+    upscaled = record_api_graph(hub, make_graph(upscale=True))
+    with hub.transaction() as conn:
+        # As the build before wrote it.
+        conn.execute(
+            "UPDATE workflow_topology_core SET specials = ? WHERE topology_hash = ?",
+            (UPSCALE, resized.topology_hash),
+        )
+        conn.execute("PRAGMA user_version = 26")
+    path = hub.path
+    hub.close()
+    hub = HubDatabase(path)
+    try:
+
+        def specials(keys):
+            return hub.fetchone(
+                "SELECT specials FROM workflow_topology_core WHERE topology_hash = ?",
+                (keys.topology_hash,),
+            )["specials"]
+
+        assert specials(resized) is None
+
+        def explode(*args, **kwargs):
+            raise AssertionError("core_hash was re-run to fill specials alone")
+
+        monkeypatch.setattr(workflow_cards, "core_hash", explode)
+        finder = WorkflowCardBackfillFinder(hub=hub)
+        assert finder.find_task()._run_task()["identified"] == 2
+        assert (specials(resized), specials(upscaled)) == ("", UPSCALE)
+        assert _drained(finder)
+    finally:
+        hub.close()
+
+
 def test_filling_specials_alone_does_not_rerun_the_refinement(hub, monkeypatch):
     """The upgrade may not pay the hub's most expensive pass for two words.
 
@@ -2499,10 +2537,15 @@ def test_a_start_with_an_unchanged_shelf_runs_no_family_pass(hub):
     ), "a shelf changed since the last pass arms one at start"
 
 
-def test_a_default_on_a_node_the_core_does_not_have_is_left_out(hub, monkeypatch):
+def test_a_default_on_a_node_the_core_does_not_have_is_left_out(
+    hub, monkeypatch, caplog
+):
     """A split heir is copied its old workflow's whole label map (#1696), so a
     `core:` default can name a node its own core pruned: never shown or run,
-    even with no sampled picture to read the core labels off."""
+    even with no sampled picture to read the core labels off. Its value may be
+    a prompt, so the log line gives the length."""
+    caplog.set_level(logging.INFO)
+    prompt = "a very private portrait"
     keys = _file_run(hub)
     workflow_id = workflow_of_variant(hub, keys.structural_hash)
     document = json.loads(
@@ -2519,7 +2562,7 @@ def test_a_default_on_a_node_the_core_does_not_have_is_left_out(hub, monkeypatch
             "VALUES (?, ?, ?)",
             [
                 (workflow_id, f"{sampler}/steps", "7"),
-                (workflow_id, f"{pruned}/cfg", "9"),
+                (workflow_id, f"{pruned}/text", prompt),
             ],
         )
     monkeypatch.setattr(workflow_card_service, "read_instance_hashes", lambda *args: [])
@@ -2532,6 +2575,8 @@ def test_a_default_on_a_node_the_core_does_not_have_is_left_out(hub, monkeypatch
     assert [(d.slot_label, d.input_name, d.value) for d in recipe.values] == [
         (sampler, "steps", 7)
     ]
+    assert f"text of {len(prompt)} characters" in caplog.text
+    assert prompt not in caplog.text
 
 
 def test_an_orphan_loader_the_core_pruned_adds_no_family(hub):

@@ -59,13 +59,17 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 ---
 
-**Colour filter and colour summary (#2151).** `colour=<swatch>:<min_percent>` (repeatable, ANDed) on `GET /pictures`, `/pictures/count`, `/pictures/search`, `/pictures/stats` and `/pictures/likeness-groups`: swatches are `red, orange, yellow, green, teal, blue, purple, pink, brown, white, grey, black`, percent 0-100. An unknown swatch or malformed entry is HTTP 422. `GET /pictures/{id}/metadata` returns `colour_shares`: a list of 12 numbers in that swatch order, summing to 100, or null when not computed or unreadable.
+**Colour filter and colour summary (#2151).** `colour=<swatch>:<min_percent>` (repeatable, ANDed) on `GET /pictures`, `/pictures/count`, `/pictures/search`, `/pictures/stats` and `/pictures/likeness-groups`: swatches are `red, orange, yellow, green, teal, blue, purple, pink, brown, white, grey, black`, percent 0-100. An unknown swatch or malformed entry is HTTP 422. `GET /pictures/{id}/metadata` returns `colour_shares`: a list of 12 numbers in that swatch order, summing to 100, or null when not computed or unreadable. It also returns `duration_seconds` for a video: its frame count over its frame rate, the length its storyboard's tiles are spaced over; null for a still, an animated image, or a video that reports no frame rate.
 
 **Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `POST /pictures/tags/bulk_add` takes the same body and answers the same shape for the pictures that lacked the tag; it drops each one's pending-retag sentinel, records a human POS where the tag is in the tagger's label space, and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected, removes through `bulk_remove` and adds through `bulk_add` (one request per tag) at any size.
 
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
 
 **Random sort (#3822).** `sort=RANDOM` with an optional integer `sort_seed` on `GET /pictures`, `/pictures/stream` and `/pictures/count`; a non-integer seed is HTTP 422, an omitted one is seed 0. The same seed gives the same order on every page, and Random lists every stack member as its own row even under `fields=grid` or `stack_leaders_only=true`. The grid draws the seed in `useSortStore.randomSeed` each time Random is picked or Shuffle is pressed (the sort bar's direction button, which shuffles under Random), sends it on the stream, the count and the id list, and turns off stack folding in the grid (`loadFoldsStacks`) and in the lightbox filmstrip (`foldsStacks` prop). A client that sends no seed, such as the ComfyUI picker, gets the stable seed-0 order.
+
+**Description edits from a base.** `PATCH /pictures/{id}` takes an optional `base_description` beside `description`: the description the editor started from. When it is sent and the stored description is no longer that one, the request is refused with HTTP 409 before any field it carries is changed, with detail `{code: "description_changed", message, description}`, where `description` is the value now stored (it may be a pending `__description::` sentinel). NULL, `""` and a sentinel all count as no description, and surrounding whitespace is ignored. The base is compared with the row inside the transaction that writes the description, so a caption committed while the request runs is caught too. Tags in the same request are written in that transaction too, and the request is recorded as one operation, so a refusal changes nothing and one undo takes back the whole request. A tag named twice is stored once. The comparison also covers a description file changed outside PixlStash and read in by this request, so a client that sends a base gets this one 409 for such a file instead of the file's plain-string 409. A request without `base_description` saves as before. A description that already holds the sent text is not written, with or without a base: the request answers 200 with no operation, no event and no file write, even on a locked picture (RFC 9110 §13.1.1 lets a server answer 2xx for a change already applied). A real change to a locked picture is refused with 423 before the base is compared. The server logs a refused base by the lengths of the two descriptions, never their text. The lightbox's `LightboxDescriptionPanel` sends it on Save; on this 409 it keeps the edit open, holds back Save, Enter and Ctrl+Enter, and offers *Save mine anyway* (the same text without the base) and *Keep the current one* (drop the edit and read the picture's metadata again, since a later save may have replaced `description`). A clear is sent as `description: ""`, which stays cleared: `MissingDescriptionFinder` selects only NULL and the sentinel. `null` is the "caption it again" value, which only the panel's refresh sends; an empty save over a description that was already NULL keeps it NULL.
+
+**Assigning pictures to a person.** `POST /characters/{id}/faces` with `{picture_ids}` answers, besides `{status, face_ids, character_id, already_assigned_ids?}`, what happened to each picture after the request is widened to whole stacks: `assigned_picture_ids` (one of its faces belongs to the person now, including faces that already did), `pending_picture_ids` (no face rows yet; `pending_character_id` is set and the picture joins when face extraction runs) and `no_face_picture_ids` (extraction ran and found no face, so nothing was assigned). `left_out_picture_ids` repeats the no-face pictures whose stack had no member join: a stack leaves Unassigned once any member is assigned, so a faceless cover whose partner joined is not left out. `status` stays `"success"` when every picture has no face. A caller counts assigned plus pending as assigned, says how many wait for face detection and that the rest have no face, and prunes the Unassigned view of every requested tile except the left-out ones; [`utils/faceAssignment.js`](../frontend/src/utils/faceAssignment.js) does this for the Person menu, the sidebar drop and folder fill, and *New person* from a selection. A request by `face_ids` answers the same four lists, with the three picture-only ones empty.
 
 ### 2.1 The `/dedup` contract
 
@@ -981,7 +985,7 @@ Seven rules the client must not re-derive:
    already lists the pack or does not finish; `GET
    /api/v1/comfyui/node-packs/{id}` answers `{loaded}` for the wait while
    ComfyUI restarts, #2054),
-   `missing_models: {models: [{file, folder, sha256?, downloadable?, on_shelf?}]}` (read off the graph with
+   `missing_models: {models: [{file, folder, sha256?, downloadable?, on_shelf?, on_cloud?}]}` (read off the graph with
    the owner's model fixes applied; where a fix's replacement is missing too,
    `file` is the replacement and never the original it stands in for; `sha256`
    marks a model a ComfyUI-PixlStash loader names by digest alone and the shelf
@@ -993,6 +997,13 @@ Seven rules the client must not re-derive:
    this run cannot load from there; without it the model is in neither
    PixlStash nor ComfyUI, which the Run popup and the Workflow tab say in
    those words;
+   `on_cloud: false`, present only when the run goes to Comfy Cloud, means
+   Comfy Cloud does not have it, and the notice says that and names no folder.
+   No model is `downloadable` there, because a download lands on the owner's
+   computer. `upload_sha256`, on a LoRA the shelf has one file of (here and on
+   `bypassed_loras`), is what `POST /comfyui/connections/cloud/loras` takes to
+   send it there, `upload_refused` says why a picked one cannot be, and
+   `models_downloading` with `uploading: true` names one on its way;
    `downloadable: true`, present only when true, means `POST
    /api/v1/model-downloads {file}` can fetch it, which the Workflow tab and the
    Run popup offer as a download icon beside the name. The download's row is
@@ -1296,6 +1307,8 @@ exports and duplicates like any other:
 | `POST /api/v1/workflows/{workflow_id}/versions/{version}/restore` | Go back: the earlier graph becomes the newest version; nothing is removed | The same list, as it is after going back: newest first, its first row the new copy (`current: true`, `source: "revert:<n>"`) and the row directly under it the version just left, which is what an undo goes back to. That holds at the cap too (going back prunes the oldest version after version 1, never the one left) and when the version left was saved from ComfyUI; `404` for a version it does not keep, `409` for the one it has |
 | `POST /api/v1/workflows/{workflow_id}/versions/{version}/opening` | *Open in ComfyUI* on one kept version without going back to it (#1792). Owner-only | `{opening, workflow_id}`, as `POST /workflows/run/opening` answers: that version's graph built as `GET …/graph?pixlstash_nodes=true` builds the current one (the default recipe it had then, no waiting changes), held in memory for ten minutes and answered by `GET …/graph?run=<opening>`. The app opens ComfyUI at `?pixlstash_run=<opening>&pixlstash_of=<workflow_id>`, where the ComfyUI-PixlStash node (`open_run.js`) sends a save back `as_new`, as for a run's: a new workflow. That is the node's contract, not the server's: a `PUT …/graph` without `as_new` would store over the current version. Nothing is stored here. `404` for a version it does not keep, `409` where that version has no graph |
 | `PUT /api/v1/workflows/{workflow_id}/graph` | A whole API-format graph saved over the workflow, for one edited outside PixlStash: `{workflow, editor?, opening?, read_version?, waiting_applied?, source: "comfyui" \| "mcp", name?, as_new?}`. `as_new: true` stores the graph as a **new** workflow and leaves this one as it was, whatever the graph holds: what the ComfyUI-PixlStash node sends for a canvas opened from the Run popup (`extra.pixlstash_save_as_new` in the canvas), whose graph is this workflow with one run's changes in it. The new workflow is named `<name> (from a run)` unless `name` says otherwise, takes the graph as sent (the run's prompt and seed with it), and the node links the canvas to it, so the saves after are its versions. `opening` names one opening in ComfyUI: the version a save supersedes is taken away when it was saved from the same opening and nothing was made on it (no picture ran it, no recipe was saved while it was current), so the saves of an opening are one version; no version is ever rewritten. `source` is the caller's to say only for a key not bound to an address: the ComfyUI link key always saves as `comfyui`. `editor` is the editor document `workflow` was converted from (ComfyUI's `graphToPrompt` hands over both): kept as the workflow's **layout**, one per workflow, scrubbed of people's picks and the graph's credentials, and handed back by `GET …/graph` while what opens is still wired as the graph it arrived with; it is never a version, so the same graph laid out another way answers `unchanged` and replaces only the layout. Refused with the save (`422`) when it nests past 64 levels. A multi-adapter loader holding no adapter (the loader for people, with nobody picked or its people just left out) is taken out of the graph before it is compared or stored. Versions with `source` `comfyui` are counted apart from the rest (49 kept, as for the rest), so they prune only each other. Both documents are held to the stored-workflow size before anything walks them. Callers: the MCP server's `import_workflow_graph` with a `workflow_id`, and ComfyUI saving a workflow opened from PixlStash (#1852) | `{workflow_id, name, version, new_workflow, reason, unchanged, replaced_newer, left_out: [{node_id, class_type, field, file, sha256, character_ids, lora, people}], parameters: [{label, slot_label, input_name, was, now}], not_saved: ["prompt" \| "seed"]}`. `parameters`: what the graph changed, which is the workflow's value from then on, also over one the owner typed. `not_saved`: the graph's prompt or seed differed and the workflow kept its own; a graph differing by nothing else is `unchanged`. `new_workflow`: the graph replaces a base model this machine has, or was sent `as_new`, so it was stored as a new workflow. `replaced_newer`: the workflow had a newer version than `read_version`, and was saved anyway. `left_out`: LoRAs attached to a person, which no workflow stores, with the names to say it in (`lora`, `people`). `422` for an editor document as `workflow`, or for an `editor` that is not one; `413` for either past the size a stored workflow may be |
+| `POST /api/v1/workflows/{workflow_id}/cloud-copy` | *Open in ComfyUI* while Comfy Cloud is the connection. Owner-only | → `{folder, new_copy, unread, back}`. Saves the workflow (waiting changes and every stage in it, its own nodes) as an editor document among the account's saved workflows, alone in `folder`; the client then opens `https://cloud.comfy.org/?workflows=<folder>`. An earlier copy's changes are brought back first (`back`); when they cannot be, it is opened as it is and `unread` says why. No copy is ever written over: a workflow changed here since, or whose copy is not on this account, gets a new folder (`new_copy`), and the earlier one is no longer read back. 409 not on Comfy Cloud, or it cannot be laid out; 502 Cloud refused. |
+| `POST /api/v1/workflows/{workflow_id}/cloud-copy/bring-back` | What was saved in that copy, stored as `PUT …/graph` stores a save from ComfyUI. The client asks when its window is focused again after an open. Owner-only | → `{state: "none" \| "gone" \| "unchanged" \| "saved", workflow_id, new_workflow, kept_apart, replaced_newer, left_out, not_saved}`. `kept_apart`: text that was not sent has no sure field in what came back, so it is a new workflow and this one is as it was. 409 with the reason while the copy cannot be read as a graph, such as a node Comfy Cloud lacks, or is refused (too large, no document, or your key is in it). `gone` keeps the record, since the copy may be on another account. |
 | `GET /api/v1/workflows/{workflow_id}/people` | Who a run of the workflow can be of: each person with a LoRA for its checkpoint's base model. The one rule the Run popup's Person field and the people loader in ComfyUI share; the loader's people view asks it (through `/pixlstash/workflow_people`) on a canvas opened from PixlStash | `{workflow_id, family, family_label, people: [{id, name, loras: [{sha256, filename, name, trigger_words}]}], clash, unknown, note}`. `family_label`: what a person calls `family` (`Krea 2`), which the ComfyUI adapter loaders fill their `base_model` in with; null where `family` is. `note`: why nobody is offered, in the Run popup's words; null when somebody is |
 | `GET /api/v1/workflows/{workflow_id}/lora-chain` | The LoRA chain in apply order, for the editor (#1478) and for the Run popup's LoRA rows on a run of a workflow by itself (#1850) | `{workflow_id, editable, refusal, source, clip_source, sink: {summary, consumers}, loaders: [{node_id, class_type, field, filename, name, strength, strength_clip, sha256, on_shelf}], added_loader_class, lanes: [{source, sampler: {node_id, class_type, title}, sink, loaders, added_loader_class}], branch_note}`; ComfyUI down is still a 200 with `editable: false`; where the model forks `loaders` is the trunk and `lanes` one entry per pass (empty for a straight chain; `source` null on the chain and set per lane when each pass loads its own model); `branch_note` says why loaders past a further branch are left as they are |
 | `PUT /api/v1/workflows/{workflow_id}/lora-chain` | A copy with the chain as the owner left it: `{entries: [{node_id?, sha256?, strength?}], lanes?: [[entry…]…], name?, dry_run, overwrite?}`, `lanes` one list per lane of the read, in its order. `overwrite: true` saves over this workflow instead of as a copy (`name` is not read): it gets a new version, which is its graph from then on, and the versions before are kept (an automatic workflow's first overwrite keeps the graph read off its pictures as version 1). The card's `versions`, `version` and `version_at` say so | `201 {dry_run, name, workflow_id, overwritten, changes: [{kind, node_id, text}]}`; a dry run is `200` with `name` and `workflow_id` null; an overwrite is `200` with this workflow's id, `overwritten: true` and `name` null |
@@ -1762,23 +1775,35 @@ refuses a run of it with the `ui_format` reason all the same.
 `drafts=true`, which ComfyUI-PixlStash does from #2000 on: then `draft: true`,
 `workflow: null` and the template as `editor`.
 
-### 2.3b The ComfyUI connections contract (#2167, #2194)
+### 2.3b The ComfyUI connections contract (#2167, #2194, #5396)
 
 Every ComfyUI the owner can run on is a connection, and each one linked to the
 ComfyUI-PixlStash nodes has **its own key**, kept when the owner switches.
 Switching is still a `comfyui_url` PATCH of `/users/me/config`, which Run on
 and Settings' radio both send.
 
+**A connection is on this computer, or it is Comfy Cloud** (#5396): a
+`localhost` or loopback address, or `host.docker.internal` when PixlStash runs
+in Docker. Every route that takes an address answers 400 with the reason for
+any other, and asks it nothing. A connection an older build saved on another
+computer stays listed with `unsupported` (the reason), has its key revoked at
+start-up, fails a link at `reach` with reason `other_computer`, and a run on
+it is a 409 with the same reason. Link `exposure` is `"listening"` or null.
+
 | Route | Policy | Answers |
 |---|---|---|
-| `GET /comfyui/connections` | `owner_only` | `{connections: [{id, name, url, status, gpu, vram_mb, nodes, link}], current}`. `status`, `gpu`, `vram_mb` and `nodes` are what the newest probe of that address said (`nodes`: whether the ComfyUI-PixlStash nodes can open a workflow there; null when not known). `link` is that connection's own link in `GET /comfyui/link`'s shape, `{linked: false, …}` when it has none. |
-| `POST /comfyui/connections` | `owner_only` | Adds `{url, name?}` without switching; the list. |
-| `PATCH /comfyui/connections/{id}` | `local_owner_only` | `{name?, url?}`; the list. A new `url` on a linked connection revokes its key first and leaves it unlinked (the client opens the Link dialog on it next). 400 bad address or blank name, 404 unknown id, 409 address taken. |
+| `GET /comfyui/connections` | `owner_only` | `{connections: [{id, name, url, status, gpu, vram_mb, nodes, cloud, link, unsupported}], current}`. `cloud` is true for Comfy Cloud, which has no nodes, link or address to edit. `status`, `gpu`, `vram_mb` and `nodes` are what the newest probe of that address said (`nodes`: whether the ComfyUI-PixlStash nodes can open a workflow there; null when not known). `link` is that connection's own link in `GET /comfyui/link`'s shape, `{linked: false, …}` when it has none. `unsupported` is why PixlStash no longer works with it (on another computer), null otherwise. |
+| `POST /comfyui/connections` | `owner_only` | Adds `{url, name?}` without switching; the list. 400 for Comfy Cloud's address and for one not on this computer. |
+| `POST /comfyui/connections/cloud` | `local_owner_only` | `{api_key}`: checks the key with Comfy Cloud, keeps it on the server, and makes Comfy Cloud the current connection; the list, never the key. Again replaces the key. 400 when the key is refused (not 401, which signs the client out), 502 when Cloud does not answer; neither changes anything. |
+| `GET /comfyui/connections/cloud/credits` | `owner_only` | `{connected, credits}`: the credits left on the Comfy Cloud account, read there on each call. Nothing is asked without a key (`connected: false`); `credits` is null when Comfy Cloud did not say, never 0. |
+| `POST /comfyui/connections/cloud/loras` | `owner_only` | `{sha256}` of a LoRA on the shelf: starts sending it to the Comfy Cloud account and answers `{id, file, sha256, status, sent, total, percent, error}`, as `uploads` on `GET /workers/progress` lists it (an ended one for 30 s). 404 not on the shelf, 400 not a `.safetensors` LoRA, 409 not connected, no readable copy or already on its way. |
+| `POST /comfyui/connections/cloud/loras/{upload_id}/cancel` | `owner_only` | `{cancelled}`; false when none is running. Once Comfy Cloud has the whole file it may still add it: the upload then ends `failed` and says so. |
+| `PATCH /comfyui/connections/{id}` | `local_owner_only` | `{name?, url?}`; the list. A new `url` on a linked connection revokes its key first and leaves it unlinked (the client opens the Link dialog on it next). 400 bad address, one not on this computer, or blank name, 404 unknown id, 409 address taken. |
 | `DELETE /comfyui/connections/{id}` | `local_owner_only` | Revokes the key first, then removes; the list. A current connection hands Run on to the first one left. 500 with the reason, and the row kept, when the key cannot be revoked. |
 | `POST /comfyui/connections/{id}/link` | `local_owner_only` | `POST /comfyui/link`'s reply for that connection at its own address, current or not. |
 | `DELETE /comfyui/connections/{id}/link` | `local_owner_only` | Unlinks that connection: `{linked: false}`. |
 | `GET`/`POST`/`DELETE /comfyui/link` | unchanged | The same, for the current connection. The frontend no longer calls them. |
-| `POST /comfyui/probe` | `owner_only` | Gains `can_open_workflows` (null when ComfyUI did not answer), recorded on the listed connection as `nodes`. |
+| `POST /comfyui/probe` | `owner_only` | Gains `can_open_workflows` (null when ComfyUI did not answer), recorded on the listed connection as `nodes`. 400 for an address not on this computer. |
 | `POST /comfyui/pack/install`, `GET /comfyui/node-packs/{id}`, `POST /comfyui/node-packs/{id}/install` | unchanged | Take an optional `?connection_id=`, defaulting to the current connection. |
 
 `PATCH /users/me/config` answers **409** to a `comfyui_url` that would clear
@@ -2142,7 +2167,9 @@ takes (so a reference-folder picture's edit is written beside it as
 `<stem>_edit<n><ext>`); an edit of a picture deleted meanwhile is still
 imported, unstacked. Each pass pins one vault and checks it is the session's
 library; an edit for a library that is not active waits for its next save or a
-restart with that library active. The
+restart with that library active. The sweep removes only what PixlStash made or
+has imported, so that edit, or a project file the editor saved beside the copy or
+in a folder below, keeps the whole session folder however old it is. The
 grid hears about it as a UI-sourced `PICTURE_IMPORTED` plus `CHANGED_PICTURES`
 with no origin client, so every tab inserts it. The row shows only in the
 desktop shell or on a loopback page (`utils/serverLocation.js`), never for a
@@ -2287,8 +2314,10 @@ read-blocked belt. Read-only.
 clusters, unclustered}`. A cluster is `{members: [{picture_id, centrality,
 score, format, width, height, thumbnail_width, thumbnail_height, orientation}],
 size, cohesion, reference_share, is_reference,
-similarity_to_reference, from_sheets}`, members most typical first, the
-reference cluster first and then largest first. `unclustered` is
+similarity_to_reference, from_sheets}`, members most typical first, largest
+first; saving a reference never reorders them. `reference` is the saved
+reference as such a cluster (null without one), its members ranked by likeness
+to `reference_centre`'s face, or to their own centre when that is null. `unclustered` is
 `[{picture_id, score, similarity_to_reference, format}]`. With
 `centre=<picture_id>` it also answers `centred`: every face of the person as a
 member row, `centrality` being the likeness to that picture's face, most alike
@@ -2302,13 +2331,30 @@ unassigned look-alikes merged into the order, `probable` with their `face_id`;
 false and `face_id` null otherwise. `seeded` is never in `clusters`, so
 "Cluster N" keeps the grid filter's numbering.
 
-`PUT /characters/{id}/reference-cluster` with `{picture_ids}` stores the
-reference cluster and answers `{picture_ids}`; `[]` clears it, and an id
+`PUT /characters/{id}/reference-cluster` with `{picture_ids, centre?}` stores
+the reference cluster, and `centre` (one of the ids, else a 422) as the face it
+was picked round, and answers `{picture_ids}`; `[]` clears it, and an id
 without the person's face is a 422 whose `detail.picture_ids` names them. It
 fires `CHANGED_CHARACTERS`. Only the GET above serves the stored ids; other
 clients see the effect, through `GET /characters/{id}/reference_pictures` and
 the training-set suggestion's likeness. Backend: §25.30 of the backend
 document.
+
+A picked cluster is the person's reference: the answer also carries `set_id`,
+the set `<name> reference` under the person that now holds exactly those
+pictures and is linked as the reference (`[]` unlinks it). `PUT
+/characters/{id}/reference-set` with `{set_id}` links any set instead (the
+reference then follows it, and the cluster is cleared), `null` for automatic;
+404 for no such person or set, 422 for a person's own hidden set,
+`CHANGED_CHARACTERS` on success. A cluster pick on a locked cluster set is a
+423 that stores nothing. `GET /face-clusters` answers the link as
+`reference_set_id`, the cluster's set as `reference_cluster_set_id`, and
+`reference_is_cluster` when the reference is a picked cluster (whichever set
+holds it);
+characters carry them as `reference_set_link_id` and
+`reference_cluster_set_id`, and `GET /training/dataset` answers it as the
+character's `reference_set_id`, so Edit person's Reference menu, the cluster
+view and the Train dialog's "Reference set" all show the same pictures.
 
 ### 2.10 Smart picture sets (#2148)
 
@@ -2358,7 +2404,8 @@ owner-only. Backend: §25.29 of the backend document.
 ### 2.12 Playable video copies and the waveform (#2807)
 
 A video the browser refuses (`<video>` error `MEDIA_ERR_SRC_NOT_SUPPORTED`
-while showing the original) can be played from an H.264/AAC MP4 copy made by
+while showing the original, or a 0 x 0 picture on a clip the library knows
+the size of: sound it can decode, picture it cannot) can be played from an H.264/AAC MP4 copy made by
 an ffmpeg found at run time (backend §3). Every copy route except the `.mp4` answers one status
 object:
 
@@ -2457,7 +2504,7 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
 | POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
 | GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format, people}`: the picture a skin-detail result was drawn on and the `people` it was drawn with (null for a result made before they were kept); all null for any other picture, `original_id` null to a token that cannot see the original, and `people` null to any resource-scoped token |
-| POST | `/pictures/{picture_id}/skin-detail/redraw` | `{picture_id, drawn, skipped}`. Body as the preview's. Draws a result again from its original and writes over the result's own file: the same picture, announced as `updated` with `fields: ["pixels"]`. `people: {}` gives back the original's pixels. 404 for a picture that is not a result, 423 in a locked set, 422 for a reference-folder result. Owner only |
+| GET | `/pictures/{picture_id}/skin-detail/versions` | `{original_id, stack_id, versions: [{picture_id}]}`: the pictures in its stack made from the same original, the original first, then the results in the order they were made. Empty for a picture outside a stack and for a resource-scoped token |
 | GET | `/pictures/{picture_id}/skin-detail/paint` | `{paint: [{character_id, layer_id, selection, hidden}]}`: each person's body freckles on the picture. `selection` is the Mark where document (`{version, steps, refine}`); `layer_id` is null once that layer is deleted. A resource-scoped token gets `[]` |
 | PUT | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | The entry. Body `{layer_id, selection, hidden?}`; the layer must be that person's freckle layer (404 another person's, 422 another kind). Owner only |
 | DELETE | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | 204, or 404 when the person has none there. Owner only |
@@ -2477,15 +2524,8 @@ preview's `X-Skin-Detail-Applied` header lists the named people's layer ids
 already on the picture (comma-separated, empty for none).
 
 **A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
-skin-detail result for the picture it was drawn on before it runs, and the new
-result replaces the original's earlier results: they go to the Scrapheap (one
-undoable move), named in the answer's `replaced_picture_ids`. An open
-lightbox drops those from its stack after it has moved to the new result, or
-declined to (`ImageGrid.runPluginWithParameters` → `Lightbox.removePictures`,
-which records the drop like a delete made there, so an undo puts it back). A
-scrapheaped result keeps its `stack_id`, but no stack read lists or counts it:
-`GET /stacks/{id}` and `GET /pictures/{id}/stack` name live members only, as
-`GET /stacks/{id}/pictures` does. The preview and
+skin-detail result for the picture it was drawn on before it runs. The earlier
+results stay: nothing goes to the Scrapheap by itself. The preview and
 the face map draw the picture in their path, so the client asks
 `…/skin-detail/original` first and sends them the original.
 
@@ -2494,24 +2534,89 @@ parameter, so a preview and a saved "Apply" draw the same pixels. A person with
 no face on the picture is ignored.
 
 **Body freckles** are a person's entry's `paint: {layer_id, selection, hidden?}`
-in the preview, the plugin's `people` and a redraw: the selection is filled on
+in the preview and the plugin's `people`: the selection is filled on
 the picture's skin of the face's colour, in that freckle layer's look, unless
 `hidden` (kept in the spec, so a result keeps its area while it is hidden). The
-client saves the area with the original (`…/skin-detail/paint`). A preview or
-redraw names at most 32 people; the plugin's `people` text is at most 1,000,000
+client saves the area with the original (`…/skin-detail/paint`). A preview
+names at most 32 people; the plugin's `people` text is at most 1,000,000
 characters.
 
-**Results are live.** The plugin run keeps its `people` with each result. On a
-result the Edit tab reads them from `…/original` and sends each change to
-`…/redraw`, which updates that picture in place. `"replace": false` in the
-plugin run body (Apply as a new picture) keeps the earlier results.
+**A result's file never changes.** The plugin run keeps its `people` with each
+result. On a result the Edit tab reads them from `…/original` and draws each
+change as a preview of the original; Apply makes a new picture.
+
+**Comparing versions.** When the two pictures of a Lightbox comparison are both
+in `…/skin-detail/versions`, it lists them all in two trays (frontend §8, *Skin
+detail*). The trays' button sends the ones going in one `DELETE /pictures`, so one
+Undo brings them all back.
 
 **Detail face, then the skin detail.** A workflow run's `skin_detail` (the
 people spec as JSON text) makes the server draw it on each output of the
 source's size, as a skin-detail result over it. The client runs Detail face on
 a result's original, so the face is detailed without its freckles.
 
+### 2.14 What an undo or redo skipped
+
+`POST /operations/undo`, `POST /operations/{id}/undo`,
+`POST /operations/batches/{batch_id}/undo` and `POST /operations/redo` return
+`skipped` and `nothing_applied` next to the operations and picture ids. An
+operation whose set, project or person was deleted since is still offered. The
+restore applies what still has a target and lists the rest:
+
+```jsonc
+{ "skipped": [ { "kind": "set", "count": 1, "target_ids": [12] } ],
+  "nothing_applied": true }
+```
+
+- `kind` is `picture` (deleted for good), `face` (no longer exists), or `set`,
+  `project`, `person` or `pending` (a picture waiting for a person), whose
+  target was deleted. `count` is the pictures or faces skipped, and
+  `target_ids` the deleted targets they named (empty for the first two).
+- The server sends counts, not sentences. `skippedNote` in the operation store
+  adds the counts of every response of one gesture per kind and joins the
+  target ids, then words the note. So an `undoTo` over two steps that each
+  skipped one picture says two.
+- `nothing_applied` is true only when something was skipped and the restore
+  changed no picture. The server works it out from what it wrote, without
+  reading the pictures again.
+
 ---
+
+### 2.15 The training computer and Vast.ai contract (#4581)
+
+`/training/computers` (`routes/training_computers.py`; backend §25.32,
+frontend `api/trainingComputers.js`, `useTrainingComputerStore`). Every write
+answers the whole listing, which the store keeps.
+
+| Route | Policy | Body → answer |
+|---|---|---|
+| `GET /training/computers` | owner | → `{default: "this"\|"vastai", this: {gpu_name, vram_mb}, vast: {connected, balance_usd, balance_error, countries, preference, limit_usd, idle_timeout_minutes, referral_url, keys_url}, huggingface: {connected, new_token_url}}`. Never the key or the token. |
+| `PUT /training/computers/default` | owner | `{computer}` → listing |
+| `POST /training/computers/vastai/key` | local owner | `{api_key}` → listing. 400 when Vast refuses the key (not 401, which signs PixlStash out), 502 when it does not answer; neither stores it. |
+| `DELETE /training/computers/vastai/key` | local owner | → listing, `default` back to `this` |
+| `PATCH /training/computers/vastai/settings` | local owner | any of `{countries: [CC]\|null, preference, limit_usd, limit_kind: "cost"\|"time", max_run_hours: 1\|2\|4\|8\|12\|24, send_hf_token, idle_timeout_minutes: 30\|120\|240\|480\|null}` → listing; 400 on a bad value, 422 on another timeout |
+| `POST /training/computers/vastai/quote` | owner | `{preset, subject, effort, picture_count, pins}` → `{recommendation, reason, preference, limit_usd, limit_kind, max_run_hours, countries, offers_found, cheapest_usd}`. 409 with no key or no places chosen. A recipe with a gated HuggingFace model answers a `reason` and asks Vast nothing. |
+| `POST /training/huggingface/token` | local owner | `{token}` → listing. 400 when it is not a token or HuggingFace refuses it, 502 when HuggingFace does not answer. |
+| `POST /training/huggingface/licences` | owner | `{preset}` → `{models: [{repo, access, url}]}`: each gated model the recipe downloads, `access` one of `open`, `accepted`, `needs_licence`, `no_token`, `unknown`, `url` the page its licence is accepted on. |
+| `DELETE /training/huggingface/token` | local owner | → listing |
+| `GET /training/output-folder` | local owner | → `{path, chosen, is_default, default_path, problem}`: where every trained LoRA lands; `problem` is why this computer cannot use it, else null. On `READ_BLOCKED_GET_PATHS`. |
+| `PUT /training/output-folder` | local owner | `{path}` (an existing absolute folder, or null for PixlStash's own) → as GET. 400 for a folder this computer cannot use. The other training folders stay on the shelf as ordinary ones. |
+
+`recommendation` is `{offer_id, gpu_name, country, place, vram_mb, seconds,
+cost_usd, storage_usd_per_day, retrieval_days, reliability, dph_total, basis,
+profile_label, parts: {start, download, train, collect}}`, or null with a
+`reason` the dialog shows beside Retry. `basis` is `measured` or `rough`.
+
+**Start on Vast.ai** is the ordinary `POST /training/jobs`. With Vast.ai the
+default, the server quotes again with the run's own pictures and prompts and
+rents the pick: 409 with the quote's `reason` when nothing fits, or when
+Vast.ai is not connected or has no places. The run then follows the usual
+training events and job routes; its `trainer` is `ai-toolkit-vastai`.
+While it brings files back from the machine in a catch-up (after this
+computer slept, and its checkpoints at the end), `GET
+/training/jobs/{id}/live` answers `fetching: {done, total}`, null otherwise
+and for every other trainer; the run page shows it as a toast keyed to the
+run and drops it when `fetching` goes null.
 
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
 
@@ -2588,7 +2693,7 @@ Components must respect `isReadOnly` for any mutating UI (hide edit/delete affor
   - Every `<img src>` / `<video src>` URL built through `appendShareToken(url)`.
 - A share token is a `UserToken` with `scope=READ` and an optional `resource_type`/`resource_id` (picture set, character, project). The backend enforces scope per request; the SPA hides all write affordances when `isReadOnly` is true.
 - Backend never logs the token; frontend never sends it cross-origin.
-- A READ token's `strip_metadata` (#3143) decides whether pictures leave without EXIF, XMP and generation text. It is applied as the last step on every path that sends a picture to that token: `GET /pictures/{id}.{ext}` (as stored, or after the turn/watermark cache read), `/share/{token}.{ext}`, and the picture and project ZIP exports. The same token is also not given the generation data as JSON: `GET /pictures/{id}/metadata` leaves out the embedded metadata, every picture row has `comfyui_positive_prompt`, `comfyui_models` and `comfyui_loras` blanked (`redact_generation_fields`), and `GET /pictures/{id}/{field}` for those columns and `GET /comfyui/pictures/{id}/workflow` and `/recipe` answer 403. The orientation is kept. A format the stripper does not handle (a video, a GIF) goes as stored, and the share dialog greys the box for it. `POST /users/me/token` defaults it to `true` for a READ token tied to a resource (a share link) and `false` for any other, such as the read-only AI agent key; tokens from before the column keep `false` (full metadata), and the token list marks them *Sends full metadata*. `PATCH /users/me/token/{id}` changes it. Off sends the file as stored, and a re-encoded PNG keeps a real `eXIf` chunk.
+- A READ token's `strip_metadata` (#3143) decides whether pictures leave without EXIF, XMP and generation text. It is applied as the last step on every path that sends a picture to that token: `GET /pictures/{id}.{ext}` (as stored, or after the turn/watermark cache read), `/share/{token}.{ext}`, and the picture and project ZIP exports. The same token is also not given the generation data as JSON: `GET /pictures/{id}/metadata` leaves out the embedded metadata, every picture row has `comfyui_positive_prompt`, `comfyui_models` and `comfyui_loras` blanked (`redact_generation_fields`), and `GET /pictures/{id}/{field}` for those columns and `GET /comfyui/pictures/{id}/workflow` and `/recipe` answer 403. A search by that token does not match the words of a prompt (§22). The orientation is kept. A format the stripper does not handle (a video, a GIF) goes as stored, and the share dialog greys the box for it. `POST /users/me/token` defaults it to `true` for a READ token tied to a resource (a share link) and `false` for any other, such as the read-only AI agent key; tokens from before the column keep `false` (full metadata), and the token list marks them *Sends full metadata*. `PATCH /users/me/token/{id}` changes it. Off sends the file as stored, and a re-encoded PNG keeps a real `eXIf` chunk.
 
 ---
 
@@ -2656,7 +2761,7 @@ The backend's [EventType](../pixlstash/event_types.py) enum names are **not** se
 | `origin_client_id` | `string` \| `null` | The `X-Client-Id` of the originating tab, or `null` for background/external work. **The primary signal** — a tab recognises the echo of its own change by matching this against its own id. |
 | `picture_ids` | `number[]` | Affected picture ids. |
 | `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Five values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3), `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call) and `set_ids` (the sets the picture is in, a listing value re-read the same way). See §8.2. |
-| `change_kind` | `"added"` \| `"updated"` \| `"removed"` \| `"restored"` (optional) | Set at the emit site where cheap (`removed` on deletes is free; `added` is implicit for `picture_imported`). **Omitted entirely when unset** — the SPA infers `added` for `picture_imported` and falls back to `updated` otherwise. `"restored"` is a scrapheap comeback (undo of a move, or `POST /pictures/scrapheap/restore`): the card returns, but the picture is **not** new to the vault, so the sidebar must not raise its NEW marker for it. The value set is a closed allowlist on **both** ends — `WsBroadcasterMixin.CHANGE_KINDS` and `resolveChangeKind` — and each silently degrades an unknown kind (the backend drops the field, the SPA falls back to `updated`), so the two move together or not at all. |
+| `change_kind` | `"added"` \| `"updated"` \| `"removed"` \| `"restored"` (optional) | Set at the emit site where cheap (`removed` on deletes is free; `added` is implicit for `picture_imported`). **Omitted entirely when unset** — the SPA infers `added` for `picture_imported` and falls back to `updated` otherwise. `"restored"` is a scrapheap comeback (undo of a move, `POST /pictures/scrapheap/restore`, or the folder scan finding a vanished picture's file back, backend §18.7): the card returns, but the picture is **not** new to the vault, so the sidebar must not raise its NEW marker for it. The value set is a closed allowlist on **both** ends — `WsBroadcasterMixin.CHANGE_KINDS` and `resolveChangeKind` — and each silently degrades an unknown kind (the backend drops the field, the SPA falls back to `updated`), so the two move together or not at all. |
 
 Per-type payload specifics (all carry the envelope fields above):
 
@@ -2666,7 +2771,7 @@ Per-type payload specifics (all carry the envelope fields above):
 | `picture_imported` | New picture entered the vault (ComfyUI, watch folder, API) | — | Slick in-place insert for the initiating tab, targeted insert for a foreign owner tab, or the **"New pictures"** pill for external imports (§8.2). |
 | `characters_changed` | Character created/updated/deleted or face reassigned | — | Refresh sidebar (character list), and the Studio's overview while the Studio is shown |
 | `tags_changed` | Tags or tag predictions changed | `picture_ids: number[]` | Bump `wsTagUpdate` so affected grid cards re-render |
-| `descriptions_changed` | A picture's description changed. Every server path that writes one sends it with the changed ids: a caption run, a description saved or read in from its file through `PATCH /pictures/{id}`, a reset to "Generating description" (one picture or many), a reference folder's metadata import and its scan reading in a changed description file, a change to a person's name, description or projects clearing the descriptions of their pictures, and the undo or redo of an edit | `picture_ids: number[]` | Refresh affected descriptions. The grid's rail and an open lightbox hold their picture's description apart from the card and re-read it on this event (the rail also on `tags_changed`). Grid cards show no description: above 50 ids the grid re-reads no card |
+| `descriptions_changed` | A picture's description changed. Every server path that writes one sends it with the changed ids: a caption run, a description saved or read in from its file through `PATCH /pictures/{id}`, a reset to "Generating description" (one picture or many), a reference folder's metadata import and its scan reading in a changed description file, and the undo or redo of an edit | `picture_ids: number[]` | Refresh affected descriptions. The grid's rail and an open lightbox hold their picture's description apart from the card and re-read it on this event (the rail also on `tags_changed`). Grid cards show no description: above 50 ids the grid re-reads no card |
 | `plugin_progress` | Image plugin run progress; with `plugin: "ComfyUI"`, how a run ended (`status` `completed` or `failed`, `run_id` `comfyui-<prompt_id>`, `workflow_id` the workflow that ran; a `failed` one carries the sentence to show in `message`, naming the node that failed and why, and `stopped: true` when the run was interrupted or taken off ComfyUI's queue; a `completed` one carries `notice`, null or the sentence saying it made a picture the library already had, counted only for pictures imported before the run began so a watched output folder's import of the run's own file is not one) | `plugin`, `progress`, `total`, `picture_id` | Update `wsPluginProgress` for the plugin progress UI (not for `plugin: "ai-toolkit"`, a training run, whose progress is its lease's row in the Tasks tab); for a ComfyUI run `App.vue` asks `useTasksStore` for a poll at once, so the run's row goes with its ending (the row itself is `GET /workers/progress`'s `runs`), raises a failure as a notice (and a `completed` run's `notice` as an info one), and records it on its workflow (`useRunDialogStore.failures`), which the workflow's card and the Workflow tab show until it is dismissed or run again |
 | `vram_oom` | A GPU task ran out of VRAM: emitted before each retry, then once more to close the sequence | `attempt` (the attempt this frame is about, 1-based), `max_attempts`, `gave_up`, `recovered`, `task_type` (diagnostic only), `other_processes` (`[{name, used_mb}]`, who else is on the card where NVML can say; the broadcaster dropped it until the VRAM arbiter landed) | One keyed notice (`vram-oom`), updated in place by the later frames. Exactly one closing frame: `recovered` (that attempt succeeded) or `gave_up` (the sequence ended without the work). **`gave_up` with `attempt < max_attempts` is an early stop** — the task died of something else, or the app is shutting down — and the SPA promises no later retry for it; only an exhausted sequence says the work will be tried again. The retry frames carry an explicit timeout longer than the backend's pause, or the card would expire between frames and stop coalescing. |
 | `resource_lease` | A VRAM lease changed state, PixlStash's own GPU work was paused to make room, or a lease carries a new warning (§11.3) | `lease_id`, `tenant` (`pixlstash` \| `comfyui` \| `aitoolkit`), `label`, `kind`, `state`, `change` (`waiting` \| `granted` \| `released` \| `preempted` \| `warning`), `worker_type`, `run_id`, `workflow_id`, `code`, `text` | Re-poll `GET /workers/progress` (its `resources` block is the state). `change: "warning"` with `code: "vram_oom_exclusive"` raises a warning notice with Undo (`PATCH /workflows/{workflow_id}` `{exclusive: false}`); with `code: "aitoolkit_memory_not_released"` (a trainer exited and its processes kept GPU memory, #2120) a warning notice with the event's `text`; `preempted` stays quiet. Machine-level: never filtered by the grid view, and it does not wake the work planner |
@@ -2690,7 +2795,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). A tab made with the browser's "Duplicate tab" also starts with that copy, so at load each page posts its id on the `pixlstash:clientId` `BroadcastChannel`; when an open page answers that it holds the id, the new page generates another one. A reload finds no other holder and keeps its id. It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);
@@ -2708,7 +2813,7 @@ The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/com
 2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight (a refetch of the view instead when more than 1,000 of the pictures are not on screen, since every id rides in one URL; the "New pictures" pill instead while search results show, since an insert cannot place a picture in a search's ranking); `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
 3. **External** (`source: "external"`) →
    - `added` → the primary-coloured **"New pictures"** pill (never auto-inserts under the user);
-   - `removed` → removed **silently** in place (never leave a 404-clickable card);
+   - `removed` → removed **silently** in place (never leave a 404-clickable card); an open lightbox steps past the removed pictures too, for this and the foreign-UI `removed` alike;
    - `updated` with `pictureChangeAffectsView(fields) === true` (would reorder the grid) → the sibling **"Sort order changed externally — click to refresh"** pill, instead of reshuffling under the user;
    - `updated` with known fields that are **invisible** to the current sort/filter → **ignored** (e.g. a background `smart_score` recompute under a date sort) to avoid a per-card `/metadata` + thumbnail **refetch storm** for values that aren't even displayed.
 4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback.
@@ -2856,10 +2961,10 @@ Browser-native `<img>` tags **cannot** use the axios interceptor, so the integra
 |-----|---------|
 | `GET /api/v1/pictures/thumbnails/{id}.webp` | Cached WebP thumbnail, made on demand under a per-picture async lock and kept on disk in `<library root>/.pixlstash-thumbnails/`. |
 | `POST /api/v1/pictures/thumbnails` | Batch thumbnail metadata (JSON). |
-| `GET /api/v1/pictures/storyboards/{id}.webp` | A video's 11 evenly spaced frames, first to last, left to right in one WebP (#2147). Made on demand and cached beside the thumbnail; picture-scoped; the thumbnail's cache headers; 404 for a still or a clip whose frames cannot all be read. |
+| `GET /api/v1/pictures/storyboards/{id}.webp` | A video's 11 frames, left to right in one WebP (#2147): tile `i` is the frame on screen at `i / 10` of `GET /pictures/{id}/metadata`'s `duration_seconds` after the first frame, so a client seeks a tile to the first frame's time plus that. Made on demand and cached beside the thumbnail; picture-scoped; the thumbnail's cache headers; 404 for a still or a clip whose frames cannot all be read. |
 | `GET /api/v1/pictures/waveforms/{id}.json` | A video's audio peaks as JSON (§2.12). Made on demand and cached beside the thumbnail; picture-scoped. |
 | `GET /api/v1/pictures/video-copies/{id}.mp4` | A browser-playable copy of a video the browser refuses (§2.12); 404 until one is made. Build the URL with `appendShareToken` like any other media URL. |
-| `GET /api/v1/pictures/{id}.{ext}` | Original file (optionally watermarked). |
+| `GET /api/v1/pictures/{id}.{ext}` | Original file (optionally watermarked). A format no browser draws comes as a render a browser can show (HEIC as JPEG, TIFF as PNG); `?original=1`, as a download asks (`downloadPicture`), sends the stored bytes instead when the response needs no watermark, turn or metadata strip. A TIFF download that needs a watermark or turn is encoded again as a TIFF; such a HEIC download is the JPEG. |
 
 ### Generated thumbnails: the URL is stable, so the *response* carries the freshness contract
 
@@ -2916,6 +3021,11 @@ so no summary line can overstate what happened):
 order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` / `failed`, `picture_id` the matched
 picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
 entries share the zip's key; a cancelled run's unreached files have no entry.
+
+**A damaged file inside a zip.** On the staging path, a picture or caption in a zip that cannot be read or written
+(damaged, password protected, an unknown compression method, a full disk) does not stop the others: it counts in
+`staged` and ends as `failed`. A zip with no readable picture or video is listed in `skipped`. The one-shot import
+refuses the whole request with `400` instead. Both paths leave out the `__MACOSX/` files macOS adds to a zip.
 
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
 on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the
@@ -4188,10 +4298,14 @@ does next — the in-place indexing this route starts is not something a
 "Cancel and organise later" on a *later* screen can safely stop mid-write, and
 it is also the whole reason the mapping screen stays reachable from the
 sidebar afterwards: the scan and the mapping are two different steps, and
-abandoning the second does not undo the first. `mode: "local_import"` has no
-separate scan to keep running, but the same rule applies for the same
-underlying reason: there is no cancel route on this API in either mode, so a
-commit once started always runs to `completed` or `failed`.
+abandoning the second does not undo the first.
+
+`DELETE /api/v1/folder-structure/commit?task_id=…&stop=abort|defer` stops one at
+its next check, and the status then ends at `abandoned` or `deferred` with no
+`result`. On a library's first import, `defer` ("Organise later") keeps the
+pictures indexed so far and finishes the library before `deferred` is reported,
+and `abort` gives the folder back. A deferred commit applied no mapping, so its
+read can be committed again; an aborted one cannot (409).
 
 `stage` progresses `registering` (creating the reference folder row) →
 `indexing` → `assigning` (creating the accepted entities and linking pictures
@@ -4226,7 +4340,7 @@ The result, once `status` is `completed`:
   follow: the read is marked committed the instant a commit for it starts
   (backend §24.2), and a second `POST` against the same `task_id` — whether the first
   commit is still running or long since `completed` — is refused with a
-  **409**, never re-run. Changing what a folder means afterwards is ordinary
+  **409**, never re-run. A commit that was deferred gives its read back; an aborted one does not. Changing what a folder means afterwards is ordinary
   entity editing (rename a project, move a picture between sets), not a
   second commit.
 - **No placement of *future* pictures.** This writes the accepted mapping onto
@@ -4293,7 +4407,7 @@ even when there is no layout to parse beside it.
 |---|---|---|---|
 | `GET` | `/api/v1/server-config/layout` | `local_owner_only` | `{layout, layout_unfiled, default_layout}` for the library's own picture root |
 | `PATCH` | `/api/v1/server-config/layout` | `local_owner_only` | the same, after recording. `400` with the reason if the layout cannot be read |
-| `GET` | `/api/v1/server-config/captions` | `local_owner_only` | `{sync_tags, sync_descriptions, tags_suffix, description_suffix, default_tags_suffix, default_description_suffix}`: caption-file sync for the library's own picture root, the same four fields a reference folder carries |
+| `GET` | `/api/v1/server-config/captions` | `local_owner_only` | `{sync_tags, sync_descriptions, tagger_adds_to_captions, tags_suffix, description_suffix, default_tags_suffix, default_description_suffix}`: caption-file sync for the library's own picture root, the same four fields a reference folder carries. A kind that is off is not read on import (upload, zip, watch folders, local import, root scan). `tagger_adds_to_captions` runs the tagger on a picture that got tags from a file |
 | `PATCH` | `/api/v1/server-config/captions` | `local_owner_only` | the same, after recording. A toggle sent as `null` is no change; an empty suffix clears it. `400` for a suffix that is not a bare filename fragment, or one suffix for both kinds. Turning a kind on asks for a root rescan, which reads existing caption files in and writes one beside every picture that has content but no file |
 | `PATCH` | `/api/v1/reference-folders/{folder_id}` | `local_owner_only` | the folder, now carrying `layout` / `layout_unfiled`. The same two fields on the folder the owner indexed in place, and they are read back by `GET /reference-folders` too |
 | `GET` | `/api/v1/pictures/{id}/layout` | `picture_scoped` | `{layout, current_folder, suggested_folder}` |
@@ -4484,10 +4598,11 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    A change is refused when the name it needs matches no entity or more than
    one, the picture has no face left for the person it adds or is already
    waiting for another person, the folder names a tag, or the picture is in
-   the Scrapheap. A row that changes a locked set (backend §24.5) changes
-   nothing at all and says so. `skipped_review_ids` lists the same ids, for
-   clients that read only the ids. **The two lists can overlap:** a row whose
-   other changes were made also has its picture in `applied_picture_ids`. The
+   the Scrapheap. A row with a refused name or tag, or one that changes a
+   locked set (backend §24.5), changes nothing at all and says so.
+   `skipped_review_ids` lists the same ids, for clients that read only the
+   ids. **The two lists can overlap:** a row whose other changes were made
+   also has its picture in `applied_picture_ids`. The
    client must not read an empty `applied_picture_ids` as "nothing was asked
    for", nor a non-empty one as "everything worked", without also reading
    `skipped_moves`.
@@ -4678,7 +4793,9 @@ Text read out of a picture is its own data: never `description`, never tags.
 - `pending` means the picture is not in the scrapheap, its `text_score` qualifies and it has not been read yet; `none` covers both "not worth reading" and "read, nothing found".
 - A finished read emits `pictures_changed` with `fields: ["ocr_text"]`. The field affects no sort or filter, so the grid ignores it; the open lightbox refetches.
 - Ranking: a text match adds `OCR_TEXT_MATCH_WEIGHT` (0.35) to the combined score and nothing otherwise, so a page of words gains nothing on a search its words do not answer. Matching: a row is returned only when it answers the query, that is when its CLIP cosine, SBERT cosine or tag match reaches that signal's floor in `database.SEARCH_MATCH_FLOORS`, or its text matches; a text match alone keeps a picture. No floor on the combined score can do this, because a tagged and captioned picture scores more for nonsense than an untagged picture does for a true visual match. The route's `threshold` (default 0) is a further floor on the combined score; the SPA sends none. `text_match` is computed only for the rows a search returns. `tests/test_ocr_text.py` holds the queries that must not match known text-heavy pictures.
+- Tag match: the query is split on whitespace, as the tags are, and on commas, semicolons and slashes (also their Arabic, ideographic and full-width forms), and the punctuation around each word is trimmed; each word is then compared with each whole tag. So a tag with a hyphen, an apostrophe or an emoji ("x-ray", "it's") is found by typing it as it is written, "cat," still finds "cat", and "woman,beach" or "woman/beach" is two words.
 - The result pill's *All · In text* switch filters on `text_match` client-side; nothing is refetched and nothing is remembered.
+- Description and prompt words: a description (`database.description_text_match`) or a prompt (`database.prompt_text_match`, on `comfyui_positive_prompt`) that holds every significant query word as a whole word counts as a text match does in the ranking and matching above. It adds the same `OCR_TEXT_MATCH_WEIGHT`, once however many of the texts match, and alone keeps a picture. Each text must hold all the words itself. The text embedding alone misses a word that does not carry the meaning, and reads only the first 256 tokens: the names, the description, then the prompt. A pending-caption sentinel never matches, and neither does a query of only stopwords or words of two letters or fewer. A prompt is matched without its LoRA tags and `embedding:` references, which are file names; the negative prompt is not stored, so it never matches. Whole words means exact words after case folding, with `_` read as a space: "lion" does not find a description that says "lions", and "cafe" does not find "café" (no stemming, no accent folding), but "hair" finds "long_hair". A token with `strip_metadata` may not read the prompt, so its searches do not match prompt words (`match_prompts`). `text_match` and the *In text* switch stay about the picture's read text only.
 
 ---
 
@@ -4692,7 +4809,7 @@ never composes a prompt: it asks the scene for one.
 
 | Step | Call | Notes |
 |---|---|---|
-| List | `GET /studio/overview?project_id=` | id, `none`, or absent for any project; a person carries `headshot_ids` (≤4), `body_ids` (≤2) and `picture_count` for their card (`studio.sheet_tile`: thumbnail first, a drawn sheet's panels next, then framing from the face box); every item carries `project_ids`, every project it is in (a scene's one or none) |
+| List | `GET /studio/overview?project_id=` | id, `none`, or absent for any project; a person carries `headshot_ids` (≤4), `body_ids` (≤2) and `picture_count` for their card (`studio.sheet_tile`: thumbnail first, a drawn sheet's panels next, then framing from the face box); every item carries `project_ids`, every project it is in (a scene's one or none); an outfit's, location's or prop's `picture_ids` are its stills in angle order, then its videos, and `video_ids` names those videos, which the camera band leaves out |
 | Make, change | `POST /studio/scenes`, `PATCH /studio/scenes/{id}` | `cast` and `props` are replaced whole; a prop's `held_by` must be in the cast (422) |
 | Shot | `POST /studio/scenes/{id}/shot` | `{kind, from_picture_id?, max_references, picture_tag?, composition?, grounded?}` → `{prompt, negative, references, loras, composition}` |
 | Run | `POST /workflows/run` | `inputs` filled in order from `references`, one per non-fixed picture input the pre-flight names |

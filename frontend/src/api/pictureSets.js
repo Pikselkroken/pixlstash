@@ -133,15 +133,24 @@ export async function bulkAddPicturesToSet(setId, pictureIds) {
 }
 
 /**
- * Remove one picture from a set.
+ * Remove one picture from a set, and its whole stack with it.
+ *
+ * A 404 means the picture is not in the set. That is what the caller asked for,
+ * and the usual answer for the second picture of one stack.
+ *
  * @param {number|string} setId
  * @param {number|string} pictureId
- * @returns {Promise<Object>} the response body.
+ * @returns {Promise<Object|null>} the response body, or `null` when the picture
+ *   had already left.
  */
 export async function removePictureFromSet(setId, pictureId) {
   const result = await unwrap(
     apiClient.delete(setsUrl(`/${setId}/members/${pictureId}`)),
-  );
+  ).catch((err) => {
+    if (err?.response?.status !== 404) throw err;
+    console.debug(`Picture ${pictureId} had already left set ${setId}`);
+    return null;
+  });
   notifySetMembershipChange(setId, [pictureId], false);
   return result;
 }

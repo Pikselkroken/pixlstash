@@ -225,6 +225,34 @@ def test_a_share_link_sends_a_turned_png_upright_with_its_metadata(env):
     }
 
 
+def test_a_search_matches_the_prompt_only_for_those_who_may_read_it(env, monkeypatch):
+    """A match tells the searcher which words the prompt holds."""
+    monkeypatch.setattr(env.server.vault, "generate_text_embedding", lambda q: None)
+    monkeypatch.setattr(
+        env.server.vault, "generate_clip_text_embedding", lambda q: None
+    )
+    pid = env.ids["text_exif_png"]
+
+    def _found(client) -> list[int]:
+        r = client.get(f"{API_PREFIX}/pictures/search", params={"query": "example"})
+        assert r.status_code == 200, r.text
+        return [row["id"] for row in r.json()]
+
+    def _guest(strip_metadata: bool):
+        token = mint_read_token(
+            env.client,
+            "search",
+            resource_type="picture",
+            resource_id=pid,
+            strip_metadata=strip_metadata,
+        )
+        return bearer_client(env.server, token)
+
+    assert _found(env.client) == [pid]
+    assert _found(_guest(strip_metadata=False)) == [pid]
+    assert _found(_guest(strip_metadata=True)) == []
+
+
 def test_a_share_link_to_a_row_with_no_file_answers_404(env):
     """A row stored with no path and no format has nothing to serve."""
 
