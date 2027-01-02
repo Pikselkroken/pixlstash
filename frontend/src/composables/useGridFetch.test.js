@@ -12,9 +12,15 @@ import { useNoticeStore } from "../stores/useNoticeStore.js";
 import { useOperationStore } from "../stores/useOperationStore.js";
 import { SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore.js";
 import { filterChips } from "../utils/filterChips.js";
+import { useUserPrefsStore } from "../stores/useUserPrefsStore.js";
 import {
+  characterFaceSearch,
+  faceSearch,
   getPictureCount,
+  likenessSearch,
+  listPicturesByIds,
   searchPictures,
+  setLikenessSearch,
   streamPictures,
 } from "../api/pictures";
 
@@ -25,8 +31,10 @@ vi.mock("../api/pictures", () => ({
   getPictureCount: vi.fn(),
   streamPictures: vi.fn(),
   getLikenessGroups: vi.fn(),
+  characterFaceSearch: vi.fn(),
   faceSearch: vi.fn(),
   likenessSearch: vi.fn(),
+  setLikenessSearch: vi.fn(),
   searchPictures: vi.fn(),
   listPicturesByIds: vi.fn(),
 }));
@@ -633,6 +641,72 @@ describe("useGridFetch text search: narrowing to text matches (#1197)", () => {
     await grid.fetchAllGridImages({ force: true });
     await grid.fetchAllGridImages({ force: true });
     expect(searchPictures).toHaveBeenCalledTimes(2);
+  });
+});
+
+// The searches rank the whole library and know no hidden tags, so the read of
+// their rows is what leaves a hidden picture out.
+describe("useGridFetch: the searches by picture and face follow the hidden-tag filter", () => {
+  const HIDDEN = 2;
+  const matches = [1, HIDDEN, 3].map((id) => ({
+    picture_id: id,
+    likeness: 0.9,
+    reference_likeness: [0.9],
+    tags_matched: 1,
+  }));
+  const personRanked = ref(null);
+  const setRanked = ref(null);
+  const searches = [
+    ["similar pictures", { reverseImageSearchPictureIds: ref([9]) }, null],
+    ["similar faces", { faceLikenessSearchFaceId: ref(7) }, null],
+    [
+      "more pictures of a person",
+      { faceSearchCharacter: ref({ id: 4 }), faceSearchRanked: personRanked },
+      personRanked,
+    ],
+    [
+      "more pictures for a set",
+      { setSuggestSet: ref({ id: 5 }), setSuggestRanked: setRanked },
+      setRanked,
+    ],
+  ];
+
+  beforeEach(() => {
+    personRanked.value = null;
+    setRanked.value = null;
+    for (const search of [
+      characterFaceSearch,
+      faceSearch,
+      likenessSearch,
+      setLikenessSearch,
+    ]) {
+      search.mockReset().mockResolvedValue(matches);
+    }
+    listPicturesByIds.mockReset().mockImplementation(async (ids, options) =>
+      ids
+        .filter(
+          (id) =>
+            id !== HIDDEN ||
+            !new URLSearchParams(options.viewQuery).has("apply_tag_filter"),
+        )
+        .map((id) => ({ id })),
+    );
+  });
+
+  it.each(searches)("%s", async (_name, extraRefs, ranked) => {
+    const { grid, refs } = makeHarness({ extraRefs });
+    const shown = () => refs.allGridImages.value.map((r) => r.id);
+    const offered = () => ranked?.value.matches.map((m) => m.picture_id);
+
+    await grid.fetchAllGridImages({ force: true });
+    expect(shown()).toEqual([1, 2, 3]);
+    if (ranked) expect(offered()).toEqual([1, 2, 3]);
+
+    useUserPrefsStore().applyTagFilter = true;
+    await grid.fetchAllGridImages();
+    expect(shown()).toEqual([1, 3]);
+    // What "Add N" writes.
+    if (ranked) expect(offered()).toEqual([1, 3]);
   });
 });
 

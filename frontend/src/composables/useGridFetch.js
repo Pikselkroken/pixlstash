@@ -781,13 +781,28 @@ export function useGridFetch(
     // millisecond, and the older must still see that it was overtaken.
     const requestId = loadId;
     fetchAllGridImages.lastRequestId = requestId;
+    // How the searches by picture and face read the rows of their results: they
+    // rank the whole library, so only this read leaves out what the hidden-tag
+    // filter hides.
+    const resultRowOptions = {
+      fields: "grid",
+      viewQuery: userPrefsStore.applyTagFilter
+        ? "apply_tag_filter=true"
+        : undefined,
+    };
     // A suggestion search's ranked list and its picture rows, cached in
     // `cache` against the subject `id` (under `key`) so neither slider costs a
-    // round trip; only a new subject or a force refetches. Null when a newer
-    // fetch overtook this one.
+    // round trip; only a new subject, a change of the hidden-tag filter or a
+    // force refetches. Null when a newer fetch overtook this one.
     async function rankedWithRows(cache, key, id, search, phase) {
       const cached = cache?.value;
-      if (!force && cached?.[key] === id && cached.matches)
+      const { viewQuery } = resultRowOptions;
+      if (
+        !force &&
+        cached?.[key] === id &&
+        cached.viewQuery === viewQuery &&
+        cached.matches
+      )
         return cached.matches;
       let raw;
       try {
@@ -797,19 +812,23 @@ export function useGridFetch(
         throw error;
       }
       if (fetchAllGridImages.lastRequestId !== requestId) return null;
-      const ranked = Array.isArray(raw) ? raw : [];
+      let ranked = Array.isArray(raw) ? raw : [];
       const rowsById = {};
       if (ranked.length) {
         const rows = await listPicturesByIds(
           ranked.map((r) => r.picture_id),
-          { fields: "grid" },
+          resultRowOptions,
         );
         if (fetchAllGridImages.lastRequestId !== requestId) return null;
         for (const pic of Array.isArray(rows) ? rows : []) {
           rowsById[pic.id] = pic;
         }
+        // "Add N" writes the ranked list, so it holds only what the grid shows.
+        ranked = ranked.filter((r) => rowsById[r.picture_id]);
       }
-      if (cache) cache.value = { [key]: id, matches: ranked, rowsById };
+      if (cache) {
+        cache.value = { [key]: id, viewQuery, matches: ranked, rowsById };
+      }
       return ranked;
     }
     try {
@@ -944,9 +963,7 @@ export function useGridFetch(
           images = [];
         } else {
           const idOrder = faceResults.map((r) => r.picture_id);
-          const rows = await listPicturesByIds(idOrder, {
-            fields: "grid",
-          });
+          const rows = await listPicturesByIds(idOrder, resultRowOptions);
           const picturesById = {};
           for (const pic of Array.isArray(rows) ? rows : []) {
             picturesById[pic.id] = pic;
@@ -964,9 +981,7 @@ export function useGridFetch(
           images = [];
         } else {
           const idOrder = likenessResults.map((r) => r.picture_id);
-          const rows = await listPicturesByIds(idOrder, {
-            fields: "grid",
-          });
+          const rows = await listPicturesByIds(idOrder, resultRowOptions);
           const picturesById = {};
           for (const pic of Array.isArray(rows) ? rows : []) {
             picturesById[pic.id] = pic;
