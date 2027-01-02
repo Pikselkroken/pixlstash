@@ -9,6 +9,7 @@ import {
   anchorZoomScroll,
   atFitFloor,
   formatZoomPercent,
+  isPinchWheel,
   lookedAt,
   normalizeWheelDelta,
   shareInside,
@@ -317,6 +318,34 @@ describe("normalizeWheelDelta", () => {
     expect(
       normalizeWheelDelta({ deltaY: -1, deltaMode: 2 }, { pageHeightPx: 600 }),
     ).toBe(-600);
+  });
+
+  // Chromium sends a touchpad pinch as Ctrl+wheel frames with deltaY = -100 *
+  // ln(frame scale). Read as notch pixels, a 1.5x pinch zoomed only 1.08x.
+  it("turns a pinch's frames into the pinch's own scale", () => {
+    let scale = 1;
+    for (let i = 0; i < 12; i += 1) {
+      const frame = { deltaY: (-100 * Math.log(1.5)) / 12, deltaMode: 0, ctrlKey: true };
+      expect(isPinchWheel(frame)).toBe(true);
+      scale = zoomStepScale(scale, normalizeWheelDelta(frame), 0.1);
+    }
+    expect(scale).toBeCloseTo(1.5, 6);
+    const out = { deltaY: -100 * Math.log(0.8), deltaMode: 0, ctrlKey: true };
+    expect(zoomStepScale(1, normalizeWheelDelta(out), 0.1)).toBeCloseTo(0.8, 6);
+  });
+
+  it("keeps a Ctrl+mouse notch and a plain small delta as they were", () => {
+    for (const notch of [
+      { deltaY: -100, deltaMode: 0, ctrlKey: true },
+      { deltaY: -150, deltaMode: 0, ctrlKey: true },
+      { deltaY: -3, deltaMode: 1, ctrlKey: true },
+      { deltaY: -4, deltaMode: 0, ctrlKey: false },
+    ]) {
+      expect(isPinchWheel(notch)).toBe(false);
+    }
+    expect(normalizeWheelDelta({ deltaY: -100, deltaMode: 0, ctrlKey: true })).toBe(-100);
+    expect(normalizeWheelDelta({ deltaY: -3, deltaMode: 1, ctrlKey: true })).toBe(-48);
+    expect(normalizeWheelDelta({ deltaY: -4, deltaMode: 0 })).toBe(-4);
   });
 
   it("returns 0 for missing or degenerate events", () => {

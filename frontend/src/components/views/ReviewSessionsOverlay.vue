@@ -196,6 +196,7 @@ import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useProjectStore } from "../../stores/useProjectStore";
 import { undoKeyHint } from "../../utils/shortcutHints";
+import { isPinchWheel, PINCH_DELTA_PER_E } from "../../utils/zoomMath";
 import { API_BASE_URL, isReadOnly } from "../../utils/apiClient";
 import { useOperationStore } from "../../stores/useOperationStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
@@ -468,7 +469,13 @@ function fitZoom() {
 }
 
 function onZoomWheel(event) {
-  const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+  // A notch is one fixed step. A pinch frame carries its own scale step, and a
+  // pinch sends many frames, so a fixed step per frame raced past the fingers.
+  const factor = isPinchWheel(event)
+    ? Math.exp(-event.deltaY / PINCH_DELTA_PER_E)
+    : event.deltaY < 0
+      ? 1.15
+      : 1 / 1.15;
   zoomScale.value = Math.max(0.1, Math.min(zoomScale.value * factor, 12));
 }
 

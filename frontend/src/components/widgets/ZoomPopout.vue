@@ -96,7 +96,7 @@ const props = defineProps({
   hasPrev: { type: Boolean, default: false },
   hasNext: { type: Boolean, default: false },
   /** A wheel that opened the pop-out from a thumbnail: `{ deltaY, deltaMode,
-   * fx, fy }`, fx/fy the cursor as a fraction of the thumbnail. Applied once
+   * ctrlKey, fx, fy }`, fx/fy the cursor as a fraction of the thumbnail. Applied once
    * the picture is measured, so the gesture carries on into the pop-out. */
   entry: { type: Object, default: null },
 });

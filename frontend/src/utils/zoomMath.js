@@ -21,6 +21,23 @@
  */
 export const ZOOM_INTENSITY = 0.002;
 
+/**
+ * A touchpad pinch arrives as a Ctrl+wheel event whose deltaY encodes the
+ * pinch's own scale step: Chromium (the desktop app, Chrome, Edge) sends
+ * deltaY = -100 * ln(scale), so `Math.exp(-deltaY / PINCH_DELTA_PER_E)` is the
+ * ratio the fingers moved. Read through ZOOM_INTENSITY as a notch, a 1.5×
+ * pinch zoomed only 1.08×.
+ */
+export const PINCH_DELTA_PER_E = 100;
+
+/**
+ * The largest |deltaY| a Ctrl+wheel event can have and still be one frame of
+ * a pinch. A pinch frame is a few pixels (a 1.1× frame is about 10). A mouse
+ * notch is 100 or more in Chromium on Windows, and a line-mode notch is not a
+ * pixel delta at all, so a Ctrl+mouse notch keeps its ZOOM_INTENSITY step.
+ */
+export const PINCH_MAX_DELTA = 50;
+
 /** The ceiling, as a multiple of actual pixels (100% = 1:1). Past ~8× the
  * comparison shows interpolation, not the pictures. */
 export const ZOOM_MAX_SCALE = 8;
@@ -257,10 +274,28 @@ export function lookedAt(items, part, aspect) {
 }
 
 /**
+ * Whether a wheel event is one frame of a touchpad pinch rather than a wheel
+ * notch: Ctrl held, pixel mode, and a delta below PINCH_MAX_DELTA.
+ *
+ * @param {WheelEvent} event
+ * @returns {boolean}
+ */
+export function isPinchWheel(event) {
+  return (
+    Boolean(event?.ctrlKey) &&
+    (event.deltaMode ?? 0) === 0 &&
+    Math.abs(Number(event.deltaY ?? 0)) < PINCH_MAX_DELTA
+  );
+}
+
+/**
  * A wheel event's deltaY in PIXELS regardless of the device's delta mode.
  * Line-mode wheels (classic mice on Firefox/Linux report DOM_DELTA_LINE) and
  * page-mode wheels would otherwise feed tiny 1–3 unit deltas into arithmetic
  * tuned for pixel deltas, making the same physical notch zoom ~50× weaker.
+ * A pinch frame (`isPinchWheel`) comes back as the delta that ZOOM_INTENSITY
+ * turns into the pinch's own scale, so the zoom follows the fingers and the
+ * exit resistance counts a pinch in the same unit as a notch.
  *
  * @param {WheelEvent} event
  * @param {Object} [opts]
@@ -277,6 +312,7 @@ export function normalizeWheelDelta(
   if (!Number.isFinite(raw) || raw === 0) return 0;
   if (event.deltaMode === 1) return raw * lineHeightPx;
   if (event.deltaMode === 2) return raw * pageHeightPx;
+  if (isPinchWheel(event)) return raw / (PINCH_DELTA_PER_E * ZOOM_INTENSITY);
   return raw;
 }
 
