@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pixlstash.listeners import listen_address
 from pixlstash.resources.arbiter import safety_margin_mb
 from pixlstash.resources.ledger import ledger
 from pixlstash.startup_permissions import (
@@ -172,7 +173,7 @@ class StartupChecks:
                 "cookie_samesite must be one of: Lax, Strict, None."
             )
 
-        host = str(self._server_config.get("host", "localhost"))
+        host, _ = listen_address(self._server_config)
         require_local = self._server_config.get("require_local_for_write", True)
         if host == "0.0.0.0" and not require_local:
             outcome.warnings.append(
@@ -315,21 +316,23 @@ class StartupChecks:
             )
 
     def _check_port_bindable(self, outcome: StartupCheckOutcome) -> None:
-        host = str(self._server_config.get("host", "localhost"))
-        port = int(self._server_config.get("port", 8000))
+        host, port = listen_address(self._server_config)
 
         # Under the Electron desktop shell the configured host:port describes the
         # optional *external* listener, not the connection the window uses (that
-        # is an always-free ephemeral loopback port - see Server.run). So only
-        # check the configured port when remote access is actually enabled, and
-        # check it on the interface it will really bind (0.0.0.0).
+        # is an always-free ephemeral loopback port - see Server.run). A held
+        # port must not keep the window from opening, so it is not checked here:
+        # _bind_external_listener opens it, or turns remote access off and says
+        # why.
         if os.environ.get("PIXLSTASH_INSTALL_TYPE", "").strip().lower() == "electron":
-            if not self._server_config.get("external_server_enabled", False):
-                return
-            host = "0.0.0.0"
+            return
 
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
         try:
+            if family == socket.AF_INET6:
+                # As asyncio binds it, so a busy IPv4 port does not count.
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((host, port))
         except Exception as exc:

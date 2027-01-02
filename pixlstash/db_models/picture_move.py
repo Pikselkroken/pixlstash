@@ -53,6 +53,9 @@ RETENTION_S: float = 7 * 24 * 60 * 60
 REASON_LAYOUT = "layout"
 REASON_RENAME = "rename"
 
+#: A route is moving a reference folder's files. The row goes when the move ends.
+REASON_FOLDER = "folder"
+
 
 class PictureMove(LibraryScoped, table=True):
     """One file move PixlStash performed, waiting to be recognised as its own.
@@ -68,7 +71,8 @@ class PictureMove(LibraryScoped, table=True):
         new_path: Where the engine put it, likewise.
         moved_at: When the move was applied.
         reason: :data:`REASON_LAYOUT` for a picture the rule moved, or
-            :data:`REASON_RENAME` for one carried along by a renamed folder.
+            :data:`REASON_RENAME` for one carried along by a renamed folder, or
+            :data:`REASON_FOLDER` for one a reference-folder route is moving.
         consumed: Set once a scan has recognised this move as PixlStash's own.
             A consumed row is kept until it is pruned so the same pair is not
             re-claimed by a later, genuine owner move.

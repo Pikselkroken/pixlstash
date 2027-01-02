@@ -6,6 +6,7 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useOperationStore } from "../../stores/useOperationStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useWsStore } from "../../stores/useWsStore";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -209,6 +210,139 @@ describe("a delete spanning multiple requests", () => {
   });
 });
 
+describe("a rotate spanning multiple requests", () => {
+  // `applyRotatedCards` waits for the new bitmap, and jsdom never loads one.
+  const RealImage = globalThis.Image;
+  beforeEach(() => {
+    globalThis.Image = class {
+      set src(_url) {
+        queueMicrotask(() => this.onload?.());
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    };
+  });
+  afterEach(() => {
+    globalThis.Image = RealImage;
+  });
+
+  function answerRotates(answer) {
+    apiPost.mockImplementation(async (url, body) => ({
+      data:
+        url === "/pictures/rotate"
+          ? answer(body.picture_ids)
+          : url === "/pictures/thumbnails"
+            ? Object.fromEntries(
+                body.ids.map((id) => [id, { thumbnail: `/t/${id}.webp?v=o6` }]),
+              )
+            : {},
+    }));
+  }
+  const rotateCalls = () =>
+    apiPost.mock.calls.filter(([url]) => url === "/pictures/rotate");
+  const turnedCards = () =>
+    wrapper.vm.allGridImages.filter((p) => p.thumbnail?.endsWith("?v=o6"))
+      .length;
+
+  it("fits the server's limit, under one gesture id, and turns every card", async () => {
+    await prepareGrid();
+    wrapper.vm.selectedImageIds = ids.slice(0, 450);
+    const note = vi.spyOn(useOperationStore(), "noteNextReceipt");
+    answerRotates(([first, ...rest]) => ({
+      rotated_picture_ids: rest,
+      unsupported_picture_ids: [first],
+      skipped_picture_ids: [],
+    }));
+
+    await wrapper.vm.rotateSelectedPictures("cw");
+
+    expect(rotateCalls().map(([, body]) => body.picture_ids.length)).toEqual([
+      200, 200, 50,
+    ]);
+    const batchIds = rotateCalls().map(
+      ([, , config]) => config.headers["X-Operation-Batch-Id"],
+    );
+    expect(batchIds[0]).toMatch(/^cli-/);
+    expect(new Set(batchIds).size).toBe(1);
+    // One receipt counts what all three requests left alone.
+    expect(note).toHaveBeenCalledTimes(1);
+    expect(note.mock.calls[0][1]).toContain("3 left as they are");
+    // The batch lets the note reach a pill an early request already raised.
+    expect(note.mock.calls[0][2]).toBe(batchIds[0]);
+    expect(turnedCards()).toBe(447);
+    expect(wrapper.vm.rotatingIconFor({ id: 450 })).toBeNull();
+  });
+
+  it("says how many were turned when a later request fails", async () => {
+    await prepareGrid();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    wrapper.vm.selectedImageIds = ids.slice(0, 450);
+    answerRotates((chunk) => {
+      if (chunk.includes(201)) throw new Error("Library is busy");
+      return { rotated_picture_ids: chunk };
+    });
+
+    await wrapper.vm.rotateSelectedPictures("cw");
+
+    expect(rotateCalls()).toHaveLength(2);
+    expect(turnedCards()).toBe(200);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "rotate-pictures"),
+    ).toMatchObject({
+      level: "error",
+      text: "Rotated only 200 of 450 pictures. Library is busy",
+    });
+    expect(wrapper.vm.rotatingIconFor({ id: 450 })).toBeNull();
+  });
+});
+
+describe("object detection spanning multiple requests", () => {
+  const lightbox = {
+    template: "<div />",
+    methods: {
+      showSegmentation() {},
+      segmentationFinished: (ids) => finished.push(ids),
+    },
+  };
+  const finished = [];
+  const detectCalls = () =>
+    apiPost.mock.calls.filter(([url]) => url === "/pictures/detect");
+
+  it("fits the server's limit and covers the whole selection", async () => {
+    await prepareGrid({ Lightbox: lightbox });
+    await wrapper.vm.$.setupState.confirmSegment();
+    expect(detectCalls().map(([, body]) => body.picture_ids.length)).toEqual([
+      1000, 1,
+    ]);
+    expect(useNoticeStore().notices).toEqual([]);
+  });
+
+  it("tells the lightbox of every run when two finish at once", async () => {
+    await prepareGrid({ Lightbox: lightbox });
+    const wsStore = useWsStore();
+    wsStore.wsDetectionUpdate = { key: 1, pictureIds: [7] };
+    wsStore.wsDetectionUpdate = { key: 2, pictureIds: [8] };
+    expect(finished).toEqual([[7], [8]]);
+  });
+
+  it("says so when a request fails", async () => {
+    await prepareGrid({ Lightbox: lightbox });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    apiPost
+      .mockReset()
+      .mockResolvedValueOnce({ data: {} })
+      .mockRejectedValueOnce(new Error("Library is busy"));
+    await wrapper.vm.$.setupState.confirmSegment();
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "detect-objects"),
+    ).toMatchObject({
+      level: "error",
+      text: "Object detection started for only 1,000 of 1,001 pictures. Library is busy",
+    });
+  });
+});
+
 describe("the Random sort (#3822)", () => {
   // Picking Random again changes only the seed, and the grid must reload.
   it("reloads the grid with the new seed when Random shuffles again", async () => {
@@ -253,6 +387,27 @@ describe("the Random sort (#3822)", () => {
     await wrapper.vm.deleteSelected();
 
     expect(apiDelete.mock.calls.map(([, config]) => config.data.picture_ids)).toEqual([[2]]);
+  });
+});
+
+describe("a ghost window seen from the Scrapheap view", () => {
+  // A redo of a move to the Scrapheap ghosts the pictures it moved, wherever
+  // the user is. In the Scrapheap view those pictures have just arrived, so
+  // closing the window must not take their tiles away. Reported bug: after
+  // Ctrl+Y there, the two pictures vanished from the Scrapheap a few seconds
+  // later although they were in it.
+  it("keeps the tiles when the window closes", async () => {
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    await prepareGrid();
+    const operationStore = useOperationStore();
+    expect(operationStore.markGhosted([1, 2])).toBe(true);
+    // A newer ghost set closes the older window, which hands [1, 2] over.
+    expect(operationStore.markGhosted([3])).toBe(true);
+    await flushPromises();
+
+    expect(operationStore.collapsingPictureIds).toEqual([]);
+    const shown = wrapper.vm.allGridImages.map((picture) => picture.id);
+    expect(shown.slice(0, 3)).toEqual([1, 2, 3]);
   });
 });
 
@@ -387,17 +542,14 @@ describe("the Scrapheap button's count", () => {
   it("counts Export by the stack in the library and by the picture in the Scrapheap", async () => {
     await prepareGrid();
     const grid = wrapper.vm.$.setupState;
-    const opened = [
-      { id: 1, stack_id: 7, stack_position: 0, tags: [] },
-      { id: 2, stack_id: 7, stack_position: 1, tags: [] },
-    ];
-    wrapper.vm.allGridImages = opened;
-    grid.lastFetchedGridImages = opened;
-    wrapper.vm.selectedImageIds = [1, 2];
-    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 2 });
+    const cover = [{ id: 1, stack_id: 7, stack_position: 0, stack_count: 3 }];
+    wrapper.vm.allGridImages = cover;
+    grid.lastFetchedGridImages = cover;
+    wrapper.vm.selectedImageIds = [1];
+    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 3 });
 
     useSelectionStore().selectedCharacter = "SCRAPHEAP";
-    expect(grid.selectedExportCount).toEqual({ covers: 2, all: 2 });
+    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 1 });
   });
 });
 

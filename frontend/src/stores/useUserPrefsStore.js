@@ -22,9 +22,10 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   const gridOpenGesture = ref("double");
   const viewerWheelAction = ref("zoom");
   const fontSize = ref("medium");
-  // The tags the lightbox's Q and R switch (#3898), Q's and then R's; "" for
-  // a key with none. Not loaded reads as unknown, not as "no tag".
-  const tagShortcuts = ref(["", ""]);
+  // The tags the lightbox's Q and R switch (#3898), Q's and then R's; a list
+  // per key, empty for a key with none. Not loaded reads as unknown, not as
+  // "no tag".
+  const tagShortcuts = ref([[], []]);
   const tagShortcutsLoaded = ref(false);
   const hiddenTags = ref([]);
   const applyTagFilter = ref(false);
@@ -125,21 +126,36 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     }
   }
 
+  /** A key's tags, trimmed, from a list or a lone tag ("" for none), each
+   * once whatever its case, as the server keeps them. */
+  const keyTags = (key) =>
+    (Array.isArray(key) ? key : [key])
+      .map((t) => String(t || "").trim())
+      .filter(
+        (t, i, all) =>
+          t && all.findIndex((o) => o.toLowerCase() === t.toLowerCase()) === i,
+      );
+  // By value: the stored lists come back as reactive proxies.
+  const sameKey = (a, b) => a.join("\n") === b.join("\n");
+
   function hydrateTagShortcuts(cfg) {
     const tags = Array.isArray(cfg?.tag_shortcuts) ? cfg.tag_shortcuts : [];
-    tagShortcuts.value = [0, 1].map((i) => String(tags[i] || "").trim());
+    tagShortcuts.value = [0, 1].map((i) => keyTags(tags[i]));
     tagShortcutsLoaded.value = true;
   }
 
   /**
-   * Give Q (0) or R (1) its tag; "" empties the key. Put back if the server
-   * refuses it, so a key never switches a tag that is not the stored one.
-   * @returns {Promise<boolean>} whether the key has the tag now.
+   * Give Q (0) or R (1) its tags; an empty list empties the key. Put back if
+   * the server refuses them, so a key never switches tags that are not the
+   * stored ones.
+   * @param {0|1} index
+   * @param {string[]|string} tags
+   * @returns {Promise<boolean>} whether the key has the tags now.
    */
-  async function setTagShortcut(index, tag) {
+  async function setTagShortcut(index, tags) {
     const before = tagShortcuts.value;
-    const next = before.map((t, i) => (i === index ? String(tag).trim() : t));
-    if (next[index] === before[index]) return true;
+    const next = before.map((t, i) => (i === index ? keyTags(tags) : t));
+    if (sameKey(next[index], before[index])) return true;
     if (isReadOnly.value) return false;
     tagShortcuts.value = next;
     try {
@@ -147,14 +163,14 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
       return true;
     } catch (e) {
       console.error("Failed to save the tags for Q and R:", next, e);
-      if (tagShortcuts.value[index] === next[index]) {
+      if (sameKey(tagShortcuts.value[index], next[index])) {
         tagShortcuts.value = tagShortcuts.value.map((t, i) =>
           i === index ? before[i] : t,
         );
       }
       useNoticeStore().push({
         level: "error",
-        text: `Couldn't save the tag for ${index ? "R" : "Q"}.`,
+        text: `Couldn't save the tags for ${index ? "R" : "Q"}.`,
         key: "tag-shortcuts-save",
       });
       return false;
@@ -233,8 +249,8 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     }
   }
 
-  // The Smart score pane's reads and saves of the user config, one at a time
-  // and in order. Settings unmounts the pane after it closes, so the chain is
+  // The Smart score pane's reads and saves of the user config, and the Tagging
+  // pane's undesired tags, one at a time and in order. Settings unmounts the pane after it closes, so the chain is
   // kept here: a save still running then finishes before the next open reads.
   let smartScoreTurns = Promise.resolve();
 

@@ -5,8 +5,10 @@
   Untemplated so it can sit on the READ-token belt
   (``auth.READ_BLOCKED_GET_PATHS``), which matches literal paths only.
 * ``PUT /characters/{id}/reference-cluster`` stores the pictures the owner
-  picked as who the person is; the reference selectors then take their faces
-  from them.
+  picked as who the person is, and makes them the person's reference: a set
+  under the person holds exactly them and is linked as the reference.
+* ``PUT /characters/{id}/reference-set`` links any set as the person's
+  reference, which then follows the set; ``null`` makes it automatic.
 
 The work is in ``services/face_clusters.py``; this module translates.
 """
@@ -16,8 +18,12 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+
 from pixlstash.event_types import EventType
-from pixlstash.services import face_clusters
+from pixlstash.pixl_logging import get_logger
+from pixlstash.services import face_clusters, operation_log_service, reference_pick
+
+logger = get_logger(__name__)
 
 MAX_REFERENCE_CLUSTER = 5000
 MAX_SEEDS = 500
@@ -88,10 +94,38 @@ class FaceClusters(BaseModel):
     threshold: float
     faces: int = Field(description="How many of the person's pictures were clustered.")
     reference_cluster: list[int] | None = Field(
-        description="The reference cluster's live picture ids; null when none is picked."
+        description="The person's picked reference: the live picture ids with "
+        "their face in the linked set, else the reference cluster; null while "
+        "the references are automatic."
+    )
+    reference_set_id: int | None = Field(
+        None,
+        description="The set linked as the person's reference (a picked "
+        "cluster's set under the person, or any set); null while automatic.",
+    )
+    reference_cluster_set_id: int | None = Field(
+        None,
+        description="The set under the person a picked cluster is kept in, "
+        "made at the first pick; null before.",
+    )
+    reference_is_cluster: bool = Field(
+        False,
+        description="The reference is a picked cluster (held in "
+        "`reference_set_id`), not a set the owner linked.",
     )
     clusters: list[FaceCluster] = Field(
-        description="The reference cluster's first, then largest first."
+        description="Largest first; picking a reference never reorders them."
+    )
+    reference: FaceCluster | None = Field(
+        None,
+        description="The saved reference cluster: its faces, ranked by likeness "
+        "to `reference_centre`'s face, else to their own centre. Not in "
+        "`clusters`, so their numbering is unchanged; null when none is picked.",
+    )
+    reference_centre: int | None = Field(
+        None,
+        description="The picture whose face the reference was picked round; "
+        "null when it was picked round a cluster's centre.",
     )
     unclustered: list[UnclusteredFace]
     centred: list[ClusterMember] | None = Field(
@@ -113,10 +147,29 @@ class FaceClusters(BaseModel):
 
 class ReferenceClusterRequest(BaseModel):
     picture_ids: list[int] = Field(max_length=MAX_REFERENCE_CLUSTER)
+    centre: int | None = Field(
+        None,
+        description="One of `picture_ids`: the face they were picked round.",
+    )
 
 
 class ReferenceCluster(BaseModel):
     picture_ids: list[int]
+    set_id: int | None = Field(
+        None,
+        description="The set under the person that now holds them and is "
+        "linked as their reference; null after clearing.",
+    )
+
+
+class ReferenceSetRequest(BaseModel):
+    set_id: int | None = Field(
+        description="The set to make the person's reference; null for automatic."
+    )
+
+
+class ReferenceSet(BaseModel):
+    set_id: int | None
 
 
 def create_router(server) -> APIRouter:
@@ -172,7 +225,14 @@ def create_router(server) -> APIRouter:
         )
         if found is None:
             raise HTTPException(status_code=404, detail=f"No character {character_id}.")
-        faces, reference = found
+        (
+            faces,
+            reference,
+            reference_centre,
+            reference_set_id,
+            cluster_set_id,
+            picked_cluster,
+        ) = found
         by_id = {face.picture_id: face for face in faces}
         # One answer whether the picture is missing, scrapheaped, someone
         # else's or of another pack: it reveals no more than the face list.
@@ -186,7 +246,7 @@ def create_router(server) -> APIRouter:
         clusters, unclustered = face_clusters.cluster_faces(
             [(face.picture_id, face.vector) for face in faces], threshold
         )
-        order, best, shares = face_clusters.reference_first(clusters, reference)
+        best, shares = face_clusters.reference_shares(clusters, reference)
         in_reference = [by_id[pid].vector for pid in reference if pid in by_id]
         if in_reference:
             target = face_clusters.centroid(in_reference)
@@ -271,10 +331,35 @@ def create_router(server) -> APIRouter:
                 similarity_to_reference=to_target(picks.centroid),
                 from_sheets=2 * sum(pid in panels for pid in own) > len(own),
             )
+        saved = face_clusters.reference_cluster(
+            [(face.picture_id, face.vector) for face in faces],
+            reference,
+            reference_centre,
+        )
+        saved_row = None
+        if saved is not None:
+            own = [pid for pid, _ in saved.members]
+            saved_row = FaceCluster(
+                members=[member(pid, value) for pid, value in saved.members],
+                size=len(own),
+                cohesion=round(saved.cohesion, 4),
+                reference_share=1.0,
+                is_reference=False,
+                similarity_to_reference=1.0,
+                from_sheets=2 * sum(pid in panels for pid in own) > len(own),
+            )
         return FaceClusters(
             threshold=threshold,
             faces=len(faces),
             reference_cluster=reference or None,
+            reference_set_id=reference_set_id,
+            reference_cluster_set_id=cluster_set_id,
+            reference_is_cluster=picked_cluster,
+            reference=saved_row,
+            # Only a centre the row was ranked round: one of another pack was not.
+            reference_centre=reference_centre
+            if saved_row and reference_centre in by_id
+            else None,
             clusters=[
                 FaceCluster(
                     members=[member(pid, c) for pid, c in clusters[i].members],
@@ -286,7 +371,7 @@ def create_router(server) -> APIRouter:
                     from_sheets=2 * sum(pid in panels for pid, _ in clusters[i].members)
                     > len(clusters[i].members),
                 )
-                for i in order
+                for i in range(len(clusters))
             ],
             unclustered=[
                 UnclusteredFace(
@@ -308,33 +393,108 @@ def create_router(server) -> APIRouter:
         description=(
             "Stores the pictures the owner picked as who the person is. Every "
             "id must carry the person's face (422 otherwise, naming the ids). "
-            "The cluster is frozen: pictures added later never join it. An "
-            "empty list clears it. With one, the person's reference faces are "
-            "its faces, most central first."
+            "The cluster is frozen: pictures added later never join it. It "
+            "becomes the person's reference: the set `<name> reference` under "
+            "the person is made to hold exactly these pictures (undoable, 423 "
+            "when that set is locked) and is linked as the reference, so "
+            "likeness, Edit person, sheets, Studio and training all use it. "
+            "An empty list clears it and makes the reference automatic. "
+            "`centre`, one of the ids (422 otherwise), is the face they were "
+            "picked round: the cluster view ranks them against it."
         ),
         response_model=ReferenceCluster,
     )
     def put_reference_cluster(
         request: Request, id: int, payload: ReferenceClusterRequest
     ):
-        try:
-            stored = face_clusters.save_reference_cluster(
-                server.vault, id, payload.picture_ids
+        if payload.centre is not None and payload.centre not in payload.picture_ids:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Centre {payload.centre} is not one of the picked pictures.",
             )
-        except face_clusters.NotThePersonsFace as exc:
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        count = len(set(payload.picture_ids))
+        undo_step = {
+            "summary": f"Made {count} picture(s) the person's reference"
+            if count
+            else "Made the person's reference automatic",
+            **operation_log_service.request_context(
+                request, fallback_batch_id=operation_log_service.new_batch_id()
+            ),
+        }
+        # One transaction: a refused (422) or locked (423) pick, or any other
+        # failure, leaves the pick, the set and the link as they were.
+        result, _ = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            reference_pick.pick_cluster_in_session,
+            id,
+            payload.picture_ids,
+            payload.centre,
+            undo_step,
+            op_type="picture_sets.members.replace",
+            picture_ids=payload.picture_ids,
+            resolve_picture_ids=lambda session: face_clusters.cluster_set_member_ids(
+                session, id
+            ),
+            expand_stacks=True,
+            **undo_step,
+        )
+        if isinstance(result, face_clusters.NotThePersonsFace):
             raise HTTPException(
                 status_code=422,
                 detail={
                     "message": "These pictures do not carry this person's face.",
-                    "picture_ids": exc.picture_ids,
+                    "picture_ids": result.picture_ids,
                 },
-            ) from exc
-        if stored is None:
+            )
+        if result is None:
             raise HTTPException(status_code=404, detail=f"No character {id}.")
+        stored, set_id = result
+        if stored:
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": stored,
+                    "source": "ui",
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
+        server.vault.notify(
+            EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
+        )
+        return ReferenceCluster(picture_ids=stored, set_id=set_id)
+
+    @router.put(
+        "/characters/{id}/reference-set",
+        summary="Set a person's reference set",
+        description=(
+            "Links a picture set as the person's reference: from then on the "
+            "person's pictures in it are their references for likeness, Edit "
+            "person, sheets, Studio and training, and the reference follows "
+            "the set as it changes. Clears a reference cluster. `null` makes "
+            "the references automatic again. 404 for no such person or set."
+        ),
+        response_model=ReferenceSet,
+    )
+    def put_reference_set(request: Request, id: int, payload: ReferenceSetRequest):
+        try:
+            linked = face_clusters.link_reference_set(server.vault, id, payload.set_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="A person's own hidden set cannot be their reference.",
+            ) from exc
+        if linked is None:
+            raise HTTPException(status_code=404, detail=f"No character {id}.")
+        if linked is False:
+            raise HTTPException(
+                status_code=404, detail=f"No picture set {payload.set_id}."
+            )
         server.vault.notify(
             EventType.CHANGED_CHARACTERS,
             {"origin_client_id": getattr(request.state, "origin_client_id", None)},
         )
-        return ReferenceCluster(picture_ids=stored)
+        return ReferenceSet(set_id=payload.set_id)
 
     return router

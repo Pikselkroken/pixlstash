@@ -5049,6 +5049,53 @@ def test_attachment_write_is_owner_only_in_both_directions(shelf_env):
         assert r.status_code == 403, f"{description}: {r.status_code} {r.text}"
 
 
+def test_a_trained_runs_move_touches_only_its_own_row_in_one_write(
+    shelf_env, monkeypatch
+):
+    """A finishing run moves its set's LoRA in one writer task. A read followed
+    by a full replacement wrote back the list it read, so an attachment edit
+    queued between the two was undone."""
+    server, set_entity = shelf_env.server, ("set", shelf_env.set_id)
+    _attach(server, ADAPTER_WITH_BASE, *set_entity)
+    _attach(server, ADAPTER_WITH_BASE, "character", shelf_env.character_id)
+    _attach(server, UNKNOWN_HASH, "character", shelf_env.character_id)
+    tasks = []
+    run_task = server.vault.db.run_task
+    monkeypatch.setattr(
+        server.vault.db,
+        "run_task",
+        lambda *a, **k: tasks.append(a) or run_task(*a, **k),
+    )
+
+    model_shelf_service.move_attachment(
+        server.vault, set_entity, [ADAPTER_WITH_BASE], UNKNOWN_HASH
+    )
+
+    assert len(tasks) == 1
+    monkeypatch.undo()
+    held = model_shelf_service.fetch_attachments(server.vault)
+    character = {"entity_type": "character", "entity_id": shelf_env.character_id}
+    assert held[ADAPTER_WITH_BASE] == [character]
+    assert sorted(held[UNKNOWN_HASH], key=lambda a: a["entity_type"]) == [
+        character,
+        {"entity_type": "set", "entity_id": shelf_env.set_id},
+    ]
+
+    # Again changes nothing; an unknown entity is refused and its delete rolls
+    # back. Its row has no foreign key, so it can outlive the set it names.
+    model_shelf_service.move_attachment(
+        server.vault, set_entity, [ADAPTER_WITH_BASE], UNKNOWN_HASH
+    )
+    _attach(server, UNKNOWN_HASH, "set", 999999)
+    held = model_shelf_service.fetch_attachments(server.vault)
+    assert {"entity_type": "set", "entity_id": 999999} in held[UNKNOWN_HASH]
+    with pytest.raises(model_shelf_service.UnknownAttachmentEntityError):
+        model_shelf_service.move_attachment(
+            server.vault, ("set", 999999), [UNKNOWN_HASH], ADAPTER_WITH_BASE
+        )
+    assert model_shelf_service.fetch_attachments(server.vault) == held
+
+
 # ===========================================================================
 # Sorting (B7) - the aggregates are in the list query, not per row
 # ===========================================================================
@@ -10986,14 +11033,14 @@ _OPEN_ROUTE = ("POST", "/api/v1/models/{model_id}/open-location")
 
 @pytest.fixture
 def opener(monkeypatch):
-    """The host spawn, replaced by a list of the paths it was asked to open."""
+    """The host spawn, replaced by a list of the paths it was asked to show."""
     opened: list[str] = []
 
     def fake(path):
         opened.append(path)
         return True
 
-    monkeypatch.setattr(model_shelf_routes, "open_in_file_manager", fake)
+    monkeypatch.setattr(model_shelf_routes, "show_in_file_manager", fake)
     return opened
 
 
@@ -11001,17 +11048,15 @@ def _open_location(shelf_env, model_id):
     return shelf_env.owner.post(f"{API}/models/{model_id}/open-location")
 
 
-def test_open_location_hands_the_containing_folder_to_the_file_manager(
-    shelf_env, real_files, opener
-):
-    """The folder holding a present copy, and not the file itself: opening the
-    directory is the one gesture every platform answers in a single call."""
+def test_open_location_shows_the_model_file_selected(shelf_env, real_files, opener):
+    """The present copy's file, not its folder: the file manager selects it,
+    and a model folder can hold hundreds of files (#4383)."""
     alice = shelf_env.model_ids["alice.safetensors"]
 
     r = _open_location(shelf_env, alice)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "ok"
-    assert opener == [str(real_files)], opener
+    assert opener == [str(real_files / "alice.safetensors")], opener
 
 
 def test_open_location_refuses_a_model_with_no_readable_copy(
@@ -11044,7 +11089,7 @@ def test_a_host_with_no_file_manager_says_so_rather_than_answering_ok(
     """A headless or containerised server has nothing to open. The click has no
     visible result either way, so a 200 there would be indistinguishable from
     success and the reader would press it again."""
-    monkeypatch.setattr(model_shelf_routes, "open_in_file_manager", lambda path: False)
+    monkeypatch.setattr(model_shelf_routes, "show_in_file_manager", lambda path: False)
     alice = shelf_env.model_ids["alice.safetensors"]
 
     r = _open_location(shelf_env, alice)
@@ -11823,7 +11868,7 @@ def test_a_comfyui_that_cannot_be_asked_still_merges(
     monkeypatch.setattr(model_files_routes, "fetch_object_info", unreachable)
     monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "http://localhost:18193"}
     )
     assert r.status_code == 200, r.text
     try:
@@ -11970,7 +12015,7 @@ def test_a_dry_run_warns_that_comfyui_reads_the_copy_being_removed(
     )
     monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "http://localhost:18193"}
     )
     assert r.status_code in {200, 204}, r.text
     try:
@@ -12975,6 +13020,49 @@ def test_a_model_only_inside_breaks_its_person_set_and_workflow(shelf_env, old_f
     assert plan["pictures"] == 2
 
 
+def test_the_removal_plan_and_lora_owner_reads_answer_while_the_writer_is_held(
+    shelf_env, old_folder
+):
+    """The removal dialog and the "whose LoRA is this" reads skip the writer.
+
+    They queued on the single writer thread, so during an import each one
+    waited for the batch in flight before it answered (#3254).
+    """
+    server = shelf_env.server
+    digest = _h("dirs-1-lost")
+    _attach(server, digest, "character", shelf_env.character_id)
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=20)
+
+    writer = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=4)
+    try:
+        assert writer_started.wait(timeout=20)
+        plan = executor.submit(_plan_removal, shelf_env)
+        hashes = executor.submit(
+            model_shelf_service.character_lora_hashes, server.vault
+        )
+        people = executor.submit(
+            model_shelf_service.lora_people, server.vault, [digest]
+        )
+        owners = executor.submit(model_shelf_service.lora_owners, server.vault)
+        assert [p["id"] for p in plan.result(timeout=5)["breaks"]["people"]] == [
+            shelf_env.character_id
+        ]
+        assert digest in hashes.result(timeout=5)
+        assert people.result(timeout=5) == {shelf_env.character_id}
+        assert owners.result(timeout=5)[digest] == {shelf_env.character_id}
+        assert writer.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer.result(timeout=5)
+
+
 def test_a_model_whose_only_row_inside_is_missing_still_breaks_its_person(
     shelf_env, old_folder
 ):
@@ -13210,7 +13298,7 @@ def comfyui_at(shelf_env, monkeypatch):
 
     monkeypatch.setattr(comfyui_service, "comfyui_folder_paths", refuse)
     r = shelf_env.owner.patch(
-        f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
+        f"{API}/users/me/config", json={"comfyui_url": "http://localhost:18193"}
     )
     assert r.status_code == 200, r.text
 
@@ -13307,7 +13395,7 @@ def test_comfyui_reads_are_unknown_when_comfyui_cannot_be_asked(
     assert r.json() == {"known": False, "reads": []}
     assert len(comfyui_at.asked) == 1
 
-    comfyui_at({"loras": [str(tmp_path)]}, where="local_network")
+    comfyui_at({"loras": [str(tmp_path)]}, where="docker_host")
     assert shelf_env.owner.get(_READS).json() == {"known": False, "reads": []}
     assert len(comfyui_at.asked) == 1, "a ComfyUI on another machine was asked"
 
