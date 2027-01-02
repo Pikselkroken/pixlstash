@@ -18152,6 +18152,10 @@ def test_an_untouched_run_keeps_the_prompt_enhancer_behind_a_switch():
     }
     assert prompt_text_target(graph, "91", "a red bicycle") is None
     assert prompt_text_target(graph, "91", "a blue car") == ("91", "text")
+    # Asked to leave the enhancer out, the words go to the encoder as they are.
+    graph["5"] = make_node("KSampler", positive=["91", 0])
+    run_service.apply_prompts(graph, "a red bicycle", None, enhance=False)
+    assert graph["91"]["inputs"]["text"] == "a red bicycle"
 
 
 def _encoder_graph(class_type: str, **texts) -> dict:

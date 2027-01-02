@@ -675,8 +675,9 @@ def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
     the owner's words, the other what a language model makes of them. The words
     are the prompt on both sides, as :func:`rewritten_prompt_input` has it, so
     a picked side that is made from the other side's text answers with that
-    text. A side that only joins texts is read as it is, with what it adds. A
-    switch whose boolean is not in the graph answers where both sides agree.
+    text. A side that only puts texts together is read as it is, with what it
+    adds or replaces. A switch whose boolean is not in the graph answers where
+    both sides agree.
     """
     switch = inputs.get("switch")
     if _is_api_ref(switch):
@@ -688,7 +689,7 @@ def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
         picked, other = inputs.get("on_true"), inputs.get("on_false")
         if not on:
             picked, other = other, picked
-        joined = _SWITCH_CLASSES | {"StringConcatenate"}
+        joined = _SWITCH_CLASSES | _TEXT_BUILD_CLASSES
         source = _text_source(picked, workflow)
         if source and source.get("class_type") not in joined:
             words = _resolve_text_api(other, workflow, depth)

@@ -1196,6 +1196,17 @@ def _styled(half: str) -> dict:
             "Pixel art,",
             id="joined-to-either-description",
         ),
+        # No model on either side: what the switch turned on changes the words.
+        pytest.param(
+            {
+                "text": _switch(True, "painted", "words"),
+                "painted": make_node(
+                    "StringReplace", string=["words", 0], find="red", replace="blue"
+                ),
+            },
+            _WORDS.replace("red", "blue"),
+            id="switched-to-a-replacement",
+        ),
         # A model on one side only is an enhancer, and the words are the text.
         pytest.param(
             {"text": _styled("either"), "either": _switch(True, "rewrite", "words")},
@@ -1309,6 +1320,9 @@ def test_the_editor_view_skips_the_seed_of_a_sampler_that_adds_no_noise(declared
     nodes = [sampler(1, "disable", 0), sampler(2, "enable", 7)]
     graph = {"nodes": nodes, "links": []}
     assert extract_generation_info(graph)["seed"] == 7
+    # With no other sampler its seed is all there is to show.
+    lone = {"nodes": [sampler(1, "disable", 3)], "links": []}
+    assert extract_generation_info(lone)["seed"] == 3
 
 
 def test_the_editor_view_reads_the_picture_s_sampler_before_a_decoder_s():
