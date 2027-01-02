@@ -29,6 +29,7 @@ from pixlstash.db_models.picture_move import (
     PictureMove,
 )
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
+from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.folder_structure_commit_service import (
     withdraw_deferred_claims,
@@ -1991,6 +1992,9 @@ def create_router(server) -> APIRouter:
         payload: ReferenceFolderMetadataRequest = Body(...),
     ):
         requested_types = _metadata_types(payload.types)
+        # The pictures whose tags the import rewrote: the task fills it, and
+        # the tags_changed event below reads it.
+        retagged: list[int] = []
 
         def import_metadata(session: Session):
             rf = session.get(ReferenceFolder, folder_id)
@@ -2004,7 +2008,6 @@ def create_router(server) -> APIRouter:
             tags_count = 0
             described: list[int] = []
             skipped_count = 0
-            retagged: list[int] = []
             # A sidecar import deletes+rewrites confirmed Tag rows and overwrites
             # the description on EXISTING pictures - frozen for anything in a
             # locked set. Skip those (counted as skipped) instead of overwriting.
@@ -2089,7 +2092,19 @@ def create_router(server) -> APIRouter:
         scope, tags_count, described, skipped_count = server.vault.db.run_task(
             import_metadata, priority=DBPriority.IMMEDIATE
         )
-        from pixlstash.event_types import EventType
+        # The tag panel beside the grid, the tag counts and an open lightbox
+        # re-read a picture's tags on this event, not on pictures_changed.
+        if retagged:
+            server.vault.notify(
+                EventType.CHANGED_TAGS,
+                {
+                    "picture_ids": retagged,
+                    "origin_client_id": getattr(
+                        request.state, "origin_client_id", None
+                    ),
+                    "change_kind": "updated",
+                },
+            )
 
         origin_client_id = getattr(request.state, "origin_client_id", None)
         server.vault.notify(

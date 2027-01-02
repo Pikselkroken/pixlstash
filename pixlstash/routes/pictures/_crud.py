@@ -1621,6 +1621,10 @@ def register_routes(router, server):
                 ) from exc
             if new_tag_values is not None:
                 edited_tags = set(old_tags) ^ set(new_tag_values)
+                # The tag panel beside the grid, the tag counts and an open
+                # lightbox re-read a picture's tags on this event, not on
+                # pictures_changed.
+                server.vault.notify(EventType.CHANGED_TAGS, dict(announcement))
             server.vault.notify(EventType.CHANGED_PICTURES, announcement)
             if "description" in updated_fields:
                 server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
