@@ -1331,6 +1331,7 @@ docker run -d \
   -e HOME=/home/pixlstash \
   -e PIXLSTASH_HOST=0.0.0.0 \
   -p 9537:9537 \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   -v ~/Pictures/pixlstash:/home/pixlstash \
   -v '/home/you/Photos:/data/ref/pictures-001' \
   --name pixlstash-gpu \
