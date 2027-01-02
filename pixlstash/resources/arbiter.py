@@ -355,7 +355,10 @@ class ResourceArbiter:
         self._pixlstash_on_gpu = bool(on_gpu)
 
     def set_pixlstash_cap_gb(self, max_vram_gb: float | None) -> None:
-        """``max_vram_gb``: the most PixlStash's own leases may hold together."""
+        """``max_vram_gb``: the most PixlStash's own leases may hold together.
+
+        One that needs more than this by itself runs while no other is held.
+        """
         try:
             cap = int(float(max_vram_gb) * 1024) if max_vram_gb else None
         except (TypeError, ValueError):
@@ -1099,7 +1102,9 @@ class ResourceArbiter:
                 other.need_mb
                 for other in self._granted_locked(Tenant.PIXLSTASH, lease.device)
             )
-            if held + lease.need_mb > self._pixlstash_cap_mb:
+            # A model above the limit on its own would never run, so it runs
+            # alone. The card's free memory is still checked below.
+            if held and held + lease.need_mb > self._pixlstash_cap_mb:
                 return (
                     f"PixlStash's VRAM limit is {_gb(self._pixlstash_cap_mb)} "
                     f"and its tasks hold {_gb(held)}"

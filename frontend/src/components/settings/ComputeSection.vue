@@ -932,7 +932,7 @@ watch(
       <div class="compute-list">
         <SettingsRow
           label="PixlStash's VRAM limit"
-          sub="Caps PixlStash's own tagging and search. ComfyUI and training are not limited."
+          sub="Caps PixlStash's own tagging and search, not ComfyUI or training. A model that needs more runs alone."
         >
           <div class="vram-row">
             <!-- Until the stored limit and the card's size are both read, the

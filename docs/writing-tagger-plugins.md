@@ -221,9 +221,13 @@ implement them (issue #967 wired both; older guides say they are never called):
   | 0 (GPU model, not loaded yet) | "nothing is resident *right now*" | **The dangerous one.** Billed ~1 GB for the several you are about to allocate, and another model is scheduled alongside you. |
   | a real figure | "this is what I will occupy" | Budgeted correctly. |
 
-  So charge for the **cold start** as well as the warm one — `JoyCaptionPlugin` bills its
-  full 8 GB footprint until its weights are actually sitting on the CPU — and keep 0 for
-  a model that genuinely holds nothing on the card.
+  So charge for the **cold start** as well as the warm one, and keep 0 for a model that
+  genuinely holds nothing on the card. Once your weights are on the card, charge only the
+  batch: the host compares your figure with the memory that is free beside them, so
+  weights that are counted again can hold back every batch after the first.
+  `JoyCaptionPlugin` bills 8 GB plus its pictures until it is loaded, and then the pictures
+  only. If you do the same, override `estimated_cpu_ram_mb()` too: its default is your
+  figure for one image, and a batch that moves to the CPU needs room for the weights.
 
 ## 5. Inference
 

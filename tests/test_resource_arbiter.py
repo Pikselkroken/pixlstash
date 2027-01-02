@@ -605,6 +605,21 @@ def test_pixlstash_cap_limits_only_pixlstash():
     first.release()
 
 
+def test_a_task_larger_than_the_pixlstash_cap_runs_when_no_other_task_does():
+    arb, fake, _ = make()
+    arb.set_pixlstash_cap_gb(8)
+    small = arb.try_light("Tagging", need_mb=500)
+    assert arb.try_light("Description", need_mb=8512) is None
+    small.release()
+    large = arb.try_light("Description", need_mb=8512)
+    assert large is not None, "a model above the limit never runs"
+    assert arb.try_light("Tagging", need_mb=500) is None
+    large.release()
+    # The card's own free memory still decides.
+    fake.used_mb = TOTAL - 8512
+    assert arb.try_light("Description", need_mb=8512) is None
+
+
 def test_ram_is_checked_for_leases_that_state_it():
     arb, _fake, _ = make()
     lease = arb.request(

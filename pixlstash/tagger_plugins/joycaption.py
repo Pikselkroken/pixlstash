@@ -906,6 +906,16 @@ class JoyCaptionPlugin(TaggerPlugin):
         allocated, which is the OOM the budget exists to prevent (#967). Only a
         model already sitting on the CPU costs nothing.
 
+        Weights already on the card are not charged again: the host compares
+        this with the memory that is free *beside* them, so a second charge
+        could hold back every batch after the first.
+
+        BF16 and FP16 load on a card too small for them: the loader fills the
+        card and leaves the rest of the weights in system memory. What it keeps
+        free is less than a batch and the host's safety margin, but the first
+        batch ran in it. So the ones after it are charged a single picture, and
+        wait only while another program holds that room.
+
         Args:
             image_count: Number of images.
             parameters: Plugin parameters (uses ``precision``).
@@ -915,7 +925,14 @@ class JoyCaptionPlugin(TaggerPlugin):
         """
         if self._service is not None and str(self._service._model_device) == "cpu":
             return 0
-        return _BASE_VRAM_MB + _PER_IMAGE_VRAM_MB * max(1, image_count)
+        images = _PER_IMAGE_VRAM_MB * max(1, image_count)
+        if not self.is_loaded():
+            return _BASE_VRAM_MB + images
+        # accelerate records the map only for a model it split.
+        placed = getattr(self._service._model, "hf_device_map", {}).values()
+        if "cpu" in placed or "disk" in placed:
+            return _PER_IMAGE_VRAM_MB
+        return images
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the GPU inference batch size (``tag_batch_size`` parameter)."""

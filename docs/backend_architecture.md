@@ -1656,7 +1656,7 @@ PixlStash, a ComfyUI on the same machine and (later) AI-toolkit do not fit in on
 5. **LIGHT** is refused while a heavy lease on its device waits *for memory* (`vram`, `ram`, `exclusive_held`) - not while one waits for a busy ComfyUI, which LIGHT cannot help. URGENT and `submit_and_wait` tasks are fit-checked only.
 6. **ComfyUI must be ours to fill.** A ComfyUI lease waits (`comfyui_busy`) while ComfyUI's `/queue` holds a prompt PixlStash did not submit (a different `client_id` than `RUN_CLIENT_ID`).
 7. **RAM** is checked for leases that state `ram_mb` (training, later).
-8. **`max_vram_gb`** caps the PIXLSTASH tenant's granted leases together, and still sizes `VramBudget` batches. ComfyUI is not limited by it.
+8. **`max_vram_gb`** caps the PIXLSTASH tenant's granted leases together, and still sizes `VramBudget` batches. A task that needs more than the cap by itself (JoyCaption at the default cap of a 16 GB card) is granted while no other PIXLSTASH lease is held, if the card has the room. ComfyUI is not limited by it.
 
 A device with no NVML (`measurable: false`: Metal, ROCm) runs heavy work one at a time (`unmeasurable`) and LIGHT freely.
 
@@ -2579,17 +2579,21 @@ declared":
   over-charge; for a GPU model that returned 0 merely because it was not resident yet it
   is the under-charge the budget exists to prevent, which is exactly what
   `JoyCaptionPlugin` used to do — it now bills its full 8 GB footprint until its weights
-  are actually on the CPU. The three docstrings that authors read (`base.py`,
-  `plugin_template.py`, `docs/writing-tagger-plugins.md`) state the ambiguity rather than
-  leaving it to be discovered. Distinguishing "unknown" from "genuinely zero" would need
-  a new sentinel in the published MIT contract, which is a decision for a separate
-  change. **Second**, the tag surface asks too: when the active tag plugin is a
+  are in memory, and then only the pictures: the host compares the figure with the memory
+  free beside those weights, so a second charge would hold back every later batch. BF16 and
+  FP16 that the loader split between the card and system memory are billed one picture: the
+  loader leaves less room than a batch and the safety margin. The three docstrings that
+  authors read (`base.py`, `plugin_template.py`, `docs/writing-tagger-plugins.md`) state
+  the ambiguity rather than leaving it to be discovered. Distinguishing "unknown" from
+  "genuinely zero" would need a new sentinel in the published MIT contract, which is a
+  decision for a separate change. **Second**, the tag surface asks too: when the active tag plugin is a
   third-party one, `TaggingWorkflow._active_extra_plugin_vram_mb` adds its figure,
   capped at its own batch, to both `estimated_vram_mb` and the
   `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
   workflow's own floors (1200 and 256 MiB) to stand, so a plugin that declares nothing
-  is billed as before. The plugin's figure includes its weights, so while it is resident
-  the incremental charge is an over-charge, the safe direction.
+  is billed as before. A plugin whose figure still includes its weights while it is resident
+  is over-charged there, and on a small card its next batch can wait for memory that is
+  already its own.
 - **`generate_descriptions` gets a `stop_event`** on both paths, so a plugin that honours
   it stops between images instead of running the batch out.
 

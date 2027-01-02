@@ -28,6 +28,7 @@ from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins import registry
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.tagger_plugins.florence2 import FLORENCE_PER_IMAGE_VRAM_MB
+from tests import arbiter_fakes
 
 
 class _StubPlugin(TaggerPlugin):
@@ -498,6 +499,57 @@ def test_joycaption_charges_for_a_cold_start():
     assert cold.estimated_vram_mb(1) == 0, (
         "a model already sitting on the CPU occupies no VRAM"
     )
+
+
+def test_joycaption_batches_follow_each_other_on_a_12_gb_card(monkeypatch):
+    """The first batch loads the weights, and they stay on the card."""
+    from pixlstash.tagger_plugins.joycaption import (
+        _BASE_VRAM_MB,
+        JoyCaptionPlugin,
+    )
+
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", 12_288)
+    arb, card, _ = arbiter_fakes.make(thread=False)
+    arb.set_pixlstash_cap_gb(6)  # the default for this card
+    plugin = JoyCaptionPlugin()
+    batch = plugin.effective_batch_size()
+
+    first = arb.try_light("captions", need_mb=plugin.estimated_vram_mb(batch))
+    assert first is not None
+    first.release()
+
+    plugin.setup(device="cuda")
+    plugin._service._model = plugin._service._processor = object()
+    card.used_mb = _BASE_VRAM_MB
+    second = arb.try_light("captions", need_mb=plugin.estimated_vram_mb(batch))
+    assert second is not None, "weights already on the card were charged again"
+
+
+def test_joycaption_goes_on_with_part_of_its_weights_in_system_memory(monkeypatch):
+    """BF16 on a 16 GB card: the loader fills the card and leaves about 2.7 GB,
+    less than a batch and the safety margin. The first batch ran in that room."""
+    from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
+
+    monkeypatch.setattr(arbiter_fakes, "TOTAL", 16_376)
+    arb, card, _ = arbiter_fakes.make(thread=False)
+    plugin = JoyCaptionPlugin()
+    batch = plugin.effective_batch_size()
+    plugin.setup(device="cuda")
+    service = plugin._service
+    service._processor, service._precision = object(), "bf16"
+    service._model = types.SimpleNamespace(
+        hf_device_map={"model.vision_tower": 0, "model.language_model.norm": "cpu"}
+    )
+
+    # NF4 too: the move back to it starts with the BF16 weights on the card.
+    for precision in ("bf16", "nf4"):
+        need = plugin.estimated_vram_mb(batch, {"precision": precision})
+        card.used_mb = 16_376 - 2_700
+        lease = arb.try_light("captions", need_mb=need)
+        assert lease is not None, "waits for room the loader never leaves"
+        lease.release()
+        card.used_mb = 16_376 - 1_200
+        assert arb.try_light("captions", need_mb=need) is None
 
 
 # ----------------------------------------------------------------------
