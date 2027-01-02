@@ -272,9 +272,7 @@ class PictureLikenessFrontier(LibraryScoped, table=True):
         but at your scale ORM is fine.
         """
         # Get all picture ids
-        picture_ids = [
-            row.id for row in session.exec(select(Picture).order_by(Picture.id))
-        ]
+        picture_ids = session.exec(select(Picture.id).order_by(Picture.id)).all()
         # Existing frontier ids
         existing = set(session.exec(select(PictureLikenessFrontier.picture_id_a)))
         # Compute missing

@@ -940,6 +940,31 @@ def test_full_restore_drops_row_for_missing_file(server):
     )
 
 
+def test_the_missing_file_scan_reads_only_ids_and_paths(server, monkeypatch):
+    """The scan holds every picture of the snapshot at once; whole rows would
+    bring each picture's embeddings along."""
+    _add_picture(server, filename="ghost.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    statements: list[str] = []
+    real_engine = full_restore_module.snapshot_engine
+
+    def recording_engine(db_path):
+        engine = real_engine(db_path)
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        return engine
+
+    monkeypatch.setattr(full_restore_module, "snapshot_engine", recording_engine)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert report.missing_files_count == 1
+    assert statements
+    assert [s for s in statements if "embedding" in s] == []
+
+
 def test_full_restore_drops_a_missing_source_picture(server):
     """The picture made from it still names it, which must not undo the cleanup."""
     _create_file(server, "made.jpg")
@@ -959,6 +984,30 @@ def test_full_restore_drops_a_missing_source_picture(server):
     assert _get_picture(server, source.id) is None
     kept = _get_picture(server, made.id)
     assert kept is not None and kept.source_picture_id is None
+
+
+def test_filling_the_likeness_frontier_reads_only_picture_ids(server):
+    """A restore fills it for every picture at once; whole rows would hold each
+    picture's embeddings in memory."""
+    picture = _add_picture(server, filename="frontier.jpg")
+
+    def fill(session):
+        statements: list[str] = []
+        connection = session.connection()
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(connection, "before_cursor_execute", record)
+        PictureLikenessFrontier.ensure_all(session)
+        filled = session.exec(select(PictureLikenessFrontier.picture_id_a)).all()
+        return statements, filled
+
+    statements, filled = server.vault.db.run_task(fill)
+
+    assert filled == [picture.id]
+    assert statements
+    assert [s for s in statements if "embedding" in s] == []
 
 
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):

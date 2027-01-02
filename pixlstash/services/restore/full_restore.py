@@ -1045,7 +1045,7 @@ class FullRestoreMixin:
             engine = snapshot_engine(abs_snapshot)
             try:
                 with Session(engine) as session:
-                    pictures = session.exec(select(Picture)).all()
+                    pictures = session.exec(select(Picture.id, Picture.file_path)).all()
                     total = len(pictures)
                     for pic in pictures:
                         if not pic.file_path:
