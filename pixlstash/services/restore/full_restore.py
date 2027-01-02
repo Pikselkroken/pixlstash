@@ -50,6 +50,7 @@ from pixlstash.services.scrapheap_service import (
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
+from pixlstash.stacking import bring_back_hidden_stacks
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -695,6 +696,9 @@ class FullRestoreMixin:
                         len(shadow_ids),
                         len(rescued_ids),
                     )
+                # The rows dropped above may have been covers, and the snapshot
+                # may hold stacks an older version hid.
+                bring_back_hidden_stacks(session)
                 # Re-arm the scrapheap retention clock. The swapped-in snapshot DB
                 # carries each scrapheap row's ORIGINAL ``deleted_at``, which for any
                 # snapshot older than the retention window is already expired - the

@@ -99,7 +99,11 @@ from pixlstash.services.set_lock_service import (
 )
 from pixlstash.services.smart_sets import record_hand_edit
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import (
+    delete_emptied_stacks,
+    normalize_stack_positions,
+    repair_stack_order,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ROTATE_CW,
@@ -1816,101 +1820,6 @@ def _resequence_stacks(
     return renumbered
 
 
-def _repair_stack_order(session: Session, stack_ids: set[int]) -> list[int]:
-    """Renumber the stacks a restore left without a cover or a clear order.
-
-    A recorded position is only right for the members the stack had then.
-    Pictures that joined or moved since can leave no live member at position 0,
-    which hides the whole stack from the grid, or two members on one position
-    (#4015). A stack with neither fault keeps its positions exactly as recorded,
-    gaps included.
-
-    Returns:
-        The live members of *stack_ids*.
-    """
-    scope = scope_id_subquery(session, stack_ids, name="_pixlstash_repair_stack_ids")
-    live: list[int] = []
-    positions: dict[int, list[int]] = {}
-    covered: dict[int, bool] = {}
-    for picture_id, stack_id, position, deleted in session.exec(
-        select(
-            Picture.id, Picture.stack_id, Picture.stack_position, Picture.deleted
-        ).where(Picture.stack_id.in_(scope))
-    ).all():
-        if position is not None:
-            positions.setdefault(stack_id, []).append(position)
-        if not deleted:
-            live.append(int(picture_id))
-            covered[stack_id] = covered.get(stack_id, False) or position == 0
-    for stack_id, has_cover in sorted(covered.items()):
-        taken = positions.get(stack_id, [])
-        if not has_cover or len(taken) != len(set(taken)):
-            normalize_stack_positions(session, stack_id)
-    return live
-
-
-def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
-    """Delete ``PictureStack`` rows a restore has just left with no members.
-
-    The symmetric counterpart of the recreate branch in :func:`_apply_stack`:
-    undoing a dissolve recreates the stack row, so undoing a stack *creation*
-    (members restored to ``stack_id=None`` or to another stack) must delete the
-    row it empties - otherwise every undone stacking leaves an orphaned empty
-    ``PictureStack`` behind (issue #643, CSO finding C3 in the dedup sign-off).
-    Public (no underscore) because the dedup clear-decision path applies a
-    recorded stack state outside a restore and owes the same hygiene.
-
-    Only stacks with **zero** remaining members are deleted. A picture outside
-    the restored operations that still points at the stack keeps it alive:
-    over-deletion would break a pointer the restore never touched, which is a
-    worse bug than the row leak this cleanup exists to fix. Such a stack gets a
-    new cover instead when the picture that left was its cover (#4015).
-
-    Args:
-        session: The restore's session; the caller commits.
-        stack_ids: Ids of stacks some picture was moved off of by the restore.
-    """
-    if not stack_ids:
-        return
-    # Make the in-session stack_id writes visible to the membership query below.
-    session.flush()
-    surviving: set[int] = set()
-    for stack_id in sorted(stack_ids):
-        stack = session.get(PictureStack, stack_id)
-        if stack is None:
-            # Already gone - e.g. the restore replayed a dissolve, whose forward
-            # path deleted the row itself. Nothing to clean up; logged so the
-            # skip is visible rather than silent.
-            logger.debug(
-                "operation_log: stack %d was vacated by this restore but its "
-                "row is already gone; nothing to delete",
-                stack_id,
-            )
-            continue
-        survivor = session.exec(
-            select(Picture.id).where(Picture.stack_id == stack_id).limit(1)
-        ).first()
-        if survivor is not None:
-            logger.debug(
-                "operation_log: stack %d still has members (e.g. picture %d) "
-                "after the restore; keeping its row",
-                stack_id,
-                survivor,
-            )
-            surviving.add(stack_id)
-            continue
-        logger.info(
-            "operation_log: deleting stack %d (name=%r) - the restore moved its "
-            "last member off it, and an empty stack row would otherwise be left "
-            "orphaned",
-            stack_id,
-            stack.name,
-        )
-        session.delete(stack)
-    if surviving:
-        _repair_stack_order(session, surviving)
-
-
 # The built-in rotate plugin owns the corner-rotation maths (all four corners
 # rotated as points, then the axis-aligned box of the result). Its folder name
 # carries a hyphen, so it is reachable only through ``importlib``; the call is
@@ -2811,7 +2720,7 @@ def _settle_restored_stacks(
             )
         ).all()
     }
-    return sorted(restacked | set(_repair_stack_order(session, stack_ids)))
+    return sorted(restacked | set(repair_stack_order(session, stack_ids)))
 
 
 def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:

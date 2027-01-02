@@ -961,6 +961,39 @@ def test_full_restore_drops_a_missing_source_picture(server):
     assert kept is not None and kept.source_picture_id is None
 
 
+def test_full_restore_gives_every_hidden_stack_a_cover(server):
+    """The grid shows a stack by its live member at position 0. One stack loses
+    it with its missing file, the other had none in the snapshot already."""
+    names = ("ghost_cover.jpg", "second.jpg", "third.jpg", "fourth.jpg", "fifth.jpg")
+    for name in names[1:]:
+        _create_file(server, name)
+    cover_id, *kept_ids = [_add_picture(server, filename=name).id for name in names]
+    stacks = [[cover_id, *kept_ids[:2]], [None, *kept_ids[2:]]]
+
+    def _stack(session):
+        for members in stacks:
+            stack = PictureStack(name="stack")
+            session.add(stack)
+            session.flush()
+            for position, picture_id in enumerate(members):
+                if picture_id is not None:
+                    picture = session.get(Picture, picture_id)
+                    picture.stack_id = stack.id
+                    picture.stack_position = position
+        session.commit()
+
+    server.vault.db.run_task(_stack)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert not report.errors, report.errors
+    assert _get_picture(server, cover_id) is None
+    kept = [_get_picture(server, picture_id) for picture_id in kept_ids]
+    assert [picture.stack_position for picture in kept] == [0, 1, 0, 1]
+    assert None not in {picture.stack_id for picture in kept}
+
+
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
     """A locked set's membership cannot change, so restore keeps the row of a
     picture it holds though the file is missing; a loose one is still dropped."""

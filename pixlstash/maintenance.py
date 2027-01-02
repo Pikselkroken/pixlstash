@@ -19,6 +19,7 @@ from pixlstash.services.scrapheap_service import (
     unstorable_rename_check,
 )
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.stacking import repair_stack_order
 from pixlstash.utils.image_processing.ffmpeg_utils import COPY_TMP_PREFIX
 from pixlstash.utils.image_processing.image_utils import (
     VIDEO_COPY_DIR,
@@ -87,6 +88,7 @@ class MaintenanceMixin:
                 )
             clear_links_to_source_pictures(session, set(ids) - locked)
             deleted = []
+            stack_ids = set()
             stale_ids = scope_id_subquery(session, ids, name="_pixlstash_cleanup_ids")
             pictures = session.exec(
                 select(Picture).where(Picture.id.in_(stale_ids))
@@ -96,6 +98,9 @@ class MaintenanceMixin:
                     continue
                 session.delete(pic)
                 deleted.append((pic.id, pic.file_path))
+                if pic.stack_id is not None:
+                    stack_ids.add(pic.stack_id)
+            repair_stack_order(session, stack_ids)
             session.commit()
             return deleted
 

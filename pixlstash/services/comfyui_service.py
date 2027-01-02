@@ -72,7 +72,7 @@ from pixlstash.services.face_passes import pass_of
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
-from pixlstash.stacking import place_at_stack_front
+from pixlstash.stacking import place_at_stack_front, stack_for_output
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -1861,17 +1861,20 @@ def _assign_outputs_to_stack_front(
     server,
     stack_id: int,
     picture_ids: list[int],
+    source_picture_id: int | None = None,
 ) -> None:
     """Put a run's output first in its source's stack, as its new cover.
 
     Every edit lands the same way, a filter's result as well as a run's, so
-    the newest edit is always the one in front.
+    the newest edit is always the one in front. *stack_id* is the stack the
+    source was in when the run started.
     """
     if not stack_id or not picture_ids:
         return
 
     def update_stack(session):
-        place_at_stack_front(session, stack_id, picture_ids)
+        target = stack_for_output(session, stack_id, source_picture_id)
+        place_at_stack_front(session, target, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
@@ -2674,7 +2677,9 @@ def _process_comfyui_outputs(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
             )
         if stack_id and new_ids:
-            _assign_outputs_to_stack_front(pinned_server, stack_id, new_ids)
+            _assign_outputs_to_stack_front(
+                pinned_server, stack_id, new_ids, source_picture_id
+            )
         if new_ids:
             # Both I2I and T2I defer to the same mechanism: mark the output with
             # its source, let face extraction find the output's REAL faces, and

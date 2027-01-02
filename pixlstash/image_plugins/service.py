@@ -20,6 +20,7 @@ from pixlstash.db_models import (
     Picture,
     PictureProjectMember,
     PictureSetMember,
+    PictureStack,
     Tag,
     TAG_PENDING_SENTINEL,
     description_caption_content,
@@ -687,12 +688,23 @@ def _import_output_images(
     return new_ids, duplicate_ids, ordered_output_ids
 
 
-def _assign_outputs_to_stack_top(server, stack_id: int, picture_ids: list[int]) -> None:
+def _assign_outputs_to_stack_top(
+    server, stack_id: int, picture_ids: list[int], source_ids: list[int] | None = None
+) -> None:
+    """Put ``picture_ids`` first in the stack planned for them. If that stack is
+    gone, each goes to the stack its picture in ``source_ids`` is in now."""
     if not stack_id or not picture_ids:
         return
 
     def update_stack(session: Session):
-        place_at_stack_front(session, stack_id, picture_ids)
+        if source_ids and session.get(PictureStack, stack_id) is None:
+            # An earlier output of the same run was a copy of the stack's last
+            # picture and took it along. Last one first, so the first leads.
+            for source_id, out_id in reversed(list(zip(source_ids, picture_ids))):
+                current_id = get_or_create_stack_for_picture(session, source_id)
+                place_at_stack_front(session, current_id, [out_id])
+        else:
+            place_at_stack_front(session, stack_id, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
@@ -1138,7 +1150,7 @@ def import_derived_outputs(
         # sort key and input order as a stable tiebreaker.  This guarantees that
         # the output derived from the original stack leader ends up at position 0
         # even when multiple members of the same stack were selected and filtered.
-        outputs_by_stack: dict[int, list[tuple[int, int, int]]] = {}
+        outputs_by_stack: dict[int, list[tuple[int, int, int, int]]] = {}
         for input_order, (source_id, out_id) in enumerate(
             zip(source_picture_ids, ordered_output_ids)
         ):
@@ -1146,12 +1158,17 @@ def import_derived_outputs(
             if not sid:
                 continue
             src_pos = pos_by_source.get(source_id, input_order)
-            outputs_by_stack.setdefault(sid, []).append((src_pos, input_order, out_id))
+            outputs_by_stack.setdefault(sid, []).append(
+                (src_pos, input_order, out_id, source_id)
+            )
 
         for sid, items in outputs_by_stack.items():
             items.sort()
             _assign_outputs_to_stack_top(
-                server, sid, [out_id for _, _, out_id in items]
+                server,
+                sid,
+                [out_id for _, _, out_id, _ in items],
+                [source_id for _, _, _, source_id in items],
             )
 
     return new_ids, duplicate_ids, ordered_output_ids

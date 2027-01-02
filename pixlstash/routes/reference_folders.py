@@ -56,6 +56,7 @@ from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
 )
+from pixlstash.stacking import repair_stack_order
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -2262,9 +2263,11 @@ def create_router(server) -> APIRouter:
             enforce_pictures_not_locked(
                 session, picture_ids, "remove a reference folder"
             )
+            stack_ids = {p.stack_id for p in pictures} - {None}
             clear_links_to_source_pictures(session, picture_ids)
             for pic in pictures:
                 session.delete(pic)
+            repair_stack_order(session, stack_ids)
             withdraw_deferred_claims(session, rf.folder)
             session.delete(rf)
             session.commit()

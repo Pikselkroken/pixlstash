@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 
-from sqlalchemy import case
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack
@@ -17,6 +17,13 @@ STACK_TAG_PREFIX = "stack_"
 SOURCE_TAG_PREFIX = "src_"
 STACK_TAG_SEPARATOR = "__"
 WORKFLOW_TAG_PREFIX = "wf_"
+
+# The source is the last part of a run's prefix, so the saver's own counter
+# follows it: ``…__src_7_00001_.png`` from ComfyUI, ``…_00001.mp4`` or
+# ``…_00001-audio.mp4`` from VideoHelperSuite.
+_SOURCE_TAG_RE = re.compile(
+    rf"{SOURCE_TAG_PREFIX}([0-9]+)(?:_[0-9]{{5,}}(?:_|-audio)?)?"
+)
 
 
 def build_stack_filename_prefix(base_prefix: str, stack_id: int, source_id: int) -> str:
@@ -99,10 +106,8 @@ def parse_stack_tags_from_filename(
             value = part[len(STACK_TAG_PREFIX) :]
             if value.isascii() and value.isdigit():
                 stack_id = int(value)
-        elif part.startswith(SOURCE_TAG_PREFIX):
-            value = part[len(SOURCE_TAG_PREFIX) :]
-            if value.isascii() and value.isdigit():
-                source_id = int(value)
+        elif match := _SOURCE_TAG_RE.fullmatch(part):
+            source_id = int(match.group(1))
 
     return stack_id, source_id
 
@@ -146,6 +151,126 @@ def normalize_stack_positions(session: Session, stack_id: int) -> None:
         if pic.stack_position != idx:
             pic.stack_position = idx
             session.add(pic)
+
+
+def repair_stack_order(session: Session, stack_ids: set[int]) -> list[int]:
+    """Renumber the stacks a write left without a cover or a clear order.
+
+    A member that left, or a position restored from a record, can leave no live
+    member at position 0, which hides the whole stack from the grid, or two
+    members on one position (#4015). A stack with neither fault keeps its
+    positions exactly as they are, gaps included.
+
+    Every write that hard-deletes ``Picture`` rows owes this call for their
+    stacks, before its commit. The row of an emptied stack goes by itself
+    (migration 0168). Does not commit.
+
+    Returns:
+        The live members of *stack_ids*.
+    """
+    if not stack_ids:
+        return []
+    # Imported here: ``pixlstash.utils.service`` imports this module.
+    from pixlstash.utils.service.scope_table import scope_id_subquery
+
+    scope = scope_id_subquery(session, stack_ids, name="_pixlstash_repair_stack_ids")
+    live: list[int] = []
+    positions: dict[int, list[int]] = {}
+    covered: dict[int, bool] = {}
+    for picture_id, stack_id, position, deleted in session.exec(
+        select(
+            Picture.id, Picture.stack_id, Picture.stack_position, Picture.deleted
+        ).where(Picture.stack_id.in_(scope))
+    ).all():
+        if position is not None:
+            positions.setdefault(stack_id, []).append(position)
+        if not deleted:
+            live.append(int(picture_id))
+            covered[stack_id] = covered.get(stack_id, False) or position == 0
+    for stack_id, has_cover in sorted(covered.items()):
+        taken = positions.get(stack_id, [])
+        if not has_cover or len(taken) != len(set(taken)):
+            normalize_stack_positions(session, stack_id)
+    return live
+
+
+def bring_back_hidden_stacks(session: Session) -> int:
+    """Give every stack that vanished from the grid a cover again.
+
+    Versions before the writes called :func:`repair_stack_order` left stacks
+    with live members and none of them at position 0. Every opened library is
+    checked, not once: such a version can still open it, and a full restore can
+    bring a hidden stack back. Every other stack keeps its positions, gaps
+    included. Does not commit.
+
+    Returns:
+        How many stacks were hidden.
+    """
+    hidden = session.exec(
+        select(Picture.stack_id)
+        .where(Picture.stack_id.is_not(None), Picture.deleted.is_(False))
+        .group_by(Picture.stack_id)
+        .having(func.count(case((Picture.stack_position == 0, 1))) == 0)
+    ).all()
+    for stack_id in hidden:
+        normalize_stack_positions(session, stack_id)
+    if hidden:
+        logger.info("Gave %d hidden stack(s) a cover again.", len(hidden))
+    return len(hidden)
+
+
+def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
+    """Settle the stacks some picture was just moved off of.
+
+    A stack with no members left loses its ``PictureStack`` row: an undone
+    stacking would otherwise leave an empty row behind (#643). Only a stack with
+    **zero** members goes, soft-deleted ones counted: over-deletion would break a
+    pointer this write never touched. A stack that still has members gets a new
+    cover when the picture that left was its cover (:func:`repair_stack_order`).
+
+    Every write that moves a picture out of its stack owes this call for the
+    stacks it touched, before its commit. Does not commit.
+
+    Args:
+        session: The session of the write; the caller commits.
+        stack_ids: Ids of the stacks a picture left.
+    """
+    if not stack_ids:
+        return
+    # Make the in-session writes visible to the membership query below.
+    session.flush()
+    surviving: set[int] = set()
+    for stack_id in sorted(stack_ids):
+        stack = session.get(PictureStack, stack_id)
+        if stack is None:
+            # Already gone - e.g. a restore replayed a dissolve, whose forward
+            # path deleted the row itself. Nothing to clean up; logged so the
+            # skip is visible rather than silent.
+            logger.debug(
+                "Stack %d lost a member but its row is already gone; nothing to delete",
+                stack_id,
+            )
+            continue
+        survivor = session.exec(
+            select(Picture.id).where(Picture.stack_id == stack_id).limit(1)
+        ).first()
+        if survivor is not None:
+            logger.debug(
+                "Stack %d still has members (e.g. picture %d); keeping its row",
+                stack_id,
+                survivor,
+            )
+            surviving.add(stack_id)
+            continue
+        logger.info(
+            "Deleting stack %d (name=%r): its last member is gone, and an empty "
+            "stack row would otherwise be left orphaned",
+            stack_id,
+            stack.name,
+        )
+        session.delete(stack)
+    if surviving:
+        repair_stack_order(session, surviving)
 
 
 # The default order a new stack is sorted in, so its first member is the cover
@@ -378,13 +503,28 @@ def get_or_create_stack_for_picture(
     return stack.id
 
 
+def stack_for_output(
+    session: Session, stack_id: Optional[int], source_id: Optional[int]
+) -> Optional[int]:
+    """The stack an edit's result goes to, planned for *stack_id* at the start.
+
+    An edit can take minutes, and its stack ends when its last picture moves to
+    another one meanwhile. The result then goes where its source is now.
+    """
+    if stack_id and session.get(PictureStack, stack_id) is not None:
+        return stack_id
+    # Without a source the planned id goes back, so the caller logs its loss.
+    return get_or_create_stack_for_picture(session, source_id) or stack_id
+
+
 def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
     """Put *picture_ids* first in the stack, in that order, so the first is its
     cover. The other members keep their order behind them.
 
     Every edit's result lands here, whichever path imports it: a filter, a
     ComfyUI run, or a watch folder that picks up a run's tagged file first.
-    Does not commit.
+    A picture may come from another stack, which gets a new cover if it lost
+    its own. Does not commit.
     """
     if not stack_id or not picture_ids:
         return
@@ -397,15 +537,19 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
         )
         return
     ids = list(picture_ids)
+    left: set[int] = set()
     for idx, pic_id in enumerate(ids):
         pic = session.get(Picture, pic_id)
         if pic is None:
             continue
+        if pic.stack_id not in (None, stack_id):
+            left.add(pic.stack_id)
         pic.stack_id = stack_id
         # Negative: ahead of every member; renumbered from 0 below.
         pic.stack_position = idx - len(ids)
         session.add(pic)
     session.flush()
     normalize_stack_positions(session, stack_id)
+    delete_emptied_stacks(session, left)
     stack.updated_at = datetime.now(timezone.utc)
     session.add(stack)

@@ -135,7 +135,7 @@ from pixlstash.services.stack_membership import (
     expand_picture_ids_to_stacks,
     reconcile_stack_membership,
 )
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import delete_emptied_stacks, normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     InteractiveRescoreRegistry,
@@ -1354,7 +1354,7 @@ def reopen_verdict_in_session(
     the verdict folded in comes back instead of being flattened - scoped to
     that one operation's targets, so clearing one group of a bulk batch never
     touches its batch siblings. Stack rows the restore empties are deleted
-    (`operation_log_service.delete_emptied_stacks`, the #643 hygiene). The
+    (`stacking.delete_emptied_stacks`, the #643 hygiene). The
     metadata union is deliberately **not** reverted: a clear means "review
     this again", not "undo the verdict" - that full inverse remains the
     operation log's.
@@ -1445,7 +1445,7 @@ def reopen_verdict_in_session(
             origin_client_id=origin_client_id,
             vacated_stack_ids=vacated,
         )
-        operation_log_service.delete_emptied_stacks(session, vacated)
+        delete_emptied_stacks(session, vacated)
         unstacked = target_ids
         event_ids.update(target_ids)
         event_ids.update(touched)

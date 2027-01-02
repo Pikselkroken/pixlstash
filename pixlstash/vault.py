@@ -38,6 +38,7 @@ from .db_models import (
 from .pixl_logging import get_logger
 from .scoring import match_faces_to_characters
 from .scoring.likeness_ranking_cache import LikenessRankingCache
+from pixlstash.stacking import bring_back_hidden_stacks
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
@@ -456,6 +457,12 @@ class Vault:
         else:
             self.db = VaultDatabase(self._db_path)
         self.set_description(description or "")
+
+        def repair_stacks(session: Session) -> None:
+            bring_back_hidden_stacks(session)
+            session.commit()
+
+        self.db.run_task(repair_stacks)
 
         self.snapshot_service = SnapshotService(self)
         self.snapshot_service.settle_unlisted_files()

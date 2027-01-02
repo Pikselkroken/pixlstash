@@ -84,7 +84,7 @@ from pixlstash.services.set_lock_service import (
     locked_sets_freezing_stacks,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import delete_emptied_stacks, normalize_stack_positions
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pixlstash.vault import Vault
@@ -1369,7 +1369,7 @@ def _apply_removal(
 
     if remaining:
         normalize_stack_positions(session, stack_id)
-    operation_log_service.delete_emptied_stacks(session, {int(stack_id)})
+    delete_emptied_stacks(session, {int(stack_id)})
 
     after = operation_log_service.capture_state_in_session(session, undo_targets)
     recorded = operation_log_service.record_operation_in_session(

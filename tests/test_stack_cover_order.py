@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
@@ -23,9 +24,12 @@ from pixlstash.server import Server
 from pixlstash.services import comfyui_service
 from pixlstash.stacking import (
     DEFAULT_STACK_COVER_ORDER,
+    build_stack_filename_prefix,
+    get_or_create_stack_for_picture,
     normalize_stack_cover_order,
     parse_stack_tags_from_filename,
 )
+from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
 
 _T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -111,6 +115,14 @@ def test_a_stack_tag_with_an_odd_digit_in_a_file_name_is_ignored():
     """A watch-folder file name "stack_³" passes ``isdigit()``, not ``int()``."""
     assert parse_stack_tags_from_filename("a__stack_³__src_7.png") == (None, 7)
     assert parse_stack_tags_from_filename("a__stack_12.png") == (12, None)
+
+
+@pytest.mark.parametrize("ending", ["_00001_.png", "_00001.mp4", "_00001-audio.mp4"])
+def test_the_source_of_a_run_is_read_before_the_counter_of_its_file(ending):
+    """ComfyUI and VideoHelperSuite end every name they save with a counter."""
+    name = build_stack_filename_prefix("out", 12, 7)
+    assert parse_stack_tags_from_filename(f"{name}{ending}") == (12, 7)
+    assert parse_stack_tags_from_filename("a__src_2024_beach.png") == (None, None)
 
 
 def test_an_order_names_every_signal_once():
@@ -349,3 +361,41 @@ def test_an_edit_lands_first_in_its_stack_whichever_way_it_is_made(env, place):
         return session.get(PictureStack, stack_id) is not None
 
     assert server.vault.db.run_task(stack_exists, priority=DBPriority.IMMEDIATE)
+
+
+@pytest.mark.parametrize("arrives", ["comfyui-run", "watch-folder"])
+def test_a_run_result_follows_its_source_when_the_stack_ended_meanwhile(
+    env, tmp_path, monkeypatch, arrives
+):
+    """The source was alone in its stack, and a filter's result was a copy of
+    it: the source moved to the filter's stack while the run was going."""
+    client, server = env
+    source, other, output = _insert(server, [{}, {}, {}])
+    planned, target = (
+        server.vault.db.run_task(
+            get_or_create_stack_for_picture, pid, priority=DBPriority.IMMEDIATE
+        )
+        for pid in (source, other)
+    )
+    image_plugin_service._assign_outputs_to_stack_top(server, target, [source])
+    assert _order(server, target) == [source, other]
+
+    if arrives == "comfyui-run":
+        # The saver node's ids: nothing is left to download.
+        monkeypatch.setattr(
+            comfyui_service, "_wait_for_comfyui_outputs", lambda *a: ([], [output])
+        )
+        comfyui_service._process_comfyui_outputs(
+            server, "http://comfy", "prompt-ended", ["9"], planned, source
+        )
+    else:
+        name = f"{build_stack_filename_prefix('out', planned, source)}_00001_.png"
+        Image.new("RGB", (8, 8), color=(1, 2, 3)).save(tmp_path / name)
+        result = WatchFolderImportTask(
+            server.vault.db,
+            [{"file_path": str(tmp_path / name), "resolved_folder": str(tmp_path)}],
+            total_candidates=1,
+        ).run()
+        (output,) = result["imported_picture_ids"]
+
+    assert _order(server, target) == [output, source, other]

@@ -944,6 +944,51 @@ def test_identical_outputs_of_one_run_are_stored_once():
             assert sorted(stored) == sorted([source_id, new_ids[0]])
 
 
+def test_an_output_that_is_another_source_leaves_every_output_in_a_stack():
+    """The first source's output is a copy of the second source, so the second
+    moves to the first one's stack and its own stack ends. Its own output goes
+    where it is now."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    second_bytes = _make_png_bytes((30, 60, 90))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_sources(session: Session) -> list[Picture]:
+                pictures = [
+                    ImageUtils.create_picture_from_bytes(
+                        image_root_path=server.vault.image_root, image_bytes=data
+                    )
+                    for data in (_make_png_bytes((90, 60, 30)), second_bytes)
+                ]
+                session.add_all(pictures)
+                session.commit()
+                return [session.get(Picture, pic.id) for pic in pictures]
+
+            first, second = server.vault.db.run_task(add_sources)
+            (new_id,), duplicate_ids, _ = import_derived_outputs(
+                server,
+                [first, second],
+                [(second_bytes, ".png"), (_make_png_bytes((5, 9, 200)), ".png")],
+            )
+            assert duplicate_ids == [second.id]
+
+            placed = server.vault.db.run_task(
+                lambda session: session.exec(
+                    select(Picture.stack_id, Picture.stack_position, Picture.id)
+                ).all()
+            )
+            stack_ids = {stack_id for stack_id, _, _ in placed}
+            assert len(stack_ids) == 1 and None not in stack_ids, placed
+            assert {pic_id: position for _, position, pic_id in placed} == {
+                new_id: 0,
+                second.id: 1,
+                first.id: 2,
+            }
+
+
 def test_a_plugin_import_stores_the_full_hashes_it_knows():
     """A new output stores its full hash, and a confirm that had to read a
     library file stores the hash it read, so neither file is read again."""

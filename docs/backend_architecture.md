@@ -1252,6 +1252,17 @@ scans and removal, restore). Taking a member out of a
 stack is an update, and the code that does it deletes the emptied row itself
 (`delete_emptied_stacks`, the dissolve in `routes/stacks.py`).
 
+**The trigger does not give the pictures that stay a cover.** The grid shows a
+stack by its live member at `stack_position` 0, so code that hard-deletes live
+picture rows collects their `stack_id`s and calls `stacking.repair_stack_order`
+before it commits. Delete-forever and the folder scan's
+`forget_replaced_vanished_pictures_in_session` do not: they only take scrapheaped
+rows, and a scrapheaped picture is never the cover of a stack with live members.
+Opening a library (`Vault.__init__`) and a full restore call
+`stacking.bring_back_hidden_stacks`, which looks for hidden stacks in the whole
+library: an older version, or a snapshot it made, can hold some. It writes only
+to stacks with live members and none at position 0.
+
 **Multi-project characters and picture sets (issue #125, v1.9).** A character or
 picture set may belong to **several** projects. The join tables above are the read
 model; the scalar `Character.project_id` / `PictureSet.project_id` foreign keys
@@ -8021,7 +8032,7 @@ The value is gated by `WsBroadcasterMixin.CHANGE_KINDS` (`pixlstash/ws/broadcast
 
 **A lifecycle move also changes the stacks it touched, and the survivors are invisible to all of the above** (added 2026-08-02). A card renders its stack's LIVE member count as its badge, so moving four members of a five-member stack changes what the fifth should draw. That fifth picture is not moved, has no facet diff, and therefore never reaches `picture_ids` at all: undoing a "Keep cover only" whose metadata union happened to be a no-op restored four copies and announced **nothing** about the cover, which went on rendering "stack of 1". `_restore` resolves them in its own session, after `delete_emptied_stacks` so a dissolved stack contributes no phantom survivor (`_stack_siblings_in_session`), and hands them to `_emit` as `lifecycle["stack_siblings"]`; `_emit` gives them one `updated` announcement carrying `fields: ["stack_count"]`. It is **additive**: the blanket no-`fields` `updated` still goes out for everything in `picture_ids`, so a facet change that may affect any view keeps its conservative treatment. `stack_count` is the field name because it is the derived, listing-only value the SPA re-reads (`_enrich_stack_counts`, `fields=grid`); it is absent from `GET /pictures/{id}/metadata`, so the client's per-card metadata refresh cannot repair a badge. The rule is general to any lifecycle move, not specific to keep-cover-only. Both directions are pinned in `tests/test_ws_broadcaster.py` and `tests/test_keep_cover_only.py`.
 
-**A restore leaves every stack it changed with a cover, and announces it without an origin (#4015).** A recorded position is only right for the members the stack had when it was recorded. Pictures added or reordered since can leave no live member at position 0, which hides the whole stack from the grid, or two members on one position. So `_restore` ends with `_settle_restored_stacks`, which runs `normalize_stack_positions` over each stack it moved pictures onto, off or within that has either fault (`_repair_stack_order`); a stack with neither keeps its positions exactly as recorded, gaps included. `delete_emptied_stacks` does the same for a vacated stack that still has members, which covers the dedup clear too. When a stack facet was restored, `_emit` sends one more `updated` event over those pictures and the live members of their stacks, with `fields: ["stack_count", "stack_id"]` and `origin_client_id: null`. The missing origin is deliberate: the tab that pressed Undo has not applied the change to its own grid, so it must re-read it like any other tab. `PATCH /stacks/{id}/order` and `PATCH /stacks/{id}/members/{picture_id}` are recorded as `stacks.reorder`, so an undo steps back through cover changes in order.
+**A restore leaves every stack it changed with a cover, and announces it without an origin (#4015).** A recorded position is only right for the members the stack had when it was recorded. Pictures added or reordered since can leave no live member at position 0, which hides the whole stack from the grid, or two members on one position. So `_restore` ends with `_settle_restored_stacks`, which runs `normalize_stack_positions` over each stack it moved pictures onto, off or within that has either fault (`repair_stack_order`); a stack with neither keeps its positions exactly as recorded, gaps included. `delete_emptied_stacks` does the same for a vacated stack that still has members, which covers the dedup clear too. When a stack facet was restored, `_emit` sends one more `updated` event over those pictures and the live members of their stacks, with `fields: ["stack_count", "stack_id"]` and `origin_client_id: null`. The missing origin is deliberate: the tab that pressed Undo has not applied the change to its own grid, so it must re-read it like any other tab. `PATCH /stacks/{id}/order` and `PATCH /stacks/{id}/members/{picture_id}` are recorded as `stacks.reorder`, so an undo steps back through cover changes in order.
 
 No new routes and no migration: the existing undo/redo endpoints carry all of it, and `operation` is generic over `op_type`.
 

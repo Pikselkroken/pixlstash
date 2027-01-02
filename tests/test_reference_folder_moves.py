@@ -30,6 +30,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    PictureStack,
     Project,
     ReferenceFolder,
     Tag,
@@ -2153,6 +2154,65 @@ def test_removing_a_picture_keeps_the_one_made_from_it(server, tmp_path, removal
         return
     assert server.vault.db.run_task(lambda s: s.get(Picture, source.id)) is None
     assert kept.source_picture_id is None
+
+
+@pytest.mark.parametrize("removal", ["folder", "scan", "purge", "startup"])
+def test_a_stack_that_loses_its_cover_gets_a_new_one(server, tmp_path, removal):
+    """The grid shows a stack by its live member at position 0. Every way a
+    picture with a vanished file leaves the grid, deleted or moved to the
+    Scrapheap, must leave the rest of its stack one."""
+    lost_dir = str(tmp_path / "refs-lost")
+    kept_dir = str(tmp_path / "refs-kept")
+    lost_folder = _make_folder(server, lost_dir)
+    kept_folder = _make_folder(server, kept_dir)
+    for index, name in enumerate(("cover.png", "other.png")):
+        _make_image(os.path.join(lost_dir, name), (150 + index, 20, 90))
+    for index, name in enumerate(("second.png", "third.png")):
+        _make_image(os.path.join(kept_dir, name), (60, 160 + index, 40))
+    _run_scan(server, lost_folder, lost_dir)
+    _run_scan(server, kept_folder, kept_dir)
+    pictures = {
+        os.path.basename(p.file_path): p
+        for p in _pictures(server, lost_dir) + _pictures(server, kept_dir)
+    }
+
+    def _stack(session: Session):
+        stack = PictureStack(name="stack")
+        session.add(stack)
+        session.flush()
+        for position, name in enumerate(("cover.png", "second.png", "third.png")):
+            picture = session.get(Picture, pictures[name].id)
+            picture.stack_id = stack.id
+            picture.stack_position = position
+        session.commit()
+        return stack.id
+
+    stack_id = server.vault.db.run_task(_stack)
+
+    if removal == "folder":
+        removed = _owner(server).delete(f"/api/v1/reference-folders/{lost_folder}")
+        assert removed.status_code == 200, removed.text
+    else:
+        cover = pictures["cover.png"]
+        os.remove(cover.file_path)
+        if removal == "scan":
+            _run_scan(server, lost_folder, lost_dir)
+        elif removal == "purge":
+            task = MissingFilePurgeTask(server.vault.db, [cover])
+            assert task._run_task()["purged"] == 1
+        else:
+            server._cleanup_missing_pictures()
+
+    positions = server.vault.db.run_task(
+        lambda session: dict(
+            session.exec(
+                select(Picture.id, Picture.stack_position).where(
+                    Picture.stack_id == stack_id, Picture.deleted.is_(False)
+                )
+            ).all()
+        )
+    )
+    assert positions == {pictures["second.png"].id: 0, pictures["third.png"].id: 1}
 
 
 def test_removing_a_folder_refuses_while_a_locked_set_freezes_its_pictures(

@@ -34,10 +34,10 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.stacking import (
-    get_or_create_stack_for_picture,
     parse_stack_tags_from_filename,
     parse_workflow_tag_from_filename,
     place_at_stack_front,
+    stack_for_output,
 )
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -599,10 +599,7 @@ class WatchFolderImportTask(BaseTask):
                     for pic, stack_id, source_id in assignments:
                         if pic.id is None:
                             continue
-                        if not stack_id and source_id:
-                            stack_id = get_or_create_stack_for_picture(
-                                session, source_id
-                            )
+                        stack_id = stack_for_output(session, stack_id, source_id)
                         if stack_id:
                             by_stack.setdefault(stack_id, []).append(pic.id)
                     for stack_id, picture_ids in by_stack.items():
