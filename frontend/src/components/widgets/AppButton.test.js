@@ -182,3 +182,19 @@ describe("AppButton key hint", () => {
     expect(r.find("button").attributes("aria-keyshortcuts")).toBe("R");
   });
 });
+
+describe("AppButton as a link", () => {
+  it("renders an anchor with the href and no button attributes", () => {
+    const w = mount(AppButton, {
+      props: { href: "https://example.com/", variant: "primary", disabled: true },
+      attrs: { target: "_blank" },
+      slots: { default: "Sign up" },
+    });
+    const a = w.find("a.app-btn");
+    expect(a.attributes("href")).toBe("https://example.com/");
+    expect(a.attributes("target")).toBe("_blank");
+    expect(a.attributes("type")).toBeUndefined();
+    expect(a.attributes("disabled")).toBeUndefined();
+    expect(w.find("button").exists()).toBe(false);
+  });
+});

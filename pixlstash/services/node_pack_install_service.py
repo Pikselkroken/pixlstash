@@ -308,8 +308,8 @@ def install(comfyui_url: Optional[str], pack_id: str) -> dict:
         raise PackInstallRefused(str(exc)) from exc
     if pinned is None:
         raise PackInstallRefused(
-            "PixlStash installs node packs only into a ComfyUI on this computer "
-            f"or the local network. {_yourself(pack)}"
+            "PixlStash installs node packs only into a ComfyUI on this "
+            f"computer. {_yourself(pack)}"
         )
 
     manager = _manager(pinned, pack)

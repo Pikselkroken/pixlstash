@@ -4,7 +4,9 @@
        the tags the tagger rejected for it. Several pictures' chips are tinted
        by how many of them carry the tag (ink); one picture's by how sure the
        tagger was (teal); anomaly tags wear the error hue at the front. -->
-  <div ref="rootRef" class="rail-tags">
+  <div ref="rootRef" class="rail-tags" :class="{ 'rail-tags--pane': pane }">
+    <div class="rail-tags__top">
+    <slot name="lead" />
     <div
       v-if="!readOnly"
       class="rail-tags__compose"
@@ -90,51 +92,75 @@
       />
     </div>
     <TagKeyRows v-else-if="tagKeys && n === 1 && !isReadOnly" locked v-bind="keyRows" />
+    </div>
 
-    <div class="rail-sec" :class="{ 'rail-sec--tabs': showTabs }">
-      <div
-        v-if="showTabs"
-        class="rail-tags__tabs"
-        role="tablist"
-        aria-label="Tags or tags by group"
-        @keydown="onTabKey"
-      >
-        <button
-          :id="listTabId"
-          ref="listTabRef"
-          class="rail-tags__tab"
-          type="button"
-          role="tab"
-          :aria-selected="showGroups ? 'false' : 'true'"
-          :aria-controls="tagsPanelId"
-          :tabindex="showGroups ? -1 : 0"
-          @click="tagGroups.setRailView('list')"
-        >
-          Tags
-          <span class="rail-sec__count">{{ applied.length.toLocaleString() }}</span>
-        </button>
-        <button
-          :id="groupsTabId"
-          ref="groupsTabRef"
-          class="rail-tags__tab"
-          type="button"
-          role="tab"
-          :aria-selected="showGroups ? 'true' : 'false'"
-          :aria-controls="tagsPanelId"
-          :tabindex="showGroups ? 0 : -1"
-          @click="tagGroups.setRailView('groups')"
-        >
-          By group
-          <span class="rail-sec__count">{{ groupBlocks.length.toLocaleString() }}</span>
-        </button>
-      </div>
-      <template v-else>
-        <span class="rail-sec__label">Tags</span>
-        <span v-if="applied.length" class="rail-sec__count">{{
-          applied.length.toLocaleString()
-        }}</span>
+    <component :is="pane ? FoldList : 'div'" v-bind="pane ? { hold } : {}">
+
+    <!-- A rejected chip dropped here is accepted; a tag dropped on Rejected
+         below is removed and rejected: the ✓ and × as one drag. The folded
+         head takes the drop too. -->
+    <FoldSection
+      name="tags"
+      label="Tags"
+      :count="applied.length || null"
+      :rank="5"
+      :class="{ 'rail-tags__section--drop': dropOn === 'applied' }"
+      @dragover="onDragOver('applied', $event)"
+      @dragleave="onDragLeave('applied', $event)"
+      @drop.prevent="onDrop('applied')"
+    >
+      <template #summary>
+        <v-icon
+          v-if="applied[0]?.anomaly"
+          class="rail-tags__summary-warn"
+          size="13"
+          aria-hidden="true"
+          >mdi-alert-outline</v-icon
+        >{{ tagsSummary }}
       </template>
-      <span class="rail-sec__sp"></span>
+      <template #actions>
+      <template v-if="selbarOn === 'applied'">
+    <div
+      class="rail-tags__selbar"
+      role="toolbar"
+      aria-label="Selected tags"
+    >
+      <span class="rail-tags__selcount" role="status"
+        >{{ selectedLabels.length }} selected</span
+      >
+      <button
+        class="rail-ib"
+        type="button"
+        aria-label="Copy selected tags"
+        @click="copySelection"
+      >
+        <Tooltip text="Copy (Ctrl+C)" activator="parent" :describe="false" />
+        <v-icon size="16">mdi-content-copy</v-icon>
+      </button>
+      <button
+        class="rail-ib"
+        type="button"
+        aria-label="Clear selection"
+        @click="clearSelection"
+      >
+        <Tooltip text="Clear selection (Esc)" activator="parent" :describe="false" />
+        <v-icon size="16">mdi-selection-off</v-icon>
+      </button>
+    </div>
+      </template>
+      <template v-else>
+      <button
+        v-if="hasGroups"
+        class="rail-ib"
+        :class="{ 'rail-ib--on': showGroups }"
+        type="button"
+        aria-label="Show by group"
+        :aria-pressed="showGroups ? 'true' : 'false'"
+        @click="tagGroups.setRailView(showGroups ? 'list' : 'groups')"
+      >
+        <Tooltip text="Show by group" activator="parent" :describe="false" />
+        <v-icon size="16">mdi-format-list-group</v-icon>
+      </button>
       <button
         v-if="!many && applied.length"
         class="rail-ib"
@@ -228,22 +254,9 @@
           </div>
         </v-menu>
       </span>
-    </div>
-    <!-- A rejected chip dropped here is accepted; a tag dropped on Rejected
-         below is removed and rejected: the ✓ and × as one drag. -->
-    <div
-      :id="showTabs ? tagsPanelId : undefined"
-      class="rail-tags__body rail-tags__applied"
-      :class="{
-        'rail-tags__body--drop': dropOn === 'applied',
-        'rail-tags__body--boxed': showTabs,
-      }"
-      :role="showTabs ? 'tabpanel' : undefined"
-      :aria-labelledby="showTabs ? (showGroups ? groupsTabId : listTabId) : undefined"
-      @dragover="onDragOver('applied', $event)"
-      @dragleave="onDragLeave('applied', $event)"
-      @drop.prevent="onDrop('applied')"
-    >
+      </template>
+      </template>
+    <div class="rail-tags__body rail-tags__applied">
       <p v-if="locked && lockNote" class="rail-tags__note">
         <Tooltip :text="lockNote" activator="parent" />
         <v-icon size="12">mdi-lock-outline</v-icon>
@@ -254,7 +267,7 @@
         Couldn't read {{ many ? "these pictures'" : "this picture's" }} tags.
       </p>
       <p v-else-if="!applied.length" class="rail-tags__note">No tags yet.</p>
-      <div v-else class="rail-tags__groups">
+      <div v-else :class="{ 'rail-tags__groups': showGroups }">
         <!-- Flat: one block with no heading. By group: one block per heading,
              folded ones keep theirs and drop their chips. -->
         <div
@@ -275,11 +288,11 @@
               :aria-controls="tagGroups.isCollapsed(block.id) ? undefined : `${tagsPanelId}-${block.key}`"
               @click="tagGroups.toggleCollapsed(block.id)"
             >
-              <v-icon size="12" aria-hidden="true">{{
-                tagGroups.isCollapsed(block.id) ? "mdi-chevron-right" : "mdi-chevron-down"
-              }}</v-icon>
+              <Tooltip :text="block.name" activator="parent" :describe="false" />
               <span class="rail-tags__group-name">{{ block.name }}</span>
-              <span class="rail-sec__count">{{ block.all.length.toLocaleString() }}</span>
+              <span v-if="tagGroups.isCollapsed(block.id)" class="rail-sec__count">{{
+                block.all.length.toLocaleString()
+              }}</span>
             </button>
             <span
               v-if="tagGroups.isCollapsed(block.id) && block.all.some((t) => t.anomaly)"
@@ -290,9 +303,8 @@
                 >mdi-alert-outline</v-icon
               >
             </span>
-            <span class="rail-sec__sp"></span>
             <button
-              class="rail-ib"
+              class="rail-ib rail-tags__group-copy"
               type="button"
               :aria-label="copyGroupLabel(block)"
               @click="tagClipboard.copyTags(block.all.map((t) => t.name))"
@@ -388,10 +400,23 @@
         Counts cover all {{ n.toLocaleString() }} selected.
       </p>
     </div>
+    </FoldSection>
 
-    <!-- Rejected chips select too, so the bar sits under both lists. -->
+    <FoldSection
+      v-if="showRejected"
+      name="rejected"
+      label="Rejected"
+      :count="rejected.length || null"
+      :rank="3"
+      :class="{ 'rail-tags__section--drop': dropOn === 'rejected' }"
+      @dragover="onDragOver('rejected', $event)"
+      @dragleave="onDragLeave('rejected', $event)"
+      @drop.prevent="onDrop('rejected')"
+    >
+      <template #summary>{{ rejectedSummary }}</template>
+      <template #actions>
+        <template v-if="selbarOn === 'rejected'">
     <div
-      v-if="selectedLabels.length"
       class="rail-tags__selbar"
       role="toolbar"
       aria-label="Selected tags"
@@ -418,16 +443,9 @@
         <v-icon size="16">mdi-selection-off</v-icon>
       </button>
     </div>
-
-    <template v-if="rejected.length || predictionReadFailed">
-      <div class="rail-sec">
-        <span class="rail-sec__label">Rejected</span>
-        <span v-if="rejected.length" class="rail-sec__count">{{
-          rejected.length.toLocaleString()
-        }}</span>
-        <span class="rail-sec__sp"></span>
+      </template>
         <button
-          v-if="rejected.length"
+          v-else-if="rejected.length"
           class="rail-ib"
           type="button"
           aria-label="Copy all rejected tags"
@@ -436,14 +454,8 @@
           <Tooltip text="Copy all rejected tags" activator="parent" :describe="false" />
           <v-icon size="16">mdi-content-copy</v-icon>
         </button>
-      </div>
-      <div
-        class="rail-tags__body rail-tags__rejected"
-        :class="{ 'rail-tags__body--drop': dropOn === 'rejected' }"
-        @dragover="onDragOver('rejected', $event)"
-        @dragleave="onDragLeave('rejected', $event)"
-        @drop.prevent="onDrop('rejected')"
-      >
+      </template>
+      <div class="rail-tags__body rail-tags__rejected">
         <p
           v-if="predictionReadFailed"
           class="rail-tags__note rail-tags__note--error"
@@ -509,7 +521,9 @@
           }}
         </button>
       </div>
-    </template>
+    </FoldSection>
+    <slot name="sections" />
+    </component>
 
     <!-- The chip menu: right-click, the Menu key or Shift+F10 on a chip. The
          keyboard and no-drag path to Move to group, and the only way to make
@@ -679,16 +693,21 @@ import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useWsStore } from "../../stores/useWsStore";
+import { openSection } from "../../composables/useFoldSections";
 import { useContextMenuAt } from "../../composables/useContextMenuAt";
+import { useConfirm } from "../../composables/useConfirm";
 import { errorDetail } from "../../utils/apiError";
 import { hasNativeCopyContext, isTypingTarget } from "../../utils/dom.js";
 import { formatSentinelTag, isSentinelTag } from "../../utils/tags.js";
 import { chipText, colourKey, NEUTRAL_KEYS } from "../../utils/tagColour.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
+import { bareLetter } from "../../utils/shortcutKeys.js";
 import { withRecent } from "../../utils/recentValues";
 import { vSubmenuFit } from "../../utils/submenuFit";
 import { useTagShortcuts } from "../../composables/useTagShortcuts";
 import KeyCap from "../widgets/KeyCap.vue";
+import FoldList from "../widgets/FoldList.vue";
+import FoldSection from "../widgets/FoldSection.vue";
 import TagKeyRows from "./TagKeyRows.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
@@ -710,6 +729,14 @@ const props = defineProps({
   boxedTags: { type: Set, default: () => new Set() },
   /** The lightbox: the rows for the tags of its Q and R (`TagKeyRows`). */
   tagKeys: { type: Boolean, default: false },
+  /**
+   * The whole of a picture pane: `lead` stands over the field, `sections`
+   * follow Tags and Rejected, and all of them fold (`FoldList`). Without it
+   * (a review card) the two are plain headings.
+   */
+  pane: { type: Boolean, default: false },
+  /** The next picture is being read: the sections keep their height. */
+  hold: { type: Boolean, default: false },
 });
 
 /**
@@ -733,15 +760,10 @@ const userPrefsStore = useUserPrefsStore();
 const wsStore = useWsStore();
 const tagClipboard = useTagClipboardStore();
 const tagGroups = useTagGroupsStore();
-// Tags | By group: the tabs, their box, and the ids that tie them together.
 const tagsPanelId = `rail-tags-panel-${(listSerial.n += 1)}`;
-const listTabId = `${tagsPanelId}-list-tab`;
-const groupsTabId = `${tagsPanelId}-groups-tab`;
-const listTabRef = ref(null);
-const groupsTabRef = ref(null);
-const showTabs = computed(() => tagGroups.hasGroups);
+const hasGroups = computed(() => tagGroups.hasGroups);
 const showGroups = computed(
-  () => showTabs.value && tagGroups.railView === "groups",
+  () => hasGroups.value && tagGroups.railView === "groups",
 );
 
 const readOnly = computed(() => isReadOnly.value || props.locked);
@@ -756,6 +778,7 @@ const {
   predictionReadFailed,
   confidenceByTag,
   tagDataLoading,
+  predictionLoading,
   tagReadFailed,
   tagDataCapped,
   tagActionLoading,
@@ -1025,6 +1048,36 @@ const shownRejected = computed(() =>
   showFaint.value ? rejected.value : rejected.value.filter((p) => !isFaint(p)),
 );
 
+// A folded head's one line: the first few, cut by the pane's edge.
+const SUMMARY_TAGS = 8;
+const tagsSummary = computed(() => {
+  if (applied.value.length) {
+    return applied.value.slice(0, SUMMARY_TAGS).map((t) => t.label).join(", ");
+  }
+  return tagDataLoading.value || tagReadFailed.value ? "" : "No tags yet";
+});
+const rejectedSummary = computed(() =>
+  [...rejected.value]
+    .sort((a, b) => b.avgConf - a.avgConf)
+    .slice(0, SUMMARY_TAGS)
+    .map((p) => p.tag)
+    .join(", "),
+);
+
+// The section is only there with something to say. While the next picture is
+// read it stays as it was, or its open list would close and open at each step.
+const showRejected = ref(false);
+watch(
+  () => [
+    rejected.value.length > 0 || predictionReadFailed.value,
+    props.hold || predictionLoading.value,
+  ],
+  ([has, reading]) => {
+    if (!reading) showRejected.value = has;
+  },
+  { immediate: true, flush: "sync" },
+);
+
 function rejectedTip(p) {
   const pct = Math.round(p.avgConf * 100);
   if (!many.value) {
@@ -1042,6 +1095,12 @@ function rejectedTip(p) {
 // chips select too, to copy; removal passes them over.
 const selectedLabels = ref([]);
 const hasSelection = computed(() => selectedLabels.value.length > 0);
+// The selection's count and verbs take the place of a head's own verbs, so
+// picking a chip moves nothing: on Tags when it holds an applied tag.
+const selbarOn = computed(() => {
+  if (!hasSelection.value) return null;
+  return applied.value.some((t) => isSelected(t.name)) ? "applied" : "rejected";
+});
 // The pointer is on the × of a selected chip: every selected chip's × lights
 // up, because that click removes the whole selection.
 const removeHot = ref(false);
@@ -1255,15 +1314,6 @@ async function commitNaming() {
   }
 }
 
-/** Left and Right move between the two tabs, and take the chosen one. */
-function onTabKey(event) {
-  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-  event.preventDefault();
-  const next = showGroups.value ? "list" : "groups";
-  tagGroups.setRailView(next);
-  nextTick(() => (next === "groups" ? groupsTabRef : listTabRef).value?.focus());
-}
-
 const rootRef = ref(null);
 
 /** Out of sight: the lightbox's pane shut, or Info behind another tab. */
@@ -1275,9 +1325,10 @@ const hidden = () => Boolean(rootRef.value?.closest('[style*="display: none"]'))
  */
 function onWindowPointerdown(e) {
   // The chip menu is teleported out of the rail: a press in it is no press
-  // outside.
+  // outside. Nor is a press in the question Q or R asks, wherever its dialog is.
   if (
     hasSelection.value &&
+    !askingKey &&
     !rootRef.value?.contains(e.target) &&
     !menuRef.value?.contains(e.target)
   ) {
@@ -1286,15 +1337,17 @@ function onWindowPointerdown(e) {
 }
 
 /**
- * With chips selected, Ctrl+C copies them, Delete removes them and Escape
- * clears them, wherever focus is but a text field. Capture phase, so the
- * grid's and the lightbox's own handlers (Delete sends pictures to the
- * Scrapheap) never see the key.
+ * With chips selected, Ctrl+C copies them, Delete removes them, Escape
+ * clears them, and in the lightbox Q and R take them as the key's tags,
+ * wherever focus is but a text field. Capture phase, so the grid's and the
+ * lightbox's own handlers (Delete sends pictures to the Scrapheap, Q and R
+ * switch the key's tags) never see the key.
  */
 function onWindowKeydown(e) {
   if (!hasSelection.value || e.altKey || hidden()) return;
-  // The chip menu, its naming field, or a dialog over the panel takes its own keys.
-  if (contextOpen.value) return;
+  // The chip menu, its naming field, or a dialog over the panel takes its own
+  // keys; so does the question Q or R asks, from the moment it is asked.
+  if (contextOpen.value || askingKey) return;
   if (document.querySelector(".v-overlay--active.v-menu, .v-overlay--active.v-dialog")) {
     return;
   }
@@ -1304,13 +1357,62 @@ function onWindowKeydown(e) {
       act = copySelection;
     }
   } else if (!isTypingTarget(e.target)) {
+    const letter = bareLetter(e);
     if (e.key === "Escape") act = clearSelection;
     else if (e.key === "Delete" || e.key === "Backspace") act = removeSelection;
+    else if (
+      (letter === "q" || letter === "r") &&
+      props.tagKeys &&
+      !isReadOnly.value &&
+      // Before they load, the other key would read as empty and be overwritten.
+      userPrefsStore.tagShortcutsLoaded &&
+      keyTagsOfSelection().length
+    ) {
+      act = () => giveSelectionToKey(letter === "q" ? 0 : 1);
+    }
   }
   if (!act) return;
   e.preventDefault();
   e.stopImmediatePropagation();
   void act();
+}
+
+/** The selected applied tags a key can hold: rejected chips are passed over,
+ * as Delete passes them over, and so is a spelling already taken. */
+function keyTagsOfSelection() {
+  const names = selectedApplied()
+    .map((t) => t.name)
+    .filter((name) => !isSentinelTag(name));
+  return names.filter((name, i) => names.findIndex((n) => fold(n) === fold(name)) === i);
+}
+
+/**
+ * Q (0) or R (1) with chips selected: the key takes the selected tags. A key
+ * that holds other tags asks first, because those are dropped from it.
+ */
+let askingKey = false;
+async function giveSelectionToKey(index) {
+  const next = keyTagsOfSelection();
+  const held = userPrefsStore.tagShortcuts[index];
+  const key = index ? "R" : "Q";
+  const sameTags = (a, b) => a.map(fold).sort().join("\n") === b.map(fold).sort().join("\n");
+  const quoted = (tags) => tags.map((t) => `“${t}”`).join(", ");
+  if (held.length && !sameTags(held, next)) {
+    askingKey = true;
+    let replace;
+    try {
+      replace = await useConfirm().confirm({
+        title: `Replace the tags for ${key}?`,
+        message: `${key} switches ${quoted(held)} now. It will switch ${quoted(next)} instead.`,
+        confirmLabel: "Replace",
+      });
+    } finally {
+      askingKey = false;
+    }
+    if (!replace) return;
+  }
+  // Kept when the save is refused, to try again.
+  if (await userPrefsStore.setTagShortcut(index, next)) clearSelection();
 }
 
 // ── Detected tags ────────────────────────────────────────────────────────────
@@ -1581,6 +1683,8 @@ function onFocus() {
 }
 
 function focus() {
+  // The tags being added to are in sight while they are added.
+  if (props.pane) openSection("tags");
   nextTick(() => inputRef.value?.focus({ preventScroll: false }));
 }
 
@@ -1815,11 +1919,13 @@ const keyRows = computed(() => ({
 const { toggle: switchTag } = useTagShortcuts({
   onApplied(change) {
     emit("tags-applied", change);
-    const known = library.value.some((row) => fold(row.tag) === fold(change.tag));
+    const known = change.tags.every((tag) =>
+      library.value.some((row) => fold(row.tag) === fold(tag)),
+    );
     if (!known) void fetchLibrary({ force: true });
     // Another picture may be open by now; its tags did not change.
     if (!change.pictureIds.includes(pictureIds.value[0])) return;
-    keepInSight([change.tag]);
+    keepInSight(change.tags);
     void refreshSelectionTags();
   },
 });
@@ -1830,26 +1936,40 @@ function onKeyToggle({ tag, pictureId, addOnly }) {
 
 defineExpose({
   focus,
-  /** Q or R with a tag: switch it on the picture the key was pressed on. */
+  /** Q or R with tags: switch them on the picture the key was pressed on. */
   switchTag,
   /** Q or R without one: choose it, and put it on that picture. */
   chooseKeyTag: (index, pictureId) => keyRowsRef.value?.choose(index, pictureId),
   /** The caret is in the tag field: a host defers re-renders that would blur it. */
   editing: focused,
   pasteClipboard,
-  /** The pictures' tags are still being read. */
-  loading: tagDataLoading,
+  /** The pictures' tags, or the rejected ones, are still being read. */
+  loading: computed(() => tagDataLoading.value || predictionLoading.value),
 });
 </script>
 
 <style scoped>
 /* `--rail-line` and `--rail-field` are a host's way to re-ink the field and
    the quiet chips: the lightbox's pane is dark in both themes. */
-.rail-tags {
+.rail-tags,
+.rail-tags__top {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   font-size: var(--text-xs);
+}
+
+/* The picture pane: who it is and the field stay put, the sections fill the
+   rest edge to edge. */
+.rail-tags--pane {
+  flex: 1 0 auto;
+  gap: 0;
+}
+
+.rail-tags--pane > .rail-tags__top {
+  flex: none;
+  gap: var(--space-4);
+  padding: var(--space-4);
 }
 
 /* "Assign" stands beside the field while a key has no tag; everything else
@@ -1956,28 +2076,9 @@ defineExpose({
   color: rgb(var(--v-theme-surface-error));
 }
 
-/* A section's label row, as in the inspector spec: label, quiet count, verbs
-   at the right edge. Never collapses: tagging is what the rail is for. */
-.rail-sec {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--control-h-sm);
-  margin-top: var(--space-2);
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
-}
-
 .rail-sec__count {
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
-}
-
-.rail-sec__sp {
-  flex: 1;
 }
 
 .rail-split {
@@ -2005,6 +2106,11 @@ defineExpose({
 
 .rail-ib:hover:not(:disabled) {
   background: var(--hover-wash);
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.rail-ib--on {
+  background: var(--active-wash);
   color: rgb(var(--v-theme-on-surface));
 }
 
@@ -2082,24 +2188,29 @@ defineExpose({
   color: rgb(var(--v-theme-surface-error));
 }
 
-.rail-tags__body--drop {
-  border-radius: var(--radius-sm);
+.rail-tags__section--drop {
   outline: 1px dashed var(--active-bar);
-  outline-offset: var(--space-1);
+  outline-offset: calc(-1 * var(--space-1));
+}
+
+.rail-tags__summary-warn {
+  margin-right: var(--space-2);
+  color: rgb(var(--v-theme-surface-error));
 }
 
 .rail-tags__selbar {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 0 var(--space-1) 0 var(--space-3);
+  padding: 0 0 0 var(--space-3);
+  font-size: var(--text-xs);
   border: 1px solid var(--active-bar);
   border-radius: var(--radius-sm);
   background: var(--active-wash);
 }
 
 .rail-tags__selcount {
-  margin-right: auto;
+  margin-right: var(--space-2);
   font-weight: var(--weight-medium);
   white-space: nowrap;
 }
@@ -2168,13 +2279,16 @@ defineExpose({
 }
 
 .rail-tags__more {
+  display: block;
   margin-top: var(--space-3);
   padding: 0;
   border: 0;
   background: transparent;
-  color: rgb(var(--v-theme-accent));
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font: inherit;
   font-size: var(--text-xs);
+  text-decoration: underline;
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 
@@ -2186,71 +2300,19 @@ defineExpose({
   outline-offset: var(--focus-offset);
 }
 
-/* ── Tags | By group ──────────────────────────────────────────────────────
-   The shipped label tabs (`.section-tabs` in LightboxDescriptionPanel) on the
-   section label: the label's own type, muted; the chosen tab in full ink on
-   a 2px bar. The bar lies on the box's top border, so the row overlaps the
-   box by its 1px and the gap between them is taken back. */
-.rail-sec--tabs {
-  position: relative;
-  z-index: var(--z-raised);
-  min-height: var(--control-h-bar);
-  margin-bottom: calc(-1 * var(--space-3) - 1px);
-  padding-right: var(--space-1);
-}
-
-.rail-tags__tabs {
-  display: flex;
-  align-items: stretch;
-  align-self: stretch;
-  gap: var(--space-5);
-  padding-left: var(--space-3);
-}
-
-.rail-tags__tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) 0 0;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
-  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
-  cursor: pointer;
-}
-
-.rail-tags__tab:hover,
-.rail-tags__tab[aria-selected="true"] {
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.rail-tags__tab[aria-selected="true"] {
-  border-bottom-color: var(--active-bar);
-}
-
-.rail-tags__tab:focus-visible {
-  outline: var(--focus-width) solid var(--focus-stroke);
-  outline-offset: var(--focus-offset);
-}
-
-/* The box under the tabs: the card shape on a well, `--space-3` inside. */
-.rail-tags__body--boxed {
-  padding: var(--space-3);
-  border: 1px solid var(--rail-line, rgb(var(--v-theme-border)));
-  border-radius: var(--radius-md);
-  background: var(--rail-field, rgb(var(--v-theme-background)));
-}
-
+/* ── By group ─────────────────────────────────────────────────────────────
+   One row per group: its name in a narrow first column, its chips beside it. */
 .rail-tags__groups {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: fit-content(72px) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
 }
 
-.rail-tags__group + .rail-tags__group {
-  margin-top: var(--space-3);
+.rail-tags__groups > .rail-tags__group {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: start;
 }
 
 /* A heading takes a drop: the olive wash and ring the rail uses for a drop. */
@@ -2261,18 +2323,14 @@ defineExpose({
   outline-offset: var(--space-1);
 }
 
-/* A quieter sub-heading: the chevron, the name, the count, and copy at the
-   right, folded or open. */
+/* The name folds its row. Copy lies over its end, shown on the row in use. */
 .rail-tags__group-head {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
+  min-width: 0;
   min-height: var(--control-h-sm);
-  margin-bottom: var(--space-2);
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-medium);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
@@ -2280,14 +2338,31 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   padding: 0;
   border: 0;
   background: transparent;
-  font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
   color: inherit;
+  font: inherit;
   cursor: pointer;
+}
+
+.rail-tags__group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-tags__group-copy {
+  position: absolute;
+  right: calc(-1 * var(--space-2));
+  background: var(--rail-pop, rgb(var(--v-theme-sidebar)));
+  opacity: 0;
+}
+
+.rail-tags__group:hover .rail-tags__group-copy,
+.rail-tags__group-copy:focus-visible {
+  opacity: 1;
 }
 
 .rail-tags__group-toggle:hover {

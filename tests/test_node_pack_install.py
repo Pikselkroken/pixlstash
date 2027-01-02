@@ -146,11 +146,12 @@ def test_manager_4_installs_through_its_task_queue(comfy):
     assert fake.asked("POST", "v2/manager/reboot")
 
 
-def test_a_comfyui_on_the_local_network_installs_through_its_own_manager(comfy):
+def test_a_comfyui_on_the_local_network_is_not_asked_to_install(comfy):
     fake = comfy("v3")
-    result = node_pack_install_service.install(f"http://{LAN_IPV4}:8188/", PACK)
-    assert result["restart"] == "requested"
-    assert fake.queued
+    with pytest.raises(node_pack_install_service.PackInstallRefused) as refused:
+        node_pack_install_service.install(f"http://{LAN_IPV4}:8188/", PACK)
+    assert "only into a ComfyUI on this computer" in str(refused.value)
+    assert not fake.queued
 
 
 @pytest.mark.parametrize(

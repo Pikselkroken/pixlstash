@@ -14,6 +14,7 @@ const bulkRemoveTag = vi.fn(async () => ({}));
 const confirmTagPrediction = vi.fn(async () => ({}));
 const fetchTagSummary = vi.fn();
 const rejectTagPrediction = vi.fn(async () => ({}));
+const patchUserConfig = vi.fn(async () => ({}));
 vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...a) => bulkFetchTags(...a),
   listTagPredictions: (...a) => listTagPredictions(...a),
@@ -36,6 +37,7 @@ vi.mock("../../api/config", () => ({
   getUserConfig: vi.fn(async () => ({
     smart_score_penalised_tags: ["watermark", "red flag"],
   })),
+  patchUserConfig: (...a) => patchUserConfig(...a),
 }));
 vi.mock("../../api/users", () => ({ getPenalisedTags: vi.fn() }));
 vi.mock("../../api/taggers", () => ({ listTaggers: vi.fn(async () => ({})) }));
@@ -51,6 +53,10 @@ vi.mock("../../api/tagGroups", () => ({
   assignTagsToGroup: (...a) => assignTagsToGroup(...a),
 }));
 
+import {
+  foldSection,
+  resetFoldSections,
+} from "../../composables/useFoldSections";
 import RailTags from "./RailTags.vue";
 import { listTags } from "../../api/tags";
 import { getUserConfig } from "../../api/config";
@@ -58,6 +64,12 @@ import { notifySessionReset, sessionContext } from "../../utils/apiClient";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import {
+  activeConfirm,
+  registerConfirmHost,
+  resolveConfirm,
+  unregisterConfirmHost,
+} from "../../composables/useConfirm";
 import { useOperationStore } from "../../stores/useOperationStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useWsStore } from "../../stores/useWsStore";
@@ -581,8 +593,8 @@ describe("selecting tags", () => {
     wrapper.find(".rail-tags__applied").element.dispatchEvent(own);
     expect(own.defaultPrevented).toBe(false);
     await wrapper.find(".rail-tags__rejected").trigger("dragover");
-    expect(wrapper.find(".rail-tags__rejected").classes()).toContain(
-      "rail-tags__body--drop",
+    expect(wrapper.find('section[aria-label="Rejected"]').classes()).toContain(
+      "rail-tags__section--drop",
     );
     await wrapper.find(".rail-tags__rejected").trigger("drop");
     await flush();
@@ -678,7 +690,7 @@ describe("tags by group", () => {
     wrapper.findAll(".rail-tags__chips .rail-chip").map((c) => c.attributes("data-tag"));
   const headings = (wrapper) =>
     wrapper.findAll(".rail-tags__group-name").map((h) => h.text());
-  const tabs = (wrapper) => wrapper.findAll('[role="tab"]');
+  const byGroup = (wrapper) => wrapper.find('[aria-label="Show by group"]');
   const groupBlock = (wrapper, key) => wrapper.find(`[data-group="${key}"]`);
   const menuItems = (wrapper) =>
     wrapper.findAll(".v-menu-stub .ctx-item").map((b) => b.find(".ctx-label-text").text());
@@ -730,41 +742,46 @@ describe("tags by group", () => {
     useOperationStore().refresh = vi.fn(async () => {});
   });
 
-  it("draws no tabs and no box while the library has no groups", async () => {
+  it("says a folded Tags head's answer, and that there is none", async () => {
+    foldSection("tags");
+    const wrapper = await mountGrouped([5], { pane: true });
+    const head = () => wrapper.find('section[aria-label="Tags"] .section-head').text();
+    expect(head()).toContain("watermark, coat, desk, lamp, rain");
+    wrapper.unmount();
+    bulkFetchTags.mockResolvedValue([{ id: 5, tags: [] }]);
+    const none = await mountGrouped([5], { pane: true });
+    expect(none.find('section[aria-label="Tags"] .section-head').text()).toContain(
+      "No tags yet",
+    );
+    resetFoldSections();
+  });
+
+  it("offers no grouping while the library has no groups", async () => {
     getTagGroups.mockResolvedValue({ groups: [], tags: {} });
     const wrapper = await mountGrouped();
-    expect(wrapper.find('[role="tablist"]').exists()).toBe(false);
-    expect(wrapper.find(".rail-tags__body--boxed").exists()).toBe(false);
-    expect(wrapper.find(".rail-sec__label").text()).toBe("Tags");
+    expect(byGroup(wrapper).exists()).toBe(false);
     // Anomalies first, then by name: the applied order the rail always had.
     expect(names(wrapper)).toEqual(["watermark", "coat", "desk", "lamp", "rain"]);
   });
 
-  it("shows Tags and By group tabs, and the box, once a group exists", async () => {
+  it("offers Show by group on the Tags head once a group exists, off at first", async () => {
     const wrapper = await mountGrouped();
-    expect(wrapper.find('[role="tablist"]').exists()).toBe(true);
-    const [list, byGroup] = tabs(wrapper);
-    expect(list.text()).toContain("Tags");
-    expect(list.text()).toContain("5");
-    expect(byGroup.text()).toContain("By group");
-    // Ungrouped counts as a heading: Character, Meta, General and Ungrouped.
-    expect(byGroup.text()).toContain("4");
-    expect(list.attributes("aria-selected")).toBe("true");
-    expect(byGroup.attributes("aria-selected")).toBe("false");
-    expect(list.attributes("tabindex")).toBe("0");
-    expect(byGroup.attributes("tabindex")).toBe("-1");
-    expect(wrapper.find(".rail-tags__body--boxed").attributes("role")).toBe("tabpanel");
-    expect(wrapper.find(".rail-tags__body--boxed").attributes("aria-labelledby")).toBe(
-      list.attributes("id"),
-    );
+    expect(byGroup(wrapper).attributes("aria-pressed")).toBe("false");
+    expect(wrapper.findAll(".rail-tags__group-head")).toHaveLength(0);
+    await byGroup(wrapper).trigger("click");
+    await flush();
+    expect(headings(wrapper)).toHaveLength(4);
+    await byGroup(wrapper).trigger("click");
+    await flush();
+    expect(byGroup(wrapper).attributes("aria-pressed")).toBe("false");
     expect(wrapper.findAll(".rail-tags__group-head")).toHaveLength(0);
   });
 
   it("By group lists the headings in group order with Ungrouped last, and remembers the choice", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
-    expect(tabs(wrapper)[1].attributes("aria-selected")).toBe("true");
+    expect(byGroup(wrapper).attributes("aria-pressed")).toBe("true");
     expect(headings(wrapper)).toEqual(["Character", "Meta", "General", "Ungrouped"]);
     expect(
       wrapper.findAll(".rail-tags__group").map((g) => g.find(".rail-tags__chips").exists()),
@@ -772,7 +789,7 @@ describe("tags by group", () => {
     expect(names(wrapper)).toEqual(["watermark", "rain", "coat", "desk", "lamp"]);
     expect(window.localStorage.getItem("pixlstash.railTags.view")).toBe("groups");
 
-    // The next rail opens on the same tab.
+    // The next rail opens on the same view.
     wrapper.unmount();
     setActivePinia(createPinia());
     useOperationStore().refresh = vi.fn(async () => {});
@@ -780,19 +797,9 @@ describe("tags by group", () => {
     expect(headings(again)).toEqual(["Character", "Meta", "General", "Ungrouped"]);
   });
 
-  it("moves between the tabs with the arrow keys and takes the one it lands on", async () => {
-    const wrapper = await mountGrouped();
-    await tabs(wrapper)[0].trigger("keydown", { key: "ArrowRight" });
-    await flush();
-    expect(headings(wrapper)).toHaveLength(4);
-    await tabs(wrapper)[1].trigger("keydown", { key: "ArrowLeft" });
-    await flush();
-    expect(wrapper.findAll(".rail-tags__group-head")).toHaveLength(0);
-  });
-
   it("a heading's copy button copies that group's tags, and says what", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     const copy = groupBlock(wrapper, "3").find(".rail-tags__group-head .rail-ib");
     expect(copy.attributes("aria-label")).toBe("Copy the 2 General tags");
@@ -805,7 +812,7 @@ describe("tags by group", () => {
 
   it("folding hides a group's chips, keeps its copy button, shows the warning, and remembers it", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     const toggle = groupBlock(wrapper, "1").find(".rail-tags__group-toggle");
     expect(toggle.attributes("aria-expanded")).toBe("true");
@@ -822,7 +829,7 @@ describe("tags by group", () => {
 
   it("a folded group still takes a drop, and Move to group files the chip there", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     await groupBlock(wrapper, "1").find(".rail-tags__group-toggle").trigger("click");
     await chip(wrapper, "rain").trigger("dragstart", { dataTransfer: { setData: vi.fn() } });
@@ -929,7 +936,7 @@ describe("tags by group", () => {
 
   it("a drop on a heading files the tag there, and the label says what will happen", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     const dataTransfer = { setData: vi.fn(), effectAllowed: "" };
     await chip(wrapper, "rain").trigger("dragstart", { dataTransfer });
@@ -944,7 +951,7 @@ describe("tags by group", () => {
 
   it("a drop says it cannot count a tag the library does not list", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     await chip(wrapper, "coat").trigger("dragstart", { dataTransfer: { setData: vi.fn() } });
     await groupBlock(wrapper, "2").trigger("dragover");
@@ -953,7 +960,7 @@ describe("tags by group", () => {
 
   it("a drop on the group a tag is already in is no drop", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     await chip(wrapper, "rain").trigger("dragstart", { dataTransfer: { setData: vi.fn() } });
     await groupBlock(wrapper, "2").trigger("dragover");
@@ -966,7 +973,7 @@ describe("tags by group", () => {
 
   it("a selection dragged onto a heading carries every selected tag", async () => {
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     await chip(wrapper, "coat").find(".rail-chip__label").trigger("click");
     await chip(wrapper, "rain").find(".rail-chip__label").trigger("click");
@@ -997,7 +1004,7 @@ describe("tags by group", () => {
       meta: {},
     });
     const wrapper = await mountGrouped();
-    await tabs(wrapper)[1].trigger("click");
+    await byGroup(wrapper).trigger("click");
     await flush();
     const dataTransfer = { setData: vi.fn(), effectAllowed: "" };
     await wrapper.find('.rail-tags__rejected [data-tag="umbrella"]').trigger("dragstart", { dataTransfer });
@@ -1394,7 +1401,7 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     expect(tick(wrapper)).toBe("true");
     expect(chip(wrapper, "rain").exists()).toBe(true);
     expect(wrapper.emitted("tags-applied")).toEqual([
-      [{ tag: "rain", pictureIds: [1], action: "add" }],
+      [{ tag: "rain", tags: ["rain"], pictureIds: [1], action: "add" }],
     ]);
   });
 
@@ -1420,6 +1427,105 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     } finally {
       sessionContext.value = null;
     }
+  });
+
+  it("take the selected chips on Q or R, asking before they replace a key's tags", async () => {
+    stored[1] = ["bird", "coat", "rain"];
+    patchUserConfig.mockClear();
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const prefs = useUserPrefsStore();
+    const press = (key) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      return event;
+    };
+    const select = (wrapper, name) =>
+      chip(wrapper, name).find(".rail-chip__label").trigger("click");
+    const lightbox = vi.fn();
+    window.addEventListener("keydown", lightbox);
+    try {
+      const wrapper = await mountTags([1], { tagKeys: true });
+      await select(wrapper, "bird");
+      await select(wrapper, "coat");
+      // R has no tag: it takes both at once, and the lightbox never sees R.
+      expect(press("r").defaultPrevented).toBe(true);
+      await flush();
+      expect(ask).not.toHaveBeenCalled();
+      expect(lightbox).not.toHaveBeenCalled();
+      expect(prefs.tagShortcuts).toEqual([["rain"], ["bird", "coat"]]);
+      expect(patchUserConfig).toHaveBeenLastCalledWith({
+        tag_shortcuts: [["rain"], ["bird", "coat"]],
+      });
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(0);
+
+      // Q holds "rain": a refusal keeps it, and the selection.
+      await select(wrapper, "bird");
+      press("q");
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask.mock.calls[0][0]).toContain("“rain”");
+      expect(prefs.tagShortcuts[0]).toEqual(["rain"]);
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      ask.mockReturnValue(true);
+      press("q");
+      await flush();
+      expect(prefs.tagShortcuts[0]).toEqual(["bird"]);
+    } finally {
+      ask.mockRestore();
+      window.removeEventListener("keydown", lightbox);
+    }
+  });
+
+  it("keep the selection when the styled question is cancelled outside the panel", async () => {
+    registerConfirmHost();
+    try {
+      const wrapper = await mountTags([1], { tagKeys: true });
+      await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true }),
+      );
+      await flush();
+      expect(activeConfirm.value).not.toBeNull();
+      // Its keys are the question's: Escape neither clears the selection nor
+      // is taken from the dialog, and Q asks nothing more.
+      for (const key of ["Escape", "q"]) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+      await flush();
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      // The dialog is teleported out of the panel: Cancel is a press outside it.
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      resolveConfirm(false);
+      await flush();
+      expect(wrapper.findAll(".rail-chip--selected")).toHaveLength(1);
+      expect(useUserPrefsStore().tagShortcuts[0]).toEqual(["rain"]);
+    } finally {
+      unregisterConfirmHost();
+    }
+  });
+
+  it("leave Q and R to the lightbox until the keys have loaded", async () => {
+    const prefs = useUserPrefsStore();
+    prefs.tagShortcutsLoaded = false;
+    const wrapper = await mountTags([1], { tagKeys: true });
+    await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+    const event = new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    await flush();
+    expect(event.defaultPrevented).toBe(false);
+    expect(prefs.tagShortcuts).toEqual([["rain"], []]);
+  });
+
+  it("leave Q and R alone where the host has no keys", async () => {
+    const wrapper = await mountTags([1]);
+    await chip(wrapper, "bird").find(".rail-chip__label").trigger("click");
+    const event = new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    await flush();
+    expect(event.defaultPrevented).toBe(false);
+    expect(useUserPrefsStore().tagShortcuts).toEqual([["rain"], []]);
   });
 
   it("do not offer a hidden tag for a key", async () => {

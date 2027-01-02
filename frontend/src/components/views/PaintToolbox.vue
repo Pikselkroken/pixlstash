@@ -1,24 +1,9 @@
 <template>
-  <!-- The head of the Edit tab: the mark tools, eight across with each one's
+  <!-- The Edit tab's Where: the mark tools, eight across with each one's
        key on it, then the size while a brush or eraser is in hand. Pressing
        the tool in hand puts it down, as Esc does. Crop is a Quick change
        further down, and undo is the footer's Ctrl+Z. -->
   <div class="paint-toolbox">
-    <div class="section-label section-label--on-dark paint-toolbox-head">
-      <span class="paint-toolbox-title">
-        <span data-guide="edit-picture.mark-where">Mark where</span>
-        <button type="button" class="paint-toolbox-help" aria-label="About marking where">
-          <Tooltip
-            text="Mark the part to change with these tools. Without a selection the whole picture changes."
-            activator="parent"
-          />
-          <v-icon size="14" aria-hidden="true">mdi-help-circle-outline</v-icon>
-        </button>
-      </span>
-      <span v-if="current" class="paint-toolbox-current">{{
-        current.label
-      }}</span>
-    </div>
     <div class="paint-toolbox-grid" role="toolbar" aria-label="Mark tools">
       <button
         v-for="item in tools"
@@ -117,9 +102,6 @@ const props = defineProps({
 
 // Crop is a Quick change, not a mark tool; its key (C) still picks it.
 const tools = PAINT_TOOLS.filter((item) => item.id !== "crop");
-const current = computed(
-  () => PAINT_TOOLS.find((item) => item.id === props.paint.tool.value) || null,
-);
 const sized = computed(() => SIZED_TOOLS.has(props.paint.tool.value));
 </script>
 
@@ -131,34 +113,6 @@ const sized = computed(() => SIZED_TOOLS.has(props.paint.tool.value));
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-}
-
-.paint-toolbox-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.paint-toolbox-title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.paint-toolbox-help {
-  display: inline-flex;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
-  cursor: help;
-}
-
-.paint-toolbox-current {
-  font-weight: var(--weight-regular);
-  text-transform: none;
-  letter-spacing: 0;
-  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .paint-toolbox-grid {
