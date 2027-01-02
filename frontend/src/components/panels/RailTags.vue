@@ -378,7 +378,7 @@
                 type="button"
                 :aria-label="removeLabel(t)"
                 :disabled="tagActionLoading.includes(t.name)"
-                @click="onRemoveClick(t)"
+                @click="onRemoveClick(t, $event)"
                 @mouseenter="removeHot = isSelected(t.name)"
                 @mouseleave="removeHot = false"
               >
@@ -501,7 +501,7 @@
                 many ? `Accept ${p.tag} on ${p.count}` : `Accept ${p.tag}`
               "
               :disabled="predActionLoading.includes(p.tag)"
-              @click="confirmPredictionOnAll(p)"
+              @click="onAcceptClick(p, $event)"
             >
               <v-icon size="12">mdi-check</v-icon>
             </button>
@@ -1151,9 +1151,54 @@ function removeLabel(t) {
 }
 
 /** A selected chip's × removes the whole selection. */
-function onRemoveClick(t) {
-  if (isSelected(t.name)) void removeSelection();
-  else void removeAndReject(t);
+function onRemoveClick(t, event) {
+  void keepChipFocus(event, () =>
+    isSelected(t.name) ? removeSelection() : removeAndReject(t),
+  );
+}
+
+/** ✓ on a rejected chip: the tag is added, and its chip leaves this list. */
+function onAcceptClick(p, event) {
+  void keepChipFocus(event, () => confirmPredictionOnAll(p));
+}
+
+/**
+ * Run `action`, which may take away the chip `from` is in (a removal, or
+ * accepting a rejected tag). If that leaves focus on the page, put it on the
+ * chip now in the same place in the same list, the one before when it was
+ * the last, or the tag field when the list is empty, so a keyboard user
+ * goes on from where they were. A mouse click (its `detail` counts it) leaves
+ * focus on the page: the next key is the lightbox's or the grid's.
+ */
+async function keepChipFocus(event, action, from = document.activeElement) {
+  if (event.detail) return action();
+  const chipEl = from?.closest?.(".rail-chip");
+  const list = chipEl?.closest(".rail-tags__applied, .rail-tags__rejected");
+  if (!list || !rootRef.value?.contains(list)) return action();
+  const listSel = list.classList.contains("rail-tags__applied")
+    ? ".rail-tags__applied"
+    : ".rail-tags__rejected";
+  const index = [...list.querySelectorAll(".rail-chip")].indexOf(chipEl);
+  const part = from.classList.contains("rail-chip__x")
+    ? ".rail-chip__x"
+    : ".rail-chip__label";
+  try {
+    return await action();
+  } finally {
+    await nextTick();
+    const active = document.activeElement;
+    const dropped = !active || active === document.body || active === from;
+    if (dropped && from.isConnected) from.focus();
+    else if (dropped) {
+      const chips = rootRef.value?.querySelectorAll(`${listSel} .rail-chip`);
+      const near = chips?.[Math.min(index, chips.length - 1)];
+      const to =
+        near?.querySelector(part) ??
+        near?.querySelector(".rail-chip__label") ??
+        inputRef.value;
+      to?.focus();
+    }
+  }
 }
 
 // ── The chip menu ────────────────────────────────────────────────────────────
@@ -1162,6 +1207,8 @@ function onRemoveClick(t) {
 // chips selected when it opened: the chip itself is selected first, as a
 // right-click always selected it.
 const { contextOpen, contextAt, openContextMenu } = useContextMenuAt();
+// The chip label the menu opened from: Remove keeps focus near it.
+let chipMenuTrigger = null;
 const menuRef = ref(null);
 const moveRowRef = ref(null);
 const newRowRef = ref(null);
@@ -1190,6 +1237,7 @@ const removeText = computed(() => {
  * focus goes back to on close.
  */
 function openChipMenu(t, x, y, trigger) {
+  chipMenuTrigger = trigger;
   if (!isSelected(t.name)) selectedLabels.value = [...selectedLabels.value, t.name];
   menuTag.value = t.name;
   menuNames.value = selectedApplied().map((a) => a.name);
@@ -1282,9 +1330,9 @@ async function menuMove(groupId) {
   await tagGroups.moveTags(names, groupId);
 }
 
-async function menuRemove() {
+async function menuRemove(event) {
   contextOpen.value = false;
-  await removeSelection();
+  await keepChipFocus(event, removeSelection, chipMenuTrigger);
 }
 
 function startNaming() {
@@ -1359,8 +1407,9 @@ function onWindowKeydown(e) {
   } else if (!isTypingTarget(e.target)) {
     const letter = bareLetter(e);
     if (e.key === "Escape") act = clearSelection;
-    else if (e.key === "Delete" || e.key === "Backspace") act = removeSelection;
-    else if (
+    else if (e.key === "Delete" || e.key === "Backspace") {
+      act = () => keepChipFocus(e, removeSelection, e.target);
+    } else if (
       (letter === "q" || letter === "r") &&
       props.tagKeys &&
       !isReadOnly.value &&
@@ -1673,8 +1722,13 @@ watch(draft, () => {
   highlighted.value = null;
 });
 
-function onFocus() {
+// What had focus before the field: Esc gives it back, so a keyboard user is
+// not left on the page with no place in it.
+let focusCameFrom = null;
+
+function onFocus(event) {
   focused.value = true;
+  focusCameFrom = event?.relatedTarget ?? null;
   // An Esc on the recent tags lasts until the field is left.
   if (!draft.value) dismissedFor.value = null;
   // Read again each time: another rail or window may have added tags since.
@@ -1747,8 +1801,8 @@ function onKey(event) {
     event.preventDefault();
     fill(list[tabTarget.value]);
   } else if (event.key === "Escape") {
-    // One layer per press: the completions, then the field. The grid's own
-    // Esc (clear the selection) waits for the next press.
+    // One layer per press: the completions, then the field, back to what had
+    // focus. The grid's own Esc (clear the selection) waits for the next press.
     event.preventDefault();
     event.stopPropagation();
     if (isImeKey(event)) return;
@@ -1757,7 +1811,10 @@ function onKey(event) {
       highlighted.value = null;
       return;
     }
-    inputRef.value?.blur();
+    const back = focusCameFrom;
+    focusCameFrom = null;
+    if (back?.isConnected) back.focus();
+    if (document.activeElement === inputRef.value) inputRef.value?.blur();
     emit("leave");
   }
 }

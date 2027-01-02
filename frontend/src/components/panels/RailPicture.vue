@@ -20,6 +20,7 @@
       :tag-keys="tagKeys"
       @tags-applied="emit('tags-applied', $event)"
       @hover-tag="emit('hover-tag', $event)"
+      @leave="emit('leave')"
     >
     <template #lead>
     <!-- In the lightbox (`pinnable`) the faces stand beside the title and
@@ -367,6 +368,7 @@ const emit = defineEmits([
   "pin-face",
   "create-person",
   "hover-tag",
+  "leave",
   "pick-title",
   "colour-filter",
 ]);
