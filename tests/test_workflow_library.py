@@ -1519,6 +1519,9 @@ def store(tmp_path_factory):
     root = tmp_path_factory.mktemp("workflow_b3")
     images = root / "images"
     images.mkdir()
+    # An empty folder reads as an unplugged drive, and then a missing file is
+    # held back instead of scanned.
+    (images / "kept.txt").touch()
     vault = VaultDatabase(str(root / "vault.db"))
     hub_db = HubDatabase(str(root / "hub.db"))
     try:
