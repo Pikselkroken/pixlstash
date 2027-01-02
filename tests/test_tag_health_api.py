@@ -1687,12 +1687,38 @@ def test_tag_health_stale_true_after_new_picture():
         body = _rebuild_and_wait(client)
         assert body["stale"] is False
 
-        _upload_named(client)  # created_at newer than computed_at
+        _upload_named(client)  # imported_at newer than computed_at
 
         after = client.get(f"{API}/tag_health").json()
         assert after["stale"] is True
         # Rows/computed_at are untouched by a mere staleness check.
         assert after["computed_at"] == body["computed_at"]
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_picture_dated_in_the_future_does_not_keep_the_board_stale():
+    """A picture's created_at is when it was taken, which a wrong camera clock
+    puts in the future; the board rebuilt after it was imported is fresh."""
+    from pixlstash.tasks.tag_health_auto_rebuild_finder import (
+        TagHealthAutoRebuildFinder,
+    )
+
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_named(client)
+        _seed_tag(server, pid, "future-tag")
+
+        def date_in_the_future(session):
+            picture = session.get(Picture, pid)
+            picture.created_at = datetime.now(timezone.utc) + timedelta(days=365)
+            session.commit()
+
+        server.vault.db.run_task(date_in_the_future)
+        _rebuild_and_wait(client)
+
+        finder = TagHealthAutoRebuildFinder(server.vault)
+        assert finder.find_task() is None, "the board is rebuilt on every check"
     finally:
         _teardown(temp_dir, server)
 

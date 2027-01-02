@@ -7,7 +7,7 @@ import io
 import json
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -605,6 +605,19 @@ def test_stale_flag_after_tagger_run(client, server):
 
     # ...and refreshing clears it.
     client.post(f"{API}/reviews/{rid}/refresh")
+    assert client.get(f"{API}/reviews/{rid}").json()["stale"] is False
+
+
+def test_a_picture_dated_in_the_future_does_not_keep_a_review_stale(client, server):
+    a, _ = _make_pair(client, server)
+
+    def date_in_the_future(session):
+        picture = session.get(Picture, a)
+        picture.created_at = datetime.now(timezone.utc) + timedelta(days=365)
+        session.commit()
+
+    server.vault.db.run_task(date_in_the_future)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
     assert client.get(f"{API}/reviews/{rid}").json()["stale"] is False
 
 

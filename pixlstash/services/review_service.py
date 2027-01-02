@@ -647,9 +647,9 @@ def _frozen_snapshot(review: Review) -> dict | None:
 
 
 def _latest_vault_change(session: Session) -> datetime | None:
-    """The newest of (latest picture created_at, latest tagger-run completion)."""
+    """The newest of (latest picture import, latest tagger-run completion)."""
     latest_pic = session.exec(
-        select(func.max(Picture.created_at)).where(Picture.deleted.is_(False))
+        select(func.max(Picture.imported_at)).where(Picture.deleted.is_(False))
     ).one()
     latest_run = session.exec(select(func.max(TaggerRun.created_at))).one()
     candidates = [t for t in (latest_pic, latest_run) if t is not None]

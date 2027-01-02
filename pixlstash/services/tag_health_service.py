@@ -665,7 +665,7 @@ def _latest_health_relevant_change(session: Session) -> datetime | None:
     """Newest of the signals that make the cached board rows stale.
 
     Same shape as ``review_service._latest_vault_change`` (latest picture
-    creation, latest tagger-run ingest), plus the signal that idiom didn't
+    import, latest tagger-run ingest), plus the signal that idiom didn't
     need but the board does: latest ``TagSuggestion.reviewed_at`` - every
     accept/dismiss/swap changes ``est_wrong``/``est_missing``/``mismatch``/
     ``overturn_rate`` for its tag, so a review session that touches zero new
@@ -684,8 +684,10 @@ def _latest_health_relevant_change(session: Session) -> datetime | None:
     triggered by *any* of the three tracked signals, or a manual rebuild,
     rather than immediately.
     """
+    # ``imported_at``, not ``created_at``: a picture's own date can lie in
+    # the future, which no rebuild would ever catch up with.
     latest_pic = session.exec(
-        select(func.max(Picture.created_at)).where(Picture.deleted.is_(False))
+        select(func.max(Picture.imported_at)).where(Picture.deleted.is_(False))
     ).one()
     latest_run = session.exec(select(func.max(TaggerRun.created_at))).one()
     latest_review = session.exec(
