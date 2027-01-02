@@ -627,6 +627,61 @@ def _changed_smart_marks(old: dict, new: dict) -> tuple[dict, dict]:
 SummarySpec = Union[str, Callable[[dict, dict], Optional[str]], None]
 
 
+def changed_pictures_summary(
+    sentence: Callable[[int], str],
+    *facets: str,
+    key: Optional[str] = None,
+    scrapheap_ids: Optional[Iterable[int]] = None,
+) -> Callable[[dict, dict], Optional[str]]:
+    """Build a summary that counts the pictures whose *facets* changed.
+
+    A request names the pictures the user selected, and some of them may already
+    hold the new value. Hearting A and B, then B and C, changes only C, so the
+    second step must say 1 picture, not 2.
+
+    Args:
+        sentence: Builds the summary from the count.
+        *facets: The facets whose change is counted.
+        key: For a dict facet, count only a change of this key. ``"id"`` on the
+            stack facet counts the pictures that joined or left a stack, not the
+            members a merge only renumbered.
+        scrapheap_ids: The changed pictures that are in the Scrapheap, read
+            when the summary is built, so the mutation can fill it from the rows
+            it loads. They are left out of the count, as the grid leaves them
+            out, and named after it: ``(1 more in the Scrapheap)``.
+
+    Returns:
+        A :data:`SummarySpec` builder. It returns ``None`` when none of the
+        changed pictures changed one of *facets*.
+    """
+
+    def build(before: dict, after: dict) -> Optional[str]:
+        hidden = {str(int(picture_id)) for picture_id in scrapheap_ids or ()}
+        count = 0
+        scrapheaped = 0
+        for picture_id, new in after.items():
+            old = before.get(picture_id) or {}
+            for facet in facets:
+                if facet not in new:
+                    continue
+                if key is not None and (old.get(facet) or {}).get(key) == (
+                    new[facet] or {}
+                ).get(key):
+                    continue
+                if picture_id in hidden:
+                    scrapheaped += 1
+                else:
+                    count += 1
+                break
+        if not count and not scrapheaped:
+            return None
+        if scrapheaped:
+            return f"{sentence(count)} ({scrapheaped} more in the Scrapheap)"
+        return sentence(count)
+
+    return build
+
+
 SERVER_BATCH_ID_PREFIX = "srv-"
 """Namespace for a batch id the *server* minted.
 

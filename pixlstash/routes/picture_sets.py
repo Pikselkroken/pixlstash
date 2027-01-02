@@ -2392,6 +2392,15 @@ def create_router(server) -> APIRouter:
                 status_code=400, detail="All picture ids must be integers"
             )
         allow_empty = payload.get("allow_empty", False) is True
+        # Filled by the change, read by the summary: the set's new size once
+        # stacks are expanded and Scrapheap pictures are left out.
+        member_count: list[int] = []
+
+        def replace_and_count(session):
+            result = replace_members(session, id, picture_ids, allow_empty)
+            if result is not None:
+                member_count.append(result["members"])
+            return result
 
         def _current_members(session):
             # A replace-all also EVICTS members the request never named. They must
@@ -2403,15 +2412,14 @@ def create_router(server) -> APIRouter:
 
         result, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
-            replace_members,
-            id,
-            picture_ids,
-            allow_empty,
+            replace_and_count,
             op_type="picture_sets.members.replace",
             picture_ids=picture_ids,
             resolve_picture_ids=_current_members,
             expand_stacks=True,
-            summary=f"Replaced a set's members with {len(picture_ids)} picture(s)",
+            summary=lambda _before, _after: (
+                f"Replaced a set's members with {member_count[-1]} picture(s)"
+            ),
             **operation_log_service.request_context(request),
         )
         if result is None:

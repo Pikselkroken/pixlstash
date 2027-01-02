@@ -60,7 +60,7 @@ import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 import numpy as np
 from sqlmodel import Session, select
@@ -1285,7 +1285,7 @@ def _apply_removal(
     stack_id: int,
     leaving_ids: list[int],
     op_type: str,
-    summary: str,
+    sentence: Callable[[int], str],
     batch_id: Optional[str],
     actor: Optional[str],
     source: str,
@@ -1294,7 +1294,8 @@ def _apply_removal(
     """Move *leaving_ids* out of *stack_id* as ONE undoable operation.
 
     The shared body of split and unstack: the two differ only in which members
-    leave and what the receipt says. The whole reversible state of both is the
+    leave and what the receipt says (*sentence*, given how many live pictures
+    left the stack). The whole reversible state of both is the
     members' ``stack_id`` / ``stack_position``, which
     ``operation_log_service.capture_state_in_session`` snapshots and
     ``apply_state_in_session`` restores (recreating a dissolved ``PictureStack``
@@ -1350,6 +1351,7 @@ def _apply_removal(
     before = operation_log_service.capture_state_in_session(session, undo_targets)
 
     leaving_set = set(leaving)
+    scrapheap_ids: set[int] = set()
     if not remaining:
         leaving_set.update(
             int(pid)
@@ -1362,6 +1364,8 @@ def _apply_removal(
     ).all():
         if picture.stack_id != stack_id:
             continue
+        if picture.deleted:
+            scrapheap_ids.add(picture.id)
         picture.stack_id = None
         picture.stack_position = None
         session.add(picture)
@@ -1378,7 +1382,12 @@ def _apply_removal(
         before=before,
         after=after,
         batch_id=batch_id,
-        summary=summary,
+        summary=operation_log_service.changed_pictures_summary(
+            sentence,
+            operation_log_service.FACET_STACK,
+            key="id",
+            scrapheap_ids=scrapheap_ids,
+        ),
         actor=actor,
         source=source,
         origin_client_id=origin_client_id,
@@ -1553,7 +1562,7 @@ def split_stranded_in_session(
         stack_id,
         targets,
         OP_TYPE_SPLIT,
-        f"Split {len(targets)} picture(s) out of a stack",
+        lambda count: f"Split {count} picture(s) out of a stack",
         batch_id,
         actor,
         source,
@@ -1590,7 +1599,7 @@ def unstack_in_session(
         stack_id,
         list(facts.member_ids),
         OP_TYPE_UNSTACK,
-        f"Unstacked {facts.member_count} pictures",
+        lambda count: f"Unstacked {count} pictures",
         batch_id,
         actor,
         source,
