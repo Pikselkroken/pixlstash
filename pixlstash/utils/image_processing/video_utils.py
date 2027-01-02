@@ -207,11 +207,36 @@ def _movie_created_at(header) -> Optional[datetime]:
     return _MP4_EPOCH + timedelta(seconds=seconds)
 
 
-def _mp4_tags(handle, file_size: int) -> dict:
-    """The text tags of an MP4 or MOV file, read off its ``moov`` box."""
-    moov = _read_moov(handle, file_size)
+def _movie_date(top: dict) -> Optional[datetime]:
+    """When a movie was filmed, from the boxes in its ``moov``.
+
+    An iPhone writes the time of filming, with its zone, as a tag. A trim or an
+    export keeps that tag but gives the header the time of the edit, so the
+    header is only read without a usable tag.
+    """
+    filmed = _mp4_tags(top).get("com.apple.quicktime.creationdate")
+    if filmed:
+        try:
+            date = datetime.fromisoformat(filmed)
+            if (
+                date.tzinfo is not None
+                and date <= datetime.now(timezone.utc) + _MOVIE_DATE_LEEWAY
+            ):
+                return date.astimezone(timezone.utc)
+            reason = "it has no time zone or is in the future"
+        except (ValueError, OverflowError) as exc:
+            reason = exc
+        logger.warning(
+            "Dating a movie from its header, not its creation date %.40r: %s",
+            filmed,
+            reason,
+        )
+    return _movie_created_at(top.get(b"mvhd"))
+
+
+def _mp4_tags(top: dict) -> dict:
+    """The text tags of an MP4 or MOV file, from the boxes in its ``moov``."""
     tags: dict = {}
-    top = dict(_boxes(moov))
     user = dict(_boxes(top.get(b"udta", b"")))
     # QuickTime's own comment atom: [length:2][language:2][text]. The length
     # is 16 bits and wraps on a longer text, which a workflow usually is, so
@@ -335,7 +360,7 @@ def _container_tags(handle: BinaryIO) -> dict:
     handle.seek(0)
     if handle.read(4) == _EBML_MAGIC:
         return _matroska_tags(handle, file_size)
-    return _mp4_tags(handle, file_size)
+    return _mp4_tags(dict(_boxes(_read_moov(handle, file_size))))
 
 
 class VideoUtils:
@@ -425,7 +450,8 @@ class VideoUtils:
     def extract_created_at_from_bytes(data: bytes) -> Optional[datetime]:
         """Extract the recording creation time from MP4/MOV container bytes.
 
-        Reads the ``creation_time`` field of the ``mvhd`` (movie header) box
+        Reads the ``com.apple.quicktime.creationdate`` tag an iPhone writes,
+        else the ``creation_time`` field of the ``mvhd`` (movie header) box
         inside the top-level ``moov`` box, converting from the MP4 epoch
         (1904-01-01 UTC) to a timezone-aware UTC datetime. Top-level boxes are
         stepped over by their size, so the media data is never read as a
@@ -443,14 +469,14 @@ class VideoUtils:
         moov = next(
             (box for kind, box in _boxes(memoryview(data)) if kind == b"moov"), b""
         )
-        return _movie_created_at(dict(_boxes(moov)).get(b"mvhd"))
+        return _movie_date(dict(_boxes(moov)))
 
     @staticmethod
     def extract_created_at_from_file(file_path: str) -> Optional[datetime]:
-        """The recording time in an MP4 or MOV file's movie header, as
+        """The recording time of an MP4 or MOV file, as
         ``extract_created_at_from_bytes`` reads it, but off the file: only box
-        headers and the start of the movie header are read, so neither the
-        media data nor the sample tables in ``moov`` are.
+        headers, the movie header and the tags are read, so neither the media
+        data nor the sample tables in ``moov`` are.
 
         Returns ``None`` when the file carries no time or its header cannot be
         parsed. A file that cannot be read raises ``OSError``: it cannot be
@@ -472,12 +498,13 @@ class VideoUtils:
             if moov is None:
                 return None
             offset, size = moov
-            header = _find_box(handle, offset, offset + size, b"mvhd")
-            if header is None:
-                return None
-            handle.seek(header[0])
-            # Version, flags and the creation time are the first 12 bytes.
-            return _movie_created_at(handle.read(min(header[1], 12)))
+            top = {}
+            for kind in (b"mvhd", b"udta", b"meta"):
+                box = _find_box(handle, offset, offset + size, kind)
+                if box is not None:
+                    handle.seek(box[0])
+                    top[kind] = handle.read(min(box[1], _MAX_TAG_BYTES))
+            return _movie_date(top)
         # A 64-bit box size can be an offset no seek takes (ValueError).
         except (struct.error, ValueError) as exc:
             logger.debug("Could not read the movie header of %s: %s", file_path, exc)

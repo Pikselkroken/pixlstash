@@ -1,0 +1,1 @@
+- An iPhone video that was trimmed or exported is now dated when it was filmed, not when it was edited.

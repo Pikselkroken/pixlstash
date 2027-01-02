@@ -722,6 +722,42 @@ def test_a_movie_date_counted_from_1970_or_in_the_future(caplog):
         assert "in the future" in caplog.text
 
 
+def _iphone_movie(filmed: str) -> bytes:
+    """An edited iPhone clip: the header holds the time of the edit, the tag
+    ``com.apple.quicktime.creationdate`` the time of filming."""
+    name = _box(b"mdta", b"com.apple.quicktime.creationdate")
+    text = _box(b"data", struct.pack(">II", 1, 0) + filmed.encode())
+    tags = _box(
+        b"meta",
+        _box(b"hdlr", bytes(8) + b"mdta" + bytes(13))
+        + _box(b"keys", struct.pack(">II", 0, 1) + name)
+        + _box(b"ilst", _box(struct.pack(">I", 1), text)),
+    )
+    return _FTYP + _box(b"moov", _moov(_since(1904))[8:] + tags)
+
+
+@pytest.mark.parametrize(
+    "filmed, expected",
+    [
+        ("2020-01-02T03:04:05+0900", datetime(2020, 1, 1, 18, 4, 5)),
+        ("2020-01-02T03:04:05-03:30", datetime(2020, 1, 2, 6, 34, 5)),
+        # Not a time that can be used: the header dates the clip, as before.
+        ("2020-01-02T03:04:05", None),
+        ("last summer", None),
+        ("0001-01-01T00:00:00+0900", None),
+        ("9000-01-01T00:00:00Z", None),
+    ],
+)
+def test_an_edited_iphone_video_is_dated_when_it_was_filmed(tmp_path, filmed, expected):
+    movie = _iphone_movie(filmed)
+    clip = tmp_path / "clip.mov"
+    clip.write_bytes(movie)
+    expected = expected.replace(tzinfo=timezone.utc) if expected else _WHEN
+
+    assert ImageUtils.extract_created_at_from_metadata(movie) == expected
+    assert VideoUtils.extract_created_at_from_file(str(clip)) == expected
+
+
 @pytest.mark.parametrize("build", ["reference_scan", "folder_import"])
 def test_an_indexed_video_is_dated_without_reading_its_media(
     tmp_path, monkeypatch, build
