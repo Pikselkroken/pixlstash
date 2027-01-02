@@ -1098,6 +1098,46 @@ def test_scan_exports_missing_sidecars_when_sync_enabled(server, tmp_path):
     assert pic.description_file == desc_path
 
 
+def test_a_scan_reads_its_mount_points_and_tags_beside_the_writer(
+    server, tmp_path, monkeypatch
+):
+    """The folder's recorded mount points and its tags are plain reads. On the
+    writer, every rating, tag and import waits for them. Reading the settings
+    can also save that a requested scan has started, so it stays on the writer:
+    beside it, the scan fails while a longer change is being saved."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "dog.png")
+    _index_picture(server, folder_id, img, tags=["dog"])
+    db = server.vault.db
+    calls = {"writer": [], "read": []}
+
+    def spy(queue, run):
+        def recording(fn, *args, **kwargs):
+            calls[queue].append(getattr(fn, "__qualname__", repr(fn)))
+            return run(fn, *args, **kwargs)
+
+        return recording
+
+    monkeypatch.setattr(db, "run_task", spy("writer", db.run_task))
+    monkeypatch.setattr(
+        db, "run_immediate_read_task", spy("read", db.run_immediate_read_task)
+    )
+    _run_scan(server, folder_id, folder_dir)
+    monkeypatch.undo()
+
+    scan = "ReferenceFolderScanTask."
+    reads = {
+        scan + "_fetch_mount_points.<locals>.fetch",
+        scan + "_fetch_folder_tags.<locals>.fetch",
+    }
+    assert reads <= set(calls["read"]), calls
+    assert reads.isdisjoint(calls["writer"]), calls
+    settings = scan + "_run_task.<locals>.fetch_folder_config"
+    assert settings in calls["writer"], calls
+    assert settings not in calls["read"], calls
+
+
 def test_scan_does_not_create_empty_sidecars(server, tmp_path):
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
