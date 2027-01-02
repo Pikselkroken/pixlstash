@@ -405,6 +405,67 @@ class TestRequestBody:
         assert response.status_code == 422, response.text
 
 
+class TestValueTypes:
+    """A value a number setting cannot hold answers 400 and is not saved."""
+
+    @staticmethod
+    def _patch(client, key, raw):
+        """PATCH ``{key: raw}``, *raw* being JSON text (1e999 reads as infinity)."""
+        return client.patch(
+            f"{API}/users/me/config",
+            content=f'{{"{key}": {raw}}}',
+            headers={"Content-Type": "application/json"},
+        )
+
+    @pytest.mark.parametrize(
+        "key, raw, detail",
+        [
+            ("columns", "{}", "columns must be an integer"),
+            ("columns", str(2**70), "columns must be an integer"),
+            (
+                "thumbnail_size_level",
+                "1e999",
+                "thumbnail_size_level must be an integer",
+            ),
+            ("stack_strictness", '"nan"', "stack_strictness must be a number"),
+            ("max_vram_gb", "[1]", "max_vram_gb must be a number"),
+            (
+                "similarity_character",
+                '"example-word"',
+                "similarity_character must be an integer",
+            ),
+        ],
+    )
+    def test_a_value_the_setting_cannot_hold_is_refused(self, server, key, raw, detail):
+        client = _owner(server)
+        before = client.get(f"{API}/users/me/config").json()[key]
+        response = self._patch(client, key, raw)
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == detail
+        assert client.get(f"{API}/users/me/config").json()[key] == before
+
+    def test_an_infinite_sidebar_width_is_ignored(self, server):
+        client = _owner(server)
+        before = client.get(f"{API}/users/me/config").json()["sidebar_width"]
+        response = self._patch(client, "sidebar_width", "1e999")
+        assert response.status_code == 200, response.text
+        assert client.get(f"{API}/users/me/config").json()["sidebar_width"] == before
+
+    def test_the_library_keeps_the_character_as_an_integer(self, server):
+        response = self._patch(_owner(server), "similarity_character", "5.5")
+        assert response.status_code == 200, response.text
+        assert library_settings_service.get_similarity_character(server.vault.db) == 5
+
+    def test_a_number_sent_as_text_or_a_float_is_saved(self, server):
+        client = _owner(server)
+        response = client.patch(
+            f"{API}/users/me/config", json={"columns": "5", "stack_strictness": 0.5}
+        )
+        assert response.status_code == 200, response.text
+        body = client.get(f"{API}/users/me/config").json()
+        assert (body["columns"], body["stack_strictness"]) == (5, 0.5)
+
+
 class TestTagShortcuts:
     """The tags of the lightbox's Q and R keys, in their own hub table (#3898)."""
 

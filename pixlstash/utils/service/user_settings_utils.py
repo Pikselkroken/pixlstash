@@ -1,6 +1,7 @@
 """User settings serialisation and patching utilities."""
 
 import json
+import math
 import os
 import re
 
@@ -96,6 +97,29 @@ SIDEBAR_WIDTH_MIN = 220
 SIDEBAR_WIDTH_MAX = 300
 
 
+def _int_setting(key, value) -> int:
+    """*value* as an int SQLite can store, or a ValueError naming *key*."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{key} must be an integer") from exc
+    # SQLite's INTEGER is signed 64-bit; a larger int fails at commit.
+    if not -(2**63) <= number < 2**63:
+        raise ValueError(f"{key} must be an integer")
+    return number
+
+
+def _float_setting(key, value) -> float:
+    """*value* as a finite float, or a ValueError naming *key*."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{key} must be a number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{key} must be a number")
+    return number
+
+
 def _thumbnail_size(value):
     """Parse a raw thumbnail size value into an int, or return None."""
     if value is None:
@@ -105,6 +129,8 @@ def _thumbnail_size(value):
             return None
         if value.isascii() and value.isdigit():
             return int(value)
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
         return None
     if isinstance(value, (int, float)):
         return int(value)
@@ -438,10 +464,8 @@ def apply_user_config_patch(user, patch_data) -> bool:
         if key == "similarity_character":
             if value in ("", None, "null"):
                 new_value = None
-            elif isinstance(value, str) and value.isdigit():
-                new_value = int(value)
             else:
-                new_value = value
+                new_value = _int_setting(key, value)
             if user.similarity_character != new_value:
                 user.similarity_character = new_value
                 updated = True
@@ -555,7 +579,7 @@ def apply_user_config_patch(user, patch_data) -> bool:
             if value in ("", None, "null"):
                 new_value = None
             else:
-                new_value = float(value)
+                new_value = _float_setting(key, value)
                 if new_value <= 0:
                     raise ValueError("max_vram_gb must be greater than 0")
                 ceiling = max_vram_budget_gb()
@@ -614,13 +638,13 @@ def apply_user_config_patch(user, patch_data) -> bool:
             if value in ("", None, "null"):
                 new_value = None
             else:
-                new_value = float(value)
+                new_value = _float_setting(key, value)
             if user.stack_strictness != new_value:
                 user.stack_strictness = new_value
                 updated = True
             continue
         if key == "columns":
-            new_value = int(value)
+            new_value = _int_setting(key, value)
             if user.columns != new_value:
                 user.columns = new_value
                 updated = True
@@ -675,7 +699,7 @@ def apply_user_config_patch(user, patch_data) -> bool:
                 # persisting an empty size.
                 new_value = 3
             else:
-                new_value = int(value)
+                new_value = _int_setting(key, value)
             # Clamp to the supported 0..6 range instead of rejecting, mirroring
             # how the sidebar sizes snap to their allowed set.
             new_value = max(0, min(6, new_value))

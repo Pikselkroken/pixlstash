@@ -894,10 +894,9 @@ def create_router(server) -> APIRouter:
             raw_character = patch_data.pop("similarity_character")
             if raw_character in ("", None, "null"):
                 character_id = None
-            elif isinstance(raw_character, str) and raw_character.isdigit():
-                character_id = int(raw_character)
             else:
-                character_id = raw_character
+                # preview_patch has refused a value that is not an integer.
+                character_id = int(raw_character)
             library_settings_service.set_similarity_character(
                 server.vault.db, character_id
             )
