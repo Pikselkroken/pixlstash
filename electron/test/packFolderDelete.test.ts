@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import fsp from 'node:fs/promises';
 import Module from 'node:module';
 import { tmpdir } from 'node:os';
@@ -154,5 +165,34 @@ describe('an install, a removal and a move only delete a pack folder PixlStash m
     await (await managerWith()).remove('cu132');
     assert.ok(!existsSync(join(userData, 'backends', 'cu132')));
     assert.deepEqual(readdirSync(files).sort(), ['OVERLAY.json', 'constraints.txt', 'torch']);
+  });
+});
+
+describe('a saved GPU setting is replaced in one step', () => {
+  /** Save over an existing setting, and read the old file through a second name for it. */
+  async function replace(file: string, save: () => void | Promise<void>) {
+    const path = join(userData, file);
+    writeFileSync(path, 'old');
+    linkSync(path, `${path}.before`);
+    await save();
+    return { now: JSON.parse(readFileSync(path, 'utf8')), before: readFileSync(`${path}.before`, 'utf8') };
+  }
+
+  it('the pack in use, and the folder the packs are in', async (t) => {
+    setUp(t);
+    const manager = await managerWith();
+    const { setBackendsRoot } = await import('../src/config');
+    const dir = join(userData, 'drive');
+
+    // Written in place, a full disk or a crash leaves a file nobody can read,
+    // and the app then starts without the pack.
+    assert.deepEqual(await replace('active-accel.json', () => manager.setActiveAccel('cu132')), {
+      now: { accel: 'cu132' },
+      before: 'old',
+    });
+    assert.deepEqual(await replace('backends-location.json', () => setBackendsRoot(dir)), {
+      now: { dir },
+      before: 'old',
+    });
   });
 });
