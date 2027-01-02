@@ -13,6 +13,7 @@ import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources.arbiter import arbiter
 from pixlstash.resources.ledger import fits_in_ram
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
@@ -40,6 +41,7 @@ _DEFAULT_TAG_PROMPT = (
 )
 
 _BASE_VRAM_MB = 8_000  # NF4/INT8 quantised footprint
+_UNQUANTISED_VRAM_MB = 16_200  # BF16/FP16 weights, two bytes a parameter
 _PER_IMAGE_VRAM_MB = 512
 # On the CPU the model loads in float32 whatever the precision: 8.5B x 4 bytes.
 _CPU_RAM_MB = 34_000
@@ -521,6 +523,11 @@ def _parse_suppress_tokens(value: Any) -> list[int]:
         return []
 
 
+def _weights_vram_mb(precision: str) -> int:
+    """What the weights take on the card at *precision*."""
+    return _BASE_VRAM_MB if precision in ("nf4", "int8") else _UNQUANTISED_VRAM_MB
+
+
 def _precision_help() -> str:
     """Return the ``precision`` parameter's help text for this machine.
 
@@ -546,7 +553,10 @@ def _precision_help() -> str:
         "device memory; BF16/FP16 require more but are faster."
     )
     if not is_apple_silicon():
-        return base
+        return base + (
+            " On a card with 16 GB or less, part of a BF16/FP16 model runs from "
+            "system memory and is much slower."
+        )
     ram_gb = physical_memory_mb() / 1024.0
     machine = f"this {ram_gb:.0f} GB machine" if ram_gb > 0 else "this machine"
     return (
@@ -822,7 +832,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 "than a card (this machine has %d MB). Precision %r will run, "
                 "but bitsandbytes has no tuned Metal kernels, so expect it to "
                 "be slow as well as large.",
-                _BASE_VRAM_MB,
+                _weights_vram_mb(precision),
                 _PER_IMAGE_VRAM_MB,
                 physical_memory_mb(),
                 precision,
@@ -902,9 +912,22 @@ class JoyCaptionPlugin(TaggerPlugin):
 
         A model that is *not yet resident* is charged in full, because the host
         asks this before it loads and only on a CUDA engine: returning 0 for a
-        cold start would bill nothing for the 8 GB that is about to be
+        cold start would bill nothing for the weights that are about to be
         allocated, which is the OOM the budget exists to prevent (#967). Only a
         model already sitting on the CPU costs nothing.
+
+        Weights already on the card are not charged again: the host compares
+        this with the memory that is free *beside* them, so a second charge
+        could hold back every batch after the first. A change of precision
+        frees the old weights before it loads the new ones.
+
+        BF16 and FP16 load on a card too small for them: the loader fills the
+        card and leaves the rest of the weights in system memory. The full
+        charge would be refused there for ever, so it is the quantised
+        footprint. What the loader keeps free is less than a batch and the
+        host's safety margin, but the first batch ran in it. So the ones after
+        it are charged a single picture, and wait only while another program
+        holds that room.
 
         Args:
             image_count: Number of images.
@@ -915,7 +938,19 @@ class JoyCaptionPlugin(TaggerPlugin):
         """
         if self._service is not None and str(self._service._model_device) == "cpu":
             return 0
-        return _BASE_VRAM_MB + _PER_IMAGE_VRAM_MB * max(1, image_count)
+        weights = _weights_vram_mb(str((parameters or {}).get("precision", "nf4")))
+        images = _PER_IMAGE_VRAM_MB * max(1, image_count)
+        if weights > _BASE_VRAM_MB and not arbiter().fits_an_idle_card(
+            weights + images
+        ):
+            weights = _BASE_VRAM_MB
+        if self.is_loaded():
+            weights = max(0, weights - _weights_vram_mb(self._service._precision))
+            # accelerate records the map only for a model it split.
+            placed = getattr(self._service._model, "hf_device_map", {}).values()
+            if "cpu" in placed or "disk" in placed:
+                images = _PER_IMAGE_VRAM_MB
+        return weights + images
 
     def effective_batch_size(self, parameters: dict[str, Any] | None = None) -> int:
         """Return the GPU inference batch size (``tag_batch_size`` parameter)."""

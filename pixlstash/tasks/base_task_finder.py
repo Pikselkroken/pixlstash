@@ -4,13 +4,20 @@ from abc import ABC, ABCMeta, abstractmethod
 from typing import TYPE_CHECKING, Callable, Optional
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.worker_config import UNKNOWN_PICTURE_PIXELS
+
+from .base_task import TaskCancelledError
 
 if TYPE_CHECKING:
     from pixlstash.tasks.base_task import BaseTask
     from pixlstash.tasks.task_type import TaskType
 
 logger = get_logger(__name__)
+
+# Tasks in a row that ran out of GPU memory after which a finder waits, as it
+# does after any other failure. Each has already tried VRAM_OOM_ATTEMPTS times.
+OOM_TASKS_BEFORE_WAIT = 3
 
 
 class TaskFinderRegistry(ABCMeta):
@@ -38,6 +45,10 @@ class BaseTaskFinder(ABC, metaclass=TaskFinderRegistry):
         self._claimed_picture_ids: set[int] = set()
         # Monotonic timestamp of the last check `_due` let through.
         self._last_check_at: Optional[float] = None
+        # Per model name (None where a finder has one model): tasks in a row
+        # that ran out of GPU memory. Guarded by the claim lock: `resume` drops
+        # the count from another thread.
+        self._oom_in_a_row: dict[Optional[str], int] = {}
 
     def _due(self, interval_s: float) -> bool:
         """Whether *interval_s* has passed since the last check it let through.
@@ -139,6 +150,28 @@ class BaseTaskFinder(ABC, metaclass=TaskFinderRegistry):
         on the planner's thread, and the planner queues what it returns.
         """
         return None
+
+    def _will_fail_again(self, error, model: Optional[str] = None) -> bool:
+        """Whether *error* says the next task of *model* would fail as well.
+
+        A cancel (the GPU taken for ComfyUI) says nothing about the model, and
+        one that ran out of GPU memory mostly met another program that gives
+        it back shortly. Several of those in a row mean the model does not fit.
+
+        Call it once for each finished task, also one that worked (*error* is
+        None): that one ends the row. Not under the claim lock, it takes it.
+        """
+        if error is None:
+            with self._claim_lock:
+                self._oom_in_a_row.pop(model, None)
+            return False
+        if isinstance(error, TaskCancelledError):
+            return False
+        if not is_vram_oom(error):
+            return True
+        with self._claim_lock:
+            self._oom_in_a_row[model] = self._oom_in_a_row.get(model, 0) + 1
+            return self._oom_in_a_row[model] >= OOM_TASKS_BEFORE_WAIT
 
     def on_task_complete(self, task, error) -> None:
         """Release any picture IDs that were claimed by *task*."""

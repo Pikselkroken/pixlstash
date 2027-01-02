@@ -12,6 +12,7 @@ fakes, and standing an environment up would cost ~1.35 s per test for nothing.
 import asyncio
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,10 +27,25 @@ from pixlstash import task_runner as task_runner_module
 from pixlstash.resources import ledger as ledger_module
 from pixlstash.resources.ledger import Ledger
 from pixlstash.task_runner import TaskRunner
-from pixlstash.tasks.base_task import BaseTask, QueueType, TaskStatus
+from pixlstash.tasks.base_task import (
+    BaseTask,
+    QueueType,
+    TaskCancelledError,
+    TaskStatus,
+)
 from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tagger_plugins.wd14 import WD14Service
+from pixlstash.tasks import model_file_watch
 from pixlstash.tasks.description_task import DescriptionTask
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
+from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
+from pixlstash.tasks.missing_face_model_refresh_finder import (
+    MissingFaceModelRefreshFinder,
+)
+from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.tasks.missing_tag_finder import MissingTagFinder
+from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.ws.broadcaster import WsBroadcasterMixin
 
@@ -561,3 +577,94 @@ def test_the_notice_names_nobody_without_nvml(monkeypatch):
     events = _run_through_the_worker(task, monkeypatch)
 
     assert all(data["other_processes"] == [] for _, data in events)
+
+
+def _wait_left(finder, model="model-a") -> float:
+    """Seconds until *finder* hands out work for *model* again."""
+    if isinstance(finder, MissingDescriptionFinder):
+        until = finder._waits_until.get(model, 0.0)
+    elif isinstance(finder, MissingTagFinder):
+        until = finder._paused_until.get(model, 0.0)
+    else:
+        until = finder._paused_until
+    return max(0.0, until - time.monotonic())
+
+
+def _finish(finder, error, model="model-a") -> None:
+    """End one task of *model* with *error*."""
+    finder.on_task_complete(
+        SimpleNamespace(
+            params={"picture_ids": [1]},
+            captioner=model,
+            tagger=model,
+            pending_writes=[],
+            result=None,
+        ),
+        error,
+    )
+
+
+@pytest.mark.parametrize(
+    "finder_class",
+    [
+        MissingDescriptionFinder,
+        MissingDrawnFaceFinder,
+        MissingFaceExtractionFinder,
+        MissingFaceModelRefreshFinder,
+        MissingImageEmbeddingFinder,
+        MissingTagFinder,
+        MissingTagPredictionFinder,
+    ],
+)
+def test_a_finder_waits_once_several_tasks_in_a_row_ran_out_of_gpu_memory(
+    finder_class, monkeypatch
+):
+    """One full card is retried at once: another program may free it any moment.
+    A model that never fits used to be loaded three times per task for ever."""
+    monkeypatch.setattr(model_file_watch, "SETTLE_S", 0)
+    finder = finder_class(None, lambda: None)
+
+    for error in (_FakeOom(), _FakeOom(), None, _FakeOom(), _FakeOom()):
+        _finish(finder, error)
+        assert _wait_left(finder) == 0, "a full card was not tried again at once"
+
+    _finish(finder, TaskCancelledError("the GPU was taken for ComfyUI"))
+    assert _wait_left(finder) == 0, "a cancel counted as an out-of-memory task"
+
+    for _ in range(4):
+        _finish(finder, _FakeOom())
+        # Under an hour: never the wait for a restart.
+        assert 500 < _wait_left(finder) < 3600
+    # The pictures are fine, so they are not put aside for this run.
+    assert not getattr(finder, "_deferred", None)
+    model_files = getattr(finder, "_model_files", None)
+    assert model_files is None or not model_files.changed(), (
+        "the wait ends early although the model's files are the same"
+    )
+
+
+@pytest.mark.parametrize(
+    "finder_class, model",
+    [
+        (MissingDescriptionFinder, "model-a"),
+        (MissingTagFinder, "model-a"),
+        (MissingTagPredictionFinder, "pixlstash_tagger"),
+    ],
+)
+def test_a_resume_starts_the_count_of_full_cards_again(finder_class, model):
+    """Saved settings may make the model smaller, so what ran out of memory
+    before the save says nothing about the first task after it."""
+    finder = finder_class(None, lambda: None)
+
+    for resumed in (model, None):
+        for _ in range(3):
+            _finish(finder, _FakeOom(), model)
+        assert _wait_left(finder, model) > 500
+        finder.resume(resumed)
+        for _ in range(2):
+            _finish(finder, _FakeOom(), model)
+            assert _wait_left(finder, model) == 0, "counted from before the resume"
+
+    finder.resume("another-model")
+    _finish(finder, _FakeOom(), model)
+    assert _wait_left(finder, model) > 500, "another model's resume ended the row"

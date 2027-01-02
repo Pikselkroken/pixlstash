@@ -464,6 +464,22 @@ def test_light_is_refused_while_heavy_waits_for_memory_but_not_for_a_busy_comfyu
     heavy.release()
 
 
+def test_fits_an_idle_card_answers_as_try_light_would_on_one():
+    arb, fake, _ = make(thread=False)
+    most = budget(TOTAL)
+    # The VRAM limit makes no difference: a lease above it runs alone.
+    for limit_gb in (None, 12):
+        arb.set_pixlstash_cap_gb(limit_gb)
+        for need, fits in ((most, True), (most + 1, False)):
+            lease = arb.try_light("captions", need_mb=need)
+            assert (lease is not None) is fits
+            if lease is not None:
+                lease.release()
+            assert arb.fits_an_idle_card(need) is fits
+    fake.used_mb = TOTAL - 2048
+    assert arb.fits_an_idle_card(12 * 1024), "a busy card is not a small one"
+
+
 def test_a_light_lease_with_no_card_is_on_the_cpu():
     arb, _fake, _ = make()
     arb.set_pixlstash_on_gpu(False)
@@ -603,6 +619,21 @@ def test_pixlstash_cap_limits_only_pixlstash():
     assert run.state is LeaseState.GRANTED
     run.release()
     first.release()
+
+
+def test_a_task_larger_than_the_pixlstash_cap_runs_when_no_other_task_does():
+    arb, fake, _ = make()
+    arb.set_pixlstash_cap_gb(8)
+    small = arb.try_light("Tagging", need_mb=500)
+    assert arb.try_light("Description", need_mb=8512) is None
+    small.release()
+    large = arb.try_light("Description", need_mb=8512)
+    assert large is not None, "a model above the limit never runs"
+    assert arb.try_light("Tagging", need_mb=500) is None
+    large.release()
+    # The card's own free memory still decides.
+    fake.used_mb = TOTAL - 8512
+    assert arb.try_light("Description", need_mb=8512) is None
 
 
 def test_ram_is_checked_for_leases_that_state_it():

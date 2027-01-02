@@ -16,8 +16,6 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
-from pixlstash.tasks.base_task import TaskCancelledError
-from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.service.scope_table import scope_id_subquery, without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
 from .base_task_finder import BaseTaskFinder
@@ -87,6 +85,7 @@ class MissingTagFinder(BaseTaskFinder):
             # Bound whole, never changed in place: a sweep may be reading them.
             self._paused_until = others(self._paused_until)
             self._deferred = others(self._deferred)
+            self._oom_in_a_row = others(self._oom_in_a_row)
             # One of those failing again is a first failure, not a second in a row.
             self._failed_alone = (
                 set() if tagger is None else self._failed_alone - {tagger}
@@ -131,13 +130,7 @@ class MissingTagFinder(BaseTaskFinder):
             self._failed_alone.discard(task.tagger)
 
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU, or a GPU that was briefly full, says
-        # nothing about the tagger.
-        if (
-            error is not None
-            and not isinstance(error, TaskCancelledError)
-            and not is_vram_oom(error)
-        ):
+        if self._will_fail_again(error, task.tagger):
             with self._claim_lock:
                 self._pause(task.tagger, error)
         elif error is None:

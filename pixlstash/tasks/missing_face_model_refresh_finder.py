@@ -22,9 +22,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.scope_table import without_ids
-from pixlstash.utils.vram_utils import is_vram_oom
 
-from .base_task import TaskCancelledError
 from .base_task_finder import BaseTaskFinder
 from .face_model_refresh_task import FaceModelRefreshTask
 from .task_type import TaskType
@@ -91,11 +89,7 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
     def on_task_complete(self, task, error) -> None:
         # The same rule as face extraction: a failure means the face model did
         # not load, so pause rather than hand the batch out again each sweep.
-        if (
-            error is not None
-            and not isinstance(error, TaskCancelledError)
-            and not is_vram_oom(error)
-        ):
+        if self._will_fail_again(error):
             self._model_files.note_failure()
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
             logger.warning(

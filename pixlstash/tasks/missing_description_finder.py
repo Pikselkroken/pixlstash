@@ -18,7 +18,6 @@ from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
-from .base_task import TaskCancelledError
 from .description_task import DescriptionTask
 from .task_type import TaskType
 from .base_task_finder import BaseTaskFinder
@@ -62,7 +61,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
             captioner: The captioner whose wait ends, or None for every one.
         """
         with self._claim_lock:
-            for kept in (self._failed_tries, self._waits_until):
+            for kept in (self._failed_tries, self._waits_until, self._oom_in_a_row):
                 if captioner is None:
                     kept.clear()
                 else:
@@ -143,12 +142,23 @@ class MissingDescriptionFinder(BaseTaskFinder):
 
     def on_task_complete(self, task, error) -> None:
         captioner = task.captioner
+        will_fail_again = self._will_fail_again(error, captioner)
         if error is None:
             with self._claim_lock:
                 self._failed_tries.pop(captioner, None)
-        # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
-        # about the captioner, so the next sweep may try again at once.
-        elif not isinstance(error, TaskCancelledError) and not is_vram_oom(error):
+        elif will_fail_again and is_vram_oom(error):
+            # No failed try: the captioner may fit once the GPU has more room,
+            # so it never ends up waiting for a restart.
+            with self._claim_lock:
+                self._waits_until[captioner] = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Captioning with %s keeps running out of GPU memory (%s); it is "
+                "tried again in %.0f s.",
+                captioner,
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
+        elif will_fail_again:
             with self._claim_lock:
                 tries = self._failed_tries.get(captioner, 0) + 1
                 self._failed_tries[captioner] = tries

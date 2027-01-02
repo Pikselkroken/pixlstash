@@ -355,7 +355,10 @@ class ResourceArbiter:
         self._pixlstash_on_gpu = bool(on_gpu)
 
     def set_pixlstash_cap_gb(self, max_vram_gb: float | None) -> None:
-        """``max_vram_gb``: the most PixlStash's own leases may hold together."""
+        """``max_vram_gb``: the most PixlStash's own leases may hold together.
+
+        One that needs more than this by itself runs while no other is held.
+        """
         try:
             cap = int(float(max_vram_gb) * 1024) if max_vram_gb else None
         except (TypeError, ValueError):
@@ -461,6 +464,21 @@ class ResourceArbiter:
                     refusal,
                 )
             return self._admit_light(lease, "fits")
+
+    def fits_an_idle_card(self, need_mb: int) -> bool:
+        """Whether ``try_light`` could ever grant *need_mb*: on PixlStash's
+        card with nothing else on it. A lease above the VRAM limit runs alone,
+        so the limit does not count.
+
+        False too where the card cannot be measured.
+        """
+        self._refresh(cached=True, probes=False)
+        with self._lock:
+            uuid = self._tenant_device(Tenant.PIXLSTASH)
+            reading = next((d for d in self._devices if d.uuid == uuid), None)
+            if reading is None or not reading.measurable:
+                return False
+            return need_mb <= reading.total_mb - safety_margin_mb(reading.total_mb)
 
     def note_on_cpu(self, label: str, worker_type: str | None = None) -> Lease:
         """Record a PixlStash task that spilled to the CPU, for the snapshot."""
@@ -1099,7 +1117,9 @@ class ResourceArbiter:
                 other.need_mb
                 for other in self._granted_locked(Tenant.PIXLSTASH, lease.device)
             )
-            if held + lease.need_mb > self._pixlstash_cap_mb:
+            # A model above the limit on its own would never run, so it runs
+            # alone. The card's free memory is still checked below.
+            if held and held + lease.need_mb > self._pixlstash_cap_mb:
                 return (
                     f"PixlStash's VRAM limit is {_gb(self._pixlstash_cap_mb)} "
                     f"and its tasks hold {_gb(held)}"

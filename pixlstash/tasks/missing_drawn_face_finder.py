@@ -9,14 +9,12 @@ from sqlmodel import select
 from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector, model_path
 from pixlstash.pixl_logging import get_logger
-from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import SimpleMissingFinder
 from pixlstash.tasks.device_release_task import DeviceReleaseTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.model_file_watch import ModelFileWatch
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.service.scope_table import without_ids
-from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
@@ -80,13 +78,7 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
         )
 
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU, or a GPU that was briefly full, says
-        # nothing about the detector.
-        if (
-            error is not None
-            and not isinstance(error, TaskCancelledError)
-            and not is_vram_oom(error)
-        ):
+        if self._will_fail_again(error):
             self._model_files.note_failure()
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
             logger.warning(

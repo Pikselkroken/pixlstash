@@ -9,7 +9,6 @@ from pixlstash.worker_config import (
 )
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
@@ -90,7 +89,10 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
         # Recorded before the claims are released: the planner may run
         # `find_task` in between and would hand the pictures straight back.
         self._deferred.update((getattr(task, "result", None) or {}).get("deferred", []))
-        if isinstance(error, EmbeddingBackendError):
+        will_fail_again = self._will_fail_again(error)
+        if isinstance(error, EmbeddingBackendError) or (
+            will_fail_again and is_vram_oom(error)
+        ):
             # CLIP embeds nothing: every batch would fail the same way.
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
             logger.warning(
@@ -98,14 +100,9 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
                 error,
                 RETRY_AFTER_FAILURE_S,
             )
-        elif (
-            error is not None
-            and not isinstance(error, TaskCancelledError)
-            and not is_vram_oom(error)
-        ):
-            # A stop to make room on the GPU, or a GPU that was briefly full,
-            # says nothing about the pictures. Any other failure belongs to
-            # this batch: the next sweep would hand the same one out again.
+        elif will_fail_again:
+            # Any other failure belongs to this batch: the next sweep would
+            # hand the same one out again.
             picture_ids = (getattr(task, "params", None) or {}).get("picture_ids", [])
             self._deferred.update(picture_ids)
             logger.warning(
