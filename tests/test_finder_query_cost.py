@@ -679,6 +679,61 @@ def test_keeping_models_in_memory_survives_the_finder_running_dry(tmp_path):
             FaceExtractionTask.release_detection_models = original
 
 
+def test_face_extraction_probe_reads_picture_rows_only_for_faceless_ids(tmp_path):
+    """The no-face check walks ids through a covering index, so a picture row,
+    embeddings and all, is read only for a picture with no face rows."""
+    from pixlstash.tasks.missing_face_extraction_finder import (
+        MissingFaceExtractionFinder,
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+
+        needle = "not (exists (select 1 from face"
+        with _StatementRecorder(vault.db._engine, needle) as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: MissingFaceExtractionFinder.fetch_missing_features(s, 8)
+            )
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert "SCAN picture" not in plan, plan
+        assert any("picture_1 USING COVERING INDEX" in line for line in plan), plan
+
+
+def test_face_extraction_probe_stops_at_its_limit_when_no_picture_has_faces(
+    tmp_path,
+):
+    """On a first import every picture is faceless; the candidate walk stops at
+    the window instead of collecting every faceless id first."""
+    from pixlstash.tasks.missing_face_extraction_finder import (
+        MissingFaceExtractionFinder,
+    )
+
+    def ticks_for(count: int) -> int:
+        root = tmp_path / str(count)
+        root.mkdir()
+        with Vault(image_root=str(root)) as vault:
+
+            def seed(session: Session):
+                session.add_all(
+                    Picture(file_path=f"p{i}.png", format="png", width=4, height=4)
+                    for i in range(count)
+                )
+                session.commit()
+
+            vault.db.run_task(seed)
+            needle = "not (exists (select 1 from face"
+            with _ProgressTicks(vault.db._engine, needle) as probe:
+                vault.db.run_immediate_read_task(
+                    lambda s: MissingFaceExtractionFinder.fetch_missing_features(s, 8)
+                )
+            assert len(probe.statements) == 1, probe.statements
+            return probe.ticks
+
+    small, large = ticks_for(300), ticks_for(3000)
+    assert large <= small + 2, (small, large)
+
+
 def test_a_tag_drain_leaves_wd14_to_the_idle_sweep(tmp_path):
     """The drain used to tear the WD14 session down; with per-row dependencies
     a finder drains many times per pass, so the session now outlives the drain
@@ -841,6 +896,40 @@ def test_tag_probe_is_served_by_the_tag_index(tmp_path):
         # which ``SEARCH`` still excludes.
         assert plan[0].startswith("SEARCH picture"), plan
         assert not any("TEMP B-TREE" in line.upper() for line in plan), plan
+
+
+def test_tag_prediction_probe_reads_picture_rows_only_for_unpredicted_ids(tmp_path):
+    """The no-prediction check walks ids through the covering
+    ``ix_picture_deleted``, so a picture row, embeddings and all, is read only
+    for a picture with no predictions."""
+    from pixlstash.tasks.missing_tag_prediction_finder import (
+        MissingTagPredictionFinder,
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+
+        with _StatementRecorder(vault.db._engine, "from tag_prediction") as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: MissingTagPredictionFinder._fetch_missing_predictions(s, 8)
+            )
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert "USING COVERING INDEX ix_picture_deleted" in plan[0], plan
+        assert any("picture USING INTEGER PRIMARY KEY" in line for line in plan), plan
+
+
+def test_tag_prediction_count_checks_predictions_before_tags(tmp_path):
+    """SQLite runs the correlated checks in the order written. On a finished
+    library the prediction check rejects every picture, so it goes first and
+    the tag lookup runs only for the pictures it lets through."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        with _StatementRecorder(vault.db._engine, "from tag_prediction") as rec:
+            vault.db.run_immediate_read_task(Vault._count_missing_tag_predictions)
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        searches = [line.split()[1] for line in plan if line.startswith("SEARCH")]
+        assert searches.index("tag_prediction") < searches.index("tag"), plan
 
 
 def test_tagging_starts_per_picture_as_soon_as_its_faces_are_known(tmp_path):
@@ -1009,6 +1098,28 @@ def test_likeness_parameter_probe_is_served_by_the_size_bin_index(tmp_path):
         ), plan
         assert any("ix_quality_picture_id" in line for line in plan), plan
         assert not any("TEMP B-TREE" in line.upper() for line in plan), plan
+
+
+def test_quality_probe_and_count_read_picture_rows_only_for_unscored_ids(tmp_path):
+    """The score check walks ids through the covering ``ix_picture_deleted``, so
+    a picture row, embeddings and all, is read only for an unscored picture."""
+    from pixlstash.tasks.quality_task import QualityTask
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+
+        with _StatementRecorder(vault.db._engine, "left outer join quality") as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: QualityTask._find_pictures_missing_quality(s, 8)
+            )
+            vault.db.run_immediate_read_task(QualityTask.count_missing_quality)
+
+        assert len(rec.statements) == 2, rec.statements
+        for statement, parameters in zip(rec.statements, rec.parameters):
+            plan = _explain(vault, statement, parameters)
+            assert any(
+                "USING COVERING INDEX ix_picture_deleted" in line for line in plan
+            ), plan
 
 
 def test_likeness_parameters_wait_per_picture_for_quality(tmp_path):

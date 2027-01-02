@@ -3989,7 +3989,9 @@ class Vault:
         stmt = (
             select(func.count())
             .select_from(Picture)
-            .where(has_real_tag, no_prediction, Picture.deleted.is_(False))
+            # The prediction check rejects nearly every picture, and SQLite runs
+            # the checks in the order written.
+            .where(no_prediction, has_real_tag, Picture.deleted.is_(False))
         )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
