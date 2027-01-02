@@ -78,6 +78,9 @@ const FETCHERS = {
   projects: () => listProjects({ params: { include_counts: true } }),
 };
 
+/** How many of the last used sets the Set menu lists first. */
+const RECENT_SETS_SHOWN = 2;
+
 function emptyLists() {
   return { characters: [], sets: [], projects: [] };
 }
@@ -103,6 +106,10 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   // set, and the lightbox's G adds to it (#3898). It goes with the lists on a
   // reset, because another library gives the id to another set.
   const lastUsedSet = ref(null);
+  // The ids of the last sets added to, newest first. The Set menu lists them
+  // above the rest (#4061). Kept apart from `lastUsedSet`: when that set turns
+  // out to be deleted, G must not move on to the one before it.
+  const recentSetIds = ref([]);
 
   // kind → the in-flight promise, so N callers asking at once cost one request.
   // Deliberately a plain Map: nothing renders off it (mirrors useDedupStore's
@@ -327,6 +334,19 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   }
 
   /**
+   * Remember the set a Set menu just added pictures to.
+   *
+   * @param {{id: number, name: string}} set
+   */
+  function markSetUsed(set) {
+    lastUsedSet.value = { id: set.id, name: set.name };
+    recentSetIds.value = [
+      set.id,
+      ...recentSetIds.value.filter((id) => id !== set.id),
+    ].slice(0, RECENT_SETS_SHOWN);
+  }
+
+  /**
    * Drop the whole cache. Called on every auth-context transition.
    *
    * Bumping the epoch is the load-bearing part: it both discards responses
@@ -342,6 +362,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     fetchedAt.value = zeroed();
     pending.value = falsed();
     lastUsedSet.value = null;
+    recentSetIds.value = [];
   }
 
   // Logout / login / share-token entry / vault switch all funnel through the
@@ -356,6 +377,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     fetchedAt,
     pending,
     lastUsedSet,
+    recentSetIds,
     // getters
     characters,
     pictureSets,
@@ -368,6 +390,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     currentRow,
     refresh,
     invalidate,
+    markSetUsed,
     reset,
   };
 });

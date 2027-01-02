@@ -130,7 +130,7 @@
               {{ config.emptyText }}
             </div>
             <div
-              :id="group.pinned ? pinnedListboxId : listboxId"
+              :id="group.listboxId"
               role="listbox"
               :aria-label="group.listLabel || config.listLabel"
               :aria-multiselectable="isMultiSelect ? 'true' : undefined"
@@ -516,11 +516,10 @@ const writesAreHosted = computed(
 // The trigger's aria-controls target. Several of these controls sit in one menu,
 // so the id has to be per-instance.
 const listboxId = useId();
-// The pinned person's block (#2124) is a second listbox; the trigger controls
-// both, so assistive tech is pointed at the person's sets too.
-const pinnedListboxId = `${listboxId}-person`;
+// Each group of the list is its own listbox; the trigger controls them all, so
+// assistive tech is pointed at the person's and the recent sets too.
 const ariaControls = computed(() =>
-  pinnedPerson.value ? `${pinnedListboxId} ${listboxId}` : listboxId,
+  listGroups.value.map((group) => group.listboxId).join(" "),
 );
 // Membership is a live per-selection read, so until it lands we know which
 // entities exist but not which ones this selection is already in. Toggling is
@@ -542,6 +541,10 @@ const lastUsedItem = computed({
   get: () => entityLists.lastUsedSet,
   set: (set) => (entityLists.lastUsedSet = set),
 });
+
+// The recent sets as they were when the menu opened. The menu stays open after
+// an add, and a row must not move away from under the pointer.
+const recentIdsAtOpen = ref([]);
 
 // Character-only state
 const picturesWithFaces = ref(new Set());
@@ -759,26 +762,50 @@ const pinnedItems = computed(() =>
     : [],
 );
 
-/** The list as groups: the pinned person's block, then everything else. */
+/**
+ * The list as groups: the pinned person's block, the sets last added to
+ * (#4061), then everything else. A set is listed once.
+ */
 const listGroups = computed(() => {
-  if (!pinnedPerson.value) {
-    return [{ key: "all", pinned: false, items: filteredItems.value }];
-  }
-  const pinnedKeys = new Set(pinnedItems.value.map((item) => item.key));
-  return [
-    {
+  const groups = [];
+  let rest = filteredItems.value;
+  if (pinnedPerson.value) {
+    const pinnedKeys = new Set(pinnedItems.value.map((item) => item.key));
+    rest = rest.filter((item) => !pinnedKeys.has(item.key));
+    groups.push({
       key: "person",
       pinned: true,
       items: pinnedItems.value,
       listLabel: `${pinnedPerson.value.name}'s sets`,
-    },
-    {
-      key: "others",
+      listboxId: `${listboxId}-person`,
+    });
+  }
+  // A search lists its matches in one run.
+  const recent = trimmedQuery.value
+    ? []
+    : recentIdsAtOpen.value
+        .map((id) => rest.find((item) => item.id === id))
+        .filter(Boolean);
+  // With nothing left below them there is nothing to lift them above.
+  if (recent.length && recent.length < rest.length) {
+    rest = rest.filter((item) => !recent.includes(item));
+    groups.push({
+      key: "recent",
       pinned: false,
-      label: "Other sets",
-      items: filteredItems.value.filter((item) => !pinnedKeys.has(item.key)),
-    },
-  ];
+      label: "Recent",
+      items: recent,
+      listLabel: "Recent sets",
+      listboxId: `${listboxId}-recent`,
+    });
+  }
+  groups.push({
+    key: "others",
+    pinned: false,
+    label: groups.length ? "Other sets" : "",
+    items: rest,
+    listboxId,
+  });
+  return groups;
 });
 
 const listedCount = computed(() =>
@@ -981,6 +1008,8 @@ function measureFlyoutSide() {
 
 function openMenu() {
   menuOpen.value = true;
+  recentIdsAtOpen.value =
+    isSet.value && !writesAreHosted.value ? entityLists.recentSetIds : [];
   measureFlyoutSide();
   // Stale-while-revalidate, both halves fired without awaiting: the list is
   // already on screen from the store's cache, and revalidating on open is the
@@ -1385,7 +1414,7 @@ async function toggleSet(item) {
       }
       statusMessage.value = `Added to ${item.name}`;
       emit("added", { setId: item.id, pictureIds: idsToAdd, action: "added" });
-      lastUsedItem.value = { id: item.id, name: item.name };
+      entityLists.markSetUsed(item);
       applyOptimisticMembership(item.key, "added", idsToAdd);
     }
     // The membership just moved, so the list's picture counts did too: ask the

@@ -37,6 +37,7 @@ vi.mock("../../api/projects", () => ({
 }));
 
 import AddToEntityControl from "./AddToEntityControl.vue";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { addCharacterFaces } from "../../api/characters";
 
@@ -102,6 +103,20 @@ describe("the pinned person block", () => {
     expect(others.flatMap(names)).toEqual([]);
     // The emptied rest says so under its heading.
     expect(wrapper.find(".ate-section-label + .ate-empty").text()).toBe("No sets found");
+    wrapper.unmount();
+  });
+
+  it("keeps the person's own sets out of the recent ones", async () => {
+    SETS.push({ id: 4, name: "Snow" });
+    const lists = useEntityListsStore();
+    lists.markSetUsed(SETS[2]);
+    lists.markSetUsed(SETS[0]);
+    useSelectionStore().selectedCharacter = 7;
+    const wrapper = await openPicker();
+    expect(
+      wrapper.findAll('[role="listbox"]').map((list) => names(list)),
+    ).toEqual([["LoRA v3"], ["Juno LoRA"], ["Rainy neon streets", "Snow"]]);
+    SETS.pop();
     wrapper.unmount();
   });
 

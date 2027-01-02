@@ -21,6 +21,8 @@ vi.mock("../../api/pictureSets", () => ({
   listPictureSets: vi.fn(async () => [
     { id: 1, name: "Best birds" },
     { id: 2, name: "Calendar 2027" },
+    { id: 3, name: "Drafts" },
+    { id: 4, name: "Evening light" },
   ]),
   getPictureSetMembership: vi.fn(async () => ({})),
   bulkAddPicturesToSet,
@@ -91,5 +93,72 @@ describe("the set last added to", () => {
     lists.lastUsedSet = { id: 2, name: "Calendar 2027" };
     lists.reset();
     expect(lists.lastUsedSet).toBe(null);
+  });
+});
+
+describe("the recent sets", () => {
+  const groups = (wrapper) =>
+    wrapper
+      .findAll('[role="listbox"]')
+      .map((list) => [
+        list.attributes("aria-label"),
+        ...list.findAll(".ate-item-name").map((name) => name.text()),
+      ]);
+  const open = async (wrapper) => {
+    await wrapper.find(".ate-btn").trigger("click");
+    await flushPromises();
+  };
+  const add = async (wrapper, name) => {
+    await wrapper
+      .findAll('[role="option"]')
+      .find((row) => row.find(".ate-item-name").text() === name)
+      .trigger("click");
+    await flushPromises();
+  };
+
+  it("leads with the last two sets added to, newest first", async () => {
+    const first = menu();
+    await open(first);
+    const asOpened = groups(first);
+    expect(asOpened).toHaveLength(1);
+    for (const name of ["Best birds", "Drafts", "Evening light"]) {
+      await add(first, name);
+    }
+    // No row moves while the menu is open.
+    expect(groups(first)).toEqual(asOpened);
+
+    const next = menu();
+    await open(next);
+    expect(groups(next)).toEqual([
+      ["Recent sets", "Evening light", "Drafts"],
+      [expect.any(String), "Best birds", "Calendar 2027"],
+    ]);
+    expect(
+      next.findAll(".ate-section-label").map((label) => label.text()),
+    ).toEqual(["Recent", "Other sets"]);
+    expect(next.find(".ate-btn").attributes("aria-controls").split(" ")).toEqual(
+      next.findAll('[role="listbox"]').map((list) => list.attributes("id")),
+    );
+
+    await next.find(".ate-search input").setValue("e");
+    expect(groups(next)).toEqual([
+      [expect.any(String), "Best birds", "Calendar 2027", "Evening light"],
+    ]);
+  });
+
+  it("are left out once deleted, and in a menu whose host does the writing", async () => {
+    const lists = useEntityListsStore();
+    lists.markSetUsed({ id: 99, name: "Deleted" });
+    lists.markSetUsed({ id: 3, name: "Drafts" });
+    const wrapper = menu();
+    await open(wrapper);
+    expect(groups(wrapper)[0]).toEqual(["Recent sets", "Drafts"]);
+
+    const hosted = menu({ hostOwnsWrites: true });
+    await open(hosted);
+    expect(groups(hosted)).toHaveLength(1);
+
+    lists.reset();
+    expect(lists.recentSetIds).toEqual([]);
   });
 });

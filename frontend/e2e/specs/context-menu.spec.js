@@ -79,9 +79,8 @@ test.describe('context menu', () => {
     const pickSet = async () => {
       await grid.openContextMenu(grid.card(pictureId))
       await grid.contextMenu.locator('.ate-btn', { hasText: /^\s*Set\s*$/ }).click()
-      // A set just used is listed twice (pinned, and under Other sets); either
-      // row toggles the same membership.
-      await page.locator('.ate-menu').getByRole('option', { name: set.name }).first().click()
+      // A set just used moves up under Recent, and is listed only there.
+      await grid.contextMenu.getByRole('option', { name: set.name }).click()
       // Escape shuts the flyout first, then the menu.
       await expect(async () => {
         await page.keyboard.press('Escape')
