@@ -30,7 +30,7 @@
         <div class="tag-keys__ask-head">
           <span class="tag-keys__label">Tag for {{ KEYS[i] }}</span>
           <button
-            v-if="tags[i]"
+            v-if="tags[i].length"
             class="tag-keys__clear"
             type="button"
             @click="clear"
@@ -93,7 +93,7 @@
           <v-icon size="16" aria-hidden="true">{{
             isOn(i) ? "mdi-checkbox-marked" : "mdi-checkbox-blank-outline"
           }}</v-icon>
-          <span>{{ tags[i] }}</span>
+          <span>{{ tags[i].join(", ") }}</span>
         </button>
         <button
           class="tag-keys__edit"
@@ -116,6 +116,7 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
+import { useConfirm } from "../../composables/useConfirm";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { isImeKey } from "../../utils/keyboard";
 import KeyCap from "../widgets/KeyCap.vue";
@@ -138,7 +139,8 @@ const props = defineProps({
   typing: { type: Boolean, default: false },
 });
 
-/** `toggle`: `{ tag, pictureId, addOnly }`, a tag to switch on a picture. */
+/** `toggle`: `{ tag, pictureId, addOnly }`, a key's tag or tags (a list) to
+ * switch on a picture. */
 const emit = defineEmits(["toggle"]);
 
 const fold = (name) => String(name || "").trim().toLowerCase();
@@ -158,12 +160,14 @@ const setInput = (el) => {
 };
 
 const rows = computed(() =>
-  [0, 1].filter((i) => tags.value[i] || asking.value?.index === i),
+  [0, 1].filter((i) => tags.value[i].length || asking.value?.index === i),
 );
 const unassigned = computed(() => [0, 1].filter((i) => !rows.value.includes(i)));
 
 const onPicture = computed(() => new Set(props.applied.map(fold)));
-const isOn = (i) => onPicture.value.has(fold(tags.value[i]));
+// A key with several tags is on when the picture has them all.
+const isOn = (i) =>
+  tags.value[i].length > 0 && tags.value[i].every((t) => onPicture.value.has(fold(t)));
 
 const byCount = computed(() =>
   [...props.library].sort((a, b) => (b.count || 0) - (a.count || 0)),
@@ -214,7 +218,8 @@ function focusInput() {
  */
 async function choose(index, applyTo = null) {
   asking.value = { index, applyTo };
-  draft.value = tags.value[index];
+  // The field chooses one tag, so a key with several starts it empty.
+  draft.value = tags.value[index].length === 1 ? tags.value[index][0] : "";
   await nextTick();
   focusInput();
   inputEl?.select();
@@ -223,15 +228,28 @@ async function choose(index, applyTo = null) {
 async function keep(tag) {
   const asked = asking.value;
   if (!asked || !tag.trim()) return;
+  // The field holds one tag, so a key with several would lose the others: ask.
+  // One tag is in the field already, so changing it is asking enough.
+  const held = tags.value[asked.index];
+  if (held.length > 1) {
+    const key = KEYS[asked.index];
+    const replace = await useConfirm().confirm({
+      title: `Replace the tags for ${key}?`,
+      message: `${key} switches ${held.map((t) => `“${t}”`).join(", ")} now. It will switch “${tag.trim()}” instead.`,
+      confirmLabel: "Replace",
+    });
+    // Cancelled, or the question outlived the field: the field stays as it is.
+    if (!replace || asking.value !== asked) return;
+  }
   asking.value = null;
-  const saved = await prefs.setTagShortcut(asked.index, tag);
+  const saved = await prefs.setTagShortcut(asked.index, [tag]);
   if (saved && asked.applyTo != null) {
     emit("toggle", { tag: tag.trim(), pictureId: asked.applyTo, addOnly: true });
   }
 }
 
 function clear() {
-  void prefs.setTagShortcut(asking.value.index, "");
+  void prefs.setTagShortcut(asking.value.index, []);
   asking.value = null;
 }
 

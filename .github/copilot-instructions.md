@@ -93,8 +93,9 @@ Use the architecture documents that match the task:
    `/docs/design/design-tokens.css` and the color themes in
    `frontend/src/main.js`. Never use a hardcoded hex color, off-grid spacing, a
    custom radius, a raw `rgba(0,0,0,…)` shadow, or a font size outside the type
-   ramp. A new value is a decision for the `lead-designer` skill. A change to a
-   flow, a state or what a control does also goes to the `ui-ux-expert`.
+   ramp. A new value is a design decision for the owner: ask, do not invent
+   one. A change to a flow, a state or what a control does also gets the
+   usability check in "Reviewing by area".
 
    **Read the design system before you build a screen.** It is a Claude Design
    project, <https://claude.ai/design/p/ac544c9e-b278-4439-be75-e442fca29d41>,
@@ -121,51 +122,35 @@ How to classify a task:
 When you change the architecture or an integration pattern, update the matching
 document in the same change.
 
-## Skill Delegation
+## Reviewing by area
 
-This repo has role **skills**. Each owns a domain. Send work to the skill that
-owns it. Check the list of available skills at the start of each session.
+Review a change in every area it touches, not only the one it was written
+for. Use the area's architecture document. Each area below says what to check.
 
-### Who owns what
-
-| Task | Skill |
+| Area | Check |
 |---|---|
-| Backend: Python, FastAPI, SQLModel/SQLAlchemy, Alembic, async, data models, observability | `senior-backend-developer` |
-| Routine backend work that copies an existing pattern | `junior-backend-developer` |
-| Frontend: Vue 3, JS, HTML, CSS, state, routing, browser/CORS/CSP, rendering | `senior-frontend-developer` |
-| Routine frontend work that copies an existing component | `junior-frontend-developer` |
-| Visual language: the design manual, tokens, type, color, spacing, icons | `lead-designer` |
-| Usability: flows, hierarchy, discoverability, accessibility, keyboard use, what a control does | `ui-ux-expert` |
-| ML: training, evaluation, embeddings, captioning, quality scoring | `machine-learning-expert` |
-| ComfyUI graphs, nodes, models, generation pipelines | `comfyui-workflow-wizard` |
-| CI/CD, GitHub Actions, release automation, the `pixlstash-metrics` collector | `ci-expert` |
-| Security review, secrets, dependency audits, hardening, threat models | `chief-security-officer` |
-| Product strategy, roadmap, metrics, monetization, fundraising | `chief-executive-officer` |
-| Marketing and growth | `chief-marketing-officer` |
-| Deep, multi-source research | `deep-research` |
+| Backend: Python, FastAPI, SQLModel/SQLAlchemy, Alembic, async, data models, observability | Errors are logged with context and never swallowed. Migrations stay additive (see "Alembic migrations"). Async code does not block. A new query does not scale with the library size. The data model matches `docs/backend_architecture.md`. |
+| Frontend: Vue 3, JS, HTML, CSS, state, routing, browser/CORS/CSP, rendering | State has one owner. Watchers and listeners are cleaned up. A long list does not render everything. Nothing breaks the CSP. The code matches `docs/frontend_architecture.md`. |
+| Visual language: tokens, type, color, spacing, icons | Only values from the design manual. No hex color, off-grid spacing, custom radius, raw shadow or font size outside the ramp. A new value goes to the owner. |
+| Usability: flows, hierarchy, discoverability, accessibility, keyboard use | What each control does is clear from its label. Every action works from the keyboard and has a focus style. Empty, loading and error states are handled. Nothing destructive happens without a way back. |
+| ML: training, evaluation, embeddings, captioning, quality scoring | A failed metric is `-1.0`, not missing. Batches group images by size. Bounding boxes are clamped. A change to a model or its inputs resets the stored results (see "Alembic migrations"). |
+| ComfyUI: graphs, nodes, models, generation pipelines | Models are looked up on the model shelf. The graph still loads in ComfyUI. A missing node or model gives a clear error. |
+| CI/CD: GitHub Actions, release automation, the `pixlstash-metrics` collector | Permissions are the least the job needs. Actions are pinned to a commit. No `${{ }}` inside `run:` in a privileged workflow. No PR code runs with secrets. The cost in runner minutes is worth it. |
+| Security: auth, secrets, dependencies, exposure, hardening | Follow "Security & authorization review process". Look for a way round the check, not only at the happy path. |
 
-The senior decides and delegates. The junior only takes work with a clear
-pattern to copy, and passes anything harder back up.
+### Safety review comes after the work, not beside it
 
-### Handing a task to a skill
+Anything that touches auth, secrets, external exposure, dependencies, deploys
+or CI gets a security review before merge or push. Run `/security-review`, or
+have a separate reviewer who did not write the change try to break it.
 
-- **Small or advisory work:** invoke the skill in this conversation.
-- **A self-contained or search-heavy job:** spawn a subagent that invokes the
-  skill and reports back.
-- Always pair the skill with its architecture document.
+### Splitting one task across several agents
 
-### Splitting one task across several skills
-
-- Split by domain. Run independent parts at the same time, in one message. Run
+- Split by area. Run independent parts at the same time, in one message. Run
   dependent parts in order.
-- **Full-stack feature:** split at the API. Backend and frontend seniors work in
+- **Full-stack feature:** split at the API. Backend and frontend work in
   parallel. Then check the contract against `docs/integration_architecture.md`.
-- `ci-expert` must clear any CI change with `chief-security-officer` before it
-  is pushed.
-- **Safety review comes after the work, not beside it.** Anything that touches
-  auth, secrets, external exposure, dependencies, deploys or CI must pass
-  `chief-security-officer` review (or `/security-review`) before merge or push.
-- Give each skill a short, clear brief. Do not let two agents edit the same
+- Give each agent a short, clear brief. Do not let two agents edit the same
   file.
 - **Brief the rule that must hold, not just the ticket.** "Make the listing
   agree with what pip reads" fixes the whole problem. "Fix item 8" fixes item 8.
@@ -179,6 +164,20 @@ the file is live while the server runs.
 
 If the MCP server is not connected, say so and stop. Do not read the file
 instead. Reading the schema or a migration as source code is fine.
+
+## PixlStash is the authority on models
+
+**PixlStash's model shelf says which models exist and where they are.** This
+holds for the app's own code and for you.
+
+- **In code:** look a model up on the shelf (`fetch_model_by_hash`,
+  `fetch_locations`). Do not guess a path, search folders, or keep a second
+  list.
+- **When you answer a question or debug:** ask PixlStash. Never search the disk
+  for model files, and never tell the owner a model is missing because a file
+  search did not find it.
+- **If a file the shelf records cannot be opened,** say where the shelf has it
+  and that it could not be opened there. Do not say the model does not exist.
 
 ## Imports
 

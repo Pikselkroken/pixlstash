@@ -129,7 +129,7 @@ beforeEach(() => {
 });
 
 describe("Lightbox - the left-hand keys (#3898)", () => {
-  async function openWithTags(tags = ["portfolio", "retouch"]) {
+  async function openWithTags(tags = [["portfolio", "hero"], "retouch"]) {
     const wrapper = await openLightbox();
     useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: tags });
     useEntityListsStore().lastUsedSet = { id: 3, name: "Calendar 2027" };
@@ -162,8 +162,8 @@ describe("Lightbox - the left-hand keys (#3898)", () => {
     press("q");
     press("R");
     expect(switchTag.mock.calls).toEqual([
-      [7, "portfolio"],
-      [7, "retouch"],
+      [7, ["portfolio", "hero"]],
+      [7, ["retouch"]],
     ]);
     press("g");
     expect(addToLastSet).toHaveBeenCalledTimes(1);
@@ -375,7 +375,7 @@ describe("Lightbox - Set and Project on a picture of a stack", () => {
     await flush();
     expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
     expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
-      "2 of 3 in this stack",
+      "2 / 3 in this stack",
     );
   });
 

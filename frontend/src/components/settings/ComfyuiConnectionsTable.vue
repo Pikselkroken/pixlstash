@@ -11,6 +11,10 @@
 // Overlays here are opened programmatically, so Vuetify does not hand focus
 // back: after a menu action, an inline edit or a confirm, focus goes to the
 // row's ⋯ button by hand (`focusMore`).
+//
+// A row with `unsupported` (the server's reason: a ComfyUI on another computer,
+// kept from an older version) says so on its status. It is not offered for Run
+// on, Test or Link; it can still be moved to this computer or removed.
 import { computed, nextTick, reactive, ref } from "vue";
 import { VIcon, VMenu, VProgressCircular } from "vuetify/components";
 import {
@@ -40,7 +44,7 @@ const props = defineProps({
   linking: { type: String, default: null },
 });
 
-const emit = defineEmits(["changed", "link"]);
+const emit = defineEmits(["changed", "link", "key"]);
 
 const SCHEME_OPTIONS = [
   { id: "http", label: "http" },
@@ -89,7 +93,8 @@ function hostPort(url) {
 
 function offlineTip(row) {
   const why = row.detail || `Nothing answered at ${hostPort(row.url)}.`;
-  return `${why} If ComfyUI is running there, start it with --listen, or edit the address.`;
+  if (row.cloud) return why;
+  return `${why} Check that ComfyUI is running on this computer, or edit the address.`;
 }
 
 const rows = computed(() =>
@@ -322,11 +327,16 @@ async function unlink(row) {
   focusMore(row.id);
 }
 
+function changeKey(row) {
+  menuOpen[row.id] = false;
+  emit("key", row);
+}
+
 /** Removing costs something only when runs go there or it holds a key. */
 function askRemove(row) {
   menuOpen[row.id] = false;
   removeError.value = "";
-  if (row.isCurrent || row.link.linked) {
+  if (row.isCurrent || row.link.linked || row.cloud) {
     confirmingRemove.value = row.id;
   } else {
     remove(row);
@@ -418,7 +428,7 @@ function onMenuKey(event, row) {
                   class="cct-radio"
                   :checked="row.isCurrent"
                   :aria-label="`Run on ${row.name}`"
-                  :disabled="linking === row.id"
+                  :disabled="linking === row.id || !!row.unsupported"
                   :data-testid="`comfyui-run-on-${row.id}`"
                   @change="switchTo(row)"
                 />
@@ -448,7 +458,24 @@ function onMenuKey(event, row) {
                 </template>
               </td>
               <td>
-                <span v-if="testing[row.id]" class="cct-st">
+                <Tooltip
+                  v-if="row.unsupported"
+                  :text="row.unsupported"
+                  location="bottom"
+                >
+                  <template #activator="{ props: tipProps }">
+                    <span
+                      v-bind="tipProps"
+                      class="cct-st cct-st--bad"
+                      tabindex="0"
+                      :data-testid="`comfyui-unsupported-${row.id}`"
+                      ><v-icon size="16" aria-hidden="true"
+                        >mdi-alert-rhombus-outline</v-icon
+                      >Not supported</span
+                    >
+                  </template>
+                </Tooltip>
+                <span v-else-if="testing[row.id]" class="cct-st">
                   <v-progress-circular indeterminate size="14" width="2" />
                   Testing
                 </span>
@@ -478,12 +505,19 @@ function onMenuKey(event, row) {
                   </template>
                 </Tooltip>
                 <span v-else class="cct-st cct-muted">Not checked</span>
-                <span v-if="row.status === 'connected' && row.card" class="cct-sub">{{
+                <span
+                  v-if="!row.unsupported && row.status === 'connected' && row.card"
+                  class="cct-sub"
+                >{{
                   row.card
                 }}</span>
               </td>
               <td>
-                <span v-if="row.nodes === true" class="cct-st cct-st--ok"
+                <!-- Comfy Cloud has no PixlStash nodes and needs none. -->
+                <span v-if="row.cloud" class="cct-muted" aria-label="Not needed"
+                  >—</span
+                >
+                <span v-else-if="row.nodes === true" class="cct-st cct-st--ok"
                   ><v-icon size="16" aria-hidden="true">mdi-check-circle</v-icon
                   >Installed</span
                 >
@@ -494,13 +528,23 @@ function onMenuKey(event, row) {
                 <span v-else class="cct-muted" aria-label="Not known">—</span>
               </td>
               <td>
-                <template v-if="row.link.linked">
+                <span
+                  v-if="row.cloud"
+                  class="cct-keyed"
+                  :data-testid="`comfyui-api-key-${row.id}`"
+                  ><v-icon size="16" aria-hidden="true">mdi-key-variant</v-icon
+                  >API key</span
+                >
+                <template v-else-if="row.link.linked">
                   <span class="cct-keyed" :data-testid="`comfyui-linked-${row.id}`"
                     ><v-icon size="16" aria-hidden="true">mdi-key-variant</v-icon
                     >Linked</span
                   >
                   <span class="cct-sub">{{ row.linkedOn }}</span>
                 </template>
+                <span v-else-if="row.unsupported" class="cct-muted" aria-label="Not available"
+                  >—</span
+                >
                 <AppButton
                   v-else
                   variant="outline"
@@ -521,7 +565,7 @@ function onMenuKey(event, row) {
                   icon-left="refresh"
                   :tooltip="`Test ${row.name}`"
                   :loading="testing[row.id]"
-                  :disabled="linking === row.id"
+                  :disabled="linking === row.id || !!row.unsupported"
                   :data-testid="`comfyui-test-${row.id}`"
                   @click="test(row)"
                 />
@@ -559,6 +603,18 @@ function onMenuKey(event, row) {
                       <span class="ctx-shortcut">F2</span>
                     </button>
                     <button
+                      v-if="row.cloud"
+                      type="button"
+                      class="ctx-item"
+                      role="menuitem"
+                      data-testid="comfyui-menu-change-key"
+                      @click="changeKey(row)"
+                    >
+                      <v-icon class="ctx-icon" aria-hidden="true">mdi-key-variant</v-icon>
+                      <span class="ctx-label-text">Change API key…</span>
+                    </button>
+                    <button
+                      v-else
                       type="button"
                       class="ctx-item"
                       role="menuitem"
@@ -574,6 +630,7 @@ function onMenuKey(event, row) {
                         type="button"
                         class="ctx-item"
                         role="menuitem"
+                        v-if="!row.unsupported"
                         data-testid="comfyui-menu-relink"
                         @click="link(row)"
                       >
@@ -695,7 +752,11 @@ function onMenuKey(event, row) {
                       Workflows run on it and it is linked.
                     </template>
                     <template v-else-if="row.isCurrent">Workflows run on it.</template>
-                    <template v-else>It is linked.</template>
+                    <template v-else-if="row.link.linked">It is linked.</template>
+                    <template v-if="row.cloud">
+                      Its API key is deleted from PixlStash. It still works
+                      until you delete it in your Comfy account.
+                    </template>
                     <template v-if="row.link.linked">
                       Its key is revoked first, in ComfyUI and here.
                     </template>

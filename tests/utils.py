@@ -16,7 +16,7 @@ from io import BytesIO
 import cv2
 import numpy as np
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import ExifTags, Image
 from sqlalchemy import event, func, update
 from sqlmodel import delete, select, text
 
@@ -484,6 +484,28 @@ def bearer_client(server, token: str) -> TestClient:
     return client
 
 
+def backdate_token_expiry(server, token_id: int, expires_at) -> None:
+    """Move a token's ``expires_at`` to *expires_at*, past or not.
+
+    ``POST /users/me/token`` refuses an expiry in the past, so a test that
+    needs an expired token mints a valid one and moves its expiry here. The
+    token cache is flushed, as the API's own token changes do.
+    """
+
+    def _set(session):
+        result = session.exec(
+            update(UserToken)
+            .where(UserToken.id == token_id)
+            .values(expires_at=expires_at)
+        )
+        session.commit()
+        return result.rowcount
+
+    rowcount = server.hub_engine.run_task(_set)
+    assert rowcount == 1, f"no token row {token_id} to back-date"
+    server.auth._flush_token_cache()
+
+
 def reset_owner_auth(server):
     """Put auth back to first start-up: no password, no users, no tokens.
 
@@ -585,6 +607,30 @@ def exif_that_does_not_write_back(orientation: int | float) -> bytes:
         + struct.pack(">HHI4s", 0x0128, 2, 2, b"x")
         + struct.pack(">I", 0)
     )
+
+
+def two_image_jpeg() -> bytes:
+    """A phone portrait: a JPEG with GPS that holds a second image after the
+    photo. Pillow names this layout "MPO"."""
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    exif.get_ifd(ExifTags.IFD.GPSInfo).update(
+        {
+            ExifTags.GPS.GPSLatitudeRef: "N",
+            ExifTags.GPS.GPSLatitude: (59.0, 54.0, 0.0),
+            ExifTags.GPS.GPSLongitudeRef: "E",
+            ExifTags.GPS.GPSLongitude: (10.0, 45.0, 0.0),
+        }
+    )
+    buf = BytesIO()
+    Image.new("RGB", (64, 48), (200, 80, 40)).save(
+        buf,
+        format="MPO",
+        save_all=True,
+        append_images=[Image.new("RGB", (32, 24), (90, 90, 90))],
+        exif=exif.tobytes(),
+    )
+    return buf.getvalue()
 
 
 @functools.cache

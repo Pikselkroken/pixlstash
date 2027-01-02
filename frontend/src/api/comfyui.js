@@ -176,14 +176,16 @@ export async function getPixlstashNode() {
 /**
  * Ask the backend whether a ComfyUI answers at `url`. Owner-only.
  *
- * Always resolves for a well-formed URL, reachable or not; rejects (400) only
- * for a malformed one. Save the reply's `url`, which is normalised.
+ * Always resolves for a well-formed URL on this computer, reachable or not;
+ * rejects (400, with the server's reason as `detail`) for a malformed one or
+ * one on another computer. Save the reply's `url`, which is normalised.
  *
  * @param {string} url - e.g. `"http://127.0.0.1:8188/"`.
  * @returns {Promise<{reachable: boolean, url: string, version: ?string,
  *   detail: ?string, listens_on_network: ?boolean, gpu: ?string,
  *   vram_mb: ?number, can_open_workflows: ?boolean}>} `listens_on_network`:
- *   whether ComfyUI's `--listen` lets other computers reach it, null unknown.
+ *   whether ComfyUI answers on the network (started to listen beyond this
+ *   computer), null unknown.
  *   `gpu` and `vram_mb`: the card ComfyUI runs on (`"CPU"` or `"Apple
  *   silicon"` with no size), null unknown. `can_open_workflows`: whether the
  *   ComfyUI-PixlStash nodes are there, null when ComfyUI did not answer. A
@@ -200,19 +202,24 @@ export async function probeComfyui(url) {
  *
  * `nodes` is whether the newest probe found the ComfyUI-PixlStash nodes, and
  * `link` the connection's own link key: `{linked, linked_at, bound_address,
- * refused_from, exposure, token_id, all_libraries, …}` (#2194).
+ * refused_from, exposure, token_id, all_libraries, …}` (#2194). `exposure` is
+ * `"listening"` or null. `unsupported` is the server's reason text for a
+ * connection on another computer (kept from an older version, no longer
+ * supported), null otherwise and for Comfy Cloud.
  *
  * @returns {Promise<{connections: Array<{id: string, name: string, url: string,
  *   status: ?("connected"|"offline"), gpu: ?string, vram_mb: ?number,
- *   nodes: ?boolean, link: Object}>, current: ?string}>}
+ *   nodes: ?boolean, cloud: boolean, link: Object, unsupported: ?string}>,
+ *   current: ?string}>}
  */
 export async function listComfyuiConnections() {
   return unwrap(apiClient.get(comfyUrl("/connections")));
 }
 
 /**
- * Add a ComfyUI without switching to it; 400 for an address that is not
- * http(s) with a host. Answers as `listComfyuiConnections`.
+ * Add a ComfyUI without switching to it; 400, with the server's reason as
+ * `detail`, for an address that is not http(s) with a host or not on this
+ * computer. Answers as `listComfyuiConnections`.
  *
  * @param {{url: string, name?: string}} connection
  */
@@ -221,10 +228,59 @@ export async function addComfyuiConnection({ url, name }) {
 }
 
 /**
+ * Connect Comfy Cloud, or replace its API key: the server checks the key, keeps
+ * it, and runs go there from then on. It never answers with the key. Local
+ * owner only. Rejects 400 when Comfy Cloud refuses the key, 502 when it does
+ * not answer. Answers as `listComfyuiConnections`.
+ *
+ * @param {string} apiKey
+ */
+export async function connectComfyCloud(apiKey) {
+  return unwrap(
+    apiClient.post(comfyUrl("/connections/cloud"), { api_key: apiKey }),
+  );
+}
+
+/**
+ * The credits left on the connected Comfy Cloud account.
+ *
+ * @returns {Promise<{connected: boolean, credits: ?number}>} `credits` is null
+ *   when Comfy Cloud did not say.
+ */
+export async function getComfyCloudCredits() {
+  return unwrap(apiClient.get(comfyUrl("/connections/cloud/credits")));
+}
+
+/**
+ * Send one LoRA on the model shelf to the connected Comfy Cloud account.
+ * Answers at once; progress is `uploads` on GET /workers/progress.
+ *
+ * @param {string} sha256 - a pre-flight's `upload_sha256`.
+ * @returns {Promise<Object>} the upload: `id`, `file`, `status`, `sent`, `total`.
+ */
+export async function uploadCloudLora(sha256) {
+  return unwrap(apiClient.post(comfyUrl("/connections/cloud/loras"), { sha256 }));
+}
+
+/**
+ * Stop a running upload; nothing is added to the account.
+ *
+ * @param {string} id
+ * @returns {Promise<Object>} `{cancelled}`, false when it was no longer running.
+ */
+export async function cancelCloudLoraUpload(id) {
+  return unwrap(
+    apiClient.post(
+      comfyUrl(`/connections/cloud/loras/${encodeURIComponent(id)}/cancel`),
+    ),
+  );
+}
+
+/**
  * Rename a connection or move it to another address (#2194). Local owner only.
  * Moving a linked connection revokes its key first, since the key is bound to
- * the old address; link it again at the new one. 409 when another connection
- * has the address. Answers as `listComfyuiConnections`.
+ * the old address; link it again at the new one. 400 for an address not on
+ * this computer; 409 when another connection has the address. Answers as `listComfyuiConnections`.
  *
  * @param {string} id
  * @param {{name?: string, url?: string}} change
@@ -256,13 +312,14 @@ export async function removeComfyuiConnection(id) {
  *
  * Always resolves 200 whether or not it linked. `steps` is exactly four, in
  * order `reach`, `nodes`, `link`, `check`, each `{id, state, detail, reason}`
- * with `state` one of `done`, `failed`, `needs_you`, `not_run`.
+ * with `state` one of `done`, `failed`, `needs_you`, `not_run`. A connection
+ * not on this computer fails at `reach` with reason `other_computer`.
  * `can_install_pack` is true when this PixlStash carries the nodes and that
  * ComfyUI is on this computer, so {@link installComfyuiPack} can run.
  *
  * @param {string} id
  * @returns {Promise<{linked: boolean, link: Object, steps: Array<Object>,
- *   can_install_pack: boolean, exposure: ?string}>}
+ *   can_install_pack: boolean, exposure: ?("listening")}>}
  */
 export async function linkComfyuiConnection(id) {
   return unwrap(

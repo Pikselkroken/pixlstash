@@ -34,10 +34,11 @@ test.describe('selection rail', () => {
 
     await grid.selectCards(1)
     // One picture: named by what it shows, never by its file name, which is
-    // a property, folded until asked for.
-    await rail.getByRole('button', { name: 'Expand Properties' }).click()
+    // in the File section.
+    const openFile = rail.getByRole('button', { name: 'Expand File' })
+    if (await openFile.count()) await openFile.click()
     const file = rail
-      .locator('.rail-picture__props dt', { hasText: 'File' })
+      .locator('.rail-picture__props dt', { hasText: 'Name' })
       .locator('xpath=following-sibling::dd[1]')
     await expect(file).not.toHaveText('')
     await expect(title).not.toHaveText('')
@@ -46,8 +47,8 @@ test.describe('selection rail', () => {
     )
 
     // The rail's heart is the tile's heart.
-    const railHeart = rail.locator('.star-overlay__heart')
-    const tileHeart = first.locator('.star-overlay__heart')
+    const railHeart = rail.locator('.star-overlay__heart-button')
+    const tileHeart = first.locator('.star-overlay__heart-button')
     await railHeart.click()
     await expect(railHeart).toHaveAttribute('aria-pressed', 'true')
     await expect(tileHeart).toHaveAttribute('aria-pressed', 'true')
@@ -56,16 +57,16 @@ test.describe('selection rail', () => {
     await expect(railHeart).toHaveAttribute('aria-pressed', 'false')
     await expect(tileHeart).toHaveAttribute('aria-pressed', 'false')
 
-    // Collapse Properties, go through two pictures and back to one.
-    await rail.getByRole('button', { name: 'Collapse Properties' }).click()
-    await expect(rail.locator('.rail-picture__props')).toHaveCount(0)
+    // Fold File, go through two pictures and back to one.
+    await rail.getByRole('button', { name: 'Collapse File' }).click()
+    await expect(rail.locator('.rail-picture__props')).toBeHidden()
     await grid.thumbnails.nth(1).click({ modifiers: ['ControlOrMeta'] })
-    await expect(title).toHaveText('2 pictures')
+    await expect(title).toHaveText('2 pictures selected')
     await first.click({ modifiers: ['ControlOrMeta'] })
     await expect(
-      rail.getByRole('button', { name: 'Expand Properties' }),
+      rail.getByRole('button', { name: 'Expand File' }),
     ).toBeVisible()
-    await expect(rail.locator('.rail-picture__props')).toHaveCount(0)
+    await expect(rail.locator('.rail-picture__props')).toBeHidden()
 
     // Clear hands the rail back to the view.
     await rail.getByRole('button', { name: 'Clear the selection · Esc' }).click()
