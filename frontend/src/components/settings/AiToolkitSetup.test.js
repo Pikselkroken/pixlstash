@@ -302,7 +302,7 @@ describe("the folders, before Connect", () => {
     const w = await mountSetup();
 
     expect(byTestId(w, "ait-shelf-line").text()).toBe(
-      "Runs land in your model shelf's ai-toolkit folder. PixlStash adds this folder to the shelf when you connect, or else when the first run starts.",
+      "Runs land in the folder set above, under Trained LoRAs go to. PixlStash adds it to the model shelf when the first run starts.",
     );
   });
 });
@@ -410,7 +410,7 @@ describe("when connected", () => {
     expect(byTestId(w, "ait-datasets-writable").text()).toBe("writable");
     expect(byTestId(w, "ait-runs-count").text()).toBe("3 runs");
     expect(byTestId(w, "ait-shelf-line").text()).toBe(
-      "Runs land in your model shelf's ai-toolkit folder.",
+      "Runs land in the folder set above, under Trained LoRAs go to.",
     );
     // Connected: only the header link to the repository.
     expect(byTestId(w, "upstream-site-ai-toolkit").attributes("href")).toBe(

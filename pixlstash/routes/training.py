@@ -1390,8 +1390,8 @@ def create_router(server) -> APIRouter:
         path: str = Field(
             ...,
             description=(
-                "The shelf's ai-toolkit folder when one is registered, else the "
-                "checkout's output folder."
+                "The folder set for trained LoRAs, as "
+                "`GET /training/output-folder` answers it."
             ),
         )
         run_count: int = Field(..., description="Run folders it holds.")
@@ -2836,17 +2836,18 @@ def create_router(server) -> APIRouter:
         # The folder is created on the first job; until then the checkout must
         # be writable, since that is where it is created.
         writable_target = datasets if os.path.isdir(datasets) else repo
-        shelf = _shelf_source_folders()
-        runs_path = shelf[0] if shelf else os.path.join(repo, "output")
+        # Not the checkout's own output folder: every trainer's runs land in the
+        # one the owner sets (#4581).
+        target = training_output.status(server.hub, _config_dir())
         return {
             "datasets": {
                 "path": datasets,
                 "writable": os.access(writable_target, os.W_OK),
             },
             "runs": {
-                "path": runs_path,
-                "run_count": _count_runs(runs_path),
-                "on_shelf": bool(shelf),
+                "path": target["path"],
+                "run_count": _count_runs(target["path"]),
+                "on_shelf": target["chosen"],
             },
         }
 
@@ -2978,10 +2979,10 @@ def create_router(server) -> APIRouter:
             "Each is checked on this host first: the checkout must hold run.py and "
             "toolkit/, and the Python must be an executable in its .venv or venv, "
             "or the python3 AI-toolkit itself would use. Both null disconnects the "
-            "install. Linking a checkout puts its output folder on the model shelf "
-            "as its ai-toolkit folder when the shelf has none (not in Docker). The Python is the "
-            "trainer's argv[0] and the checkout its working directory, so only "
-            "this computer (loopback) may set them."
+            "install. Where trained LoRAs go is a setting of its own "
+            "(`/training/output-folder`). The Python is the trainer's argv[0] and "
+            "the checkout its working directory, so only this computer (loopback) "
+            "may set them."
         ),
     )
     def put_ai_toolkit_config(payload: AiToolkitConfigRequest, request: Request):
