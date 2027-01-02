@@ -530,6 +530,67 @@ describe("Toolbar - Recently changed stacks", () => {
   });
 });
 
+describe("Toolbar - the similarity sort's people", () => {
+  async function openPeople(chosen) {
+    const sortStore = useSortStore();
+    sortStore.setSortOptions([
+      { label: "Date Created", value: "DATE" },
+      { label: "Similarity", value: "CHARACTER_LIKENESS" },
+    ]);
+    sortStore.similarityCharacterOptions = [
+      { text: "Mira", value: "5" },
+      { text: "Juno", value: "6" },
+      { text: "Ada", value: "7" },
+    ];
+    sortStore.selectedSimilarityCharacter = chosen;
+    sortStore.selectedSort = "CHARACTER_LIKENESS";
+    const wrapper = mountToolbar();
+    await wrapper.find(".bar-split-menu").trigger("click");
+    return { sortStore, wrapper };
+  }
+  const people = (wrapper) =>
+    wrapper.findAll('[aria-label="Similarity to"][role="radiogroup"] [role="radio"]');
+  const state = (wrapper) =>
+    people(wrapper).map((row) => [
+      row.text(),
+      row.attributes("aria-checked"),
+      row.attributes("tabindex"),
+    ]);
+
+  it("says which person is chosen, and is one tab stop", async () => {
+    const { wrapper } = await openPeople("6");
+    expect(state(wrapper)).toEqual([
+      ["Mira", "false", "-1"],
+      ["Juno", "true", "0"],
+      ["Ada", "false", "-1"],
+    ]);
+  });
+
+  it("can be reached with Tab before anyone is chosen", async () => {
+    const { wrapper } = await openPeople(null);
+    expect(state(wrapper).map(([, checked, tab]) => [checked, tab])).toEqual([
+      ["false", "0"],
+      ["false", "-1"],
+      ["false", "-1"],
+    ]);
+  });
+
+  it("changes the person with an arrow and stays open, while a click closes it", async () => {
+    const { sortStore, wrapper } = await openPeople("6");
+    await people(wrapper)[1].trigger("keydown", { key: "ArrowDown" });
+    expect(sortStore.selectedSimilarityCharacter).toBe("7");
+    expect(state(wrapper)[2]).toEqual(["Ada", "true", "0"]);
+
+    // Any other key is not the group's.
+    await people(wrapper)[2].trigger("keydown", { key: "a" });
+    expect(sortStore.selectedSimilarityCharacter).toBe("7");
+
+    await people(wrapper)[0].trigger("click");
+    expect(sortStore.selectedSimilarityCharacter).toBe("5");
+    expect(people(wrapper)).toHaveLength(0);
+  });
+});
+
 describe("Toolbar - the Random sort (#3822)", () => {
   const options = [
     { label: "Date Created", value: "DATE" },

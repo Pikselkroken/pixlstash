@@ -456,7 +456,11 @@ describe("selecting Studio cards", () => {
     const bar = wrapper.findComponent(StudioSelectionBar);
     bar.vm.projectOpen = true;
     await flushPromises();
-    bar.findComponent(AddToEntityControl).vm.$emit("selected", { projectId: 9, action: "added" });
+    // Its row is a menu item, so the popover around it is a menu.
+    const picker = bar.findComponent(AddToEntityControl);
+    expect(picker.find(".ate-btn").attributes("role")).toBe("menuitem");
+    expect(picker.element.closest('[role="menu"]')?.getAttribute("aria-label")).toBe("Project");
+    picker.vm.$emit("selected", { projectId: 9, action: "added" });
     await flushPromises();
     expect(bar.vm.projectOpen).toBe(false);
     // The popover's menu takes the keyboard as the count menu does.

@@ -213,7 +213,7 @@ test.describe('bulk actions on a selection (#2324)', () => {
     await expect(sidebar.count(personRow)).toHaveText('0')
 
     await grid.openSelectionMenu()
-    await grid.selectionMenuPanel.getByRole('button', { name: 'Set character' }).click()
+    await grid.selectionMenuPanel.getByRole('menuitem', { name: 'Set character' }).click()
     const option = page.locator('.ate-menu.open').getByRole('option', { name: person.name })
     await option.click()
     await expect.poll(() => personPictures(apiContext, person.id)).toEqual(sorted(pics.ids))
@@ -234,7 +234,7 @@ test.describe('bulk actions on a selection (#2324)', () => {
     await selectSource(page, grid)
 
     await grid.openSelectionMenu()
-    await grid.selectionMenuPanel.getByRole('button', { name: 'Set project' }).click()
+    await grid.selectionMenuPanel.getByRole('menuitem', { name: 'Set project' }).click()
     await page.locator('.ate-menu.open').getByRole('option', { name: project.name }).click()
 
     await expect.poll(async () => {
@@ -287,7 +287,7 @@ test.describe('bulk actions on a selection (#2324)', () => {
     try {
       await grid.openSelectionMenu()
       await grid.selectionMenuPanel.locator('[data-group="adjust"] > .ctx-item').hover()
-      await grid.selectionMenuPanel.getByRole('button', { name: 'Rotate 3 photos right' }).click()
+      await grid.selectionMenuPanel.getByRole('menuitem', { name: 'Rotate 3 photos right' }).click()
 
       for (const id of pics.ids) {
         await expect.poll(async () => (await metadata(apiContext, id)).orientation).not.toBe(

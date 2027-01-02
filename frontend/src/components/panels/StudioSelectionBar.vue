@@ -85,7 +85,13 @@
           tooltip="Put in a project, or take out of one"
         />
       </template>
-      <div class="ctx-menu" tabindex="-1" @keydown="onMenuKeydown">
+      <div
+        class="ctx-menu"
+        role="menu"
+        aria-label="Project"
+        tabindex="-1"
+        @keydown="onMenuKeydown"
+      >
         <AddToEntityControl
           type="project"
           placement="right"

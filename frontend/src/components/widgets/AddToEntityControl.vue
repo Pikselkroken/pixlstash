@@ -19,6 +19,7 @@
       class="ate-btn"
       :class="{ 'ctx-item': flyout }"
       type="button"
+      :role="flyout ? 'menuitem' : undefined"
       :disabled="disabled"
       :aria-expanded="menuOpen"
       aria-haspopup="listbox"

@@ -148,6 +148,9 @@
                 :class="{
                   'tbm-toggle--pending': gbIsPendingSimilarityParameter,
                 }"
+                role="radiogroup"
+                aria-label="Similarity to"
+                @keydown="gbHandleSimilarityKeydown"
               >
                 <button
                   v-for="opt in sortStore.similarityCharacterOptions ?? []"
@@ -157,6 +160,9 @@
                     'gb-sim-btn--on': gbSimilarityCharacterModel === opt.value,
                   }"
                   type="button"
+                  role="radio"
+                  :aria-checked="gbSimilarityCharacterModel === opt.value"
+                  :tabindex="opt.value === gbSimilarityTabStop ? 0 : -1"
                   :disabled="!gbHasSimilarityOptions"
                   :title="opt.text"
                   @click="gbHandleSimilarityOptionClick(opt.value)"
@@ -437,6 +443,7 @@ import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { INBOX_PERIODS, useInboxStore } from "../../stores/useInboxStore";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
+import { arrowStep, tabStopId } from "../../utils/radioGroup.js";
 import {
   MAX_THUMBNAIL_SIZE_LEVEL,
   DEFAULT_THUMBNAIL_SIZE_LEVEL,
@@ -641,6 +648,15 @@ const gbSimilarityCharacterModel = computed({
   },
 });
 
+const gbSimilarityRows = computed(() =>
+  (sortStore.similarityCharacterOptions ?? []).map((opt) => ({
+    id: opt.value,
+  })),
+);
+const gbSimilarityTabStop = computed(() =>
+  tabStopId(gbSimilarityRows.value, gbSimilarityCharacterModel.value),
+);
+
 const gbStackThresholdOptions = [
   { label: "Very Loose", value: "0.92" },
   { label: "Loose", value: "0.95" },
@@ -720,7 +736,18 @@ function gbCloseSortMenuOnPick(sortValue) {
   }
 }
 
-function gbHandleSimilarityOptionClick(selectedValue) {
+// A click closes the menu; an arrow applies the person and leaves it open, as
+// in the list of orders above.
+function gbHandleSimilarityKeydown(event) {
+  const id = arrowStep(
+    event,
+    gbSimilarityRows.value,
+    gbSimilarityCharacterModel.value,
+  );
+  if (id !== undefined) gbHandleSimilarityOptionClick(id, false);
+}
+
+function gbHandleSimilarityOptionClick(selectedValue, closeMenu = true) {
   if (
     String(gbSortMenuModel.value || "").toUpperCase() === SIMILARITY_SORT_KEY_GB
   ) {
@@ -728,7 +755,7 @@ function gbHandleSimilarityOptionClick(selectedValue) {
       sortStore.selectedSimilarityCharacter = selectedValue;
     }
     gbCommitSortSelection(SIMILARITY_SORT_KEY_GB);
-    gbSortMenuOpen.value = false;
+    if (closeMenu) gbSortMenuOpen.value = false;
   }
 }
 
