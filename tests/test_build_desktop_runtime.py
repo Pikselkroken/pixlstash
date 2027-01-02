@@ -9,9 +9,11 @@ No network is touched: the downloads and pip are stubbed.
 
 import hashlib
 import importlib.util
+import io
 import runpy
 import site
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -113,6 +115,22 @@ def test_poisoned_cache_is_dropped_and_redownloaded(tmp_path, monkeypatch):
     assert result == dest_dir / "python"
     # The cache now holds the good, verified body.
     assert cached.read_bytes() == good_body
+
+
+def test_published_checksum_is_read_from_the_release_sha256sums(monkeypatch):
+    """Releases publish one SHA256SUMS file, not a checksum file per asset."""
+    name = build_desktop_runtime.pbs_asset_name(TRIPLE)
+    stripped = name.replace("install_only", "install_only_stripped")
+    sums = f"{'a' * 64}  {stripped}\n{'b' * 64}  {name}\n"
+
+    def fake_urlopen(url):
+        if url.endswith("/SHA256SUMS"):
+            return io.BytesIO(sums.encode())
+        raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+
+    monkeypatch.setattr(build_desktop_runtime.urllib.request, "urlopen", fake_urlopen)
+
+    assert build_desktop_runtime.fetch_expected_sha256(TRIPLE) == "b" * 64
 
 
 def test_wheel_install_takes_dependencies_from_pypi_and_keeps_torch(

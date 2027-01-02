@@ -218,7 +218,8 @@ jobs:
       # The app starts its backend as `python -m pixlstash.app` with this
       # interpreter, so import that module with it before anything is packaged
       # or attached. -I keeps the checkout's own pixlstash/ off sys.path, so the
-      # import is of the bundled copy.
+      # import is of the bundled copy. It also prints the Python and SQLite
+      # versions that ship.
       - name: Import the app with the bundled interpreter
         shell: bash
         env:
@@ -227,7 +228,7 @@ jobs:
           set -euo pipefail
           py=electron/resources/python/bin/python3
           if [ "$TARGET_OS" = win ]; then py=electron/resources/python/python.exe; fi
-          "$py" -I -c "import pixlstash.app as app; print('imported', app.__file__)"
+          "$py" -I -c "import sqlite3, sys, pixlstash.app as app; print('imported', app.__file__); print('Python', sys.version); print('SQLite', sqlite3.sqlite_version)"
       # The LGPL ffmpeg from our mirror release (ffmpeg-mirror.yml), pinned by
       # SHA256 in packaging/ffmpeg/ffmpeg_pin.json. Fails while the pin is a
       # placeholder. electron-builder signs it on macOS like the bundled Python.

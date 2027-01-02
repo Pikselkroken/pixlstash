@@ -36,8 +36,8 @@ from pathlib import Path
 
 # A pinned python-build-standalone release. Bump deliberately; the tag and the
 # CPython version must both exist as a published asset.
-PBS_RELEASE = "20250106"
-PYTHON_VERSION = "3.12.8"
+PBS_RELEASE = "20261211"
+PYTHON_VERSION = "3.12.16"
 
 # (os, arch) -> python-build-standalone target triple for the install_only build.
 PBS_TRIPLES = {
@@ -113,30 +113,37 @@ def _sha256_of(path: Path) -> str:
 def fetch_expected_sha256(triple: str) -> str:
     """Fetch the published SHA256 for the pinned python-build-standalone asset.
 
-    Every install_only asset ships a sibling ``<asset>.sha256`` sidecar in the
-    same release whose body is the raw hex digest (optionally
-    ``<digest>  <filename>``). We fetch and parse it so the tarball can be
-    verified against the upstream-published value before we trust it. Raises
-    ``SystemExit`` with context on any HTTP error or unparseable body so a build
-    fails loudly rather than shipping an unverified interpreter.
+    Each release publishes one ``SHA256SUMS`` file with a ``<digest>  <filename>``
+    line per asset. We fetch it and take the line for our asset so the tarball
+    can be verified against the upstream-published value before we trust it.
+    Raises ``SystemExit`` with context on any HTTP error, or when the file has no
+    usable digest for the asset, so a build fails loudly rather than shipping an
+    unverified interpreter.
     """
-    url = pbs_asset_url(triple) + ".sha256"
-    log(f"fetching checksum {url}")
+    name = pbs_asset_name(triple)
+    url = pbs_asset_url(triple).removesuffix(name) + "SHA256SUMS"
+    log(f"fetching checksums {url}")
     try:
         with urllib.request.urlopen(url) as resp:  # noqa: S310
-            body = resp.read().decode("utf-8", "strict").strip()
+            body = resp.read().decode("utf-8", "strict")
     except urllib.error.URLError as exc:
         raise SystemExit(
-            f"could not fetch the published SHA256 sidecar for the CPython "
-            f"asset ({url}): {exc}. Verify PBS_RELEASE={PBS_RELEASE} and "
-            f"PYTHON_VERSION={PYTHON_VERSION} point at a real published asset."
+            f"could not fetch the published SHA256SUMS for the CPython release "
+            f"({url}): {exc}. Verify PBS_RELEASE={PBS_RELEASE} points at a real "
+            f"published release."
         ) from exc
-    # The sidecar is either a bare hex digest or "<digest>  <filename>".
-    digest = body.split()[0] if body else ""
+    sums = {
+        fields[1]: fields[0]
+        for fields in map(str.split, body.splitlines())
+        if len(fields) == 2
+    }
+    digest = sums.get(name, "")
     if len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest.lower()):
         raise SystemExit(
-            f"published SHA256 sidecar at {url} did not contain a 64-char hex "
-            f"digest (got {body!r}). Refusing to proceed without a usable checksum."
+            f"published SHA256SUMS at {url} has no 64-char hex digest for {name}. "
+            f"Verify PYTHON_VERSION={PYTHON_VERSION} is published in "
+            f"PBS_RELEASE={PBS_RELEASE}. Refusing to proceed without a usable "
+            f"checksum."
         )
     return digest.lower()
 
@@ -147,7 +154,7 @@ def fetch_standalone_python(triple: str, dest_dir: Path, cache_dir: Path) -> Pat
     The python-build-standalone archive is pinned by version+release in its
     filename, so a cached copy is always valid for the same pins; we reuse it
     across builds instead of re-downloading ~30 MB every time. The download is
-    verified against the upstream-published ``.sha256`` sidecar **before** it is
+    verified against the upstream-published ``SHA256SUMS`` **before** it is
     trusted (and a previously cached copy is re-verified), so a truncated body,
     a 302-to-HTML, or a poisoned mirror cannot be cached and then fail
     confusingly at ``tarfile.open`` (or, worse, ship a tampered interpreter).
