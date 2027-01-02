@@ -326,7 +326,10 @@ character and set cover caches were bumped.
 #### ffmpeg runs as a separate program, never in-process
 
 `utils/image_processing/ffmpeg_utils.py` runs ffmpeg for the playable video
-copies, the waveform (#2807) and the sound of a filtered video. **ffmpeg is only ever a subprocess: never
+copies, the waveform (#2807) and the sound of a filtered video, and `has_sound_but_no_picture()` reads its
+stream listing when OpenCV read no frame from an imported video, so the import
+can say the file has sound but no picture (`SoundOnlyError`, a `ValueError`).
+Without ffmpeg it answers `False` and the file fails with the general reason. **ffmpeg is only ever a subprocess: never
 `import` or link it** (no PyAV, no `ctypes` into `libav*`), in the core or in a
 plugin. PixlStash's licence is its owner's to choose and ffmpeg's is not; a
 program driven over pipes and the command line stays a separate work. PyAV is

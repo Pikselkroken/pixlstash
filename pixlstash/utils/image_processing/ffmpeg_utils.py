@@ -1,5 +1,6 @@
 """ffmpeg, run as a separate program: playable copies and audio peaks (#2807),
-and the source's audio on a video an image plugin filtered.
+whether a file has sound but no picture, and the source's audio on a video an
+image plugin filtered.
 
 **ffmpeg only ever runs as a subprocess.** Never ``import`` or link it: no
 PyAV, no ``ctypes`` into ``libav*``, in the core or in any plugin. PixlStash's
@@ -81,6 +82,7 @@ _AUDIO_ENCODER = {
     ".mp4": ["-c:a", "aac", "-b:a", "192k"],
     ".webm": ["-c:a", "opus", "-strict", "-2", "-b:a", "128k"],
 }
+_VIDEO_STREAM = re.compile(r"Stream #\d+:\d+.*: Video:")
 # The demuxers that read each video extension PixlStash accepts
 # (``VIDEO_EXTENSIONS``). ffmpeg may open only these, and only local files, so
 # a crafted file cannot make it fetch a URL or follow a playlist (HLS, concat)
@@ -486,3 +488,29 @@ def audio_peaks(
     if top > 0:
         peaks = peaks / top
     return samples.size / _PEAK_SAMPLE_RATE, [round(float(p), 4) for p in peaks]
+
+
+def has_sound_but_no_picture(source: str) -> bool:
+    """Whether ffmpeg lists an audio stream in *source* and no video stream.
+
+    This names why OpenCV read no frame from a video, which OpenCV does not
+    say. ``False`` when there is no ffmpeg or the probe could not run, so the
+    caller gives its general reason.
+    """
+    if not ffmpeg_executable():
+        logger.info(
+            "No ffmpeg, so %s is not checked for sound without a picture.", source
+        )
+        return False
+    try:
+        probe = _run(_input(source), timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(
+            "ffmpeg could not list the streams of %s, so it is not checked for "
+            "sound without a picture: %s",
+            source,
+            exc,
+        )
+        return False
+    listing = probe.stderr.decode("utf-8", "replace")
+    return bool(_AUDIO_STREAM.search(listing)) and not _VIDEO_STREAM.search(listing)

@@ -60,7 +60,7 @@ import { apiClient } from "../utils/apiClient";
  *                                                                       cancelled_count, error, outcomes[] }
  *
  * PER-FILE OUTCOMES (#2512): each file is streamed with the client's own `key`,
- * and the status carries `outcomes[]` - `{ key, outcome, picture_id }` for every
+ * and the status carries `outcomes[]` - `{ key, outcome, picture_id, reason }` for every
  * file the import has decided, from `outcomes_from` on - so the grid's arriving
  * tiles can each show what became of their file while the import runs. The
  * pictures themselves still reach the grid through the broadcast above.
@@ -261,9 +261,10 @@ export async function cancelStaging({ backendUrl, stagingId }) {
  * @property {number|null} failedCount     Failed files (on completion).
  * @property {number|null} cancelledCount  Staged files never reached (cancelled run).
  * @property {string|null} error
- * @property {{key: string|null, outcome: string, picture_id: number|null}[]} outcomes
+ * @property {{key: string|null, outcome: string, picture_id: number|null, reason: string|null}[]} outcomes
  *   Per-file outcomes decided since `outcomesFrom`: `new`, `duplicate`,
- *   `scrapheaped` or `failed`.
+ *   `scrapheaped` or `failed`. A failed file's `reason` is `sound_only` (a
+ *   video file with sound but no picture) or `unreadable`.
  * @property {Object} raw
  *
  * The five counts are disjoint and sum to `total`; none is derived by subtracting

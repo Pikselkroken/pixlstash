@@ -25,7 +25,7 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import ImageUtils, SoundOnlyError
 
 
 logger = get_logger(__name__)
@@ -214,7 +214,11 @@ class PictureImportTask(BaseTask):
             release()
 
     def _record_outcome(
-        self, entry: dict, outcome: str, picture_id: Optional[int] = None
+        self,
+        entry: dict,
+        outcome: str,
+        picture_id: Optional[int] = None,
+        reason: Optional[str] = None,
     ) -> None:
         """Note one staged file's outcome for the live status (#2512).
 
@@ -223,12 +227,15 @@ class PictureImportTask(BaseTask):
                 client that streamed it.
             outcome: ``new``, ``duplicate``, ``scrapheaped`` or ``failed``.
             picture_id: The picture a duplicate or scrapheaped file matched.
+            reason: Why a ``failed`` file was not imported: ``sound_only`` (a
+                video with sound but no picture) or ``unreadable``.
         """
         self.outcomes.append(
             {
                 "key": entry.get("client_key"),
                 "outcome": outcome,
                 "picture_id": picture_id,
+                "reason": reason,
             }
         )
 
@@ -336,7 +343,7 @@ class PictureImportTask(BaseTask):
                     self._staging_id,
                 )
                 failed_count += 1
-                self._record_outcome(entry, "failed")
+                self._record_outcome(entry, "failed", reason="unreadable")
                 self._processed_count += 1
                 continue
 
@@ -353,7 +360,7 @@ class PictureImportTask(BaseTask):
                     exc,
                 )
                 failed_count += 1
-                self._record_outcome(entry, "failed")
+                self._record_outcome(entry, "failed", reason="unreadable")
                 self._processed_count += 1
                 continue
 
@@ -445,7 +452,15 @@ class PictureImportTask(BaseTask):
                     exc,
                 )
                 failed_count += 1
-                self._record_outcome(entry, "failed")
+                self._record_outcome(
+                    entry,
+                    "failed",
+                    reason=(
+                        "sound_only"
+                        if isinstance(exc, SoundOnlyError)
+                        else "unreadable"
+                    ),
+                )
             finally:
                 self._processed_count += 1
 

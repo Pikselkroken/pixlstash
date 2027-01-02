@@ -34,6 +34,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.comfyui_utilities import extract_generation_columns
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
@@ -61,6 +62,15 @@ Image.register_open(
     JpegImagePlugin.JpegImageFile,
     lambda prefix: prefix.startswith(b"\xff\xd8\xff"),
 )
+
+
+class SoundOnlyError(ValueError):
+    """A video file with sound but no picture, so there is nothing to show.
+
+    A ``ValueError`` like every file the reader cannot read, so a caller that
+    catches that still does. The import paths tell it apart to say why.
+    """
+
 
 THUMBNAIL_FORMAT = "WEBP"
 THUMBNAIL_EXTENSION = ".webp"
@@ -1798,11 +1808,17 @@ class ImageUtils:
             frame = VideoUtils.read_first_video_frame_bgr(full_path)
             rendered = ImageUtils.render_thumbnail(frame) if frame is not None else None
             if rendered is None:
+                # OpenCV does not say why it read no frame; ffmpeg, when there
+                # is one, says whether the file has a picture at all.
+                sound_only = frame is None and ffmpeg_utils.has_sound_but_no_picture(
+                    full_path
+                )
                 logger.error(
                     "Could not render a thumbnail from the first frame of %s "
-                    "(frame read: %s)",
+                    "(frame read: %s, sound but no picture: %s)",
                     full_path,
                     frame is not None,
+                    sound_only,
                 )
                 # Leave the library as a rejected import always has: without it.
                 try:
@@ -1813,6 +1829,8 @@ class ImageUtils:
                         full_path,
                         rm_err,
                     )
+                if sound_only:
+                    raise SoundOnlyError("The video has sound but no picture")
                 raise ValueError("Failed to read first frame from video")
             height, width = frame.shape[:2]
             thumbnail_bytes, bmp_w, bmp_h, crop = rendered
