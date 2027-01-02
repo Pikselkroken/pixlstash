@@ -13,14 +13,17 @@ import tempfile
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import Session, delete
 
 from pixlstash.db_models import (
     Character,
     Face,
     Picture,
+    PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    Project,
 )
 from pixlstash.server import Server
 
@@ -42,12 +45,12 @@ def client(server):
     return client
 
 
-NAMES = ("person", "in_set", "favourite", "loose", "deleted", "shared")
+NAMES = ("person", "in_set", "in_project", "favourite", "loose", "deleted", "shared")
 
 
 @pytest.fixture(scope="module")
 def library(server, client):
-    """A person, a set, a favourite, a loose, a scrapheaped and a shared picture.
+    """One picture each: person, set, project, favourite, loose, scrapheap, shared.
 
     Each picture has a twin that every view holding it holds too, and no test
     asks for: a listing that dropped ``id=`` would return the twin as well.
@@ -56,7 +59,8 @@ def library(server, client):
     def create(session: Session):
         person = Character(name="Someone")
         picture_set = PictureSet(name="Example set")
-        session.add_all([person, picture_set])
+        project = Project(name="Example project")
+        session.add_all([person, picture_set, project])
         pics = {}
         for twin in ("", "_twin"):
             pics.update(
@@ -65,6 +69,9 @@ def library(server, client):
                         file_path=f"view/person{twin}.png", score=4
                     ),
                     f"in_set{twin}": Picture(file_path=f"view/sub/in_set{twin}.png"),
+                    f"in_project{twin}": Picture(
+                        file_path=f"view/in_project{twin}.png"
+                    ),
                     f"favourite{twin}": Picture(
                         file_path=f"view/favourite{twin}.png", favourite=True
                     ),
@@ -90,10 +97,16 @@ def library(server, client):
                     set_id=picture_set.id, picture_id=pics[f"in_set{twin}"].id
                 )
             )
+            session.add(
+                PictureProjectMember(
+                    project_id=project.id, picture_id=pics[f"in_project{twin}"].id
+                )
+            )
         session.commit()
         return {
             "person_id": person.id,
             "set_id": picture_set.id,
+            "project_id": project.id,
             **{name: pic.id for name, pic in pics.items()},
         }
 
@@ -125,8 +138,14 @@ def library(server, client):
         session.exec(
             delete(PictureSetMember).where(PictureSetMember.set_id == made["set_id"])
         )
+        session.exec(
+            delete(PictureProjectMember).where(
+                PictureProjectMember.project_id == made["project_id"]
+            )
+        )
         session.exec(delete(Picture).where(Picture.id.in_(picture_ids)))
         session.exec(delete(PictureSet).where(PictureSet.id == made["set_id"]))
+        session.exec(delete(Project).where(Project.id == made["project_id"]))
         session.exec(delete(Character).where(Character.id == made["person_id"]))
         session.commit()
 
@@ -153,6 +172,9 @@ VIEWS = [
     ),
     pytest.param(
         lambda m: {"character_id": "UNASSIGNED"}, "loose", "person", id="unassigned"
+    ),
+    pytest.param(
+        lambda m: {"project_id": "UNASSIGNED"}, "loose", "in_project", id="no_project"
     ),
     pytest.param(
         lambda m: {"only_deleted": "true"}, "deleted", "loose", id="scrapheap"
@@ -208,3 +230,32 @@ def test_an_id_with_an_odd_digit_names_no_picture(client, library, view, holds, 
     )
     assert response.status_code == 200, response.text
     assert [row["id"] for row in response.json()] == [library[holds]]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/pictures", "/api/v1/pictures/count"])
+def test_the_no_project_view_does_not_list_its_ids_first(server, client, library, path):
+    """The grid asks for this view page by page, and every page would pay for a
+    list of all its pictures. A page reads the pictures in one statement."""
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(" ".join(statement.split()).lower())
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        response = client.get(
+            path,
+            params={
+                "project_id": "UNASSIGNED",
+                "stack_leaders_only": "true",
+                "fields": "grid",
+                "limit": 1,
+            },
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert response.status_code == 200, response.text
+    assert any("from pictureprojectmember" in sql for sql in statements)
+    assert not [sql for sql in statements if "_pixlstash_find_id_scope" in sql]
