@@ -60,6 +60,7 @@ import { listPicturePlugins, runPicturePlugin } from "../../api/pictures";
 import { fileFinishedTakes } from "../../api/studio";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { errorMessage } from "../../utils/apiError";
+import { pluginRunErrors } from "../../utils/pluginRun";
 
 /**
  * The picture plugins a take is finished with, first step first. `skin_detail`
@@ -130,13 +131,12 @@ async function finish() {
     // A take the filter failed on comes back as itself too, which says nothing
     // about its colour: it is reported, and the others are filed.
     const errors = answer?.errors ?? [];
-    const failed = new Set(errors.map((e) => e?.index));
+    const { places: failed, why } = pluginRunErrors(errors);
     const outputs = (answer?.output_picture_ids ?? []).map((pictureId, i) => ({
       picture_id: failed.has(i) ? null : pictureId,
       from_picture_id: ids[i],
     }));
     if (errors.length) {
-      const why = errors[0]?.details?.error || errors[0]?.message || "";
       console.warn("The finishing step failed on some takes", props.sceneId, ids, errors);
       noticeStore.error(
         `Couldn't finish ${failed.size === 1 ? "one take" : `${failed.size} takes`}. ${why}`.trim(),

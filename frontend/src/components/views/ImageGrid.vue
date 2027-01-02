@@ -1536,6 +1536,7 @@ import {
 } from "../../utils/characterCreateFlow.js";
 import CharacterEditor from "../editors/CharacterEditor.vue";
 import PictureSetEditor from "../editors/PictureSetEditor.vue";
+import { pluginRunErrors } from "../../utils/pluginRun";
 import { nextSetAppearance } from "../../utils/setAppearance.js";
 import { smartSetSummary } from "../../utils/smartSets.js";
 import { getEntityProjectIds } from "../../utils/projectMembership.js";
@@ -2192,15 +2193,44 @@ async function runPluginWithParameters(
     // walking the output hashes (`image_plugins/service.py`), so two sources
     // that filter down to the same image report the same picture id twice -
     // and the sentence counts pictures in the library, not outputs produced.
-    const duplicateIds = Array.isArray(res?.duplicate_picture_ids)
-      ? res.duplicate_picture_ids
-      : [];
-    const duplicateCount = new Set(duplicateIds).size;
+    const duplicateIds = new Set(res?.duplicate_picture_ids ?? []);
+    const outputIds = res?.output_picture_ids ?? [];
+    // A picture the filter failed on comes back as itself, and the server lists
+    // it as a duplicate too. An error on a picture that did come out is a part
+    // left alone, such as a face Skin detail could not draw on.
+    // A skipped animated picture has an error as well, and was reported above.
+    const skippedIds = new Set((res?.skipped ?? []).map((s) => s.picture_id));
+    const { places, why } = pluginRunErrors(
+      (res?.errors ?? []).filter((e) => !skippedIds.has(outputIds[e?.index])),
+    );
+    const failed = new Set(
+      [...places].filter(
+        (i) => outputIds[i] == null || outputIds[i] === pictureIds[i],
+      ),
+    );
+    const duplicateCount = new Set(
+      outputIds.filter((id, i) => duplicateIds.has(id) && !failed.has(i)),
+    ).size;
+    const label =
+      availablePlugins.value.find((plugin) => plugin?.name === pluginName)
+        ?.display_name || pluginName;
+    if (places.size) {
+      console.warn(
+        "The filter reported errors",
+        pluginName,
+        pictureIds,
+        res.errors,
+      );
+      const images = failed.size === 1 ? "1 image" : `${failed.size} images`;
+      const text = failed.size
+        ? `${label} failed on ${images}. ${why}`.trim()
+        : `${label}: ${why}`;
+      // A warning when the rest of the run worked.
+      const level = createdIds.length || duplicateCount ? "warning" : "error";
+      noticeStore[level](text, { key: `plugin-run-failed:${pluginName}` });
+    }
     if (duplicateCount) {
       const subject = duplicateCount === 1 ? "image is" : "images are";
-      const label =
-        availablePlugins.value.find((plugin) => plugin?.name === pluginName)
-          ?.display_name || pluginName;
       noticeStore.info(
         `${label}: ${duplicateCount} ${subject} already in your library`,
         // Keyed per plugin, not globally: a second run of the SAME filter is a

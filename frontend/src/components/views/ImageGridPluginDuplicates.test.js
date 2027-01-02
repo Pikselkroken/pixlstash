@@ -70,6 +70,10 @@ import ImageGrid from "./ImageGrid.vue";
 /** Keyed by plugin name - what `POST /pictures/plugins/{name}` answers. */
 let pluginResponses = {};
 
+// Named wherever a store is read. A timer of an earlier test's grid can call one
+// of its stores, and that makes the earlier test's Pinia the active one again.
+let pinia;
+
 const showRunResult = vi.fn();
 const showPicture = vi.fn();
 
@@ -77,6 +81,7 @@ function mountGrid() {
   const wrapper = mount(ImageGrid, {
     shallow: true,
     global: {
+      plugins: [pinia],
       // The lightbox, as far as a finished filter run reaches into it.
       stubs: {
         Lightbox: {
@@ -108,11 +113,12 @@ async function runPlugin(wrapper, pluginName, pictureIds = [42], extra = {}) {
 }
 
 function notices() {
-  return useNoticeStore().notices;
+  return useNoticeStore(pinia).notices;
 }
 
 beforeEach(() => {
-  setActivePinia(createPinia());
+  pinia = createPinia();
+  setActivePinia(pinia);
   apiGet.mockReset();
   apiPost.mockReset();
   apiGet.mockImplementation(async (url) => {
@@ -332,6 +338,29 @@ describe("ImageGrid - animated pictures a plugin run left out", () => {
     expect(notices().map((n) => n.count)).toEqual([1, 1]);
     wrapper.unmount();
   });
+
+  it("does not report a skipped picture as failed too", async () => {
+    // The server lists the skipped picture's error with the real failures.
+    pluginResponses.blur = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [44],
+      output_picture_ids: [9, 43, 44],
+      skipped: [{ picture_id: 43, reason: tooLarge }],
+      errors: [
+        { index: 1, message: `Skipped animated picture 43: ${tooLarge}` },
+        { index: 2, message: "Blur failed.", details: { error: "bad mask" } },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur", [42, 43, 44]);
+
+    expect(notices().map((n) => n.text)).toEqual([
+      `Skipped 1 animated picture: ${tooLarge}`,
+      expect.stringMatching(/ failed on 1 image\. bad mask$/),
+    ]);
+    wrapper.unmount();
+  });
 });
 
 // A plugin reads each picture's stored description as its caption. Grid rows
@@ -346,6 +375,121 @@ describe("ImageGrid - a plugin run's captions", () => {
     );
     expect(body.picture_ids).toEqual([42, 43]);
     expect(body).not.toHaveProperty("captions");
+    wrapper.unmount();
+  });
+});
+
+// A filter that fails on a picture hands back a copy of it and reports an
+// error. The server then lists that picture as its own output, and among the
+// duplicates, so the answer has to be read by place: `output_picture_ids[i]`
+// is what came out of `picture_ids[i]`.
+describe("ImageGrid - pictures a plugin run failed on", () => {
+  const offline = "Cannot reach https://huggingface.co.";
+  const failure = (index, message = offline) => ({
+    plugin: "auto_crop",
+    index,
+    message: "Failed to crop",
+    details: { error: message },
+  });
+  const shown = () => notices().map((n) => [n.level, n.text]);
+
+  it("says the filter failed, not that the pictures are in the library", async () => {
+    pluginResponses.auto_crop = {
+      status: "success",
+      created_picture_ids: [],
+      duplicate_picture_ids: [42, 43, 44],
+      output_picture_ids: [42, 43, 44],
+      errors: [failure(0), failure(1), failure(2)],
+    };
+    const wrapper = mountGrid();
+    // The grid selects by string ids; the server answers with numbers.
+    await runPlugin(wrapper, "auto_crop", ["42", "43", "44"]);
+
+    expect(shown()).toEqual([
+      ["error", `Auto Crop failed on 3 images. ${offline}`],
+    ]);
+    wrapper.unmount();
+  });
+
+  it("says each thing once when some were made, some known and some failed", async () => {
+    // 42 made picture 9, 43 gave picture 7 again, 44 failed, and 45 came back
+    // unchanged without an error.
+    pluginResponses.auto_crop = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [7, 44, 45],
+      output_picture_ids: [9, 7, 44, 45],
+      errors: [failure(2)],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "auto_crop", [42, 43, 44, 45]);
+
+    expect(shown()).toEqual([
+      // A warning: the rest of the run worked.
+      ["warning", `Auto Crop failed on 1 image. ${offline}`],
+      ["info", "Auto Crop: 2 images are already in your library"],
+    ]);
+    wrapper.unmount();
+  });
+
+  it("still counts a failed picture that another output turned out to be", async () => {
+    pluginResponses.auto_crop = {
+      status: "success",
+      created_picture_ids: [],
+      duplicate_picture_ids: [42, 42],
+      output_picture_ids: [42, 42],
+      errors: [failure(0)],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "auto_crop", [42, 43]);
+
+    expect(shown()).toEqual([
+      ["warning", `Auto Crop failed on 1 image. ${offline}`],
+      ["info", "Auto Crop: 1 image is already in your library"],
+    ]);
+    wrapper.unmount();
+  });
+
+  it("counts a picture once, however many errors it has", async () => {
+    pluginResponses.auto_crop = {
+      status: "success",
+      created_picture_ids: [],
+      duplicate_picture_ids: [42],
+      output_picture_ids: [42],
+      errors: [
+        { index: 0, message: "A face of Ann was left as it was: too small" },
+        { index: 0, message: "A face of Bo was left as it was: too small" },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "auto_crop");
+
+    expect(shown()).toEqual([
+      [
+        "error",
+        "Auto Crop failed on 1 image. A face of Ann was left as it was: too small",
+      ],
+    ]);
+    wrapper.unmount();
+  });
+
+  it("gives only the reason when the picture was still made", async () => {
+    // Skin detail draws one face and leaves another: a picture came out.
+    pluginResponses.auto_crop = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9],
+      errors: [
+        { index: 0, message: "A face of Ann was left as it was: too small" },
+      ],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "auto_crop");
+
+    expect(shown()).toEqual([
+      ["warning", "Auto Crop: A face of Ann was left as it was: too small"],
+    ]);
     wrapper.unmount();
   });
 });

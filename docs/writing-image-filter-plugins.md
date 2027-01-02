@@ -191,7 +191,8 @@ self.report_error(error_callback, index=idx, message="Failed",
 Both are no-ops when the callback is `None`, so they are always safe to call.
 
 **A run that worked but left something out is a notice, not an error.** An error
-marks its output as failed: the Studio drops that take. When the output is good
+marks its output as failed: the grid says the filter failed on that picture, and
+the Studio drops that take. When the output is good
 but missing something, such as the sound of a video, set `reports_notices = True`
 and declare a `notice_callback` keyword in `run` (and `run_video`, if you have it):
 
