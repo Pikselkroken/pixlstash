@@ -1014,7 +1014,9 @@ def import_derived_outputs(
     """Import encoded outputs as new pictures derived from ``sources``.
 
     One output per source, in order. A reference-folder source gets its output
-    written beside the original as ``{stem}_edit{n}{ext}``; set and project
+    written beside the original as ``{stem}_edit{n}{ext}``, in the folder of
+    the path :meth:`Vault.library_picture_path` checks (a source it refuses
+    gets a library picture instead); set and project
     memberships are copied from the source, ``source_picture_id`` is set on new
     outputs, and with ``stack`` each output goes to the top of its source's
     stack. Shared by the image plugins and the Open-with edit copies.
@@ -1037,8 +1039,12 @@ def import_derived_outputs(
             pic.reference_folder_id is not None
             and pic.file_path
             and os.path.isabs(pic.file_path)
+            and (source_path := server.vault.library_picture_path(pic.file_path))
         ):
-            output_dirs.append(os.path.dirname(pic.file_path))
+            # The folder of the checked path, not of the row: the kernel follows
+            # a symlink before applying a `..` after it, so the row's own folder
+            # can be one the check never saw.
+            output_dirs.append(os.path.dirname(source_path))
             reference_folder_ids.append(pic.reference_folder_id)
             raw = pic.original_file_name or os.path.basename(pic.file_path)
             source_file_names.append(os.path.splitext(raw)[0] if raw else None)

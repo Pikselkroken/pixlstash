@@ -3607,6 +3607,55 @@ def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path
     assert lexically_within(os.path.join(root, "a", "b.png"), [root])
 
 
+@pytest.mark.parametrize("run", ["plugin", "comfyui"])
+def test_an_edit_is_written_in_the_folder_its_original_was_checked_in(
+    server, tmp_path, monkeypatch, run
+):
+    """The row `link/../x.png`, with `link` an owner's symlink in the reference
+    folder pointing outside it, is checked as `x.png` in the folder. The
+    kernel takes `link/..` through the link, so an edit written beside the row
+    as stored would land beside the link's target."""
+    from pixlstash.image_plugins.service import import_derived_outputs
+    from pixlstash.services import comfyui_service
+
+    folder = tmp_path / "refs"
+    _write_png(str(folder / "x.png"))
+    target = tmp_path / "outside" / "photos"
+    target.mkdir(parents=True)
+    try:
+        (folder / "link").symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    pic_id = _add_picture(
+        server,
+        os.path.join(str(folder), "link", "..", "x.png"),
+        _add_reference_folder(server, str(folder)),
+    )
+    buf = BytesIO()
+    Image.new("RGB", (8, 8), (10, 120, 200)).save(buf, format="PNG")
+    data = buf.getvalue()
+
+    if run == "plugin":
+        source = server.vault.db.run_task(lambda s: s.get(Picture, pic_id))
+        import_derived_outputs(server, [source], [(data, ".png")], stack=False)
+    else:
+        monkeypatch.setattr(
+            comfyui_service,
+            "_wait_for_comfyui_outputs",
+            lambda *_a, **_k: ([{"filename": "result.png"}], None),
+        )
+        monkeypatch.setattr(
+            comfyui_service, "_download_comfyui_image", lambda *_a, **_k: (data, ".png")
+        )
+        comfyui_service._process_comfyui_outputs(
+            server, "http://comfy.invalid", "test-edit-folder", None, None, pic_id
+        )
+
+    assert sorted(os.listdir(tmp_path / "outside")) == ["photos"]
+    assert os.listdir(target) == []
+    assert (folder / "x_edit1.png").is_file()
+
+
 def test_an_owner_symlink_with_a_dotdot_row_is_not_served_outside_the_library(
     server, tmp_path
 ):

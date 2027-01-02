@@ -2640,8 +2640,13 @@ def _process_comfyui_outputs(
                 and src_pic.reference_folder_id is not None
                 and src_pic.file_path
                 and os.path.isabs(src_pic.file_path)
+                and (
+                    source_path := pinned_server.vault.library_picture_path(
+                        src_pic.file_path
+                    )
+                )
             ):
-                output_dir = os.path.dirname(src_pic.file_path)
+                output_dir = os.path.dirname(source_path)
                 ref_folder_id = src_pic.reference_folder_id
                 raw = src_pic.original_file_name or os.path.basename(src_pic.file_path)
                 source_file_stem = os.path.splitext(raw)[0] if raw else None
