@@ -237,6 +237,9 @@ class WsBroadcasterMixin:
                 EventType.CHANGED_WORKFLOWS,
                 # A model is not a picture either: the shelf is machine-wide.
                 EventType.MODELS_ARRIVED,
+                # The purged pictures have left every grid; their files are
+                # what the owner is told about.
+                EventType.PURGE_FILES_KEPT,
             )
             or event_type in _WS_SNAPSHOT_EVENT_TYPES
         )
@@ -436,6 +439,12 @@ class WsBroadcasterMixin:
                 "event": event_type.name,
                 "model_ids": [int(i) for i in (info.get("model_ids") or [])],
                 "from_downloads": info.get("from_downloads") is True,
+            }
+        elif event_type == EventType.PURGE_FILES_KEPT:
+            payload = {
+                "type": "purge_files_kept",
+                "event": event_type.name,
+                "count": int(data["count"]),
             }
         elif event_type in _WS_SNAPSHOT_EVENT_TYPES:
             info = data if isinstance(data, dict) else {}

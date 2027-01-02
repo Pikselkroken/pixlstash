@@ -44,3 +44,8 @@ class EventType(Enum):
     # was paused to make room, or a lease carries a new warning. Machine-level
     # like VRAM_OOM; the SPA re-reads ``resources`` on GET /workers/progress.
     RESOURCE_LEASE = auto()
+    # Delete forever purged pictures whose files it did not confirm removed, so
+    # those files may still be on disk. Sent after the removal, which runs once
+    # the response has gone; carries a count, and the server log names the
+    # files and why each stayed.
+    PURGE_FILES_KEPT = auto()

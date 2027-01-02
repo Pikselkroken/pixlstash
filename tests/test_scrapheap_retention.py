@@ -39,6 +39,7 @@ from pixlstash.db_models import (
     ReferenceFolder,
     User,
 )
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.services import scrapheap_service, workflow_ghost_service
 from pixlstash.tasks import base_task_finder as base_task_finder_module
@@ -2222,6 +2223,46 @@ def test_failed_removal_corrects_the_ledger_to_file_kept(server, tmp_path, monke
         "a file that was NOT destroyed must be logged file_removed=False so "
         "restore can bring the picture back"
     )
+
+
+def test_failed_removal_tells_the_owner_after_the_purge(server, tmp_path, monkeypatch):
+    """Delete forever answers before it removes any file, so a file it could
+    not remove reaches the owner only as a ``PURGE_FILES_KEPT`` event. A purge
+    that removes every file raises none."""
+    kept = []
+
+    def _listen(event_type, data):
+        if event_type is EventType.PURGE_FILES_KEPT:
+            kept.append(data)
+
+    server.vault.add_event_listener(_listen)
+    client = _client(server)
+
+    gone_id, gone = _make_reference_picture(
+        server, str(tmp_path / "gone"), "gone.png", allow_delete=True
+    )
+    assert client.delete(f"/pictures/{gone_id}").status_code == 200
+    assert _delete_forever(client, False)["deleted_count"] == 1
+    assert not os.path.isfile(gone)
+    assert kept == [], "every file went, so there is nothing to tell"
+
+    stuck_id, stuck = _make_reference_picture(
+        server, str(tmp_path / "stuck"), "stuck.png", allow_delete=True
+    )
+    assert client.delete(f"/pictures/{stuck_id}").status_code == 200
+    real_remove = os.remove
+
+    def _deny(target, *a, **kw):
+        if str(target) == stuck:
+            raise PermissionError(errno.EACCES, "Permission denied", target)
+        return real_remove(target, *a, **kw)
+
+    monkeypatch.setattr(os, "remove", _deny)
+    assert _delete_forever(client, False)["deleted_count"] == 1
+    monkeypatch.undo()
+
+    assert os.path.isfile(stuck), "the file survived, which is the premise"
+    assert kept == [{"count": 1}]
 
 
 def test_failed_removal_never_downgrades_another_purges_ledger_row(

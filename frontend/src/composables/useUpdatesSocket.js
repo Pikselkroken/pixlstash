@@ -767,6 +767,16 @@ export function useUpdatesSocket({
         // And the folders' counts, which a scan that found them has changed.
         const modelFolders = useModelFoldersStore();
         if (modelFolders.loaded) modelFolders.refresh({ quiet: true });
+      } else if (payload?.type === "purge_files_kept" && !isReadOnly.value) {
+        // Delete forever answers before it removes any file, and Auto-empty
+        // runs unwatched, so this is the only word of the files that stayed.
+        noticeStore.push({
+          level: "warning",
+          text:
+            payload.count === 1
+              ? "A picture was deleted forever, but its file could not be removed; the server log says why."
+              : `${payload.count} pictures were deleted forever, but their files could not be removed; the server log says why.`,
+        });
       } else if (payload?.type === "snapshot_created" && !isReadOnly.value) {
         snapshotsStore.onSnapshotCreated();
       } else if (payload?.type === "snapshot_deleted" && !isReadOnly.value) {

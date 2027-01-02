@@ -2332,6 +2332,9 @@ def remove_picture_files_and_reconcile_ledger(
             owned_path_shas,
             priority=DBPriority.IMMEDIATE,
         )
+        # Delete forever has answered before this runs, and Auto-empty runs
+        # unwatched, so this is the owner's only word that the files stayed.
+        vault.notify(EventType.PURGE_FILES_KEPT, {"count": len(unconfirmed)})
 
 
 # ── Vault wrappers (the thin bridge to the DB work-queue) ─────────────────────

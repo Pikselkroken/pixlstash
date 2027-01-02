@@ -324,6 +324,28 @@ def _hub_with(ws):
     return hub
 
 
+def test_purge_files_kept_carries_the_count():
+    """The owner's tab words its notice from the count."""
+    sent = []
+
+    class _Ws:
+        async def send_json(self, payload):
+            sent.append(payload)
+
+    hub = _hub_with(_Ws())
+    asyncio.run(hub._broadcast_ws_event(EventType.PURGE_FILES_KEPT, {"count": 2}))
+
+    assert sent == [
+        {
+            "type": "purge_files_kept",
+            "event": "PURGE_FILES_KEPT",
+            "count": 2,
+            "source": "external",
+            "origin_client_id": None,
+        }
+    ]
+
+
 def test_a_broadcast_that_raises_is_logged_with_its_event(caplog):
     """The broadcast runs on the websocket loop from a worker thread; its
     exception lands on a future no caller holds, so it must log itself."""

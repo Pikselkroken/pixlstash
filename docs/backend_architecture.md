@@ -6704,6 +6704,7 @@ when that is felt.
 | `CHANGED_WORKFLOWS`      | ✓ broadcast |
 | `MODELS_ARRIVED`         | ✓ broadcast |
 | `RESOURCE_LEASE`         | ✓ broadcast |
+| `PURGE_FILES_KEPT`       | ✓ broadcast |
 <!-- AUTOGEN:end name="events" -->
 
 - Events are published from `Vault` whenever a task or domain operation completes; the broadcaster in `server.py` fans the filtered subset out to **owner-level** connected clients (see WebSocket authentication below).

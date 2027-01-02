@@ -377,6 +377,9 @@ def test_event_types_fully_classified():
             # Models moved onto the shelf from the Downloads folder. The shelf
             # is machine-wide, so no grid filter applies.
             EventType.MODELS_ARRIVED.name,
+            # Delete forever left files on disk. The pictures are already gone
+            # from every grid, so no grid filter applies.
+            EventType.PURGE_FILES_KEPT.name,
             # Captions changed; carries the picture ids.
             EventType.CHANGED_DESCRIPTIONS.name,
             # Snapshot and restore lifecycle: they carry snapshot or restore

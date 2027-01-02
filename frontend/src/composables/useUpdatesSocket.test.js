@@ -1451,6 +1451,26 @@ describe("useUpdatesSocket: models_arrived", () => {
   });
 });
 
+describe("useUpdatesSocket: purge_files_kept", () => {
+  it("warns how many purged pictures left their files on disk", () => {
+    connect();
+    receive({ type: "purge_files_kept", count: 3 });
+    receive({ type: "purge_files_kept", count: 1 });
+
+    const notices = useNoticeStore().notices;
+    expect(notices.map((n) => [n.level, n.text])).toEqual([
+      [
+        "warning",
+        "3 pictures were deleted forever, but their files could not be removed; the server log says why.",
+      ],
+      [
+        "warning",
+        "A picture was deleted forever, but its file could not be removed; the server log says why.",
+      ],
+    ]);
+  });
+});
+
 describe("useUpdatesSocket: workflows_changed (#1696)", () => {
   afterEach(() => vi.useRealTimers());
 
