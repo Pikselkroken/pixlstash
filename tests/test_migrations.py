@@ -3866,7 +3866,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3875,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
@@ -3909,3 +3908,46 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
                 "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
             ).fetchall()
         assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_fills_tag_count_from_a_populated_vault():
+    """Each tag gets its pictures outside the Scrapheap and its binned ones, and
+    a pending-retag sentinel gets no row. A tag row whose picture is gone (99)
+    counts nothing. The downgrade drops the table and its triggers, so the tag
+    rows below go in without them."""
+    previous = "0180_merge_reference_sets_and_face_frame_time"
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert not _has_table(conn, "tag_count")
+            for picture_id, deleted in ((1, 0), (2, 0), (3, 1)):
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    id=picture_id,
+                    file_path=f"{picture_id}.png",
+                    deleted=deleted,
+                )
+            for picture_id, tag in (
+                (1, "shared"),
+                (2, "shared"),
+                (3, "shared"),
+                (3, "binned-only"),
+                (1, "__tag"),
+                (2, "__tag:wd14"),
+                (99, "shared"),
+                (99, "gone"),
+            ):
+                insert_minimal_row(conn, "tag", picture_id=picture_id, tag=tag)
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = set(conn.execute("SELECT tag, pictures, binned FROM tag_count"))
+    assert rows == {("shared", 2, 1), ("binned-only", 0, 1)}

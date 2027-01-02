@@ -37,17 +37,18 @@ from xml.sax.saxutils import escape
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlmodel import delete, select
+from sqlmodel import delete, select, text
 
 from pixlstash.db_models import (
     LibrarySettings,
     Operation,
     Picture,
     Tag,
+    TagCount,
     TagGroup,
     TagGroupMember,
 )
-from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, is_tag_sentinel
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service, tag_group_service
 from pixlstash.services.operation_log_service import record_payload_operation_in_session
@@ -1389,6 +1390,87 @@ def test_a_share_links_tag_list_counts_only_its_own_pictures(client, server):
 
     assert counts(bearer_client(server, token))["scope-count"] == 1
     assert counts(client)["scope-count"] == 2
+
+
+def _tag_counts(server):
+    """``tag_count``'s rows that count a picture, and the same counts made from
+    the tag rows: ``{tag: (pictures outside the Scrapheap, binned pictures)}``."""
+
+    def _read(session):
+        stored = {
+            row.tag: (row.pictures, row.binned)
+            for row in session.exec(select(TagCount)).all()
+            if row.pictures or row.binned
+        }
+        live = {}
+        rows = session.exec(
+            select(Tag.tag, Picture.deleted).join(Picture, Picture.id == Tag.picture_id)
+        ).all()
+        for tag, deleted in rows:
+            if not is_tag_sentinel(tag):
+                kept, binned = live.get(tag, (0, 0))
+                live[tag] = (kept + (not deleted), binned + bool(deleted))
+        return stored, live
+
+    return server.vault.db.run_task(_read)
+
+
+def test_tag_count_follows_every_write_to_tags_and_pictures(client, server):
+    """``tag_count`` matches the tag rows after a tag is added, removed and
+    renamed and after a picture is binned, restored and deleted forever. A
+    pending-retag sentinel gets no row."""
+    kept = _upload(client)
+    other = _upload(client)
+    _seed_tags(server, kept, ["tc-a", "tc-b"])
+    _seed_tags(server, other, ["tc-a"])
+
+    def check(expected):
+        stored, live = _tag_counts(server)
+        assert stored == live
+        assert {t: stored.get(t) for t in expected} == expected
+
+    check({"tc-a": (2, 0), "tc-b": (1, 0)})
+    assert (
+        client.post(f"{API}/pictures/{other}/tags", json={"tag": "tc-c"}).status_code
+        == 200
+    )
+    tag_b = server.vault.db.run_task(
+        lambda session: session.exec(
+            select(Tag.id).where(Tag.picture_id == kept, Tag.tag == "tc-b")
+        ).one()
+    )
+    assert client.delete(f"{API}/pictures/{kept}/tags/{tag_b}").status_code == 200
+    check({"tc-b": None, "tc-c": (1, 0)})
+
+    def _rename(session):
+        # As a migration renames a tag (0063).
+        session.exec(text("UPDATE tag SET tag = 'tc-d' WHERE tag = 'tc-c'"))
+        session.commit()
+
+    server.vault.db.run_task(_rename)
+    _seed_tags(server, kept, [f"{TAG_PENDING_SENTINEL}:tc"])
+    check({"tc-c": None, "tc-d": (1, 0), f"{TAG_PENDING_SENTINEL}:tc": None})
+
+    assert client.delete(f"{API}/pictures/{other}").status_code == 200
+    check({"tc-a": (1, 1), "tc-d": (0, 1)})
+    restored = client.post(
+        f"{API}/pictures/scrapheap/restore", json={"picture_ids": [other]}
+    )
+    assert restored.status_code == 200, restored.text
+    check({"tc-a": (2, 0), "tc-d": (1, 0)})
+
+    assert client.delete(f"{API}/pictures/{other}").status_code == 200
+    preview = client.post(
+        f"{API}/pictures/scrapheap/delete-preview", json={"ids": [other]}
+    )
+    assert preview.status_code == 200, preview.text
+    purged = client.request(
+        "DELETE",
+        f"{API}/pictures/scrapheap",
+        json={"picture_ids": [other], "confirm_token": preview.json()["confirm_token"]},
+    )
+    assert purged.status_code == 200, purged.text
+    check({"tc-a": (1, 0), "tc-d": None})
 
 
 def test_the_listing_answers_by_group_none_and_all(client, server):

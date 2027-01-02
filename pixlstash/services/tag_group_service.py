@@ -32,7 +32,12 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Picture, TagGroup, TagGroupMember
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.operation import TARGET_TAG_GROUP
-from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag, is_tag_sentinel
+from pixlstash.db_models.tag import (
+    TAG_PENDING_SENTINEL,
+    Tag,
+    TagCount,
+    is_tag_sentinel,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
 from pixlstash.services.operation_log_service import (
@@ -86,12 +91,11 @@ class TagGroupError(Exception):
 
 
 def _library_tags_stmt():
-    """Every distinct tag some picture carries, pending-retag sentinels excluded."""
-    return (
-        select(Tag.tag)
-        .distinct()
-        .where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
-    )
+    """Every tag some picture carries, in the Scrapheap or not.
+
+    ``tag_count`` has no row for a pending-retag sentinel.
+    """
+    return select(TagCount.tag).where(TagCount.pictures + TagCount.binned > 0)
 
 
 def read_map_in_session(session: Session) -> dict[str, Any]:
@@ -152,44 +156,33 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
     member row names; *pictures* to the pictures a select of ids names.
     Pending-retag sentinels and pictures in the Scrapheap never count, and a
     tag only binned pictures carry is left out.
+    Without *pictures* it reads the counts ``tag_count`` keeps; with it, the tag
+    rows of those pictures.
     """
+    if pictures is None:
+        stored = select(
+            TagCount.tag.label("tag"), TagCount.pictures.label("pictures")
+        ).where(TagCount.pictures > 0)
+        if within is not None:
+            stored = stored.where(TagCount.tag.in_(within))
+        if unfiled_only:
+            stored = stored.where(~TagCount.tag.in_(select(TagGroupMember.tag)))
+        return stored.subquery()
+    # A share scope: a list of ids, not a join, so a small scope drives the
+    # read. Joined, SQLite starts from the pictures and probes every one.
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
-        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
+        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True),
+        Tag.picture_id.in_(
+            select(Picture.id).where(
+                Picture.deleted.is_(False), Picture.id.in_(pictures)
+            )
+        ),
     )
     if within is not None:
         stmt = stmt.where(Tag.tag.in_(within))
     if unfiled_only:
         stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
-    if pictures is not None:
-        # A share scope: a list of ids, not a join, so a small scope drives the
-        # read. Joined, SQLite starts from the pictures and probes every one.
-        stmt = stmt.where(
-            Tag.picture_id.in_(
-                select(Picture.id).where(
-                    Picture.deleted.is_(False), Picture.id.in_(pictures)
-                )
-            )
-        )
-        return stmt.group_by(Tag.tag).subquery()
-    # The whole library: count from the tag index alone and subtract the rows
-    # on binned pictures, so only those pictures are looked up. Looking up the
-    # picture of every counted row instead is several times slower on a large
-    # library. The binned rows are read unnarrowed: a tag outside *within*, or a
-    # sentinel, has no positive count and the HAVING drops it, while narrowed,
-    # SQLite probes each binned picture for every tag *within* names.
-    binned = (
-        select(Tag.tag, -func.count())
-        .join(Picture, Picture.id == Tag.picture_id)
-        .where(Picture.deleted.is_(True))
-    )
-    counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
-    total = func.sum(counted.c.pictures)
-    return (
-        select(counted.c.tag.label("tag"), total.label("pictures"))
-        .group_by(counted.c.tag)
-        .having(total > 0)
-        .subquery()
-    )
+    return stmt.group_by(Tag.tag).subquery()
 
 
 def list_tags_in_session(

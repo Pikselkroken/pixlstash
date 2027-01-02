@@ -185,3 +185,19 @@ class Tag(LibraryScoped, table=True):
             "foreign_keys": "[Tag.picture_id]",
         },
     )
+
+
+class TagCount(LibraryScoped, table=True):
+    """Pictures per tag, kept by the triggers migration 0181 creates.
+
+    ``pictures`` counts the pictures outside the Scrapheap that carry the tag,
+    ``binned`` those in it. Only the triggers write a row. Pending-retag
+    sentinels have none, and a tag no picture carries any more keeps its row at
+    zero.
+    """
+
+    __tablename__ = "tag_count"
+
+    tag: str = Field(primary_key=True)
+    pictures: int
+    binned: int

@@ -33,8 +33,8 @@ between libraries has to list them itself.
 
 Still single-library: unique keys that do not include ``library_id`` (for
 example ``project.name``, ``tag_group_member.tag``, ``tag_health.tag``,
-``dedupgroup.signature``) would collide once two libraries share a vault, and
-must be widened before that happens.
+``tag_count.tag``, ``dedupgroup.signature``) would collide once two libraries
+share a vault, and must be widened before that happens.
 """
 
 from sqlalchemy import MetaData
@@ -101,6 +101,7 @@ TABLE_CLASSES: dict[str, str] = {
     "skin_detail_set_layer": OWNED,
     "skin_detail_render": OWNED,
     "tag": OWNED,
+    "tag_count": EXCLUDED,
     "tag_group": OWNED,
     "tag_group_member": OWNED,
     "tag_health": EXCLUDED,

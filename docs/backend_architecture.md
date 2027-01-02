@@ -1227,6 +1227,9 @@ Quality: id, picture_id, sharpness, edge_density, contrast,
          luminance_entropy, dominant_hue
 
 Tag: id, picture_id, tag
+TagCount: tag (PK), pictures, binned
+          → pictures per tag outside and in the Scrapheap, kept by
+            triggers on tag and picture (migration 0181)
 TagPrediction: id, picture_id, tag, confidence, model_version,
                status, predicted_at  (UNIQUE picture_id+tag)
 
@@ -1437,6 +1440,9 @@ made. A move (`assign`) and an import both write False.
   and `ungrouped_count` read `tag_picture_counts`, the one count of pictures per tag
   outside the Scrapheap; `GET /tags` reads it too, narrowed to a share token's
   pictures.
+  Unnarrowed, it reads `tag_count`, which triggers on `tag` and `picture` keep
+  (migration 0181), so a read does not walk the tag index; a share token's count
+  reads the tag rows of its own pictures.
 - **Undo.** Every write goes through `_write_members`, which sets a whole batch of
   filings in chunks (one DELETE, one UPDATE per (group, provenance) pair, one
   executemany INSERT) rather than a statement per tag. `assign` writes only the tags whose group changes (a tag already in the

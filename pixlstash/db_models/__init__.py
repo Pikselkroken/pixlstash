@@ -46,6 +46,7 @@ from .quality import Quality  # noqa: F401
 from .metadata import MetaData  # noqa: F401
 from .tag import (  # noqa: F401
     Tag,
+    TagCount,
     DEFAULT_SMART_SCORE_PENALIZED_TAGS,
     DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     DEFAULT_TAG_MERGES,
