@@ -87,10 +87,16 @@
               <v-icon size="16">mdi-chevron-left</v-icon>
             </button>
             <v-icon size="16">mdi-layers-outline</v-icon>
-            <span class="lightbox-stack-chip-text num"
-              >{{ lightboxStackPlace.position + 1 }} of
-              {{ lightboxStackPlace.count }} in this stack</span
-            >
+            <span class="lightbox-stack-chip-text num">
+              <Tooltip
+                text="Place in this stack"
+                activator="parent"
+                :describe="false"
+              />
+              {{ lightboxStackPlace.position + 1 }} /
+              {{ lightboxStackPlace.count
+              }}<span class="visually-hidden"> in this stack</span>
+            </span>
             <button
               type="button"
               class="lightbox-stack-chip-step"
@@ -143,7 +149,9 @@
                scroll sideways, so they clip anything drawn in place below.
                Neither is offered in the Scrapheap: the server adds no deleted
                picture to a set or a project, and the grid's menus hide both
-               there too. -->
+               there too. Both are on the bar for every picture, so filing one
+               is never a hunt; one picture of a stack gets them greyed, with
+               the reason as their tip. Glyphs only, named by aria-labels. -->
           <Tooltip
             v-if="image && !isReadOnly && !inScrapheap"
             :text="stackGroupingLockReason || lastSetHint"
@@ -165,7 +173,7 @@
           </Tooltip>
           <Tooltip
             v-if="image && !isReadOnly && !inScrapheap"
-            :text="stackGroupingLockReason || ''"
+            :text="stackGroupingLockReason || 'Set project'"
           >
             <template #activator="{ props: projectTipProps }">
               <AddToEntityControl
@@ -191,15 +199,14 @@
             :aria-pressed="showDetections ? 'true' : 'false'"
             @click.stop="showDetections = !showDetections"
           />
-          <!-- Compare two pictures Ctrl-clicked in the filmstrip. Shown greyed
-               until there are two: the tip says how to pick them. -->
+          <!-- Compare two pictures Ctrl-clicked in the filmstrip: here only
+               while it holds a pair. The ⋯ row's tip says how to pick them. -->
           <AppBarButton
-            v-if="image"
+            v-if="image && !filmstripCompareReason"
             class="lightbox-compare-btn"
             icon="compare-horizontal"
-            :tooltip="filmstripCompareReason || 'Compare the two pictures picked'"
-            :aria-disabled="filmstripCompareReason ? 'true' : undefined"
-            @click.stop="compareFilmstripPicks"
+            tooltip="Compare the two pictures picked"
+            @click.stop="compareFilmstripPicks({ focusCanvas: true })"
           />
           <!-- The zoom readout lives ON the control (owner ruling): a live
                whole-percent of natural size beside the retained icon. The
@@ -216,16 +223,6 @@
           >
             <span class="zoom-btn-label">{{ zoomButtonLabel }}</span>
           </AppBarButton>
-          <!-- Full screen (F): the real one, title bar and sidebar gone. In it
-               this bar comes down from the top edge and ends in the way out. -->
-          <AppBarButton
-            v-if="!fullscreen"
-            class="lightbox-fullscreen-btn"
-            icon="fullscreen"
-            tooltip="Full screen (F)"
-            aria-keyshortcuts="F"
-            @click.stop="toggleFullscreen"
-          />
           <!-- Windows of 720px or less have no rail, so the rating comes back
                here as a menu. Not in the Scrapheap: the server rates no
                deleted picture. -->
@@ -288,10 +285,21 @@
             </div>
           </v-menu>
         </div>
-        <!-- The bar's ⋯: the picture tools that fold first when the rail
-             takes the width (`@container lbbar`, Lightbox.css). Outside the
-             scroller, so its in-place panel is not clipped. Each row is its
-             bar button again, with the same v-if. -->
+        <!-- Full screen (F): the real one, title bar and sidebar gone. In it
+             this bar comes down from the top edge and ends in the way out.
+             Outside the scroller (owner ruling): in sight at every width. -->
+        <AppBarButton
+          v-if="image && !fullscreen"
+          class="lightbox-fullscreen-btn"
+          icon="fullscreen"
+          tooltip="Full screen (F)"
+          aria-keyshortcuts="F"
+          @click.stop="toggleFullscreen"
+        />
+        <!-- The bar's ⋯: only what is not on the bar, so it appears when
+             Segmentation boxes and Compare fold (`@container lbbar`,
+             Lightbox.css). Outside the scroller, so its in-place panel is not
+             clipped. -->
         <TbOverflowMenu v-if="image" class="lightbox-overflow">
           <template #default="{ close }">
             <button
@@ -328,21 +336,6 @@
               />
               <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
               <span class="ctx-label-text">Compare the two pictures picked</span>
-            </button>
-            <button
-              v-if="!fullscreen"
-              type="button"
-              class="ctx-item lightbox-overflow-fullscreen"
-              role="menuitem"
-              aria-keyshortcuts="F"
-              @click.stop="
-                close({ focusTrigger: false });
-                toggleFullscreen();
-              "
-            >
-              <v-icon class="ctx-icon">mdi-fullscreen</v-icon>
-              <span class="ctx-label-text">Full screen</span>
-              <kbd class="ctx-shortcut" aria-hidden="true">F</kbd>
             </button>
           </template>
         </TbOverflowMenu>
@@ -2009,9 +2002,10 @@ const stackGroupingLockReason = computed(() => {
 });
 const addToSetControlRef = ref(null);
 const entityListsStore = useEntityListsStore();
+// The Set control shows only its glyph, so its tip names it first.
 const lastSetHint = computed(() => {
   const name = entityListsStore.lastUsedSet?.name;
-  return name ? `G adds to ${name}` : "";
+  return name ? `Set. G adds to ${name}` : "Set";
 });
 // Info is the grid rail's one-picture view (`RailPicture`): T, Ctrl+V and the
 // faces panel's focus reach into it.
@@ -5326,14 +5320,14 @@ const filmstripCurrentIndex = computed(() =>
   image.value ? filmstripIndexById.value.get(String(image.value.id)) : undefined,
 );
 
-// "5 of 111" in the toolbar: the order ← and → walk, which counts a stack
-// opened here member by member. The walk wraps, so one picture is all it
-// takes to have nowhere to go.
+// "5 / 111" in the toolbar, as the stack chip's "2 / 4": the order ← and →
+// walk, which counts a stack opened here member by member. The walk wraps, so
+// one picture is all it takes to have nowhere to go.
 const positionLabel = computed(() => {
   const idx = filmstripCurrentIndex.value;
   const total = filmstripImages.value.length;
   if (!(idx >= 0) || !total) return "";
-  return `${(idx + 1).toLocaleString()} of ${total.toLocaleString()}`;
+  return `${(idx + 1).toLocaleString()} / ${total.toLocaleString()}`;
 });
 const canStep = computed(() => filmstripImages.value.length > 1);
 
@@ -7079,9 +7073,13 @@ async function compareFilmstrip(ids) {
   return startCompare(beforeId, afterId);
 }
 
-async function compareFilmstripPicks() {
+async function compareFilmstripPicks({ focusCanvas = false } = {}) {
   // Kept on a refusal (a video among them), so a pick can be swapped out.
-  if (await compareFilmstrip(filmstripPicks.value)) filmstripPicks.value = [];
+  if (!(await compareFilmstrip(filmstripPicks.value))) return;
+  filmstripPicks.value = [];
+  // The bar button leaves the bar with the picks, so focus must not go with
+  // it. The ⋯ row's close() already gave focus back to the ⋯, which stays.
+  if (focusCanvas) lightboxCanvasRef.value?.focus?.();
 }
 
 // The filmstrip's right-click menu: `{x, y, invoker, ids, picked}` while

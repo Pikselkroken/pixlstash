@@ -141,12 +141,21 @@
 /* The fold ladder (visual-language.md, "The toolbar overflow"). Each rung is
    the bar's content width at which the controls before it stop fitting, so
    at the default window with the rail open only the first rung is taken.
-   Rung 1, ≤820px: Segmentation boxes, Compare and Full screen fold into the
-   ⋯, which appears with them. Rung 2, ≤720px: the way back, Set and Project
-   keep their glyphs and drop their labels, named by their aria-labels. The
-   zoom readout stays (it is the control's value), and so do undo and the
-   rail toggle (never folded). */
+   The ⋯ lists only what is not on the bar, so it appears with rung 1.
+   Rung 1, ≤820px: Compare and Segmentation boxes fold into the ⋯, and the
+   way back keeps its glyph and drops its words. Set and Project are glyphs
+   at every width. All are named by their aria-labels. The zoom readout stays
+   (it is the control's value), and so do Full screen, undo and the rail
+   toggle (never folded). */
 .lightbox-overflow {
+  display: none;
+}
+
+.lightbox-topbar .lightbox-fullscreen-btn {
+  flex: none;
+}
+
+.lightbox-topbar :deep(.ate-label) {
   display: none;
 }
 
@@ -156,21 +165,14 @@
 @container lbbar (max-width: 820px) {
   .lightbox-topbar .lightbox-segmentation-btn,
   .lightbox-topbar .lightbox-compare-btn,
-  .lightbox-topbar .lightbox-fullscreen-btn {
+  .lightbox-topbar :deep(.view-back-label),
+  .lightbox-topbar :deep(.lightbox-back .bar-btn-kbd) {
     display: none;
   }
 
-  .lightbox-overflow {
+  .lightbox-topbar .lightbox-overflow {
     display: flex;
     flex: none;
-  }
-}
-
-@container lbbar (max-width: 720px) {
-  .lightbox-topbar :deep(.view-back-label),
-  .lightbox-topbar :deep(.lightbox-back .bar-btn-kbd),
-  .lightbox-topbar :deep(.ate-label) {
-    display: none;
   }
 }
 
@@ -301,7 +303,7 @@
   line-height: var(--leading-snug);
 }
 
-/* "‹ 2 of 4 in this stack › · Make cover": the lock chip's shape. The arrows
+/* "‹ 2 / 4 › · Make cover": the lock chip's shape. The arrows
    are round 24px buttons that fill the pill's end caps, so the chip has no
    padding of its own and nothing inside it touches an edge. */
 .lightbox-stack-chip {
