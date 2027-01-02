@@ -3532,6 +3532,8 @@ def test_the_link_says_when_other_computers_can_reach_comfyui(
 def test_only_listen_makes_a_comfyui_reachable_by_others():
     assert comfyui_link_service.exposure("this_computer", {}) is None
     assert comfyui_link_service.exposure("docker_host", {}) is None
+    # An older build's "other_computer" warning is gone with its links.
+    assert comfyui_link_service.exposure("local_network", {}) is None
     probe = {"listens_on_network": True}
     assert comfyui_link_service.exposure("this_computer", probe) == "listening"
 
@@ -3679,6 +3681,31 @@ def test_a_key_that_could_not_be_revoked_is_tried_again_at_the_next_start(
     assert comfyui_link_service.link_record(server, connection_id) == {}
     assert older.get(f"{API}/pictures").status_code == 401
     workflow_env.owner.delete(f"{API}/comfyui/connections/{connection_id}")
+
+
+def test_start_up_leaves_comfyui_turned_off(workflow_env):
+    """No current address is ComfyUI turned off: start-up does not switch it
+    on to a saved connection (#5396)."""
+    server = workflow_env.server
+    owner = server.auth.get_user()
+    saved = (owner.comfyui_url, owner.comfyui_connections)
+
+    def turn_off(user):
+        comfyui_connections.add(user, None, "http://127.0.0.1:18194/")
+        user.comfyui_url = None
+        return True
+
+    comfyui_connections.save(server, owner.id, turn_off)
+    try:
+        comfyui_link_service.retire_other_computers(server)
+        assert server.auth.get_user().comfyui_url is None
+    finally:
+
+        def restore(user):
+            user.comfyui_url, user.comfyui_connections = saved
+            return True
+
+        comfyui_connections.save(server, owner.id, restore)
 
 
 def test_a_record_an_older_build_placed_on_the_network_is_revoked(

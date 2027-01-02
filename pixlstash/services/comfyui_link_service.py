@@ -908,7 +908,9 @@ def _retire_other_computers(server) -> None:
         return
 
     def move_off(user) -> bool:
-        if not on_another_computer(getattr(user, "comfyui_url", None)):
+        current = getattr(user, "comfyui_url", None)
+        # No address is ComfyUI turned off, not one on another computer.
+        if not current or not on_another_computer(current):
             return False
         here = next(
             (
