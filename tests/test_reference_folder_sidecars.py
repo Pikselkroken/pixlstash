@@ -10,6 +10,7 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 """
 
 import errno
+import json
 import logging
 import math
 import os
@@ -48,6 +49,7 @@ from pixlstash.routes.pictures import _crud as crud_routes
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.services.scrapheap_service import (
+    purge_scrapheap_pictures,
     scrapheap_vanished_pictures_in_session,
 )
 from pixlstash.tasks import TaskType, reference_folder_scan_task
@@ -59,6 +61,8 @@ from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils import caption_file_utils, reference_folder_validator
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
+    CaptionOwners,
+    attach_sidecars,
     classify_sidecar,
     detect_folder_suffixes,
     is_safe_sidecar_suffix,
@@ -71,7 +75,10 @@ from pixlstash.utils.caption_file_utils import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_mapper import PathMapper
-from pixlstash.utils.service.caption_utils import sync_picture_sidecar
+from pixlstash.utils.service.caption_utils import (
+    read_in_outside_description,
+    sync_picture_sidecar,
+)
 from tests.utils import named_pipe
 
 
@@ -668,6 +675,10 @@ _PICTURE_READING_FINDERS = (
 def server():
     with tempfile.TemporaryDirectory() as temp_dir:
         config_path = os.path.join(temp_dir, "server-config.json")
+        # Most tests here log in, which is over the 120 a minute one address
+        # gets when a fast machine runs the whole file.
+        with open(config_path, "w", encoding="utf-8") as fh:
+            json.dump({"port": 8000, "disable_rate_limit": True}, fh)
         with Server(config_path) as srv:
             # ``_make_folder``'s stamp keeps the planner's scan away only until a
             # PATCH to a new path clears ``last_scanned``. Its scan then runs
@@ -4642,3 +4653,738 @@ def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(
     assert _picture(server, in_pic_id).description == "Changed description."
     assert announced == [[in_pic_id]]
     assert _picture_tags(server, out_pic_id) == ["outside"]
+
+
+# ---------------------------------------------------------------------------
+# Two pictures with one name share the name of their caption files
+# ---------------------------------------------------------------------------
+
+_KINDS = ("tags", "description")
+
+
+def _pair(server, tmp_path, *, recorded=(), sync=True, files=True):
+    """``photo.jpg`` (cat) and ``photo.png`` (dog), whose caption files would
+    both be ``photo_tags.txt`` and ``photo_description.txt``.
+
+    *files* writes those two with the text of ``photo.jpg``, and the pictures in
+    *recorded* have them as their recorded files.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=sync, sync_descriptions=sync)
+    shared = {kind: os.path.join(folder_dir, f"photo_{kind}.txt") for kind in _KINDS}
+    if files:
+        for kind, text in (("tags", "cat"), ("description", "A cat.")):
+            _write(shared[kind], text)
+            os.utime(shared[kind], (1_700_000_000, 1_700_000_000))
+    ids = {}
+    for ext, animal in (("jpg", "cat"), ("png", "dog")):
+        ids[ext] = _index_picture(
+            server,
+            folder_id,
+            _make_image(folder_dir, f"photo.{ext}"),
+            tags=[animal],
+            description=f"A {animal}.",
+        )
+        if ext in recorded:
+            _set_picture_sidecars(
+                server,
+                ids[ext],
+                tags_file=shared["tags"],
+                description_file=shared["description"],
+            )
+    return SimpleNamespace(
+        **ids,
+        folder_id=folder_id,
+        folder_dir=folder_dir,
+        shared=shared,
+        own={
+            kind: os.path.join(folder_dir, f"photo.png_{kind}.txt") for kind in _KINDS
+        },
+        scan=lambda: _run_scan(server, folder_id, folder_dir),
+    )
+
+
+def _texts(server, pic_id):
+    return _picture_tags(server, pic_id), _picture(server, pic_id).description
+
+
+def _files(server, pic_id):
+    pic = _picture(server, pic_id)
+    return {"tags": pic.tags_file, "description": pic.description_file}
+
+
+def _contents_of(paths):
+    return [_read(path) for path in paths.values()]
+
+
+@pytest.mark.parametrize("recorded", [("jpg",), ("jpg", "png"), ("png",), ()])
+def test_scan_keeps_the_captions_of_two_pictures_with_one_name(
+    server, tmp_path, recorded
+):
+    """The shared file stays with one picture and the other gets its own.
+
+    With both recorded, the library is one an earlier version scanned: neither
+    file name nor owner may change from scan to scan.
+    """
+    pair = _pair(server, tmp_path, recorded=recorded)
+    before = {pic_id: _texts(server, pic_id) for pic_id in (pair.jpg, pair.png)}
+    owner, other = (
+        (pair.png, pair.jpg) if recorded == ("png",) else (pair.jpg, pair.png)
+    )
+    own = pair.own
+    if other == pair.jpg:
+        own = {kind: path.replace(".png_", ".jpg_") for kind, path in own.items()}
+
+    for _ in range(3):
+        pair.scan()
+        assert {pic_id: _texts(server, pic_id) for pic_id in before} == before
+        assert _contents_of(pair.shared) == ["cat", "A cat."]
+        assert _files(server, owner) == pair.shared
+        assert _files(server, other) == own
+        assert _contents_of(own) == [", ".join(before[other][0]), before[other][1]]
+
+
+@pytest.mark.parametrize("recorded", [("jpg",), ("jpg", "png")])
+def test_an_edit_leaves_the_caption_file_of_another_picture_alone(
+    server, tmp_path, recorded
+):
+    """Typing for each picture reaches a file of its own, and stays put."""
+    client = _login_client(server)
+    pair = _pair(server, tmp_path, recorded=recorded)
+
+    for pic_id, tag, text in (
+        (pair.png, "puppy", "A puppy."),
+        (pair.jpg, "kitten", "A kitten."),
+    ):
+        resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": tag})
+        assert resp.status_code == 200, resp.text
+        resp = client.patch(f"/pictures/{pic_id}", json={"description": text})
+        assert resp.status_code == 200, resp.text
+
+    for _ in range(2):
+        assert _texts(server, pair.png) == (["dog", "puppy"], "A puppy.")
+        assert _texts(server, pair.jpg) == (["cat", "kitten"], "A kitten.")
+        assert _split(_read(pair.own["tags"])) == ["dog", "puppy"]
+        assert _read(pair.own["description"]) == "A puppy."
+        assert _split(_read(pair.shared["tags"])) == ["cat", "kitten"]
+        assert _read(pair.shared["description"]) == "A kitten."
+        pair.scan()
+
+
+@pytest.mark.parametrize("sync", [True, False])
+@pytest.mark.parametrize("when", [1_750_000_000, 1_600_000_000])
+def test_an_outside_edit_reaches_only_the_picture_the_file_belongs_to(
+    server, tmp_path, when, sync
+):
+    """Also when the new file is older than the one read in, as a restored
+    backup is: the file does not go over to the other picture."""
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"), sync=sync)
+    for kind, text in (("tags", "kitten"), ("description", "A kitten.")):
+        _write(pair.shared[kind], text)
+        os.utime(pair.shared[kind], (when, when))
+
+    for _ in range(3):
+        pair.scan()
+        assert _texts(server, pair.jpg) == (["kitten"], "A kitten.")
+        assert _texts(server, pair.png) == (["dog"], "A dog.")
+
+
+def test_an_edit_does_not_read_in_the_changed_file_of_another_picture(server, tmp_path):
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"))
+    _write(pair.shared["tags"], "kitten")
+    _write(pair.shared["description"], "A kitten.")
+
+    assert not read_in_outside_description(server, pair.png)
+    sync_picture_sidecar(server, pair.png, edited_tags=["dog"])
+    assert _texts(server, pair.png) == (["dog"], "A dog.")
+    assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+
+    # The picture the file belongs to still takes the outside edit.
+    assert read_in_outside_description(server, pair.jpg)
+    assert _picture(server, pair.jpg).description == "A kitten."
+
+
+def test_a_restored_caption_is_not_written_over_another_pictures_file(server, tmp_path):
+    """The folder's suffix, saved by an older build, names no usable file, so
+    the scan cannot give the second picture a file of its own first."""
+    pair = _pair(server, tmp_path)
+    caption = "Un café".encode("cp1252")
+    Path(pair.shared["description"]).write_bytes(caption)
+
+    def _damage(session: Session):
+        session.get(ReferenceFolder, pair.folder_id).description_suffix = "/x.txt"
+        for pic_id, text in ((pair.jpg, "Un caf\ufffd"), (pair.png, "Mon caf\ufffd")):
+            session.get(Picture, pic_id).description = text
+        session.commit()
+
+    server.vault.db.run_task(_damage)
+    for pic_id in (pair.jpg, pair.png):
+        _set_picture_sidecars(
+            server, pic_id, description_file=pair.shared["description"]
+        )
+
+    pair.scan()
+    assert _picture(server, pair.jpg).description == "Un café"
+    # Its text was read from that file too, so its lost character is there.
+    assert _picture(server, pair.png).description == "Mon café"
+    assert Path(pair.shared["description"]).read_bytes() == caption
+
+
+def test_a_caption_is_not_restored_from_another_pictures_changed_file(server, tmp_path):
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"), sync=False)
+
+    def _damage(session: Session):
+        pic = session.get(Picture, pair.png)
+        pic.description = "Mon caf\ufffd"
+        session.add(Tag(picture_id=pair.png, tag="caf\ufffd"))
+        session.commit()
+
+    server.vault.db.run_task(_damage)
+    for path in pair.shared.values():
+        Path(path).write_bytes("cafè".encode("cp1252"))
+
+    pair.scan()
+    assert _texts(server, pair.jpg) == (["cafè"], "cafè")
+    assert _texts(server, pair.png) == (["caf\ufffd", "dog"], "Mon caf\ufffd")
+
+
+def test_metadata_export_and_import_keep_two_pictures_with_one_name_apart(
+    server, tmp_path
+):
+    client = _login_client(server)
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"), sync=False)
+    metadata = f"/reference-folders/{pair.folder_id}/metadata"
+    body = {"scope_path": pair.folder_dir, "types": ["tags", "descriptions"]}
+
+    def _import(texts):
+        for path, text in texts.items():
+            _write(path, text)
+        resp = client.post(f"{metadata}/import", json=body)
+        assert resp.status_code == 200, resp.text
+
+    _import({pair.shared["tags"]: "kitten", pair.shared["description"]: "A kitten."})
+    assert _texts(server, pair.jpg) == (["kitten"], "A kitten.")
+    assert _texts(server, pair.png) == (["dog"], "A dog.")
+
+    resp = client.post(f"{metadata}/export", json=body)
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["tags_count"], resp.json()["descriptions_count"]) == (2, 2)
+    assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+    assert _contents_of(pair.own) == ["dog", "A dog."]
+
+    _import({pair.own["tags"]: "puppy", pair.own["description"]: "A puppy."})
+    assert _texts(server, pair.jpg) == (["kitten"], "A kitten.")
+    assert _texts(server, pair.png) == (["puppy"], "A puppy.")
+
+
+def test_a_moved_picture_leaves_the_caption_file_of_another_picture_behind(
+    server, tmp_path
+):
+    client = _login_client(server)
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"))
+    dest = {}
+    for ext in ("png", "jpg"):
+        dest_dir = str(tmp_path / f"dest-{ext}")
+        dest_id = _make_folder(server, dest_dir)
+        resp = client.post(
+            f"/reference-folders/{dest_id}/move-pictures",
+            json={"picture_ids": [getattr(pair, ext)]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["moved_count"] == 1
+        dest[ext] = {
+            kind: os.path.join(dest_dir, f"photo_{kind}.txt") for kind in _KINDS
+        }
+        if ext == "png":
+            assert _files(server, pair.png) == {"tags": None, "description": None}
+            assert _contents_of(pair.shared) == ["cat", "A cat."]
+            assert not any(map(os.path.exists, dest["png"].values()))
+    # The picture the files belong to takes them along.
+    assert _files(server, pair.jpg) == dest["jpg"]
+    assert _contents_of(dest["jpg"]) == ["cat", "A cat."]
+    assert _texts(server, pair.png) == (["dog"], "A dog.")
+
+
+def test_a_new_picture_reads_the_caption_file_of_its_full_name_first(server, tmp_path):
+    """Only when another picture has its name: for any other picture that file
+    is as unknown as before."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    for name in ("photo.jpg", "photo.png", "solo.png", "a.jpg", "a.png", "a.png.jpg"):
+        _make_image(folder_dir, name)
+    for name, tags in {
+        "photo_tags.txt": "cat",
+        "photo.png_tags.txt": "dog",
+        "solo_tags.txt": "bird",
+        "solo.png_tags.txt": "stray",
+        # Of a.png.jpg, the picture it is named after.
+        "a.png_tags.txt": "fish",
+    }.items():
+        _write(os.path.join(folder_dir, name), tags)
+    _run_scan(server, folder_id, folder_dir)
+
+    def _ids(session: Session):
+        return {
+            os.path.basename(p.file_path): p.id for p in session.exec(select(Picture))
+        }
+
+    ids = server.vault.db.run_task(_ids)
+    assert {name: _picture_tags(server, pic_id) for name, pic_id in ids.items()} == {
+        "photo.jpg": ["cat"],
+        "photo.png": ["dog"],
+        "solo.png": ["bird"],
+        "a.jpg": [],
+        "a.png": [],
+        "a.png.jpg": ["fish"],
+    }
+
+
+def test_a_new_picture_reads_the_file_that_was_written_for_it(server, tmp_path):
+    """``a.png`` writes ``a.png__tags.txt`` beside ``a.png.jpg``, so that is the
+    file it reads when the folder is added again."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    ids = {
+        name: _index_picture(
+            server, folder_id, _make_image(folder_dir, name), tags=[name]
+        )
+        for name in ("a.jpg", "a.png", "a.png.jpg")
+    }
+    _run_scan(server, folder_id, folder_dir)
+    for name in ids:
+        picture = Picture(file_path=os.path.join(folder_dir, name))
+        assert attach_sidecars(picture, picture.file_path, folder_dir) == [name]
+
+
+def test_a_new_picture_without_caption_files_asks_for_no_other_picture(
+    tmp_path, monkeypatch
+):
+    """Looking for another picture takes a lookup per media extension, and a
+    first scan of a slow drive does it for every picture."""
+    folder_dir = str(tmp_path)
+    image_path = _make_image(folder_dir, "photo.png")
+    asked = []
+    isfile = os.path.isfile
+
+    def _record(path):
+        asked.append(os.path.basename(path))
+        return isfile(path)
+
+    monkeypatch.setattr(os.path, "isfile", _record)
+    assert attach_sidecars(Picture(file_path=image_path), image_path, folder_dir) == []
+    assert asked
+    assert [name for name in asked if not name.endswith((".txt", ".caption"))] == []
+
+
+def test_a_caption_file_named_after_a_full_file_name_has_one_owner(server, tmp_path):
+    """``a.png_tags.txt`` is the short name for ``a.png.jpg`` and would be the
+    long one for ``a.png``, which shares its short name with ``a.jpg``."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    ids = {
+        name: _index_picture(
+            server, folder_id, _make_image(folder_dir, name), tags=[name]
+        )
+        for name in ("a.jpg", "a.png", "a.png.jpg")
+    }
+    for _ in range(2):
+        _run_scan(server, folder_id, folder_dir)
+        files = {
+            name: _picture(server, pic_id).tags_file for name, pic_id in ids.items()
+        }
+        assert {os.path.basename(path) for path in files.values()} == {
+            "a_tags.txt",
+            "a.png__tags.txt",
+            "a.png_tags.txt",
+        }
+        assert {name: _read(path) for name, path in files.items()} == {
+            name: name for name in ids
+        }
+        assert all(_picture_tags(server, pic_id) == [n] for n, pic_id in ids.items())
+
+
+def test_an_edit_leaves_a_file_with_another_pictures_full_name_alone(server, tmp_path):
+    """``a.png.jpg`` read ``a.png_tags.txt`` in, which ``a.png`` had written."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    shared = os.path.join(folder_dir, "a.png_tags.txt")
+    _write(shared, "fish")
+    ids = {}
+    for name in ("a.jpg", "a.png", "a.png.jpg"):
+        img = _make_image(folder_dir, name)
+        tag = "bird" if name == "a.png.jpg" else "fish"
+        ids[name] = _index_picture(server, folder_id, img, tags=[tag])
+        if name != "a.jpg":
+            _set_picture_sidecars(server, ids[name], tags_file=shared)
+
+    sync_picture_sidecar(server, ids["a.png.jpg"])
+    assert _read(shared) == "fish"
+    assert _picture(server, ids["a.png"]).tags_file == shared
+    assert _read(os.path.join(folder_dir, "a.png.jpg_tags.txt")) == "bird"
+
+
+def test_a_caption_file_left_behind_is_not_read_into_the_other_picture(
+    server, tmp_path
+):
+    pair = _pair(server, tmp_path, recorded=("jpg",))
+    os.remove(os.path.join(pair.folder_dir, "photo.jpg"))
+    for _ in range(2):
+        pair.scan()
+        assert _texts(server, pair.png) == (["dog"], "A dog.")
+        assert _files(server, pair.png) == pair.own
+        assert _contents_of(pair.shared) == ["cat", "A cat."]
+
+
+def _delete_for_good(server, pic_id, *, keep_file=False):
+    """Empty the Scrapheap of *pic_id*. Its caption files stay on disk, and with
+    *keep_file* its own file does too, as one saved over it meanwhile does."""
+    path = _picture(server, pic_id).file_path
+    if keep_file:
+        Image.new("RGB", (8, 8), color=(1, 2, 3)).save(path, format="PNG")
+        os.utime(path, (time.time() - 600,) * 2)
+
+    def _scrapheap(session: Session):
+        session.get(Picture, pic_id).deleted = True
+        session.commit()
+
+    server.vault.db.run_task(_scrapheap)
+    purge_scrapheap_pictures(server.vault, [pic_id], include_protected=True)
+    assert _picture(server, pic_id) is None
+    assert os.path.exists(path) == keep_file
+
+
+def _edited_outside(server, pair):
+    """``photo.jpg``'s files are edited outside PixlStash and read in, so that
+    a record ``photo.png`` has of them is of an older version."""
+    for path, text in zip(pair.shared.values(), ("kitten", "A kitten.")):
+        _write(path, text)
+        os.utime(path, (1_750_000_000, 1_750_000_000))
+    _set_picture_sidecars(
+        server,
+        pair.jpg,
+        tags_file=pair.shared["tags"],
+        description_file=pair.shared["description"],
+    )
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("recorded", [("jpg",), ("jpg", "png")])
+def test_the_scan_leaves_the_caption_file_of_a_picture_deleted_for_good_alone(
+    server, tmp_path, recorded, sync
+):
+    pair = _pair(server, tmp_path, recorded=recorded, sync=sync)
+    _edited_outside(server, pair)
+    _delete_for_good(server, pair.jpg)
+
+    for _ in range(2):
+        pair.scan()
+        assert _texts(server, pair.png) == (["dog"], "A dog.")
+        assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+        if sync:
+            assert _files(server, pair.png) == pair.own
+            assert _contents_of(pair.own) == ["dog", "A dog."]
+
+
+@pytest.mark.parametrize("gone", ["for good", "scrapheap"])
+def test_an_edit_leaves_the_caption_file_of_a_picture_that_is_gone_alone(
+    server, tmp_path, gone
+):
+    """Also of a picture in the Scrapheap whose own file is gone, which no file
+    beside the edited picture tells about."""
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"))
+    _edited_outside(server, pair)
+    if gone == "for good":
+        _delete_for_good(server, pair.jpg)
+    else:
+        os.remove(os.path.join(pair.folder_dir, "photo.jpg"))
+
+        def _scrapheap(session: Session):
+            session.get(Picture, pair.jpg).deleted = True
+            session.commit()
+
+        server.vault.db.run_task(_scrapheap)
+
+    assert not read_in_outside_description(server, pair.png)
+    sync_picture_sidecar(server, pair.png, edited_tags=["dog"])
+    assert _texts(server, pair.png) == (["dog"], "A dog.")
+    assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+    assert _files(server, pair.png) == pair.own
+    assert _contents_of(pair.own) == ["dog", "A dog."]
+
+
+def test_metadata_export_and_import_leave_the_file_of_a_deleted_picture_alone(
+    server, tmp_path
+):
+    client = _login_client(server)
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"), sync=False)
+    _edited_outside(server, pair)
+    _delete_for_good(server, pair.jpg)
+    for action in ("import", "export"):
+        resp = client.post(
+            f"/reference-folders/{pair.folder_id}/metadata/{action}",
+            json={"scope_path": pair.folder_dir, "types": ["tags", "descriptions"]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert _texts(server, pair.png) == (["dog"], "A dog.")
+        assert _contents_of(pair.shared) == ["kitten", "A kitten."]
+    assert _contents_of(pair.own) == ["dog", "A dog."]
+
+
+@pytest.mark.parametrize("keep_file", [False, True])
+@pytest.mark.parametrize("recorded", [("jpg",), ("jpg", "png")])
+def test_a_caption_file_written_after_the_deletion_is_read_in(
+    server, tmp_path, recorded, keep_file
+):
+    """It is for the picture that is still there, except beside the kept file
+    of the deleted one when it was never that picture's."""
+    pair = _pair(server, tmp_path, recorded=recorded, sync=False)
+    _delete_for_good(server, pair.jpg, keep_file=keep_file)
+    for path, text in zip(pair.shared.values(), ("puppy", "A puppy.")):
+        _write(path, text)
+        os.utime(path, (time.time() + 1,) * 2)
+
+    pair.scan()
+    unknown = keep_file and "png" not in recorded
+    assert _texts(server, pair.png) == (
+        (["dog"], "A dog.") if unknown else (["puppy"], "A puppy.")
+    )
+
+
+def test_a_picture_keeps_its_caption_file_when_the_other_one_is_deleted_for_good(
+    server, tmp_path
+):
+    pair = _pair(server, tmp_path, recorded=("png",))
+    _delete_for_good(server, pair.jpg)
+
+    sync_picture_sidecar(server, pair.png)
+    assert _files(server, pair.png) == pair.shared
+    assert _contents_of(pair.shared) == ["dog", "A dog."]
+
+
+def test_the_last_deletion_at_a_path_says_whose_the_caption_file_is(server, tmp_path):
+    """A picture moved to the place of a deleted one writes its captions after
+    that deletion, and is then deleted itself."""
+    pair = _pair(server, tmp_path, files=False, sync=False)
+    path = _picture(server, pair.jpg).file_path
+    _delete_for_good(server, pair.jpg)
+    _make_image(pair.folder_dir, "photo.jpg")
+    again = _index_picture(server, pair.folder_id, path)
+    _write(pair.shared["tags"], "cat")
+    os.utime(pair.shared["tags"], (time.time(),) * 2)
+    _set_picture_sidecars(server, again, tags_file=pair.shared["tags"])
+    _delete_for_good(server, again)
+
+    pair.scan()
+    assert _picture_tags(server, pair.png) == ["dog"]
+
+
+@pytest.mark.parametrize("settling", [False, True])
+def test_a_caption_file_that_comes_with_a_new_picture_is_only_that_ones(
+    server, tmp_path, settling
+):
+    """The picture that was there first has no caption file. A new picture that
+    was just written is left for the next scan; its caption file is as well."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    cat = _index_picture(
+        server, folder_id, _make_image(folder_dir, "photo.jpg"), tags=["cat"]
+    )
+    dog = _make_image(folder_dir, "photo.png")
+    _write(os.path.join(folder_dir, "photo_tags.txt"), "dog")
+    if settling:
+        os.utime(dog)
+        assert _run_scan(server, folder_id, folder_dir)["new_count"] == 0
+        assert _picture_tags(server, cat) == ["cat"]
+        os.utime(dog, (time.time() - 600,) * 2)
+
+    result = _run_scan(server, folder_id, folder_dir)
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, *result["imported_picture_ids"]) == ["dog"]
+    assert _picture_tags(server, cat) == ["cat"]
+
+
+def test_a_metadata_import_reads_the_recorded_file_of_each_picture(server, tmp_path):
+    """Both short names are taken here, one by each picture."""
+    client = _login_client(server)
+    pair = _pair(server, tmp_path, recorded=("jpg",), sync=False)
+    bare = os.path.join(pair.folder_dir, "photo.txt")
+    _write(bare, "dog")
+    _set_picture_sidecars(server, pair.png, tags_file=bare)
+    _write(pair.shared["tags"], "kitten")
+    _write(bare, "puppy")
+
+    resp = client.post(
+        f"/reference-folders/{pair.folder_id}/metadata/import",
+        json={"scope_path": pair.folder_dir, "types": ["tags"]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, pair.jpg) == ["kitten"]
+    assert _picture_tags(server, pair.png) == ["puppy"]
+
+
+@pytest.mark.parametrize(
+    "jpg, png",
+    [
+        ({"deleted": True}, {}),
+        ({"tags_file": "photo.jpg_tags.txt"}, {}),
+        (
+            {"tags_file": "../old/photo_tags.txt", "tags_file_mtime": 2.0},
+            {"tags_file": "photo_tags.txt", "tags_file_mtime": 1.0},
+        ),
+    ],
+    ids=["in the Scrapheap", "has a file of its own", "recorded in another folder"],
+)
+def test_the_picture_added_first_does_not_always_have_the_short_name(
+    tmp_path, jpg, png
+):
+    rows = {}
+    for number, (ext, record) in enumerate((("jpg", jpg), ("png", png)), start=1):
+        row = SimpleNamespace(
+            id=number,
+            deleted=False,
+            tags_file=None,
+            tags_file_mtime=None,
+            description_file=None,
+            description_file_mtime=None,
+        )
+        vars(row).update(record)
+        if row.tags_file:
+            row.tags_file = os.path.normpath(tmp_path / row.tags_file)
+        rows[str(tmp_path / f"photo.{ext}")] = row
+    owners = CaptionOwners(rows)
+    assert [
+        owners.own_sidecar(row, path, SIDECAR_TYPE_TAGS, None)[1]
+        for path, row in rows.items()
+    ] == [".jpg", ""]
+
+
+def test_one_picture_with_a_name_keeps_its_caption_file_name(server, tmp_path):
+    """Nothing changes for it: the short name is written and read, and a file
+    under its full name is not its caption."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "photo.png")
+    _make_image(folder_dir, "photo2.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"], description="A cat.")
+    _write(f"{img}_tags.txt", "stray")
+    paths = {
+        kind: os.path.join(folder_dir, f"photo_{kind}.txt")
+        for kind in ("tags", "description")
+    }
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    assert _split(_read(paths["tags"])) == ["cat", "tabby"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _files(server, pic_id) == paths
+    _write(paths["tags"], "kitten")
+    _write(paths["description"], "A kitten.")
+    os.utime(paths["tags"], (1_600_000_000, 1_600_000_000))
+    os.utime(paths["description"], (1_600_000_000, 1_600_000_000))
+    _run_scan(server, folder_id, folder_dir)
+    assert _texts(server, pic_id) == (["kitten"], "A kitten.")
+    assert _files(server, pic_id) == paths
+    assert _read(f"{img}_tags.txt") == "stray"
+
+
+def test_a_picture_in_the_scrapheap_does_not_keep_the_caption_file(server, tmp_path):
+    """Both recorded the file. The picture still in the library has it, though
+    the other one was indexed first."""
+    pair = _pair(server, tmp_path, recorded=("jpg", "png"))
+
+    def _delete(session: Session):
+        session.get(Picture, pair.jpg).deleted = True
+        session.commit()
+
+    server.vault.db.run_task(_delete)
+    _write(pair.shared["tags"], "puppy")
+    pair.scan()
+    assert _texts(server, pair.png) == (["puppy"], "A dog.")
+    assert _files(server, pair.png) == pair.shared
+    assert _texts(server, pair.jpg) == (["cat"], "A cat.")
+
+
+def test_a_bare_txt_with_one_pictures_tags_is_not_anothers_description(
+    server, tmp_path
+):
+    """``photo.txt`` can be either kind; the picture that recorded it has it."""
+    pair = _pair(server, tmp_path, files=False)
+    bare = os.path.join(pair.folder_dir, "photo.txt")
+    text = "A cat sleeps on a very old chair in the warm sun."
+    _write(bare, text)
+    _set_picture_sidecars(server, pair.jpg, tags_file=bare)
+
+    pair.scan()
+    assert _texts(server, pair.png) == (["dog"], "A dog.")
+    # The first scan reads prose in it, and takes ".txt" for the folder's
+    # description suffix.
+    folder = server.vault.db.run_immediate_read_task(
+        lambda session: session.get(ReferenceFolder, pair.folder_id)
+    )
+    assert folder.description_suffix == ".txt"
+    assert _files(server, pair.png) == {
+        "tags": pair.own["tags"],
+        "description": os.path.join(pair.folder_dir, "photo.png.txt"),
+    }
+    assert _files(server, pair.jpg)["tags"] == bare
+    assert _read(bare) == text
+
+
+def test_recorded_files_of_a_moved_folder_still_say_whose_they_are(server, tmp_path):
+    """After a folder moved outside PixlStash the recorded paths are of the old
+    place; the names still tell which picture had the file."""
+    pair = _pair(server, tmp_path)
+
+    def _record_elsewhere(session: Session):
+        pic = session.get(Picture, pair.png)
+        pic.tags_file = str(tmp_path / "old" / "photo_tags.txt")
+        pic.tags_file_mtime = 1_700_000_000.0
+        session.commit()
+
+    server.vault.db.run_task(_record_elsewhere)
+    _write(pair.shared["tags"], "puppy")
+    pair.scan()
+    assert _picture_tags(server, pair.png) == ["puppy"]
+    assert _picture_tags(server, pair.jpg) == ["cat"]
+
+
+def test_detect_suffixes_reads_a_full_file_name_as_a_picture_name(tmp_path):
+    """The longer names PixlStash writes for a picture and a video of one name
+    are not a suffix of their own."""
+    for name in ("a.jpg", "b.jpg", "c.jpg", "a.mov", "b.mov", "c.mov"):
+        (tmp_path / name).write_bytes(b"")
+    for stem in ("a", "b", "c"):
+        (tmp_path / f"{stem}.mov_tags.txt").write_text("dog", encoding="utf-8")
+        (tmp_path / f"{stem}.mov_description.txt").write_text("A.", encoding="utf-8")
+    found = detect_folder_suffixes(str(tmp_path))
+    assert found["tags_suffix"] == "_tags.txt"
+    assert found["description_suffix"] == "_description.txt"
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_detect_suffixes_takes_the_longest_full_file_name(
+    tmp_path, monkeypatch, backwards
+):
+    """``a.tiff_tags.txt`` starts with ``a.tif`` too, whatever is listed first."""
+    for name in ("a.tif", "a.tiff"):
+        (tmp_path / name).write_bytes(b"")
+    (tmp_path / "a.tiff_tags.txt").write_text("dog", encoding="utf-8")
+    names = sorted(os.listdir(tmp_path), reverse=backwards)
+    monkeypatch.setattr(
+        caption_file_utils.os, "walk", lambda top, **_: iter([(top, [], names)])
+    )
+    assert detect_folder_suffixes(str(tmp_path))["tags_suffix"] == "_tags.txt"
+
+
+def test_detect_suffixes_keeps_the_suffix_of_pictures_with_a_name_of_their_own(
+    tmp_path,
+):
+    """A folder in which every caption has the full name, as other tools write
+    it: the pictures with a partner do not outvote the others, whose captions
+    are found only with the file type in the suffix."""
+    names = ["b.jpg", "c.jpg", "d.jpg", "a.jpg", "a.png", "e.jpg", "e.png"]
+    for name in names:
+        (tmp_path / name).write_bytes(b"")
+        (tmp_path / f"{name}_tags.txt").write_text("dog", encoding="utf-8")
+    assert detect_folder_suffixes(str(tmp_path))["tags_suffix"] == ".jpg_tags.txt"

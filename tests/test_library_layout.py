@@ -3184,6 +3184,58 @@ def test_a_move_that_keeps_the_file_name_keeps_the_sidecar_name(library):
     assert os.path.isfile(moved_to)
 
 
+def test_a_move_leaves_the_caption_file_of_a_picture_with_the_same_name(library):
+    """``0412.jpg`` recorded ``0412.txt`` before ``0412.png`` did, so the file
+    is its caption: it stays when the other picture moves, or is put back."""
+    session, root = library["session"], library["root"]
+    folder = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    caption = os.path.join(folder, "0412.txt")
+    with open(caption, "w") as handle:
+        handle.write("a caption")
+    other = _plant(library, "2024 Shoots/Mira/2026-08/0412.jpg")
+    for picture_id, mtime in ((other, 200.0), (library["picture_id"], 100.0)):
+        picture = session.get(Picture, picture_id)
+        picture.tags_file, picture.tags_file_mtime = caption, mtime
+    session.commit()
+
+    back = session.get(Picture, library["picture_id"]).file_path
+    _swap_project(library)
+    plan, _skipped = engine.plan_moves(session, [library["picture_id"]], root)
+    engine.apply_moves(session, plan, image_root=root)
+    session.commit()
+    moved = session.get(Picture, library["picture_id"])
+    assert moved.file_path != back
+    assert os.path.isfile(caption)
+    assert session.get(Picture, other).tags_file == caption
+
+    # Putting the picture with the file back takes the file along.
+    assert engine.restore_location(session, other, "2023/0412.jpg", image_root=root)
+    session.commit()
+    assert session.get(Picture, other).tags_file == os.path.join(
+        root, "2023", "0412.txt"
+    )
+    assert os.path.isfile(os.path.join(root, "2023", "0412.txt"))
+
+
+def test_putting_a_picture_back_leaves_another_pictures_caption_file(library):
+    session, root = library["session"], library["root"]
+    caption = os.path.join(root, "2024 Shoots", "Mira", "2026-08", "0412.txt")
+    with open(caption, "w") as handle:
+        handle.write("a caption")
+    other = _plant(library, "2024 Shoots/Mira/2026-08/0412.jpg")
+    for picture_id, mtime in ((other, 200.0), (library["picture_id"], 100.0)):
+        picture = session.get(Picture, picture_id)
+        picture.tags_file, picture.tags_file_mtime = caption, mtime
+    session.commit()
+
+    assert engine.restore_location(
+        session, library["picture_id"], "2023/0412.png", image_root=root
+    )
+    session.commit()
+    assert os.path.isfile(caption)
+    assert not os.path.exists(os.path.join(root, "2023", "0412.txt"))
+
+
 class _StubVault:
     """Just enough vault for ``run_migration_pass``: a root, a writer and holds.
 

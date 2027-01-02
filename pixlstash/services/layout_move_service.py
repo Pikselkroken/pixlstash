@@ -59,6 +59,10 @@ from pixlstash.db_models.picture_move import (
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
+from pixlstash.utils.caption_file_utils import (
+    SIDECAR_TYPE_DESCRIPTION,
+    SIDECAR_TYPE_TAGS,
+)
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
 from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import (
@@ -66,6 +70,7 @@ from pixlstash.utils.path_utils import (
     path_is_within,
     resolve_path_within,
 )
+from pixlstash.utils.service.caption_utils import caption_owners
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
@@ -444,7 +449,9 @@ def plan_moves(
         )
         if destination is None:
             continue
-        move, reason = _prepare_move(picture, root, source, destination, claimed)
+        move, reason = _prepare_move(
+            session, picture, root, source, destination, claimed
+        )
         if move is None:
             skipped.append((picture.id, reason))
             continue
@@ -497,7 +504,7 @@ def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
 
 
 def _sidecar_plan(
-    picture: Picture, source: str, destination: str, root: LayoutRoot
+    session: Session, picture: Picture, source: str, destination: str, root: LayoutRoot
 ) -> list:
     """Return ``(field, source, destination)`` for each sidecar that travels.
 
@@ -512,15 +519,23 @@ def _sidecar_plan(
     the same suffix or it lands beside a picture it no longer names (and
     collides with the sidecar of whatever file was already there). Only a
     sidecar inside the same root is carried: one pointed anywhere else is not
-    this tree's to rearrange.
+    this tree's to rearrange. Nor is one that belongs to another picture of the
+    same name (`CaptionOwners`).
     """
     carried = []
+    owners = None
     destination_dir = os.path.dirname(destination)
     source_stem = os.path.splitext(os.path.basename(source))[0]
     destination_stem = os.path.splitext(os.path.basename(destination))[0]
-    for attribute in ("tags_file", "description_file"):
+    for attribute, sidecar_type in (
+        ("tags_file", SIDECAR_TYPE_TAGS),
+        ("description_file", SIDECAR_TYPE_DESCRIPTION),
+    ):
         sidecar = getattr(picture, attribute, None)
         if not sidecar or not os.path.isfile(sidecar):
+            continue
+        owners = owners or caption_owners(session, root.path, picture, source)
+        if owners.own_sidecar(picture, source, sidecar_type, None)[0] is None:
             continue
         sidecar_abs = os.path.abspath(sidecar)
         if not path_is_within(sidecar_abs, root.path):
@@ -1101,7 +1116,9 @@ def plan_match_moves(
         if destination is None:
             skipped.append((picture.id, "already_matches"))
             continue
-        move, reason = _prepare_move(picture, root, source, destination, claimed)
+        move, reason = _prepare_move(
+            session, picture, root, source, destination, claimed
+        )
         if move is None:
             skipped.append((picture.id, reason))
             continue
@@ -1135,6 +1152,7 @@ def _free_name(destination_path: str, claimed: set) -> Optional[str]:
 
 
 def _prepare_move(
+    session: Session,
     picture: Picture,
     root: LayoutRoot,
     source: str,
@@ -1194,7 +1212,7 @@ def _prepare_move(
             destination_path=destination_path,
             stored_path=stored_form(destination_path, root),
             old_stored_path=picture.file_path,
-            sidecars=_sidecar_plan(picture, source, destination_path, root),
+            sidecars=_sidecar_plan(session, picture, source, destination_path, root),
         ),
         None,
     )
@@ -2031,7 +2049,7 @@ def restore_location(
         destination_path=destination,
         stored_path=stored_form(destination, root),
         old_stored_path=picture.file_path,
-        sidecars=_sidecar_plan(picture, source, destination, root),
+        sidecars=_sidecar_plan(session, picture, source, destination, root),
     )
     carried = _move_one_file(move)
     if carried is None:

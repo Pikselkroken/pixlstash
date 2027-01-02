@@ -12,18 +12,28 @@ stem:
 Suffixes are configurable per reference folder.  When a folder has no explicit
 suffix configured, known conventions are probed and each candidate file is
 classified by its name (and, for an ambiguous bare ``.txt``, by its content).
+
+A caption file belongs to one picture. Pictures that share a stem share the
+names above, so one of them has those files and each other one has files under
+its full name (`CaptionOwners`):
+
+    image.mov  ->  image.mov_tags.txt       (beside image.png)
 """
 
 import codecs
+import ntpath
 import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from datetime import datetime
 
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.atomic_write import replace_file
@@ -90,6 +100,14 @@ _SAFE_SUFFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # ``photo.jpg`` + ``.png`` is ``photo.png``, and a write-back there replaces
 # a picture with text.
 _MEDIA_EXTS = tuple(sorted(SUPPORTED_IMAGE_EXTS | frozenset(VIDEO_EXTENSIONS)))
+# How they are looked for on disk: in both cases where the two are two files.
+_MEDIA_EXT_SPELLINGS = tuple(
+    dict.fromkeys(
+        os.path.normcase(spelling)
+        for ext in _MEDIA_EXTS
+        for spelling in (ext, ext.upper())
+    )
+)
 
 
 def is_safe_sidecar_suffix(suffix: str | None) -> bool:
@@ -291,11 +309,13 @@ def known_sidecar_suffixes(sidecar_type: str) -> tuple[str, ...]:
     return _KNOWN_SUFFIXES.get(sidecar_type, ())  # type: ignore[arg-type]
 
 
-def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
+def known_sidecar_paths(
+    image_path: str, sidecar_type: str, own_ext: str = ""
+) -> list[str]:
     """The paths the known conventions give a *sidecar_type* sidecar of
     *image_path*, in the order `resolve_typed_sidecar` probes them."""
     return [
-        sidecar_path(image_path, suffix)
+        sidecar_path(image_path, own_ext + suffix)
         for suffix in known_sidecar_suffixes(sidecar_type)
     ]
 
@@ -307,6 +327,7 @@ def resolve_typed_sidecar(
     folder: str,
     *,
     resolved: bool = False,
+    own_ext: str = "",
 ) -> str | None:
     """Return the existing sidecar path of *sidecar_type* for *image_path*.
 
@@ -315,11 +336,12 @@ def resolve_typed_sidecar(
     the first existing file that *classifies* as the requested type is returned
     (so a bare ``.txt`` is only treated as tags when its content looks like
     tags, and as a description otherwise).  Returns ``None`` when nothing exists.
-    *folder* is the folder being read (see `sniff_caption`).
+    *folder* is the folder being read (see `sniff_caption`), and *own_ext* comes
+    before every suffix (`CaptionOwners.own_sidecar`).
     """
     if configured_suffix:
         try:
-            candidate = sidecar_path(image_path, configured_suffix)
+            candidate = sidecar_path(image_path, own_ext + configured_suffix)
         except ValueError as exc:
             # A folder configured before the suffix rule was enforced on every
             # write path. There is no resolvable sidecar for an unusable
@@ -330,7 +352,7 @@ def resolve_typed_sidecar(
             return None
         return candidate if os.path.isfile(candidate) else None
 
-    for candidate in known_sidecar_paths(image_path, sidecar_type):
+    for candidate in known_sidecar_paths(image_path, sidecar_type, own_ext):
         if not os.path.isfile(candidate):
             continue
         # Unambiguous suffixes classify by name; the trailing ".txt" needs the
@@ -370,6 +392,7 @@ def writeback_target(
     stored_path: str | None,
     stored_mtime: float | None,
     has_content: bool,
+    own_ext: str = "",
 ) -> str | None:
     """The file an edit may write *sidecar_type* back to, or ``None`` to skip.
 
@@ -380,7 +403,8 @@ def writeback_target(
     read in yet (sync was just turned on and the scan that reads files in has
     not run), and replacing it would destroy a caption; it is skipped and
     logged. A new file is created from *configured_suffix* or the default only
-    when *has_content*.
+    when *has_content*. *stored_path* and *own_ext* are those of
+    `CaptionOwners.own_sidecar`.
     """
     recorded = recorded_sidecar(image_path, stored_path)
     if recorded:
@@ -395,7 +419,7 @@ def writeback_target(
         return recorded
     if not has_content:
         return None
-    target = writeback_path(image_path, sidecar_type, configured_suffix, None)
+    target = writeback_path(image_path, sidecar_type, configured_suffix, None, own_ext)
     if target is None or not os.path.isfile(target):
         return target
     logger.info(
@@ -413,11 +437,13 @@ def writeback_path(
     sidecar_type: str,
     configured_suffix: str | None,
     existing_path: str | None,
+    own_ext: str = "",
 ) -> str | None:
     """Return the path to write a sidecar of *sidecar_type* to.
 
     Prefers an already-resolved *existing_path*; otherwise builds one from the
-    *configured_suffix* (or the module default for the type).
+    *configured_suffix* (or the module default for the type) after *own_ext*
+    (`CaptionOwners.own_sidecar`).
 
     *existing_path* is typically the ``tags_file`` / ``description_file``
     column, so it is a database value and is only honoured when it is exactly
@@ -447,12 +473,256 @@ def writeback_path(
         else DEFAULT_DESCRIPTION_SUFFIX
     )
     try:
-        return sidecar_path(image_path, suffix)
+        return sidecar_path(image_path, own_ext + suffix)
     except ValueError as exc:
         logger.warning(
             "Skipping %s write-back for %s: %s", sidecar_type, image_path, exc
         )
         return None
+
+
+def _path_key(path: str) -> str:
+    """*path* as one value for every spelling this system takes as one file."""
+    key = os.path.normcase(os.path.normpath(path))
+    return key.casefold() if sys.platform == "darwin" else key
+
+
+def _media_named(stem: str, but_not: str = "") -> bool:
+    """Whether a picture or video other than *but_not* is *stem* and an extension."""
+    skip = _path_key(but_not)
+    return any(
+        os.path.isfile(stem + ext) and _path_key(stem + ext) != skip
+        for ext in _MEDIA_EXT_SPELLINGS
+    )
+
+
+def has_same_name_media(image_path: str) -> bool:
+    """Whether another picture's caption file can have the name of one of
+    *image_path*: the cheap answer before `CaptionOwners` needs the rows."""
+    stem = os.path.splitext(image_path)[0]
+    return _media_named(stem, but_not=image_path) or (
+        stem.lower().endswith(_MEDIA_EXTS) and os.path.isfile(stem)
+    )
+
+
+def caption_names(image_path: str) -> set[str]:
+    """What the caption files of *image_path* can be called before the suffix.
+    Two pictures that share one of these can take each other's file."""
+    key = _path_key(image_path)
+    return {os.path.splitext(key)[0], key}
+
+
+def paths_with_caption_name(prefix: str) -> list[str]:
+    """The paths of the pictures that can call a caption file *prefix* and a
+    suffix: *prefix* with a media extension, and *prefix* itself when it is the
+    full name of a picture."""
+    paths = [prefix + name for ext in _MEDIA_EXTS for name in (ext, ext.upper())]
+    return [*paths, prefix] if prefix.lower().endswith(_MEDIA_EXTS) else paths
+
+
+class CaptionOwners:
+    """Whose caption file is whose among pictures with the same name.
+
+    ``photo.jpg`` and ``photo.mov`` both call their tags ``photo_tags.txt``. A
+    caption file holds the text of one picture, so it belongs to the picture
+    that recorded it, and to the one that read or wrote it last when several
+    did. The other one's captions go in ``photo.mov_tags.txt``. Without a
+    recorded file, the picture that was added first has the short name.
+
+    A picture deleted for good can leave its caption file behind. No row says
+    then whose it was, so the record of deleted files does (`_left_behind`).
+
+    Every read, write and move of a caption file asks here first, so that the
+    folder scan, an edit and an export cannot disagree.
+    """
+
+    def __init__(
+        self,
+        pictures: Mapping[str, object],
+        deleted_at: Mapping[str, datetime] | None = None,
+    ):
+        """Take *pictures*, the rows of a folder by the path of their file.
+
+        A row has ``id``, ``file_path``, ``deleted`` and the ``tags_file`` and
+        ``description_file`` columns with their mtimes. Rows whose file has
+        the name of no other one's cost nothing more.
+
+        *deleted_at* is when pictures were deleted for good, by the
+        ``path_sha`` of their `DeletedFileLog`.
+        """
+        self._deleted_at = deleted_at or {}
+        self._named: dict[str, object] = {}
+        self._by_stem: dict[str, list] = {}
+        for path, picture in pictures.items():
+            key = _path_key(path)
+            self._named[key] = picture
+            self._by_stem.setdefault(os.path.splitext(key)[0], []).append(picture)
+
+    def own_sidecar(
+        self,
+        picture,
+        image_path: str,
+        sidecar_type: str,
+        configured_suffix: str | None,
+        *,
+        left_behind: bool = True,
+    ) -> tuple[str | None, str]:
+        """The *sidecar_type* sidecar of *picture*, whose file is *image_path*.
+
+        *left_behind* set to false does not ask about pictures deleted for
+        good. That takes a hash per media extension, and matters only when
+        there is a file *picture* has not recorded as it is now.
+
+        Returns:
+            ``(recorded, own_ext)``: the picture's recorded path, or ``None``
+            when it has none or the file is another picture's, and what goes
+            before the suffix of any other file it reads or creates: ``""``, or
+            its extension while the short name is another picture's.
+        """
+        stored, own_ext = self._own_among_rows(
+            picture, image_path, sidecar_type, configured_suffix
+        )
+        if not left_behind or not self._deleted_at:
+            return stored, own_ext
+        stem, ext = os.path.splitext(image_path)
+        if stored:
+            name, full_name = (
+                ntpath.basename(_path_key(path)) for path in (stored, image_path)
+            )
+            prefix_ext = ext if name.startswith(full_name) else ""
+            if self._left_behind(picture, image_path, prefix_ext, [stored]):
+                stored = None
+        suffixes = (
+            (configured_suffix,)
+            if configured_suffix
+            else known_sidecar_suffixes(sidecar_type)
+        )
+        while own_ext != f"{ext}_" and self._left_behind(
+            picture,
+            image_path,
+            own_ext,
+            [stem + own_ext + suffix for suffix in suffixes],
+        ):
+            own_ext = f"{ext}_" if own_ext else ext
+        return stored, own_ext
+
+    def _own_among_rows(
+        self,
+        picture,
+        image_path: str,
+        sidecar_type: str,
+        configured_suffix: str | None,
+    ) -> tuple[str | None, str]:
+        """`own_sidecar` as the rows tell it."""
+        stored = getattr(picture, f"{sidecar_type}_file")
+        key = _path_key(image_path)
+        stem, _ = os.path.splitext(key)
+        same_name = self._by_stem[stem]
+        # ``a.mov.jpg`` has for a short name what is the long one of ``a.mov``.
+        longer = self._by_stem.get(key, [])
+        shorter = [self._named[stem]] if stem in self._named else []
+        rows = [*same_name, *longer, *shorter]
+        if len(rows) == 1:
+            return stored, ""
+
+        owners = self._recorded_owners(rows, ntpath.dirname(key))
+        if stored and owners[ntpath.basename(_path_key(stored))] != picture.id:
+            stored = None
+        suffixes = {*known_sidecar_suffixes(sidecar_type), configured_suffix} - {None}
+        holders = {
+            owners.get(ntpath.basename(_path_key(stem + suffix))) for suffix in suffixes
+        } - {None}
+        if not holders:
+            first = min(
+                same_name,
+                key=lambda row: (
+                    bool(row.deleted),
+                    bool(getattr(row, f"{sidecar_type}_file")),
+                    row.id,
+                ),
+            )
+            holders = {first.id}
+        if holders == {picture.id}:
+            return stored, ""
+        ext = os.path.splitext(image_path)[1]
+        return stored, f"{ext}_" if longer else ext
+
+    def _left_behind(
+        self, picture, image_path: str, own_ext: str, files: list[str]
+    ) -> bool:
+        """Whether the first of *files* that exists, caption files *picture* can
+        have under *own_ext*, belongs to a picture deleted for good.
+
+        It does when it was last written before that picture was deleted, unless
+        *picture* recorded it as it is now. One written later is an outside
+        edit for *picture*, except while the deleted picture's own file is
+        still there and *picture* never had this caption file.
+        """
+        prefixes = (
+            path if own_ext else os.path.splitext(path)[0]
+            for path in (image_path, picture.file_path)
+        )
+        deleted = {}
+        for media, stored_path in zip(*map(paths_with_caption_name, prefixes)):
+            when = self._deleted_at.get(DeletedFileLog.hash_path(stored_path))
+            if when is not None and stored_path != picture.file_path:
+                deleted[media] = when.timestamp()
+        if not deleted:
+            return False
+        for path in files:
+            written = get_sidecar_mtime(path)
+            if written is not None:
+                break
+        else:
+            return False
+        recorded = [
+            mtime
+            for file, mtime in (
+                (picture.tags_file, picture.tags_file_mtime),
+                (picture.description_file, picture.description_file_mtime),
+            )
+            if file
+            and ntpath.basename(_path_key(file)) == ntpath.basename(_path_key(path))
+        ]
+        if written in recorded:
+            return False
+        return written <= max(deleted.values()) or (
+            not recorded and any(map(os.path.isfile, deleted))
+        )
+
+    @staticmethod
+    def _recorded_owners(rows: list, folder: str) -> dict[str, int]:
+        """The id of the picture that has each caption file *rows* recorded.
+
+        By file name: a record can still name the folder a library was in
+        before it moved. One of *folder*, where the pictures are now, counts
+        first; then the one made of the file as it is now, or else the latest;
+        then a picture that is not in the Scrapheap, and the one added first.
+        """
+        claims: dict[str, list[tuple]] = {}
+        for row in rows:
+            for kind in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
+                path = getattr(row, f"{kind}_file")
+                if not path:
+                    continue
+                recorded_in, name = ntpath.split(_path_key(path))
+                claims.setdefault(name, []).append(
+                    (
+                        recorded_in == folder,
+                        getattr(row, f"{kind}_file_mtime") or 0.0,
+                        not row.deleted,
+                        -row.id,
+                    )
+                )
+        owners = {}
+        for name, made in claims.items():
+            if len(made) > 1:
+                # An older file put in its place gives its owner an earlier
+                # time than the others recorded.
+                now = get_sidecar_mtime(os.path.join(folder, name))
+                made.sort(key=lambda claim: (claim[0], claim[1] == now, claim))
+            owners[name] = -made[-1][-1]
+        return owners
 
 
 def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str | None:
@@ -676,21 +946,44 @@ def _first_existing_sidecar(
 
     ``None`` probes the known conventions (a bare ``.txt`` is content-sniffed);
     a list is tried in order and the first existing file wins, so ``[]`` reads
-    nothing of that kind.
+    nothing of that kind. The file under the picture's full name comes first
+    when another picture has its short name (`CaptionOwners`).
     """
-    if suffixes is None:
-        return resolve_typed_sidecar(
-            image_path, sidecar_type, None, folder, resolved=resolved
-        )
-    for suffix in suffixes:
-        try:
-            candidate = sidecar_path(image_path, suffix)
-        except ValueError as exc:
-            logger.warning("Cannot resolve sidecar for %s: %s", image_path, exc)
-            continue
-        if os.path.isfile(candidate):
-            return candidate
-    return None
+
+    def _find(own_ext: str) -> str | None:
+        if suffixes is None:
+            return resolve_typed_sidecar(
+                image_path,
+                sidecar_type,
+                None,
+                folder,
+                resolved=resolved,
+                own_ext=own_ext,
+            )
+        for suffix in suffixes:
+            try:
+                candidate = sidecar_path(image_path, own_ext + suffix)
+            except ValueError as exc:
+                logger.warning("Cannot resolve sidecar for %s: %s", image_path, exc)
+                continue
+            if os.path.isfile(candidate):
+                return candidate
+        return None
+
+    # The file before the neighbours: almost no picture has one under its full
+    # name, and asking for a neighbour takes a lookup per media extension.
+    stem, ext = os.path.splitext(image_path)
+    for own_ext in (ext, f"{ext}_"):
+        own = _find(own_ext)
+        # ``a.mov_tags.txt`` is the short name of ``a.mov.jpg``, so ``a.mov``
+        # beside it has the longer name that `CaptionOwners` gives it.
+        if (
+            own
+            and _media_named(stem, but_not=image_path)
+            and _media_named(image_path) == (own_ext != ext)
+        ):
+            return own
+    return _find("")
 
 
 def attach_sidecars(
@@ -882,6 +1175,7 @@ def detect_folder_suffixes(
     """
     skipped = {os.path.normpath(path) for path in skip_dirs}
     image_stems: set[str] = set()
+    media_by_stem: dict[str, list[str]] = {}
     sidecar_files: list[str] = []
     seen_images = 0
     for root, dirs, files in walk_storable(folder):
@@ -895,21 +1189,35 @@ def detect_folder_suffixes(
             if is_hidden_entry(name):
                 continue
             full = os.path.join(root, name)
-            ext = os.path.splitext(name)[1].lower()
+            stem, ext = os.path.splitext(full)
+            ext = ext.lower()
+            if ext in _MEDIA_EXTS:
+                media_by_stem.setdefault(stem, []).append(full)
             if ext in _IMAGE_EXTS_FOR_DETECTION:
-                image_stems.add(os.path.splitext(full)[0])
+                image_stems.add(stem)
                 seen_images += 1
             elif ext in _SIDECAR_EXTS_FOR_DETECTION:
                 sidecar_files.append(full)
         if seen_images >= sample_limit:
             break
 
-    tag_suffixes: Counter = Counter()
-    desc_suffixes: Counter = Counter()
+    found = []
     for sidecar in sidecar_files:
         suffix = _suffix_for_sidecar(sidecar, image_stems)
-        if suffix is None:
-            continue
+        if suffix is not None:
+            found.append((sidecar, suffix, media_by_stem[sidecar[: -len(suffix)]]))
+    lone_suffixes = {suffix for _, suffix, media in found if len(media) == 1}
+
+    tag_suffixes: Counter = Counter()
+    desc_suffixes: Counter = Counter()
+    for sidecar, suffix, media in found:
+        if suffix not in lone_suffixes:
+            # Beside ``a.jpg`` and ``a.mov``, ``a.mov_tags.txt`` is ``_tags.txt``
+            # under a full name (`CaptionOwners`). Not where a picture with a
+            # name of its own needs the longer suffix to have its caption read.
+            for full_name in sorted(media, key=len):
+                if sidecar.startswith(full_name):
+                    suffix = sidecar[len(full_name) :]
         kind = classify_sidecar(sidecar, folder)
         if kind == SIDECAR_TYPE_TAGS:
             tag_suffixes[suffix] += 1

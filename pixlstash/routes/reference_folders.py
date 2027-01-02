@@ -59,11 +59,13 @@ from pixlstash.services.set_lock_service import (
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
+    CaptionOwners,
     detect_folder_suffixes,
     get_sidecar_mtime,
     is_safe_sidecar_suffix,
     parse_caption_tags,
     read_caption_text,
+    recorded_sidecar,
     resolve_typed_sidecar,
     suffixes_collide,
     write_sidecar,
@@ -94,7 +96,11 @@ from pixlstash.utils.path_utils import (
     real_path,
     resolve_path_within,
 )
-from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
+from pixlstash.utils.service.caption_utils import (
+    caption_owners,
+    deletion_times,
+    replace_tags_from_caption_file,
+)
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -938,7 +944,7 @@ def create_router(server) -> APIRouter:
         folder_id: int,
         root: str,
         scope_path: str,
-    ) -> list[Picture]:
+    ) -> tuple[list[Picture], CaptionOwners]:
         pictures = session.exec(
             select(Picture).where(Picture.reference_folder_id == folder_id)
         ).all()
@@ -950,7 +956,30 @@ def create_router(server) -> APIRouter:
                 continue
             if _is_within_path(pic.file_path, scope_path):
                 scoped.append(pic)
-        return scoped
+        # Of the whole folder: a picture outside the scope can have the name.
+        owners = CaptionOwners(
+            {p.file_path: p for p in pictures if p.file_path},
+            deletion_times(session),
+        )
+        return scoped, owners
+
+    def _import_sidecar(
+        owners: CaptionOwners,
+        pic: Picture,
+        sidecar_type: str,
+        suffix: str | None,
+        root: str,
+    ) -> str | None:
+        """The file a metadata import reads *sidecar_type* of *pic* from.
+
+        Found by its name, as the folder is set up now; a picture that shares
+        its name with another one keeps to the file it has recorded.
+        """
+        own, own_ext = owners.own_sidecar(pic, pic.file_path, sidecar_type, suffix)
+        recorded = recorded_sidecar(pic.file_path, own) if own_ext else None
+        return recorded or resolve_typed_sidecar(
+            pic.file_path, sidecar_type, suffix, root, own_ext=own_ext
+        )
 
     # -------------------------------------------------------------------------
     # CRUD
@@ -1690,13 +1719,27 @@ def create_router(server) -> APIRouter:
                         {"picture_id": pic_id, "reason": "source_path_outside_root"}
                     )
                     continue
+                tags_file = description_file = None
+                if pic.tags_file or pic.description_file:
+                    owners = caption_owners(
+                        session, server.vault.image_root, pic, pic.file_path
+                    )
+                    tags_file, _ = owners.own_sidecar(
+                        pic, pic.file_path, SIDECAR_TYPE_TAGS, source_folder.tags_suffix
+                    )
+                    description_file, _ = owners.own_sidecar(
+                        pic,
+                        pic.file_path,
+                        SIDECAR_TYPE_DESCRIPTION,
+                        source_folder.description_suffix,
+                    )
                 records.append(
                     {
                         "picture_id": pic.id,
                         "source_path": pic.file_path,
                         "source_folder": source_root,
-                        "tags_file": pic.tags_file,
-                        "description_file": pic.description_file,
+                        "tags_file": tags_file,
+                        "description_file": description_file,
                     }
                 )
             return records, failures
@@ -1904,7 +1947,9 @@ def create_router(server) -> APIRouter:
             # pictures by their container paths.
             root = server.path_mapper.resolve(rf.folder)
             scope = _resolve_scope_path(root, payload.scope_path)
-            pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
+            pictures, owners = _pictures_for_metadata_scope(
+                session, folder_id, root, scope
+            )
             tag_rows = session.exec(
                 select(Tag.picture_id, Tag.tag).where(
                     Tag.picture_id.in_([p.id for p in pictures if p.id is not None])
@@ -1925,12 +1970,16 @@ def create_router(server) -> APIRouter:
                 dirty = False
                 if SIDECAR_TYPE_TAGS in requested_types:
                     tags = tags_by_picture.get(pic.id, [])
-                    if tags or pic.tags_file:
+                    own, own_ext = owners.own_sidecar(
+                        pic, pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix
+                    )
+                    if tags or own:
                         target = writeback_path(
                             pic.file_path,
                             SIDECAR_TYPE_TAGS,
                             rf.tags_suffix,
-                            pic.tags_file,
+                            own,
+                            own_ext,
                         )
                         mtime = (
                             write_sidecar(target, ", ".join(tags), root)
@@ -1944,12 +1993,19 @@ def create_router(server) -> APIRouter:
                             dirty = True
                 if SIDECAR_TYPE_DESCRIPTION in requested_types:
                     description = description_caption_content(pic.description)
-                    if description or pic.description_file:
+                    own, own_ext = owners.own_sidecar(
+                        pic,
+                        pic.file_path,
+                        SIDECAR_TYPE_DESCRIPTION,
+                        rf.description_suffix,
+                    )
+                    if description or own:
                         target = writeback_path(
                             pic.file_path,
                             SIDECAR_TYPE_DESCRIPTION,
                             rf.description_suffix,
-                            pic.description_file,
+                            own,
+                            own_ext,
                         )
                         mtime = (
                             write_sidecar(target, description, root)
@@ -2000,7 +2056,9 @@ def create_router(server) -> APIRouter:
                 )
             root = server.path_mapper.resolve(rf.folder)
             scope = _resolve_scope_path(root, payload.scope_path)
-            pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
+            pictures, owners = _pictures_for_metadata_scope(
+                session, folder_id, root, scope
+            )
             tags_count = 0
             described: list[int] = []
             skipped_count = 0
@@ -2032,8 +2090,8 @@ def create_router(server) -> APIRouter:
                         continue
                     dirty = False
                     if SIDECAR_TYPE_TAGS in requested_types:
-                        tags_path = resolve_typed_sidecar(
-                            pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
+                        tags_path = _import_sidecar(
+                            owners, pic, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
                         )
                         raw_tags = (
                             read_caption_text(tags_path, root) if tags_path else None
@@ -2049,8 +2107,9 @@ def create_router(server) -> APIRouter:
                             retagged.append(pic.id)
                             dirty = True
                     if SIDECAR_TYPE_DESCRIPTION in requested_types:
-                        description_path = resolve_typed_sidecar(
-                            pic.file_path,
+                        description_path = _import_sidecar(
+                            owners,
+                            pic,
                             SIDECAR_TYPE_DESCRIPTION,
                             rf.description_suffix,
                             root,

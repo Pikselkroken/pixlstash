@@ -165,7 +165,7 @@ def plan_migration(
             # refusal.
             continue
         move, reason = _prepare_move(
-            picture, root, source, destination, claimed, uniquify=True
+            session, picture, root, source, destination, claimed, uniquify=True
         )
         if move is None:
             skipped.append((last_id, reason))

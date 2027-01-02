@@ -1626,6 +1626,54 @@ def test_an_uploaded_caption_gives_every_tag_whatever_its_encoding(
         assert tags == {TAG_PENDING_SENTINEL}, name
 
 
+@pytest.mark.parametrize("zipped", [False, True], ids=["files", "zip"])
+@pytest.mark.parametrize(
+    "importer", [_staged_upload, _one_shot_upload], ids=["staged", "one-shot"]
+)
+def test_an_uploaded_picture_reads_the_caption_under_its_full_name_first(
+    owner_server, importer, zipped
+):
+    """Only beside another picture with its stem, as the folder scan does."""
+    srv, client = owner_server
+    _read_captions(srv)
+    names = ["own.png", "own.webp", "one.png", "one.webp"]
+    # ``long.png.txt`` is the short name of ``long.png.webp``.
+    names += ["long.png", "long.webp", "long.png.webp"]
+    tree = {}
+    for index, name in enumerate(names):
+        buf = io.BytesIO()
+        img = Image.new("RGB", (48, 48), color=(17, 40 * index, 3))
+        img.save(buf, format=name.rsplit(".", 1)[-1])
+        tree[name] = buf.getvalue()
+    for name in ("own.txt", "own.webp.txt", "one.txt", "long.txt", "long.png.txt"):
+        tree[name] = f"test-{name[:-4]}".replace(".", "-").encode()
+    if zipped:
+        tree = {"captions.zip": _zip_bytes(tree)}
+
+    importer(
+        client,
+        [
+            ("file", (name, data, "application/octet-stream"))
+            for name, data in tree.items()
+        ],
+    )
+
+    tags = {
+        name: _tags_for(srv, picture_id)
+        for name in names
+        for picture_id in _pictures_by_width(srv, name).values()
+    }
+    assert tags == {
+        "own.png": {"test-own"},
+        "own.webp": {"test-own-webp"},
+        "one.png": {"test-one"},
+        "one.webp": {"test-one"},
+        "long.png": {"test-long"},
+        "long.webp": {"test-long"},
+        "long.png.webp": {"test-long-png"},
+    }
+
+
 def test_a_zip_dropped_in_a_folder_takes_captions_from_that_folder(owner_server):
     srv, client = owner_server
     _read_captions(srv)

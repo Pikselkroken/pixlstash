@@ -21,7 +21,10 @@ from sqlmodel import select
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
 from pixlstash.work_planner import WorkPlanner
-from pixlstash.services.library_settings_service import set_caption_sync
+from pixlstash.services.library_settings_service import (
+    CaptionReadPlan,
+    set_caption_sync,
+)
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
@@ -717,9 +720,14 @@ def test_watch_folder_listing_refuses_rather_than_reporting_none():
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
-def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
+def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path, monkeypatch):
     """The finder hands over any name it can stat, and opening a named pipe to
     read waits for a writer, which would hold the import task for good."""
+    monkeypatch.setattr(
+        watch_folder_import_task,
+        "caption_read_plan",
+        lambda _db: CaptionReadPlan(None, None, False),
+    )
     pipe = str(tmp_path / "pipe.png")
     with named_pipe(pipe) as freed:
         task = WatchFolderImportTask(
@@ -2241,9 +2249,74 @@ def test_a_file_in_a_watch_folder_swapped_for_a_link_is_outside_it(tmp_path):
         pytest.skip("symlinks are not available here")
     file_path = str(watch / "picture.png")
 
-    outside = WatchFolderImportTask._input_outside_folder(file_path, str(watch))
+    outside = WatchFolderImportTask._input_outside_folder(
+        file_path, str(watch), CaptionReadPlan(None, None, False)
+    )
 
     assert outside == file_path
+
+
+@pytest.mark.parametrize(
+    "name, suffixes",
+    [
+        ("photo.png.txt", None),
+        ("photo.png_.txt", None),
+        ("photo.png_words.txt", ["_words.txt"]),
+    ],
+)
+def test_a_link_named_after_the_full_file_name_counts_beside_a_name_partner(
+    tmp_path, name, suffixes
+):
+    """``photo.png.txt`` is a caption file of ``photo.png`` only when another
+    file is called ``photo`` too, and ``photo.png_.txt`` is one when
+    ``photo.png.jpg`` is there as well. Wrong if it leads outside unnoticed
+    then, or keeps a picture out that would not have read it."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    watch.mkdir()
+    (root / "notes.txt").write_text("Private notes kept outside the folder.")
+    picture = watch / "photo.png"
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(picture)
+    link = watch / name
+    try:
+        link.symlink_to(root / "notes.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    def outside():
+        return WatchFolderImportTask._input_outside_folder(
+            str(picture), str(watch), CaptionReadPlan(suffixes, suffixes, False)
+        )
+
+    assert outside() is None
+    (watch / "photo.mov").write_bytes(b"video")
+    (watch / "photo.png.jpg").write_bytes(b"picture")
+    assert outside() == str(link)
+
+
+def test_a_link_with_the_suffix_the_library_reads_counts(tmp_path):
+    """Wrong if only the usual suffixes are looked at: the import reads the one
+    stored in the settings."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    watch.mkdir()
+    (root / "notes.txt").write_text("Private notes kept outside the folder.")
+    picture = watch / "photo.png"
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(picture)
+    link = watch / "photo_words.txt"
+    try:
+        link.symlink_to(root / "notes.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    def outside(plan):
+        return WatchFolderImportTask._input_outside_folder(
+            str(picture), str(watch), plan
+        )
+
+    assert outside(CaptionReadPlan(None, None, False)) is None
+    assert outside(CaptionReadPlan(["_words.txt"], [], False)) == str(link)
+    assert outside(CaptionReadPlan([], ["_words.txt"], False)) == str(link)
 
 
 @pytest.mark.parametrize("moment", ["read", "check"])
@@ -2573,8 +2646,8 @@ def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
         if moment == "check":
             check = WatchFolderImportTask._input_outside_folder
 
-            def check_then_swap(file_path, folder):
-                outside_found = check(file_path, folder)
+            def check_then_swap(file_path, folder, plan):
+                outside_found = check(file_path, folder, plan)
                 if file_path == target and not swapped:
                     swap()
                 return outside_found

@@ -450,3 +450,31 @@ def test_a_reference_folder_cannot_be_given_one_suffix_for_both(env):
             },
         )
         assert made.status_code == 400 and "share a suffix" in made.text
+
+
+def test_two_managed_pictures_with_one_name_keep_captions_of_their_own(env):
+    """``a.jpg`` and ``a.png`` both name their tags ``a_tags.txt``. An edit and
+    the scan give the second one ``a.png_tags.txt``; each keeps its tags."""
+    server = env["server"]
+    folder = os.path.join(server.vault.image_root, "pair")
+    _make_image(os.path.join(folder, "a.jpg"), (11, 1, 1))
+    _make_image(os.path.join(folder, "a.png"), (11, 1, 2))
+    _set_sync(server, sync_tags=False, sync_descriptions=False, tags_suffix=None)
+    _run_root_scan(server)
+    ids = {name: _picture(server, f"pair/{name}")[0] for name in ("a.jpg", "a.png")}
+    _give(server, ids["a.jpg"], "cat")
+    _give(server, ids["a.png"], "dog")
+
+    _set_sync(server, sync_tags=True)
+    sync_picture_sidecar(server, ids["a.jpg"])
+    sync_picture_sidecar(server, ids["a.png"])
+    for _ in range(2):
+        for name, tag, file in (
+            ("a.jpg", "cat", "a_tags.txt"),
+            ("a.png", "dog", "a.png_tags.txt"),
+        ):
+            _, _, tags_file, tags = _picture(server, f"pair/{name}")
+            assert (tags, tags_file) == ([tag], os.path.join(folder, file))
+            with open(tags_file, encoding="utf-8") as fh:
+                assert fh.read() == tag
+        _run_root_scan(server)

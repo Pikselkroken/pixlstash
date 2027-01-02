@@ -1019,7 +1019,12 @@ def purge_rows_in_session(
                 )
             )
             owned_path_shas.add(path_sha)
-        elif new_file_removed and not already_logged.file_removed:
+            continue
+        # A picture came back at this path and is deleted again. The caption
+        # files it wrote in between are its own (`CaptionOwners`).
+        already_logged.deleted_at = now
+        session.add(already_logged)
+        if new_file_removed and not already_logged.file_removed:
             # A path first logged file_removed=False (protected file kept on
             # disk) is now being genuinely hard-deleted. Upgrade the stale flag
             # to True so the ledger stays truthful rather than leaving a False
@@ -1027,7 +1032,6 @@ def purge_rows_in_session(
             # raise False -> True; never downgrade a genuine permanent deletion
             # back to "kept".
             already_logged.file_removed = True
-            session.add(already_logged)
             owned_path_shas.add(path_sha)
         # else: the row was ALREADY file_removed=True before this call - it
         # records some earlier purge's permanently destroyed content, not ours.
