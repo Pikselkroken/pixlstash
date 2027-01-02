@@ -91,6 +91,9 @@ export function overlayStateFor<Accel>(
   return { setActiveAccel: async () => undefined, activeOverlayAccel: async () => null };
 }
 
+/** Whether a setup is under way. */
+let running = false;
+
 /**
  * Run a first-run setup to the point where the window becomes the library.
  *
@@ -102,6 +105,20 @@ export async function runFirstRunSetup<Accel>(
   choices: SetupChoices,
   deps: SetupDeps<Accel>,
 ): Promise<void> {
+  // The wizard can be back at its first step while a setup still runs, because a
+  // crashed page is loaded again. A second run would delete the first one's download.
+  if (running) {
+    throw new Error('Setup is still running. PixlStash opens by itself when it is done.');
+  }
+  running = true;
+  try {
+    await setUp(choices, deps);
+  } finally {
+    running = false;
+  }
+}
+
+async function setUp<Accel>(choices: SetupChoices, deps: SetupDeps<Accel>): Promise<void> {
   const imageRoot = (choices?.imageRoot || '').trim();
   if (!imageRoot) throw new Error('Please choose a library folder.');
 

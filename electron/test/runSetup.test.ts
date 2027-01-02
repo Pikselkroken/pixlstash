@@ -226,6 +226,18 @@ describe('first-run setup that must refuse', () => {
     assert.deepEqual(log, []);
   });
 
+  it('refuses a second run while one is under way, and allows one after it ended', async () => {
+    const download = deferred<void>();
+    const first = runFirstRunSetup(CHOICES, makeDeps({ installOverlay: () => download.promise }));
+
+    await assert.rejects(runFirstRunSetup(CHOICES, makeDeps()), /still running/);
+
+    download.reject(new Error('cut off'));
+    await assert.rejects(first, /cut off/);
+    await runFirstRunSetup(CHOICES, makeDeps());
+    assert.equal(started.length, 1);
+  });
+
   it('refuses an identity import with no detected library, and writes no config', async () => {
     await assert.rejects(
       runFirstRunSetup({ ...CHOICES, importLegacyIdentity: true }, makeDeps()),

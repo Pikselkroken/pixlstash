@@ -14,7 +14,14 @@ import {
   Tray,
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
@@ -33,6 +40,7 @@ import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { linuxTrayAvailable } from './linuxTray';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
+import { CRASH_LIMIT, PageCrashes } from './pageCrash';
 import { loadBackendPage } from './pageLoad';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
@@ -463,6 +471,47 @@ function createMainWindow(): void {
     if (!changesOrigin(mainWindow?.webContents.getURL() ?? '', details.url)) return;
     for (const win of lightboxWindows) win.close();
   });
+}
+
+/**
+ * Load the page of any window again after it crashed. One listener on the app
+ * covers the main window, whatever it shows (start, setup, a recovery screen or
+ * the library), and every window opened from it.
+ */
+function registerPageCrashHandling(): void {
+  const crashes = new PageCrashes({
+    quitting: () => quitting,
+    log: logPageCrash,
+    askToReload: async () => {
+      const result = await dialog.showMessageBox({
+        type: 'error',
+        title: 'PixlStash',
+        message: 'The PixlStash window keeps crashing',
+        detail:
+          `It crashed ${CRASH_LIMIT} times in a few minutes. ` +
+          `You can load it again or quit PixlStash.\n\nFull log: ${serverLogPath()}`,
+        buttons: ['Reload', 'Quit'],
+        defaultId: 0,
+        // Closing the question must not stop a server other devices may be using.
+        cancelId: 0,
+        noLink: true,
+      });
+      return result.response === 0;
+    },
+    quit: () => app.quit(),
+  });
+  app.on('render-process-gone', (_event, page, details) => crashes.onGone(page, details));
+}
+
+/** Record a crashed page in the server log too, the one log file a user can open. */
+function logPageCrash(message: string): void {
+  console.error(`[window] ${message}`);
+  try {
+    mkdirSync(dirname(serverLogPath()), { recursive: true });
+    appendFileSync(serverLogPath(), `\n=== ${new Date().toISOString()} ${message} ===\n`);
+  } catch (e) {
+    console.warn(`[window] could not write to ${serverLogPath()}:`, e);
+  }
 }
 
 /** Bring the main window to the front, recreating it if it was destroyed. */
@@ -1098,7 +1147,16 @@ async function startAndLoad(
 async function navigateToRunningServer(): Promise<void> {
   if (!runningServer) return;
   sendPhase({ phase: 'ready', url: runningServer.url });
-  if (mainWindow) await loadBackendPage(mainWindow, runningServer.url);
+  if (!mainWindow) return;
+  try {
+    await loadBackendPage(mainWindow, runningServer.url);
+  } catch (error) {
+    // Electron reports a page that crashed while it loaded as ERR_FAILED. That
+    // is no failed start: PageCrashes loads it again, and throwing would stop
+    // the server and turn the GPU runtime off.
+    if ((error as NodeJS.ErrnoException).code !== 'ERR_FAILED') throw error;
+    console.warn('[window] the app page did not finish loading:', error);
+  }
 }
 
 /** Which accelerator overlay (if any) should we launch with right now? */
@@ -2582,6 +2640,7 @@ if (cliArgs !== null) {
     buildMenu();
     registerDownloadHandling();
     registerPermissionPolicy();
+    registerPageCrashHandling();
     registerIpc();
     createMainWindow();
     createTray();
