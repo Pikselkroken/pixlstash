@@ -1688,10 +1688,18 @@ def test_a_switched_off_lora_has_no_say_in_the_default_recipe(hub, monkeypatch):
             if value == ["L0", 1]:
                 node["inputs"][name] = [checkpoint, 1]
     runs = [record_api_graph(hub, graph, library_uuid="test-library")]
-    _, recipe = _defaults(hub, monkeypatch, runs)
+    workflow_id, recipe = _defaults(hub, monkeypatch, runs)
     assert [(lora.filename, lora.strength) for lora in recipe.loras] == [
         ("on.safetensors", 0.8)
     ]
+    # The strength *Add to default* takes when the owner gives none.
+    vault = SimpleNamespace(library_uuid="test-library")
+    assert [
+        workflow_card_service.lora_modal_strength(
+            hub, vault, workflow_id, asset_reference(name)
+        )
+        for name in ("on.safetensors", "off.safetensors")
+    ] == [0.8, None]
 
 
 def test_exactly_half_is_not_a_majority(hub, monkeypatch):

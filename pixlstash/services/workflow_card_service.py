@@ -2267,8 +2267,13 @@ def lora_modal_strength(
 
 
 def _slot_strength(document: dict, slot: Slot) -> Optional[float]:
-    """The strength beside the LoRA slot *slot* of *document*, or ``None``."""
+    """The strength *document* loaded the LoRA slot *slot* at.
+
+    ``None`` when it records none, or when the LoRA is switched off there.
+    """
     inputs = (document.get(slot.node_id) or {}).get("inputs", {})
+    if lora_row_is_off(inputs, slot.widget):
+        return None
     return slot_strengths(inputs, slot.widget).get("model")
 
 
