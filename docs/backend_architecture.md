@@ -10196,6 +10196,16 @@ face named after its commit would be in neither state of the operation, so no
 undo could take it back. A duplicate merge's metadata union names the face
 itself, inside the verdict's transaction, so that the operation records it.
 
+**Start-up matches a pending person a stop left on a picture with faces.**
+Extraction commits a picture's face rows in one write and queues the match after
+it, so a stop or library switch between the two leaves the person pending on a
+picture extraction never offers again. Before the workers start, `Vault.start`
+hands every picture that holds a `pending_character_id` or a
+`picture_pending_person` row and at least one face row to
+`Vault._process_pending_character_assignments`. It cannot tell that person from
+one an undo or redo restored, so it names a face for both, and an undo after it
+does not take that face back.
+
 #### Nearest-ancestor-wins, tags are not exclusive
 
 A picture is filed under the **closest** accepted Project, Person or Set above

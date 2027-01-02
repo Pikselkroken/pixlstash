@@ -855,6 +855,7 @@ class Vault:
         face_clusters.link_picked_clusters(self)
         if self._disable_background_workers:
             return
+        self._resolve_pending_people_with_faces()
         # A trainer that outlived the restart gets its card before PixlStash's
         # own GPU workers start, so none of them loads a model under it.
         self.training_service.adopt_live_runs()
@@ -3278,6 +3279,54 @@ class Vault:
         future = self.db.submit_task(_assign_if_pending, priority=DBPriority.HIGH)
         future.add_done_callback(_notify_if_assigned)
         return future
+
+    def _resolve_pending_people_with_faces(self) -> list[Future]:
+        """Match every pending person whose picture already has face rows.
+
+        Face extraction commits a picture's face rows in one write and queues
+        the pending-person match after it, so a stop or library switch between
+        the two leaves the person pending on a picture extraction never offers
+        again. ``start`` runs this once, before the workers start, through the
+        resolver extraction uses. The no-face marker row counts as a face row,
+        so its pending person is dropped, as extraction would drop it. A person
+        an undo or redo restored on a picture with faces looks the same and is
+        matched too.
+
+        Returns:
+            The queued writes' futures, one per chunk of pictures.
+        """
+
+        def fetch(session: Session) -> list[int]:
+            has_faces = select(Face.id).where(Face.picture_id == Picture.id).exists()
+            found = set(
+                session.exec(
+                    select(Picture.id).where(
+                        Picture.pending_character_id.is_not(None), has_faces
+                    )
+                ).all()
+            )
+            found.update(
+                session.exec(
+                    select(PicturePendingPerson.picture_id).where(
+                        select(Face.id)
+                        .where(Face.picture_id == PicturePendingPerson.picture_id)
+                        .exists()
+                    )
+                ).all()
+            )
+            return sorted(found)
+
+        picture_ids = self.db.run_immediate_read_task(fetch)
+        if picture_ids:
+            logger.info(
+                "Start-up: %d picture(s) have faces and a person still pending; "
+                "matching them now.",
+                len(picture_ids),
+            )
+        return [
+            self._process_pending_character_assignments(list(chunk))
+            for chunk in chunked(picture_ids)
+        ]
 
     def _notify_worker_ids_processed(self, worker_type: TaskType, changed):
         self._notify_planner_ids_processed(worker_type, changed)

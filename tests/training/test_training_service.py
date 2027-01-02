@@ -1751,6 +1751,7 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
     stand_in = SimpleNamespace(
         _disable_background_workers=False,
         _started=False,
+        _resolve_pending_people_with_faces=lambda: order.append("pending"),
         _task_runner=SimpleNamespace(start=lambda: order.append("tasks")),
         _work_planner=SimpleNamespace(start=noop),
         _arbiter=SimpleNamespace(
@@ -1776,7 +1777,15 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
 
     Vault.start(stand_in)
 
-    assert order == ["old picks", "adopt", "tasks", "reconcile", "start"]
+    # The pending-person pass runs before the face finder can start too.
+    assert order == [
+        "old picks",
+        "pending",
+        "adopt",
+        "tasks",
+        "reconcile",
+        "start",
+    ]
     # The arbiter can then suspend PixlStash's CUDA context for that run (#2557).
     assert suspenders == [stand_in._queue_cuda_suspend]
 

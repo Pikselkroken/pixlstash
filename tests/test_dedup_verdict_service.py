@@ -35,6 +35,7 @@ from pixlstash.db_models import (
     Character,
     Face,
     Picture,
+    PicturePendingPerson,
     PictureSet,
     PictureSetMember,
     PictureStack,
@@ -811,6 +812,51 @@ def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(serve
         return tuple(session.get(Face, face_id).character_id for face_id in face_ids)
 
     assert _run(server, people) == (ids["alice"], None)
+
+
+def test_start_up_matches_a_person_a_stop_left_pending_on_a_picture_with_faces(
+    server,
+):
+    """Extraction wrote these pictures' faces, then the server stopped before
+    the match queued after that write ran. The next start matches the copy's
+    person and the run output's two people; a picture not yet extracted keeps
+    its person waiting."""
+    ids = _seed_person_pair(server)
+
+    def strand(session):
+        bob = Character(name="Bob")
+        run_output = Picture(file_path="/vault/run.png", format="png")
+        unread = Picture(file_path="/vault/unread.png", format="png")
+        session.add_all([bob, run_output, unread])
+        session.flush()
+        session.get(Picture, ids["other"]).pending_character_id = ids["alice"]
+        unread.pending_character_id = ids["alice"]
+        faces = [
+            Face(picture_id=run_output.id, face_index=0, bbox=[0, 0, 40, 40]),
+            Face(picture_id=run_output.id, face_index=1, bbox=[50, 0, 80, 30]),
+        ]
+        session.add_all(faces)
+        for person in (ids["alice"], bob.id):
+            session.add(
+                PicturePendingPerson(picture_id=run_output.id, character_id=person)
+            )
+        session.commit()
+        return int(bob.id), [int(face.id) for face in faces], int(unread.id)
+
+    bob, run_faces, unread = _run(server, strand)
+
+    for write in server.vault._resolve_pending_people_with_faces():
+        write.result(timeout=10)
+
+    def state(session):
+        return (
+            [session.get(Face, face_id).character_id for face_id in run_faces],
+            session.exec(select(PicturePendingPerson)).all(),
+            session.get(Picture, unread).pending_character_id,
+        )
+
+    assert _person_state(server, ids) == (None, ids["alice"])
+    assert _run(server, state) == ([ids["alice"], bob], [], ids["alice"])
 
 
 def test_auto_stack_names_no_one_on_a_picture_with_no_face_and_one_undo_reverts(
