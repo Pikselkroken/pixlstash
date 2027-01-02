@@ -109,6 +109,9 @@ class TestWhatIsInTheArchive:
         assert manifest["vault_revision"] == "0100_add_pending_score_invalidation"
         assert manifest["contains_hub"] is True
 
+    @pytest.mark.skipif(
+        os.name == "nt", reason="Windows has no group or world mode bits"
+    )
     def test_a_prepositioned_writable_wal_sidecar_is_reported(
         self, registry, library, tmp_path, caplog
     ):
@@ -420,6 +423,10 @@ class TestConsistencyAndSafety:
 
         assert Path(vault).read_bytes() == before
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="on Windows the folder decides who may read a file, not its mode",
+    )
     def test_the_archive_is_owner_readable_only(self, registry, library, tmp_path):
         """It contains the hub, so it contains the password and token hashes."""
         import stat
@@ -504,6 +511,9 @@ class TestConsistencyAndSafety:
         assert asked == [True]
         assert list(out.iterdir()) == [], "no archive and no temp file"
 
+    @pytest.mark.skipif(
+        os.name == "nt", reason="Windows lets no open database be renamed"
+    )
     def test_hub_path_swap_cannot_replace_the_validated_backup_source(
         self, registry, library, tmp_path, monkeypatch
     ):
@@ -807,7 +817,8 @@ class TestDestinationHandling:
 
         assert result.path == str(destination)
         assert read_archive(result.path)["vault.db"]
-        assert stat.S_IMODE(os.stat(destination).st_mode) == 0o600
+        if os.name != "nt":  # There the folder decides who may read.
+            assert stat.S_IMODE(os.stat(destination).st_mode) == 0o600
         assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
 
     def test_a_windows_usb_drive_keeps_an_archive_the_rename_renumbered(
