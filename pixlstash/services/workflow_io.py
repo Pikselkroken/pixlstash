@@ -34,12 +34,45 @@ from pixlstash.services.workflow_hash import (
     reduce_ui_graph,
 )
 from pixlstash.utils.comfyui_utilities import (
+    NEGATIVE_FIELDS,
     PROMPT_FIELDS,
     ZEROED_CONDITIONING_CLASSES,
     is_api_format,
 )
 
 _PROMPT_SIDES = ("positive", "negative")
+# Where a node that makes the picture by itself keeps the prompt. Its ``text``
+# is something else: the words to speak, or to write into the picture.
+_OWN_PROMPT_FIELDS = ("prompt", "model.prompt")
+
+# Conditioning nodes that do not put positive on output 0 and negative on 1.
+_SIDE_OUTPUTS = {
+    "LTXVReferenceAudio": {1: "positive", 2: "negative"},
+    "WanInfiniteTalkToVideo": {1: "positive", 2: "negative"},
+    "WanPhantomSubjectToVideo": {0: "positive", 1: "negative", 2: "negative"},
+}
+# ComfyUI's "If/Else Switch" and "Soft Switch" hand on either of these inputs.
+_SWITCH_CLASSES = frozenset({"ComfySwitchNode", "ComfySoftSwitchNode"})
+_SWITCH_INPUTS = ("on_true", "on_false")
+# ComfyUI's conditioning nodes that take no text: a fixed or empty one (the
+# Lotus depth step), or one made from a picture (an upscale, video or 3D step).
+_WORDLESS_CLASSES = ZEROED_CONDITIONING_CLASSES | {
+    "ConditioningEmpty",
+    "Direct3DV3Conditioning",
+    "Hunyuan3Dv2Conditioning",
+    "Hunyuan3Dv2ConditioningMultiView",
+    "LotusConditioning",
+    "Pixal3DConditioning",
+    "Pixal3DMultiViewConditioning",
+    "RelayVSRConditioning",
+    "SV3D_Conditioning",
+    "SVD_img2vid_Conditioning",
+    "SeedVR2Conditioning",
+    "StableZero123_Conditioning",
+    "StableZero123_Conditioning_Batched",
+    "Trellis2Conditioning",
+    "TripoSplatConditioning",
+}
 
 
 def prompt_field(inputs: dict, fields: tuple[str, ...] = PROMPT_FIELDS) -> str | None:
@@ -213,20 +246,33 @@ def detect_workflow_io(document: dict) -> WorkflowIO:
 
     readings = {}
     for guider_id in _guiders(nodes):
-        readings[guider_id] = tuple(
-            _prompts_for(nodes, guider_id, side) for side in _PROMPT_SIDES
-        )
+        reading = tuple(_prompts_for(nodes, guider_id, side) for side in _PROMPT_SIDES)
+        # A sampler that reads no words at all, such as one that makes the
+        # depth map, does not disagree with the one that reads the prompt.
+        if reading != ((), ()):
+            readings[guider_id] = reading
     positive: tuple[str, ...] = ()
     negative: tuple[str, ...] = ()
     one_positive = False
-    distinct = set(readings.values())
+    # Two stages with an encoder each (SDXL's base and refiner) read one prompt
+    # when those encoders carry the same one.
+    distinct = {
+        tuple(
+            ids and frozenset(_prompt_source(nodes, graph, key) or key for key in ids)
+            for ids in reading
+        )
+        for reading in readings.values()
+    }
     if len(distinct) > 1:
         ambiguities.append(
             f"{len(readings)} samplers read different prompts: "
             f"{', '.join(sorted(readings))}"
         )
     elif distinct:
-        sides = dict(zip(_PROMPT_SIDES, distinct.pop()))
+        sides = {
+            side: None if None in ids else tuple(sorted(set().union(*ids)))
+            for side, ids in zip(_PROMPT_SIDES, zip(*readings.values()))
+        }
         for side, ids in sides.items():
             if ids is None:
                 ambiguities.append(f"{side} prompt not found")
@@ -235,6 +281,21 @@ def detect_workflow_io(document: dict) -> WorkflowIO:
                 ambiguities.append(f"{len(ids)} {side} prompts: {', '.join(ids)}")
         positive, negative = sides["positive"], sides["negative"]
         one_positive = _one_prompt(nodes, graph, positive)
+    elif own := _own_prompts(nodes, graph or {}, save_nodes):
+        # No sampler reads a prompt, so nothing else says which one is the
+        # picture's: several that differ are left alone.
+        one_positive = _one_prompt(nodes, graph, own)
+        if one_positive:
+            positive = own
+            negative = tuple(
+                key
+                for key in own
+                if prompt_field(graph[key]["inputs"], NEGATIVE_FIELDS)
+            )
+        else:
+            ambiguities.append(
+                f"{len(own)} nodes hold a different prompt: {', '.join(own)}"
+            )
 
     return WorkflowIO(
         save_nodes=tuple(save_nodes),
@@ -245,6 +306,37 @@ def detect_workflow_io(document: dict) -> WorkflowIO:
         positive_one_prompt=one_positive and bool(positive),
         ambiguities=tuple(ambiguities),
     )
+
+
+def _own_prompts(
+    nodes: dict[str, ReducedNode], graph: dict, save_nodes: list[str]
+) -> tuple[str, ...]:
+    """The nodes behind *save_nodes* that take the prompt themselves.
+
+    A paid node turns words into a picture in one step, with no encoder and no
+    sampler: its prompt is an input of its own. What writes that prompt, such
+    as a language model, has a prompt too, but not the picture's, so the walk
+    does not go up the link that feeds one. Nor does it go up a conditioning
+    link: a sampler that reads no words had them zeroed on the way.
+    """
+    found = set()
+    seen = set()
+    stack = list(save_nodes)
+    while stack:
+        key = stack.pop()
+        if key in seen or key not in nodes:
+            continue
+        seen.add(key)
+        if prompt_field(graph.get(key, {}).get("inputs") or {}, _OWN_PROMPT_FIELDS):
+            found.add(key)
+        stack.extend(
+            source
+            for name, source, _slot in nodes[key].inputs
+            if name not in PROMPT_FIELDS
+            and name not in NEGATIVE_FIELDS
+            and not _is_conditioning_input(name)
+        )
+    return tuple(sorted(found))
 
 
 def _one_prompt(
@@ -269,27 +361,52 @@ def _prompt_source(
 ) -> tuple | None:
     """Where one encoder's prompt comes from: its link, or its own text.
 
-    ``None`` when it holds neither under a prompt field. The text of a literal
+    With it goes the negative of an encoder that makes both sides, so two of
+    them count as one only when they agree on both.
+
+    ``None`` when it holds no prompt under a prompt field. The text of a literal
     is read from the API graph only; the reduced node keeps prompt text out.
     """
     node = nodes[node_id]
     links = {name: (source, slot) for name, source, slot in node.inputs}
     literals = ((graph or {}).get(node_id) or {}).get("inputs") or {}
-    for name in PROMPT_FIELDS:
-        if name in links:
-            return ("link", *links[name])
-        if isinstance(literals.get(name), str):
-            return ("text", literals[name])
-    return None
+
+    def source(fields: tuple[str, ...]) -> tuple | None:
+        for name in fields:
+            if name in links:
+                return ("link", *links[name])
+            if isinstance(literals.get(name), str):
+                return ("text", literals[name])
+        return None
+
+    prompt = source(PROMPT_FIELDS)
+    return prompt and (prompt, source(NEGATIVE_FIELDS))
 
 
 def _is_conditioning_input(name: str) -> bool:
-    return name in _PROMPT_SIDES or "conditioning" in name
+    return name in (*_PROMPT_SIDES, "cond1", "cond2") or "conditioning" in name
+
+
+def _switched(node: ReducedNode) -> list[tuple[str, int]]:
+    """What a switch hands on, one way or the other; ``[]`` for another node."""
+    if node.class_type not in _SWITCH_CLASSES:
+        return []
+    return [
+        (source, slot) for name, source, slot in node.inputs if name in _SWITCH_INPUTS
+    ]
 
 
 def _prompt_inputs(node: ReducedNode) -> dict[str, tuple[str, int]]:
-    """A guider's prompt inputs by side. ``BasicGuider`` has one, unnamed."""
+    """A guider's prompt inputs by side. ``BasicGuider`` has one, unnamed.
+
+    ``DualCFGGuider`` calls the prompt ``cond1``. The words to keep away are
+    on ``cond2``, which ComfyUI marks as the negative one; its ``negative``
+    can hold the positive text again (HiDream E1.1).
+    """
     inputs = {name: (source, slot) for name, source, slot in node.inputs}
+    if node.class_type == "DualCFGGuider":
+        names = {"cond1": "positive", "cond2": "negative"}
+        return {side: inputs[name] for name, side in names.items() if name in inputs}
     if "positive" not in inputs and node.class_type.endswith("Guider"):
         if "conditioning" in inputs:
             return {"positive": inputs["conditioning"]}
@@ -326,8 +443,8 @@ def _prompts_for(
 ) -> tuple[str, ...] | None:
     """The text encoders reached from one side of a guider, sorted.
 
-    ``None`` when a path ends somewhere that is neither an encoder nor a
-    ``ConditioningZeroOut``: the prompt is unknown, not absent.
+    ``None`` when a path ends somewhere that is neither an encoder nor
+    conditioning without words: the prompt is unknown, not absent.
     """
     start = _prompt_inputs(nodes[guider_id]).get(side)
     found = set()
@@ -344,18 +461,20 @@ def _prompts_for(
         if "TextEncode" in node.class_type or _encodes_text(node):
             found.add(key)
             continue
-        if node.class_type in ZEROED_CONDITIONING_CLASSES:
+        if node.class_type in _WORDLESS_CLASSES:
             continue
         by_name = {name: (source, s) for name, source, s in node.inputs}
         if "positive" in by_name and "negative" in by_name:
             # Conditioning nodes (ControlNetApplyAdvanced) emit positive on slot
             # 0 and negative on 1. A node that also takes a model is a sampler
             # from a pack (KSampler (Efficient)) with its own output layout.
-            if "model" in by_name or slot > 1:
+            outputs = dict(enumerate(() if "model" in by_name else _PROMPT_SIDES))
+            side_out = _SIDE_OUTPUTS.get(node.class_type, outputs).get(slot)
+            if side_out is None:
                 return None
-            pending.append(by_name["positive" if slot == 0 else "negative"])
+            pending.append(by_name[side_out])
             continue
-        upstream = [
+        upstream = _switched(node) or [
             (source, s)
             for name, source, s in node.inputs
             if _is_conditioning_input(name)

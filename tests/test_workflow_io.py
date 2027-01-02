@@ -353,6 +353,152 @@ def test_basic_guider_conditioning_is_the_positive_prompt():
     assert (found.positive_prompts, found.negative_prompts) == (("1",), ())
 
 
+@pytest.mark.parametrize(
+    "class_type, extra, positive_slot, negative_slot",
+    [
+        ("LTXVReferenceAudio", {"model": ["1", 0]}, 1, 2),
+        ("WanInfiniteTalkToVideo", {"model": ["1", 0]}, 1, 2),
+        ("WanPhantomSubjectToVideo", {}, 0, 1),
+        ("WanPhantomSubjectToVideo", {}, 0, 2),
+    ],
+)
+def test_a_conditioning_node_with_an_output_order_of_its_own_is_followed(
+    class_type, extra, positive_slot, negative_slot
+):
+    graph = _t2i_graph()
+    graph["7"] = _node(class_type, positive=["2", 0], negative=["3", 0], **extra)
+    graph["4"]["inputs"].update(
+        positive=["7", positive_slot], negative=["7", negative_slot]
+    )
+    found = detect_workflow_io(graph)
+    assert (found.positive_prompts, found.negative_prompts) == (("2",), ("3",))
+    assert found.ambiguities == ()
+
+
+def test_the_dual_guider_reads_its_first_two_conditionings():
+    # HiDream E1.1's shape: "negative" holds the positive text again, so a
+    # negative written there would overwrite the prompt.
+    graph = _t2i_graph()
+    # The guider takes one side of it: no sampler of its own, with no negative.
+    graph["7"] = _node("ControlNetApplyAdvanced", positive=["2", 0], negative=["9", 0])
+    graph["9"] = _node("ConditioningZeroOut", conditioning=["2", 0])
+    graph["8"] = _node(
+        "DualCFGGuider",
+        model=["1", 0],
+        cond1=["7", 0],
+        cond2=["3", 0],
+        negative=["2", 0],
+    )
+    graph["4"] = _node("SamplerCustomAdvanced", guider=["8", 0])
+    found = detect_workflow_io(graph)
+    assert (found.positive_prompts, found.negative_prompts) == (("2",), ("3",))
+    assert found.ambiguities == ()
+
+
+def _switched_graph(other: dict, switch: str = "ComfySwitchNode") -> dict:
+    """The sampler's positive is a switch between the prompt and node "8"."""
+    graph = _t2i_graph()
+    graph["7"] = _node(switch, switch=False, on_false=["2", 0], on_true=["8", 0])
+    graph["8"] = other
+    graph["4"]["inputs"]["positive"] = ["7", 0]
+    return graph
+
+
+@pytest.mark.parametrize("switch", ["ComfySwitchNode", "ComfySoftSwitchNode"])
+def test_a_switch_between_conditionings_of_one_prompt_is_followed(switch):
+    # HiDream O1's shape: the switch adds reference pictures to the prompt.
+    graph = _switched_graph(
+        _node("HiDreamO1ReferenceImages", positive=["2", 0], negative=["3", 0]),
+        switch,
+    )
+    found = detect_workflow_io(graph)
+    assert found.positive_prompt_nodes == ("2",)
+    assert found.negative_prompts == ("3",)
+    assert found.ambiguities == ()
+
+
+def test_a_switch_between_two_prompts_picks_neither():
+    graph = _switched_graph(_node("CLIPTextEncode", text="a dog", clip=["1", 1]))
+    found = detect_workflow_io(graph)
+    assert found.positive_prompt_nodes == ()
+    assert found.ambiguities == ("2 positive prompts: 2, 8",)
+    # Only one side runs, so a typed prompt goes to both and always arrives.
+    run_service.apply_prompts(graph, "a bird", None)
+    assert [graph[key]["inputs"]["text"] for key in ("2", "8")] == ["a bird"] * 2
+
+
+@pytest.mark.parametrize("second, one", [("blurry", True), ("crowded", False)])
+def test_stages_whose_encoder_makes_both_sides_compare_its_negative_too(second, one):
+    graph = _t2i_graph()
+    graph["4"]["inputs"]["negative"] = ["2", 1]
+    del graph["3"]
+    graph["8"] = _node(
+        "KSampler", model=["1", 0], positive=["7", 0], negative=["7", 1], seed=1
+    )
+    for key, negative in (("2", "blurry"), ("7", second)):
+        graph[key] = _node(
+            "TextEncodeQwenImage21",
+            prompt="a cat",
+            negative_prompt=negative,
+            clip=["1", 1],
+        )
+    found = detect_workflow_io(graph)
+    if one:
+        assert found.positive_prompt_nodes == ("2", "7")
+        assert found.negative_prompts == ("2", "7")
+        assert found.ambiguities == ()
+    else:
+        assert (found.positive_prompts, found.negative_prompts) == ((), ())
+        assert found.ambiguities == ("2 samplers read different prompts: 4, 8",)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_two_stages_that_hold_the_same_prompt_are_one_and_both_are_written(linked):
+    # SDXL's base and refiner: each has an encoder for its own text model.
+    graph = _t2i_graph()
+    graph["9"] = _node("PrimitiveStringMultiline", value="a cat")
+    text = ["9", 0] if linked else "a cat"
+    graph["2"]["inputs"]["text"] = text
+    graph["7"] = _node("CLIPTextEncode", text=text, clip=["1", 1])
+    graph["8"] = _node(
+        "KSampler", model=["1", 0], positive=["7", 0], negative=["3", 0], seed=1
+    )
+    found = detect_workflow_io(graph)
+    assert found.positive_prompt_nodes == ("2", "7")
+    assert found.negative_prompts == ("3",)
+    assert found.ambiguities == ()
+
+    report = run_service.apply_prompts(graph, "a dog", None)
+    assert (report["positive_text"], report["unplaced"]) == ("a cat", [])
+    assert [graph[key]["inputs"]["text"] for key in ("2", "7")] == ["a dog", "a dog"]
+
+
+@pytest.mark.parametrize(
+    "class_type, inputs",
+    [
+        ("LotusConditioning", {}),
+        ("SVD_img2vid_Conditioning", {"init_image": ["5", 0], "vae": ["1", 2]}),
+        # Its input's name says conditioning, and a latent is behind it.
+        ("SeedVR2Conditioning", {"model": ["1", 0], "vae_conditioning": ["10", 0]}),
+    ],
+)
+def test_a_sampler_that_reads_no_words_does_not_hide_the_prompt(class_type, inputs):
+    # A depth map made in the same graph, or the picture upscaled or animated.
+    graph = _t2i_graph()
+    graph["7"] = _node(class_type, **inputs)
+    graph["10"] = _node("VAEEncode", pixels=["5", 0], vae=["1", 2])
+    graph["8"] = _node("BasicGuider", model=["1", 0], conditioning=["7", 0])
+    graph["9"] = _node("SamplerCustomAdvanced", guider=["8", 0])
+    found = detect_workflow_io(graph)
+    assert (found.positive_prompts, found.negative_prompts) == (("2",), ("3",))
+    assert found.ambiguities == ()
+
+    # Without the other sampler there is no prompt, and nothing was missed.
+    del graph["4"]
+    found = detect_workflow_io(graph)
+    assert (found.positive_prompts, found.ambiguities) == ((), ())
+
+
 def test_list_route_classifies_by_detection(tmp_path, monkeypatch, caplog):
     t2i = _t2i_graph()
     i2i = _t2i_graph()
@@ -2509,6 +2655,83 @@ def test_a_writer_fills_every_encoder_of_one_prompt_and_keeps_it_one():
     found = detect_workflow_io(graph)
     assert found.positive_prompt_nodes == ("2", "8")
     assert found.ambiguities == ()
+
+
+def _paid_graph(**inputs):
+    """A paid node: words in, picture out, no encoder and no sampler."""
+    return {
+        "1": {"class_type": "GeminiNanoBanana2V2", "inputs": inputs},
+        "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "negative_field"),
+    [("prompt", "negative_prompt"), ("model.prompt", "model.negative_prompt")],
+)
+def test_a_node_that_makes_the_picture_itself_takes_the_prompt(field, negative_field):
+    graph = _paid_graph(**{field: "a cat", negative_field: "blur", "model": "pro"})
+    found = detect_workflow_io(graph)
+    assert found.positive_prompts == found.negative_prompts == ("1",)
+    assert found.positive_one_prompt and found.ambiguities == ()
+
+    report = run_service.apply_prompts(graph, "a dog", "noise")
+    assert report["unplaced"] == []
+    assert graph["1"]["inputs"] == {
+        field: "a dog",
+        negative_field: "noise",
+        "model": "pro",
+    }
+
+
+def test_words_a_sampler_never_reads_are_not_the_prompt():
+    graph = {
+        "1": _node("CLIPLoader", clip_name="qwen.safetensors"),
+        "2": _node("TextEncodeQwenImageEditPlus", clip=["1", 0], prompt="a cat"),
+        "3": _node("ConditioningZeroOut", conditioning=["2", 0]),
+        "4": _node("KSampler", positive=["3", 0], negative=["3", 0], seed=1),
+        "5": _node("SaveImage", images=["4", 0]),
+    }
+    assert detect_workflow_io(graph).positive_prompts == ()
+
+
+def test_a_node_without_a_negative_prompt_has_none():
+    found = detect_workflow_io(_paid_graph(**{"model.prompt": "a cat"}))
+    assert (found.positive_prompts, found.negative_prompts) == (("1",), ())
+
+
+def test_the_prompt_of_a_model_that_writes_the_prompt_is_not_the_pictures():
+    graph = _paid_graph(prompt=["3", 0], image=["4", 0])
+    graph["3"] = {"class_type": "ClaudeNode", "inputs": {"prompt": "Describe a cat"}}
+    graph["4"] = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
+    assert detect_workflow_io(graph).positive_prompts == ("1",)
+
+
+def test_two_steps_with_a_prompt_each_are_left_alone():
+    """A picture node and the video node after it. A run fills every prompt it
+    finds, so finding both would put one text in two different steps."""
+    graph = _paid_graph(prompt="make it move", image=["3", 0])
+    graph["3"] = {"class_type": "FluxProNode", "inputs": {"prompt": "a cat"}}
+    found = detect_workflow_io(graph)
+    assert found.positive_prompts == found.negative_prompts == ()
+    assert found.ambiguities == ("2 nodes hold a different prompt: 1, 3",)
+
+    graph["3"]["inputs"]["prompt"] = "make it move"
+    assert detect_workflow_io(graph).positive_prompts == ("1", "3")
+
+
+def test_a_samplers_prompt_comes_before_a_nodes_own():
+    """The words a sampler reads are the picture's; the detector's are not."""
+    graph = {
+        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "a cat"}},
+        "2": {"class_type": "KSampler", "inputs": {"positive": ["1", 0]}},
+        "3": {
+            "class_type": "GroundingDinoSAMSegment",
+            "inputs": {"prompt": "face", "image": ["2", 0]},
+        },
+        "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0]}},
+    }
+    assert detect_workflow_io(graph).positive_prompts == ("1",)
 
 
 def test_a_built_in_t2i_run_keeps_its_one_prompt_after_it_is_written():

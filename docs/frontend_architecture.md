@@ -3856,8 +3856,10 @@ own row.
 - **An editor file not converted yet says so in Defaults** (#1530). An
   imported card with `variant_count: 0` and no default values is a ComfyUI
   editor document with no API graph (every manual workflow has
-  `variant_count: 0`; one with an API document has defaults, so the note never
-  shows for it), so the Defaults section reads "Parameters are not available yet" and names ComfyUI's
+  `variant_count: 0`; one with an API document has defaults, or none when it
+  is a paid node with no usual settings, and then the detail's
+  `graph_base_models` is a list, because its graph was read), so the Defaults
+  section reads "Parameters are not available yet" and names ComfyUI's
   *Convert for PixlStash* command instead of "no defaults". The gesture starts
   in ComfyUI, so PixlStash offers no convert button of its own; `ui_format`
   in `utils/runReasons.js` says the same under Run….
