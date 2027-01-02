@@ -26189,6 +26189,88 @@ def test_save_takes_changes_in_the_request_on_top_of_what_waits(saving):
     assert stored["2"]["inputs"]["strength_model"] == 0.3
 
 
+@pytest.fixture
+def loras_gone(saving):
+    """``saving`` with both LoRAs on the shelf and neither of them on ComfyUI.
+
+    ``second`` is the digest of the one node "5" loads; ``third`` is on the
+    shelf too and in no loader.
+    """
+    info = _listing("realvisxl.safetensors")
+    info["LoraLoader"]["input"]["required"]["lora_name"] = [["else.safetensors"], {}]
+    saving.monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, **_: (json.loads(json.dumps(info)), None),
+    )
+    shelf = {
+        _h("mystery-style"): "Mystery_Style.safetensors",
+        _h("third-style"): "Third_Style.safetensors",
+    }
+    with saving.server.hub.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO model (file_kind, kind, filename, sha256, provenance) "
+            "VALUES ('adapter', 'unknown', ?, ?, 'scanned')",
+            [(name, digest) for digest, name in shelf.items()],
+        )
+    second, third = shelf
+    try:
+        yield SimpleNamespace(second=second, third=third, **vars(saving))
+    finally:
+        with saving.server.hub.transaction() as conn:
+            conn.executemany(
+                "DELETE FROM model WHERE sha256 = ?", [(digest,) for digest in shelf]
+            )
+
+
+def test_a_strength_is_saved_for_a_lora_this_comfyui_does_not_have(loras_gone):
+    """The LoRA stays as it is, and a save needs no file to load.
+
+    Wrong if the save answers that it made a version and the graph keeps an
+    old strength, of this LoRA or of the one named after it.
+    """
+    r = _save(
+        loras_gone,
+        loras_gone.manual,
+        changes={
+            "loras": [
+                {"node_id": "2", "sha256": RUN_ADAPTER_DIGEST, "strength_model": 0.3},
+                {"node_id": "5", "sha256": loras_gone.second, "strength_model": 0.2},
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    stored = _versions_of(loras_gone, loras_gone.manual)[-1][2]
+    assert [
+        (stored[n]["inputs"]["lora_name"], stored[n]["inputs"]["strength_model"])
+        for n in ("2", "5")
+    ] == [(RUN_ADAPTER_FILENAME, 0.3), ("Mystery_Style.safetensors", 0.2)]
+
+
+def test_a_run_names_every_lora_this_comfyui_does_not_have(loras_gone):
+    """The one asked for second as well, which the stored graph never named."""
+    r = loras_gone.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": loras_gone.manual,
+            "dry_run": True,
+            "loras": [
+                {"node_id": "2", "sha256": RUN_ADAPTER_DIGEST},
+                {"node_id": "5", "sha256": loras_gone.third},
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    (group,) = r.json()["groups"]
+    missing = [
+        model["file"]
+        for reason in group["reasons"]
+        if reason["code"] == "missing_models"
+        for model in reason["models"]
+    ]
+    assert {RUN_ADAPTER_FILENAME, "Third_Style.safetensors"} <= set(missing)
+
+
 def test_a_save_of_only_parameters_makes_no_version(saving):
     """Parameters are defaults stored beside the graph: the graph is as it was."""
     r = _save(
@@ -26881,10 +26963,39 @@ def voted(runnable):
         lambda url, **_: (json.loads(json.dumps(RUN_OBJECT_INFO)), None),
     )
     try:
-        yield runnable
+        yield SimpleNamespace(embedded=embedded, **vars(runnable))
     finally:
         with runnable.server.hub.transaction() as conn:
             conn.execute("DELETE FROM model WHERE sha256 = ?", (ADD_DETAIL_DIGEST,))
+
+
+def test_a_saved_loader_does_not_take_the_strength_of_a_lora_it_does_not_load(voted):
+    """The default recipe has a LoRA this ComfyUI lacks, at 0.4, and the graph
+    that is saved loads another one, at 0.7: the loader keeps its own."""
+    asset = asset_reference("add_detail.safetensors")
+    default = f"{API}/workflows/{RUN_WF}/default-lora"
+    r = voted.owner.put(
+        default, json={"asset": asset, "include": True, "strength": 0.4}
+    )
+    assert r.status_code == 200, r.text
+    voted.embedded["2"]["inputs"].update(
+        lora_name=RUN_ADAPTER_FILENAME, strength_model=0.7, strength_clip=0.7
+    )
+    info = json.loads(json.dumps(RUN_OBJECT_INFO))
+    info["LoraLoader"]["input"]["required"]["lora_name"] = [[RUN_ADAPTER_FILENAME], {}]
+    voted.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url, **_: (info, None)
+    )
+    try:
+        r = _save(voted, RUN_WF, as_new=True, name="Kept", changes={})
+    finally:
+        voted.owner.put(default, json={"asset": asset, "include": None})
+    assert r.status_code == 201, r.text
+    loader = _versions_of(voted, r.json()["workflow_id"])[-1][2]["2"]["inputs"]
+    assert (loader["lora_name"], loader["strength_model"]) == (
+        RUN_ADAPTER_FILENAME,
+        0.7,
+    )
 
 
 def test_the_first_save_over_an_automatic_workflow_keeps_it_the_same_workflow(voted):
