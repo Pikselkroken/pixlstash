@@ -30,6 +30,7 @@ import json
 import os
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 
 import pytest
 from starlette.testclient import TestClient
@@ -1233,19 +1234,27 @@ def test_open_tree_folder_is_loopback_only_and_opens_only_a_listed_folder(
         os.makedirs(os.path.join(root, "Empty"), exist_ok=True)
 
         def _add(session):
-            pic = Picture(file_path="Global/Mira/a.png")
+            imported = datetime(2026, 1, 2, tzinfo=timezone.utc)
+            pic = Picture(file_path="Global/Mira/a.png", imported_at=imported)
             session.add(pic)
             session.commit()
             return pic.id
 
         pic_id = server.vault.db.run_task(_add)
         with authz_enforcing(server):
-            r = owner.get(f"{API}/library/folders")
-            assert r.status_code == 200, r.text
-            assert [f["path"] for f in r.json()["folders"]] == [
-                "Global",
-                "Global/Mira",
-            ]
+            # The whole row: a folder has every field, dated only when asked.
+            row = {"entity_id": None, "project_id": None, "count": 1}
+            for params, changed_at in (({}, None), ({"changed": True}, 1767312000.0)):
+                r = owner.get(f"{API}/library/folders", params=params)
+                assert r.status_code == 200, r.text
+                assert r.json()["folders"] == [
+                    {"path": path, "name": name, "kind": kind, **row}
+                    | {"changed_at": changed_at}
+                    for path, name, kind in (
+                        ("Global", "Global", "global"),
+                        ("Global/Mira", "Mira", "folder"),
+                    )
+                ], params
             # The pictures a folder's count counts (#3831): its own and below.
             for path, ids in (("Global", [pic_id]), ("Glob", []), ("Empty", [])):
                 r = owner.get(f"{API}/library/folders/pictures", params={"path": path})

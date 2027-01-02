@@ -29,9 +29,11 @@ something we cannot see.
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import chain
 from typing import Iterable, Optional
 
 from sqlalchemy import and_, func, or_
@@ -1277,33 +1279,47 @@ def picture_exists(vault, picture_id: int) -> bool:
 
 
 def filed_folders(session: Session, root_path: str, *, with_deleted: bool = False):
-    """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
+    """Each library picture filed in a folder of *root_path*, as ``(id, path)``.
 
-    ``parts`` are the folder's names from the root down. Read from the stored
-    paths, never the disk. Reference-folder pictures are left out, deleted ones
-    too unless *with_deleted*, and so is a picture at the root itself or one
-    that reaches the root only through a symlink.
+    ``path`` is the folder's, ``/``-joined from the root down. Read from the
+    stored paths, never the disk. Reference-folder pictures are left out,
+    deleted ones too unless *with_deleted*, and so is a picture at the root
+    itself or one that reaches the root only through a symlink. The path work
+    is done once per folder.
     """
     query = select(Picture.id, Picture.file_path).where(
         Picture.reference_folder_id.is_(None)
     )
     if not with_deleted:
         query = query.where(Picture.deleted.is_(False))
-    for picture_id, stored in session.exec(query).all():
+    below_root = os.path.join(root_path, "")
+    paths: dict = {}
+    # A hundred rows at a time: the session would hold them all.
+    rows = session.connection().execute(query).partitions(100)
+    for picture_id, stored in chain.from_iterable(rows):
         if not stored:
             continue
-        absolute = os.path.abspath(
-            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
-        )
-        if not path_is_within(absolute, root_path):
-            continue
-        relative = os.path.relpath(os.path.dirname(absolute), root_path)
-        parts = relative.replace(os.sep, "/").split("/")
-        # The root itself, or a path that reached the root only through a
-        # symlink and so climbs out of it relatively: neither is a folder.
-        if relative in (".", os.curdir) or ".." in parts:
-            continue
-        yield picture_id, parts
+        folder = os.path.dirname(stored)
+        path = paths.get(folder)
+        if path is None:
+            absolute = os.path.abspath(
+                folder if os.path.isabs(folder) else os.path.join(root_path, folder)
+            )
+            if absolute.startswith(below_root):
+                path = absolute[len(below_root) :].replace(os.sep, "/")
+            elif path_is_within(absolute, root_path):
+                path = os.path.relpath(absolute, root_path).replace(os.sep, "/")
+                # The root itself, or a path that reached the root only through
+                # a symlink and so climbs out of it relatively: neither is a
+                # folder.
+                if path == "." or f"{path}/".startswith("../"):
+                    path = ""
+            else:
+                path = ""
+            # Nearly every folder is stored as its path: keep one text.
+            paths[folder] = path = folder if path == folder else path
+        if path:
+            yield picture_id, path
 
 
 def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
@@ -1337,11 +1353,11 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     layout = library_root.layout if library_root is not None else DEFAULT_LAYOUT
     vocabulary = library_vocabulary(session, [layout])
 
-    counts: dict = {}
-    for _, parts in filed_folders(session, root_path):
-        for depth in range(1, len(parts) + 1):
-            path = "/".join(parts[:depth])
-            counts[path] = counts.get(path, 0) + 1
+    counts = Counter(path for _, path in filed_folders(session, root_path))
+    for path, held in list(counts.items()):
+        while "/" in path:
+            path = path.rpartition("/")[0]
+            counts[path] += held
 
     ids: dict = {}
     for facet, model in (
@@ -1413,11 +1429,11 @@ def library_folder_picture_ids(
     """
     if not image_root or not path:
         return []
-    wanted = path.split("/")
+    below = f"{path}/"
     return sorted(
         picture_id
-        for picture_id, parts in filed_folders(session, os.path.abspath(image_root))
-        if parts[: len(wanted)] == wanted
+        for picture_id, folder in filed_folders(session, os.path.abspath(image_root))
+        if folder == path or folder.startswith(below)
     )
 
 

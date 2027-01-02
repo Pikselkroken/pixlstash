@@ -3732,6 +3732,39 @@ def test_changes_date_people_sets_and_folders(library):
     assert round(changes.picture_changes(session)[undone.id]) == 4000
 
 
+def test_the_folders_tree_works_a_folder_out_once(library, tmp_path, monkeypatch):
+    """The paths are worked out per folder, not per picture. A folder stored
+    from the drive's root counts with the same folder stored from the library's,
+    and one spelled through a link to the library is left out."""
+    _require_symlinks(tmp_path, directory=True)
+    session, root = library["session"], library["root"]
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    for name in ("a.png", "b.png", "c.png"):
+        _file(session, f"Beach/{name}")
+    absolute = _file(session, os.path.join(root, "Beach", "d.png")).id
+    linked = _file(session, str(alias / "Beach" / "e.png")).id
+    _file(session, str(alias / "Beach" / "f.png"))
+    checked = []
+    within = engine.path_is_within
+    monkeypatch.setattr(
+        engine,
+        "path_is_within",
+        lambda path, base: checked.append(path) or within(path, base),
+    )
+
+    counts = {
+        folder["path"]: folder["count"]
+        for folder in engine.library_folder_tree(session, root)
+    }
+    assert counts["Beach"] == 4
+    assert ".." not in counts
+    # Only the link has to be looked up on disk, and once for its two pictures.
+    assert checked == [str(alias / "Beach")]
+    pictures = engine.library_folder_picture_ids(session, root, "Beach")
+    assert absolute in pictures and linked not in pictures
+
+
 def test_the_folders_tree_nests_by_the_librarys_own_layout(library):
     """Under Project › Person › Set a set's folder sits inside the person's, and
     a name two people share is a plain folder rather than a guess at one."""

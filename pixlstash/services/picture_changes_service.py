@@ -87,11 +87,14 @@ def folder_changes(session: Session, image_root: str) -> dict[str, float]:
     """
     changes = picture_changes(session)
     newest: dict[str, float] = {}
-    for picture_id, parts in filed_folders(
+    for picture_id, path in filed_folders(
         session, os.path.abspath(image_root), with_deleted=True
     ):
-        for depth in range(1, len(parts) + 1):
-            _keep_newest(newest, "/".join(parts[:depth]), changes.get(picture_id))
+        _keep_newest(newest, path, changes.get(picture_id))
+    for path, when in list(newest.items()):
+        while "/" in path:
+            path = path.rpartition("/")[0]
+            _keep_newest(newest, path, when)
     return newest
 
 

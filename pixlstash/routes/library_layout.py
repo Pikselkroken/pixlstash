@@ -17,10 +17,11 @@ and reversible in one undo. See ``services/layout_migration_service.py``.
 
 import os
 import re
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import TypedDict
 
 from pixlstash.event_types import EventType
 from pixlstash.services.layout_migration_service import (
@@ -345,25 +346,35 @@ class MoveToMatchResponse(BaseModel):
     operation_id: Optional[int] = None
 
 
-class LibraryFolder(BaseModel):
-    path: str = Field(description="Relative to the library root, `/`-joined.")
-    name: str = Field(description="The folder's own name on disk.")
+# A typed dict, not a model: a library can have tens of thousands of folders,
+# and a model of each one takes more memory and time than the row it wraps.
+class LibraryFolder(TypedDict):
+    """One folder of the tree."""
+
+    path: Annotated[str, Field(description="Relative to the library root, `/`-joined.")]
+    name: Annotated[str, Field(description="The folder's own name on disk.")]
     kind: Literal["project", "character", "set", "global", "unassigned", "folder"]
-    entity_id: Optional[int] = Field(
-        default=None,
-        description="The project, person or set this level names, by the layout.",
-    )
-    project_id: Optional[int] = Field(
-        default=None, description="The nearest project level at or above it."
-    )
-    count: int = Field(description="Pictures filed in this folder and below it.")
-    changed_at: Optional[float] = Field(
-        default=None,
-        description=(
-            "Unix seconds of the last change to a picture here or below. Only "
-            "with `changed`."
+    entity_id: Annotated[
+        Optional[int],
+        Field(
+            description="The project, person or set this level names, by the layout."
         ),
-    )
+    ]
+    project_id: Annotated[
+        Optional[int], Field(description="The nearest project level at or above it.")
+    ]
+    count: Annotated[
+        int, Field(description="Pictures filed in this folder and below it.")
+    ]
+    changed_at: Annotated[
+        Optional[float],
+        Field(
+            description=(
+                "Unix seconds of the last change to a picture here or below. Null "
+                "without `changed`."
+            )
+        ),
+    ]
 
 
 class LibraryFoldersResponse(BaseModel):
@@ -620,8 +631,8 @@ def create_router(server) -> APIRouter:
         ),
     ):
         folders = library_folders(server.vault)
-        if changed and folders:
-            changes = library_folder_changes(server.vault)
+        if folders:
+            changes = library_folder_changes(server.vault) if changed else {}
             for folder in folders:
                 folder["changed_at"] = changes.get(folder["path"])
         return LibraryFoldersResponse(folders=folders)
