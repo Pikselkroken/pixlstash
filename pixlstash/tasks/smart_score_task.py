@@ -22,7 +22,10 @@ from pixlstash.scoring.smart_score import (
 )
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
-from pixlstash.utils.service.smart_score_invalidation import anomaly_state_signature
+from pixlstash.utils.service.smart_score_invalidation import (
+    anchor_reset_count,
+    anomaly_state_signature,
+)
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
@@ -135,7 +138,7 @@ class SmartScoreTask(BaseTask):
             n / total_s if total_s > 0 else 0.0,
         )
         # ``persisted_ids`` is the *actually-written* subset - ids the CAS in
-        # ``_persist_scores`` skipped (anomaly signature drifted mid-scoring) are left
+        # ``_persist_scores`` skipped (an input moved mid-scoring) are left
         # NULL and excluded, so the completion handler never announces a still-NULL score
         # as a finished rescore.
         return {"changed_count": len(persisted_ids), "persisted_ids": persisted_ids}
@@ -150,17 +153,18 @@ class SmartScoreTask(BaseTask):
         """Fetch anchors, candidates, and the scorer config for smart score computation.
 
         Returns ``(good_anchors, bad_anchors, candidates, scorer_config,
-        anomaly_signature)``. Mirrors
+        input_signature)``. Mirrors
         :func:`pixlstash.scoring.smart_score.fetch_smart_score_data` and shares
         :func:`pixlstash.scoring.smart_score.attach_anomaly_inputs`, so the background task
         and the on-demand sort score identically.
 
-        The ``anomaly_signature`` (``{picture_id: signature}`` from
-        :func:`~pixlstash.utils.service.smart_score_invalidation.anomaly_state_signature`)
-        is captured in the *same* read transaction as the scorer inputs, so it pins the
-        exact anomaly state the scores are computed from. :meth:`_persist_scores`
-        re-snapshots and compares against it, dropping any write whose inputs a concurrent
-        tag edit moved in between - see that method.
+        The ``input_signature`` (``{picture_id: signature}`` from
+        :meth:`_input_signature`) is taken *before* the scorer inputs are read: a read
+        session holds no snapshot, so each SELECT sees the latest commit, and a write
+        landing between the signature and the inputs then shows up as a mismatch rather
+        than hiding behind it. :meth:`_persist_scores` re-snapshots and compares against
+        it, dropping any write whose inputs a concurrent edit moved in between - see
+        that method.
 
         Args:
             session: Active DB session.
@@ -170,6 +174,8 @@ class SmartScoreTask(BaseTask):
             owner_penalised_tags: The owner's ``{tag: weight}`` table, resolved from the
                 hub by the caller - ``session`` is a vault one and holds no identity.
         """
+        before_signature = SmartScoreTask._input_signature(session, candidate_ids)
+
         good_stmt, bad_stmt = smart_score_anchor_selects(
             Picture.image_embedding, Picture.score
         )
@@ -233,20 +239,21 @@ class SmartScoreTask(BaseTask):
         if len(bad) < _BUILTIN_MIN_BAD:
             bad = list(bad) + builtin_bad
 
-        before_signature = SmartScoreTask._input_signature(session, candidate_ids)
-
         return good, bad, candidates, scorer_config, before_signature
 
     @staticmethod
     def _input_signature(session: Session, picture_ids: list) -> dict:
-        """``{picture_id: (anomaly signature, main face megapixels)}`` for the CAS.
+        """``{picture_id: (anchor resets, anomaly signature, main face megapixels)}``.
 
-        The two scorer inputs another writer can move mid-batch: a tag edit, and face
-        extraction or a face edit (the face sets the resolution term).
+        The scorer inputs another writer can move mid-batch: a rating that moves the
+        anchors (its library-wide reset cannot reach pictures that are still NULL), a
+        tag edit, and face extraction or a face edit (the face sets the resolution
+        term).
         """
+        resets = anchor_reset_count()
         anomaly = anomaly_state_signature(session, picture_ids)
         faces = fetch_main_face_mpx(session, picture_ids)
-        return {pid: (anomaly.get(pid), faces.get(pid)) for pid in picture_ids}
+        return {pid: (resets, anomaly.get(pid), faces.get(pid)) for pid in picture_ids}
 
     @staticmethod
     def _persist_scores(session: Session, id_to_score: dict, before: dict) -> list[int]:
@@ -258,28 +265,29 @@ class SmartScoreTask(BaseTask):
         after the inputs were read but before this runs, writing the stale score would
         resurrect an invalidated row that the finder can never re-pick (``WHERE
         smart_score IS NULL`` cannot tell "invalidated since claimed" from "not yet
-        scored"). So this is a compare-and-swap: re-snapshot the anomaly signature in this
-        transaction and write ``smart_score`` only for pictures whose signature is
-        unchanged since :meth:`_fetch_score_data` captured *before*. A picture whose
-        signature moved is **skipped and left NULL** on purpose - the finder re-picks it
-        and it rescores from fresh inputs. Writing the old value here would recreate the
-        bug.
+        scored"). A rating that moves the anchors in that window is the same case for
+        every picture in the batch: its reset skips the batch's still-NULL rows. So this
+        is a compare-and-swap: re-take :meth:`_input_signature` in this transaction and
+        write ``smart_score`` only for pictures whose signature is unchanged since
+        :meth:`_fetch_score_data` captured *before*. A picture whose signature moved is
+        **skipped and left NULL** on purpose - the finder re-picks it and it rescores
+        from fresh inputs. Writing the old value here would recreate the bug.
 
         Args:
             session: Active DB session.
             id_to_score: ``{picture_id: score}`` computed from the *before* inputs.
-            before: Anomaly signature map captured in the read transaction that loaded
-                the scorer inputs.
+            before: :meth:`_input_signature` map taken before the scorer inputs were
+                read.
 
         Returns:
             The picture ids whose score was actually written this transaction, in input
-            order. Ids skipped due to anomaly-state drift (left NULL for recompute) are
+            order. Ids skipped because an input moved (left NULL for recompute) are
             excluded - the interactive-refresh path keys off this list, so a skipped,
             still-NULL id is never announced as a finished rescore.
         """
         after = SmartScoreTask._input_signature(session, list(id_to_score.keys()))
 
-        # Compare-and-swap (B1): keep only pictures whose anomaly inputs did not move
+        # Compare-and-swap (B1): keep only pictures whose inputs did not move
         # between the read transaction that computed the score and this write. A drifted
         # picture is deliberately left NULL so MissingSmartScoreFinder re-picks it and it
         # rescores from fresh inputs - writing the stale value would resurrect an
@@ -329,14 +337,14 @@ class SmartScoreTask(BaseTask):
         session.commit()
         if skipped:
             logger.info(
-                "SmartScoreTask: persisted %d score(s); skipped %d whose anomaly state "
+                "SmartScoreTask: persisted %d score(s); skipped %d whose inputs "
                 "changed during scoring (left NULL for recompute).",
                 len(to_write),
                 skipped,
             )
         else:
             logger.debug(
-                "SmartScoreTask: persisted %d score(s); no anomaly-state drift.",
+                "SmartScoreTask: persisted %d score(s); no input drift.",
                 len(to_write),
             )
         return to_write

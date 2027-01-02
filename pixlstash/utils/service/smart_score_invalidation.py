@@ -25,13 +25,14 @@ and the stored score stands - over-invalidating here would re-score the whole li
 every routine re-tag, which is a serious throughput regression on a small box.
 """
 
+import functools
 import json
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Iterable
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import event, func, or_, update
 from sqlmodel import select
 
 from pixlstash.db_models import Picture, Tag, TagPrediction
@@ -518,6 +519,25 @@ def anchor_set_signature(session: "Session") -> tuple[tuple, tuple]:
     )
 
 
+_anchor_resets = 0
+
+
+def anchor_reset_count() -> int:
+    """How many anchor resets this process has committed.
+
+    A Smart score batch reads this before it reads the anchors and again in
+    its write transaction. A different value means a reset landed in between,
+    and the reset's ``UPDATE`` could not reach the batch's still-NULL pictures,
+    so the batch must not store what it computed from the old anchors.
+    """
+    return _anchor_resets
+
+
+def _count_anchor_reset(session: "Session") -> None:
+    global _anchor_resets
+    _anchor_resets += 1
+
+
 @contextmanager
 def invalidate_on_anchor_change(session: "Session", *, context: str):
     """NULL every smart score when the wrapped rating write moved the anchors.
@@ -526,7 +546,7 @@ def invalidate_on_anchor_change(session: "Session", *, context: str):
     snapshots again. Only when the two differ does it clear the library's
     smart scores: a rating that leaves both anchor lists as they were cannot
     change any score (#2875). The caller commits, so the reset shares the
-    rating's transaction.
+    rating's transaction, and the commit raises :func:`anchor_reset_count`.
 
     Args:
         session: Active DB session.
@@ -543,6 +563,14 @@ def invalidate_on_anchor_change(session: "Session", *, context: str):
     if anchor_set_signature(session) != before:
         logger.info("Smart-score anchors changed (%s); rescoring the library", context)
         invalidate_all_smart_scores(session)
+        # Counted on commit, not here: a batch that reads the count before
+        # its anchors must not see the new value while the old anchors are
+        # still what it reads. A fresh callable each time: registering the
+        # same function again does not re-arm a ``once`` listener that has
+        # fired, and one session can commit several resets.
+        event.listen(
+            session, "after_commit", functools.partial(_count_anchor_reset), once=True
+        )
         outcome["reset"] = True
 
 
