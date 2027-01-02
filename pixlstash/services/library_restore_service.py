@@ -155,6 +155,8 @@ class RestoreResult:
     plan: RestorePlan
     file_count: int
     had_previous_config: bool
+    #: The free name the restored library took, or None when it kept its own.
+    renamed_to: Optional[str]
 
 
 class _WholeArchiveTarInfo(tarfile.TarInfo):
@@ -698,8 +700,8 @@ def _carry_live_registrations(hub, live_hub_path: str, restored_uuid: str) -> in
     issued can be issued again.
 
     Nothing from the archive's other rows is added: those were forgotten before
-    this runs. A clash that would make the copy ambiguous is refused, and
-    refused before anything is installed.
+    this runs. A path clash is refused, and refused before anything is
+    installed. A name clash is not a refusal: :func:`_point_hub_at` settles it.
 
     Args:
         hub: The staged hub, already pointed at the restored library.
@@ -741,16 +743,6 @@ def _carry_live_registrations(hub, live_hub_path: str, restored_uuid: str) -> in
         live.close()
 
     with hub.transaction() as conn:
-        restored_name = conn.execute(
-            "SELECT name FROM library WHERE uuid = ?", (restored_uuid,)
-        ).fetchone()[0]
-        for row in rows:
-            if row[2] == restored_name:
-                raise RestoreError(
-                    f'A library named "{row[2]}" is already registered on this '
-                    "machine, so the restored library cannot take that name. Rename "
-                    "one of them and restore again. Nothing was changed."
-                )
         try:
             conn.executemany(
                 f"INSERT INTO library ({_CARRIED_LIBRARY_COLUMNS}, is_active) "
@@ -770,7 +762,7 @@ def _carry_live_registrations(hub, live_hub_path: str, restored_uuid: str) -> in
     return len(rows)
 
 
-def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
+def _point_hub_at(hub_copy: str, plan: RestorePlan) -> Optional[str]:
     """Retarget and activate the restored library inside the staged hub.
 
     Done while the hub is still in scratch, so a failure here leaves the live
@@ -781,11 +773,22 @@ def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
     them back. Library registrations do not: the live hub's other libraries are
     carried over unchanged (:func:`_carry_live_registrations`), and only the
     restored library's own row is taken from the archive.
+
+    Start-up names every first library "Library 1", so a live library often has
+    the restored one's name. The restored library then takes the first free
+    ``name (2)``, ``name (3)``..., because a name answers for one library only.
+
+    Returns:
+        The free name the restored library took, or None when it kept its own.
     """
     # Imported here: the registry pulls the hub schema and its migrations in,
     # which the archive validation above has no use for.
     from pixlstash.hub.db import HubDatabase
-    from pixlstash.hub.registry import LibraryError, LibraryRegistry
+    from pixlstash.hub.registry import (
+        LibraryError,
+        LibraryExistsError,
+        LibraryRegistry,
+    )
 
     try:
         hub = HubDatabase(hub_copy, repair_permissions=True)
@@ -820,6 +823,25 @@ def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
         _carry_live_registrations(
             hub, os.path.join(plan.config_dir, _HUB_NAME), plan.library_uuid
         )
+        name = library.name
+        number = 1
+        while True:
+            try:
+                registry.rename(library.id, name)
+                break
+            except LibraryExistsError:
+                number += 1
+                name = f"{library.name} ({number})"
+        if number == 1:
+            return None
+        logger.info(
+            "Restore: library %s is registered as %s, because a library on this "
+            "machine already has the name %s.",
+            plan.library_uuid,
+            name,
+            library.name,
+        )
+        return name
     except LibraryError as exc:
         raise RestoreError(f"Could not activate the restored library: {exc}") from exc
     except sqlite3.Error as exc:
@@ -968,7 +990,7 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
         ) from exc
 
     try:
-        _point_hub_at(os.path.join(scratch, _HUB_NAME), plan)
+        renamed_to = _point_hub_at(os.path.join(scratch, _HUB_NAME), plan)
     except RestoreError:
         # The folder is ours: it was proved empty a moment ago and everything in
         # it came out of the archive. Taking it back leaves no trace of a
@@ -1004,7 +1026,10 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
         plan.preserved_dir if preserved else "(nothing to preserve)",
     )
     return RestoreResult(
-        plan=plan, file_count=file_count, had_previous_config=preserved
+        plan=plan,
+        file_count=file_count,
+        had_previous_config=preserved,
+        renamed_to=renamed_to,
     )
 
 

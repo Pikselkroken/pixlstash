@@ -383,36 +383,53 @@ class TestTheStartupSweep:
                 ),
             )
 
-    def test_a_restore_refuses_a_name_a_live_library_already_has(
-        self, registry, tmp_path
+    @pytest.mark.parametrize(
+        ("live_names", "detached", "expected"),
+        [
+            (["Library 1"], False, "Library 1 (2)"),
+            # `rename` and `backup` find a library by its name without its case.
+            (["library 1"], False, "Library 1 (2)"),
+            (["Library 1", "Library 1 (2)"], False, "Library 1 (3)"),
+            # `libraries list` does not show a detached library.
+            (["Library 1"], True, "Library 1"),
+        ],
+    )
+    def test_a_restore_takes_a_free_name_when_a_live_library_has_its_name(
+        self, registry, tmp_path, live_names, detached, expected
     ):
-        """Refused before anything is installed: the restored library cannot take
-        a name a live registration already carries."""
+        """Every first library is "Library 1", so a restore on a new computer meets
+        its own name there. The live libraries keep their names."""
         from pixlstash.hub.db import HubDatabase as _Hub
         from pixlstash.hub.registry import LibraryRegistry as _Registry
-        from pixlstash.services.library_restore_service import (
-            RestoreError,
-            _point_hub_at,
-        )
+        from pixlstash.services.library_restore_service import _point_hub_at
 
-        registry.create(str(tmp_path / "live-clash"), "Restored")
+        registry.create(str(tmp_path / "live-active"), "Other")
+        live = [
+            registry.create(str(tmp_path / f"live-{index}"), name)
+            for index, name in enumerate(live_names)
+        ]
+        if detached:
+            registry.detach(live[0].id)
         archive_path = str(tmp_path / "archive-hub.db")
         archive_hub = _Hub(archive_path)
-        archive = _Registry(archive_hub)
         restored_dir = tmp_path / "restored"
         restored_dir.mkdir()
-        restored = archive.create(str(restored_dir), "Restored")
+        restored = _Registry(archive_hub).create(str(restored_dir), "Library 1")
         archive_hub.close()
 
-        with pytest.raises(RestoreError, match="already registered"):
-            _point_hub_at(
-                archive_path,
-                SimpleNamespace(
-                    library_uuid=restored.uuid,
-                    library_folder=str(restored_dir),
-                    config_dir=str(tmp_path),
-                ),
-            )
+        renamed_to = _point_hub_at(
+            archive_path,
+            SimpleNamespace(
+                library_uuid=restored.uuid,
+                library_folder=str(restored_dir),
+                config_dir=str(tmp_path),
+            ),
+        )
+
+        merged = _Registry(_Hub(archive_path))
+        assert merged.by_uuid(restored.uuid).name == expected
+        assert renamed_to == (None if expected == "Library 1" else expected)
+        assert [merged.by_uuid(library.uuid).name for library in live] == live_names
 
     def test_a_previous_librarys_folders_survive_the_sweep(self, registry, tmp_path):
         folder = tmp_path / "restored"

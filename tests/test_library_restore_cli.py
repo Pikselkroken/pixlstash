@@ -222,6 +222,28 @@ def test_restore_round_trip_publishes_library_and_preserves_the_old_pair(
     assert config["port"] == 9999
 
 
+def test_restore_beside_a_library_of_the_same_name_reports_the_name_it_took(
+    temp_root, capsys
+):
+    """The report and `libraries list` name the restored library alike."""
+    installs = []
+    for computer in ("old-computer", "new-computer"):
+        os.mkdir(os.path.join(temp_root, computer), 0o700)
+        installs.append(_install(os.path.join(temp_root, computer), "Library 1"))
+    source, target = installs
+    archive = os.path.join(temp_root, "same-name.tar.zst")
+    destination = os.path.join(temp_root, "restored-beside-the-same-name")
+    assert _backup(source, archive) == 0
+
+    assert _restore(target, archive, destination) == 0
+    assert 'It is now called "Library 1 (2)"' in capsys.readouterr().out
+
+    assert main(["--hub", target["hub_path"], "libraries", "list"]) == 0
+    listed = capsys.readouterr().out
+    assert f"Library 1 (2)  {os.path.realpath(destination)}" in listed
+    assert f"Library 1      {os.path.realpath(target['library_dir'])}" in listed
+
+
 def _share_a_set(hub_path: str, library_uuid: str) -> None:
     """Store a set share link in the hub, as a build before the reset made it."""
     engine = HubEngine(hub_path)

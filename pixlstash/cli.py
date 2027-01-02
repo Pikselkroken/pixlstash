@@ -1158,6 +1158,11 @@ def _print_restore_report(result) -> None:
         f'Restored "{plan.library_name}" to {plan.library_folder} '
         f"({result.file_count} file(s))."
     )
+    if result.renamed_to:
+        print(
+            f'It is now called "{result.renamed_to}", because another library on '
+            "this computer already has that name."
+        )
     print(
         "Sign in with the password that library used when the backup was "
         "taken; its API tokens work again too."

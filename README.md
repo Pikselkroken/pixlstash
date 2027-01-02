@@ -394,6 +394,9 @@ Notes worth knowing before you need them:
   not exist yet — it never writes over a library. Because the archive holds the hub,
   restoring also brings back the password and API tokens that library was
   using, so your current ones are replaced.
+- `restore` keeps your other libraries registered. If one of them already has
+  the restored library's name, the restored one gets a free name, such as
+  `Library 1 (2)`.
 - **`restore` does not delete your current setup.** It *moves*
   `server-config.json` and `hub.db` into a dated `pre-restore-*` folder beside
   themselves and prints the launch command for each, so
