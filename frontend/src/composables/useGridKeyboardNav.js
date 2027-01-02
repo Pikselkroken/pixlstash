@@ -80,6 +80,8 @@ export function useGridKeyboardNav(
     toggleFavourite = () => {},
     moveStackMember = () => false,
     getOpenStackPlace = () => null,
+    // Called after a range is selected, with its first and last grid index.
+    rememberRange = () => {},
   },
 ) {
   const searchStore = useSearchStore();
@@ -213,14 +215,16 @@ export function useGridKeyboardNav(
           );
     if (anchorIndex < 0) {
       const id = allGridImages.value[newIdx]?.id;
-      if (id) lastSelectedImageId.value = id;
+      // A cell still loading has no picture to start a range from.
+      if (!id) return;
+      lastSelectedImageId.value = id;
       selectedImageIds.value = selectableRange(newIdx, newIdx);
       return;
     }
-    selectedImageIds.value = selectableRange(
-      Math.min(anchorIndex, newIdx),
-      Math.max(anchorIndex, newIdx),
-    );
+    const start = Math.min(anchorIndex, newIdx);
+    const end = Math.max(anchorIndex, newIdx);
+    selectedImageIds.value = selectableRange(start, end);
+    rememberRange(start, end);
   }
 
   // The packed justified layout when active, else null (→ uniform grid math).
@@ -468,16 +472,14 @@ export function useGridKeyboardNav(
       newIdx = landed;
       cursorIdx.value = newIdx;
       const cursorImg = allGridImages.value[newIdx];
-      if (cursorImg && cursorImg.id) {
-        if (event.shiftKey) {
-          selectRangeTo(newIdx);
-        } else if (!event.ctrlKey && !event.metaKey) {
-          // Plain arrow: move cursor and select only this image
-          selectedImageIds.value = [cursorImg.id];
-          lastSelectedImageId.value = cursorImg.id;
-        }
-        // Ctrl+Arrow: move cursor without changing selection
+      if (event.shiftKey) {
+        selectRangeTo(newIdx);
+      } else if (cursorImg?.id && !event.ctrlKey && !event.metaKey) {
+        // Plain arrow: move cursor and select only this image
+        selectedImageIds.value = [cursorImg.id];
+        lastSelectedImageId.value = cursorImg.id;
       }
+      // Ctrl+Arrow: move cursor without changing selection
       scrollCursorIntoView(newIdx);
       focusCursor(newIdx);
     } else if (
@@ -601,6 +603,7 @@ export function useGridKeyboardNav(
       );
       selectedImageIds.value = Array.from(allIds);
       lastSelectedImageId.value = null;
+      rememberRange(0, Infinity);
     } else if (
       (event.key === "t" || event.key === "T") &&
       selectedImageIds.value.length > 0 &&

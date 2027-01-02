@@ -1,0 +1,1 @@
+- Ctrl+A, Shift+click and Shift+arrow while the grid is still loading now also select the pictures that arrive after the key or click.

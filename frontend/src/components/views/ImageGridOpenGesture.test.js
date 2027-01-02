@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
@@ -236,5 +236,112 @@ describe("grid selection anchor, mouse and keyboard together", () => {
     expect(wrapper.vm.selectedImageIds).toEqual(
       PICTURES.slice(1, landed + 1).map((img) => img.id),
     );
+  });
+});
+
+// A grid loads in pieces: a cell without an id is still waiting for its picture.
+// A range picked before the load ends can only hold what has arrived, so it is
+// completed when the load ends.
+describe("a range picked while the grid is still loading", () => {
+  const ID = (i) => 101 + i;
+  const ALL = Array.from({ length: 12 }, (_, i) => ID(i));
+  const cells = (ids) => ids.map((id, idx) => ({ id, idx }));
+  const key = (init) => ({ preventDefault: vi.fn(), target: null, ...init });
+  const ctrlA = () => key({ key: "a", ctrlKey: true });
+
+  /** A loading grid of 12 cells, with only the cells at `loaded` filled. */
+  async function loadingGrid(loaded) {
+    const wrapper = mountGrid();
+    await nextTick();
+    wrapper.vm.allGridImages = cells(
+      ALL.map((id, i) => (loaded.includes(i) ? id : null)),
+    );
+    wrapper.vm.imagesLoading = true;
+    await nextTick();
+    return wrapper;
+  }
+
+  async function endLoad(wrapper, ids = ALL) {
+    wrapper.vm.allGridImages = cells(ids);
+    wrapper.vm.imagesLoading = false;
+    await nextTick();
+  }
+
+  const clickCell = (wrapper, i, init) =>
+    wrapper.vm.handleImageCardClick(
+      wrapper.vm.allGridImages[i],
+      i,
+      click(init),
+    );
+
+  it("Ctrl+A takes the pictures that arrive later too", async () => {
+    const wrapper = await loadingGrid([0, 1, 2]);
+    wrapper.vm.handleKeyDown(ctrlA());
+    expect(wrapper.vm.selectedImageIds).toEqual([101, 102, 103]);
+    await endLoad(wrapper);
+    expect(wrapper.vm.selectedImageIds).toEqual(ALL);
+  });
+
+  // A reload in place keeps the old cells on screen until the new ones arrive.
+  it("Ctrl+A on a filled grid takes the pictures its reload adds", async () => {
+    const wrapper = await loadingGrid(ALL.map((_, i) => i));
+    wrapper.vm.handleKeyDown(ctrlA());
+    expect(wrapper.vm.selectedImageIds).toEqual(ALL);
+    await endLoad(wrapper, [900, ...ALL]);
+    expect(wrapper.vm.selectedImageIds).toEqual([900, ...ALL]);
+  });
+
+  it("a Shift+click takes the pictures missing between its ends", async () => {
+    const wrapper = await loadingGrid([1, 6]);
+    clickCell(wrapper, 1);
+    clickCell(wrapper, 6, { shiftKey: true });
+    expect(wrapper.vm.selectedImageIds).toEqual([102, 107]);
+    // A new picture on top moves every cell: the range follows its pictures.
+    await endLoad(wrapper, [900, ...ALL]);
+    expect(wrapper.vm.selectedImageIds).toEqual([102, 103, 104, 105, 106, 107]);
+  });
+
+  it("a Shift+arrow onto a cell still loading takes its picture", async () => {
+    const wrapper = await loadingGrid([0, 1]);
+    clickCell(wrapper, 1);
+    wrapper.vm.handleKeyDown(key({ key: "ArrowRight", shiftKey: true }));
+    expect(wrapper.vm.selectedImageIds).toEqual([102]);
+    await endLoad(wrapper);
+    expect(wrapper.vm.selectedImageIds).toEqual([102, 103]);
+  });
+
+  // The range holds one picture so far, and both of these pick that same one.
+  it.each([
+    ["a click", (wrapper) => clickCell(wrapper, 1)],
+    [
+      "an arrow key",
+      (wrapper) => wrapper.vm.handleKeyDown(key({ key: "ArrowLeft" })),
+    ],
+  ])("%s after the range decides the selection", async (_name, pick) => {
+    const wrapper = await loadingGrid([0, 1]);
+    clickCell(wrapper, 1);
+    wrapper.vm.handleKeyDown(key({ key: "ArrowRight", shiftKey: true }));
+    pick(wrapper);
+    await endLoad(wrapper);
+    expect(wrapper.vm.selectedImageIds).toEqual([102]);
+  });
+
+  it("Shift+PageDown onto an empty cell after Ctrl+A keeps the selection", async () => {
+    const wrapper = await loadingGrid([0, 1, 2]);
+    clickCell(wrapper, 2);
+    wrapper.vm.handleKeyDown(ctrlA());
+    wrapper.vm.handleKeyDown(key({ key: "PageDown", shiftKey: true }));
+    expect(wrapper.vm.cursorIdx).toBeGreaterThan(2);
+    expect(wrapper.vm.selectedImageIds).toEqual([101, 102, 103]);
+  });
+
+  it("a range does not grow in a view opened after it", async () => {
+    const wrapper = await loadingGrid([0, 1, 2]);
+    wrapper.vm.handleKeyDown(ctrlA());
+    // A new sort keeps the selection and loads the grid again.
+    useSortStore().selectedDescending = false;
+    await nextTick();
+    await endLoad(wrapper);
+    expect(wrapper.vm.selectedImageIds).toEqual([101, 102, 103]);
   });
 });

@@ -7818,6 +7818,7 @@ const gridKeyboard = useGridKeyboardNav(
     toggleFavourite,
     moveStackMember,
     getOpenStackPlace,
+    rememberRange,
   },
 );
 const { onGlobalKeyPress, handleKeyDown, escapeClearsFilters } = gridKeyboard;
@@ -9445,6 +9446,75 @@ function updateVisibleThumbnails() {
 }
 
 // ============================================================
+// RANGES PICKED WHILE THE GRID LOADS
+// ============================================================
+// The grid loads in pieces, so a range picked before the load ends holds only
+// the pictures that have arrived. It is kept here and completed when the load
+// ends, unless the selection or the view has changed by then.
+let unfinishedRange = null;
+
+/** The ids of the cells `start` to `end`, without ghosts and empty cells. */
+function rangeIds(start, end) {
+  return (
+    allGridImages.value
+      .slice(start, end + 1)
+      .map((i) => i.id)
+      .filter(Boolean)
+      // Ghosts inside the span are skipped silently: they read visually as
+      // excluded cells already, so a selection count that included them would
+      // be the surprising half.
+      .filter((id) => !isImageGhosted(id))
+  );
+}
+
+/**
+ * Keep the range just selected if the load still has pictures to put in it.
+ * `end` is Infinity for Ctrl+A: the whole view, however long it gets.
+ */
+function rememberRange(start, end) {
+  unfinishedRange = null;
+  if (!imagesLoading.value) return;
+  const cells = allGridImages.value.slice(start, end + 1);
+  // A reload in place shows the old cells until it ends, so a filled grid can
+  // still get pictures: only a range between two pictures is complete here.
+  const whole = end === Infinity;
+  if (!whole && cells.length && cells.every((cell) => cell?.id)) return;
+  unfinishedRange = {
+    selection: selectedImageIds.value,
+    view: buildGridFetchKey(),
+    start,
+    end,
+    // The load can move cells, so each end is found again by its picture. An
+    // end whose picture had not arrived keeps its place.
+    startId: whole ? null : getPictureId(cells[0]?.id),
+    endId: whole ? null : getPictureId(cells.at(-1)?.id),
+  };
+}
+
+watch(imagesLoading, (loading) => {
+  if (loading || !unfinishedRange) return;
+  const range = unfinishedRange;
+  unfinishedRange = null;
+  if (
+    selectedImageIds.value !== range.selection ||
+    buildGridFetchKey() !== range.view
+  ) {
+    return;
+  }
+  const place = (id, index) =>
+    id === null
+      ? index
+      : allGridImages.value.findIndex((img) => getPictureId(img?.id) === id);
+  const ends = [
+    place(range.startId, range.start),
+    place(range.endId, range.end),
+  ];
+  // An end that left the view leaves no range to complete.
+  if (ends.includes(-1)) return;
+  selectedImageIds.value = rangeIds(Math.min(...ends), Math.max(...ends));
+});
+
+// ============================================================
 // CLICK HANDLERS
 // ============================================================
 function handleImageCardClick(img, idx, event) {
@@ -9461,6 +9531,7 @@ function handleImageCardClick(img, idx, event) {
   }
   cursorIdx.value = idx;
   focusGridCursor(idx);
+  unfinishedRange = null;
   const isCtrl = event.ctrlKey || event.metaKey;
   const isShift = event.shiftKey;
   let newSelection;
@@ -9486,15 +9557,10 @@ function handleImageCardClick(img, idx, event) {
     // Range select: select only the contiguous range between anchor and clicked item
     const start = Math.min(anchorIndex, idx);
     const end = Math.max(anchorIndex, idx);
-    newSelection = allGrid
-      .slice(start, end + 1)
-      .map((i) => i.id)
-      .filter(Boolean)
-      // Ghosts inside the span are skipped silently: they read visually as
-      // excluded cells already, so a selection count that included them would
-      // be the surprising half.
-      .filter((id) => !isImageGhosted(id));
     // Do NOT merge with previous selection; replace it
+    selectedImageIds.value = rangeIds(start, end);
+    rememberRange(start, end);
+    return;
   } else if (isShift && anchorIndex < 0) {
     newSelection = [img.id];
     lastSelectedImageId.value = img.id;
