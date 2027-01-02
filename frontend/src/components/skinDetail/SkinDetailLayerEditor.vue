@@ -509,21 +509,29 @@ watch(preset, (id) => {
   }
 });
 
-// Only the newest asking may set the rings: a slider drag sends several.
+// Only the newest asking may set the rings: a slider drag sends several, and
+// each cancels the one before.
 let ringsSeq = 0;
+let ringsAbort = null;
 
 /** Ask the server where the moles sit on the picture, for the rings. */
 async function refreshRings() {
   const seq = (ringsSeq += 1);
+  ringsAbort?.abort();
+  const { signal } = (ringsAbort = new AbortController());
   if (!props.pictureId || !moles.value.length || !natural.value.w) {
     rings.value = [];
     return;
   }
   try {
-    const answer = await faceMapForPicture(props.pictureId, {
-      character_id: props.characterId,
-      to_picture: moles.value.map((m) => ({ u: m.u, v: m.v, d_mm: m.d_mm })),
-    });
+    const answer = await faceMapForPicture(
+      props.pictureId,
+      {
+        character_id: props.characterId,
+        to_picture: moles.value.map((m) => ({ u: m.u, v: m.v, d_mm: m.d_mm })),
+      },
+      { signal },
+    );
     if (seq !== ringsSeq) return;
     rings.value = (answer.to_picture ?? []).map((p) => ({ x: p.x, y: p.y, d: p.d_px }));
   } catch (e) {
