@@ -15,6 +15,7 @@ import { getPictureMetadata } from "../api/pictures";
 import { listStackPictures } from "../api/stacks";
 import { getRunOutcome } from "../api/workflows";
 import { runKey, runKeys } from "../utils/gpuMemory";
+import { useLockedSetsStore } from "../stores/useLockedSetsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 
 // What a run PixlStash stopped following is said to have done.
@@ -49,6 +50,7 @@ export function useGridComfyuiRuns({
   refreshSidebar,
 }) {
   const tasksStore = useTasksStore();
+  const lockedSets = useLockedSetsStore();
   // The runs started here that have not ended: run id (a held run has no
   // prompt id yet) -> the one picture the run was made from, or null.
   const active = ref(new Map());
@@ -117,8 +119,14 @@ export function useGridComfyuiRuns({
    * and stacked, and the grid's own copy does not have them while the
    * lightbox is open (inserts wait for it to close). The lightbox takes the
    * step itself, since only it knows what the reader is on now.
+   *
+   * *madeIds* are the pictures the run says it added. A run can be left
+   * unstacked, and then the stack's newest member is an older edit. A run that
+   * names none is read by the stack alone: a watch folder can import its file
+   * first. A stack with a locked picture takes no result in, so it has none to
+   * offer.
    */
-  async function moveLightboxToResult(sourceId) {
+  async function moveLightboxToResult(sourceId, madeIds) {
     if (sourceId == null || !unref(lightboxOpen)) return;
     try {
       let stackId = getPictureStackId(findImage(sourceId));
@@ -131,8 +139,12 @@ export function useGridComfyuiRuns({
       if (!stackId) return;
       const members = await listStackPictures(stackId);
       if (!unref(lightboxOpen)) return;
+      if (members?.some?.((member) => lockedSets.isLocked(member?.id))) return;
+      const made = new Set((madeIds ?? []).map(String));
       const newest = selectNewestStackMember(
-        Array.isArray(members) ? members : [],
+        (Array.isArray(members) ? members : []).filter(
+          (member) => !made.size || made.has(String(member?.id)),
+        ),
       );
       if (newest?.id != null && String(newest.id) !== String(sourceId)) {
         showRunResult(newest.id, sourceId, stackId);
@@ -153,7 +165,7 @@ export function useGridComfyuiRuns({
     if (outcome?.status === "failed") {
       failure ||= String(outcome.message || "").trim() || "ComfyUI failed";
     } else {
-      void moveLightboxToResult(pictureId);
+      void moveLightboxToResult(pictureId, outcome?.picture_ids);
     }
     refreshSidebar?.();
     if (next.size) return;

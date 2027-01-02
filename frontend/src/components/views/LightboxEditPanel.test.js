@@ -53,6 +53,7 @@ import { resetFoldSections } from "../../composables/useFoldSections";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
+import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 
 enableAutoUnmount(afterEach);
@@ -732,6 +733,19 @@ describe("the Edit tab", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("waits for no stack when a locked set froze the picture", async () => {
+    useLockedSetsStore().sets = [{ id: 3, name: "Frozen", picture_ids: [7] }];
+    const wrapper = await mountPanel();
+    await wrapper.find("button.run").trigger("click");
+    await flush();
+    expect(wrapper.text()).toContain(
+      "The result is saved to your library when it lands.",
+    );
+    await wrapper.setProps({ comfyuiProgress: { status: "completed" } });
+    await flush();
+    expect(wrapper.text()).not.toContain("Adding it to the stack");
   });
 
   // Every edit's result leads its stack, so there is no cover to make.

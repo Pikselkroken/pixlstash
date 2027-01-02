@@ -320,36 +320,29 @@ def drop_locked_set_ids(
     return sorted(ids - locked)
 
 
-def enforce_stack_membership_not_locked(
-    session: Session, picture_ids, stack_id, action: str
-) -> None:
-    """Raise ``423`` if stacking *picture_ids* into *stack_id* would change a
-    locked set's membership.
+def locked_sets_a_stacking_would_grow(
+    session: Session, picture_ids, stack_id
+) -> tuple[list[dict], list[int]]:
+    """The locked sets that stacking *picture_ids* into *stack_id* would add to.
 
     Stacks are atomic for set membership (see
     :mod:`~pixlstash.services.stack_membership`): an enlarged stack reconciles to
     the **union** of its members' sets. So stacking a picture onto a stack whose
     members sit in a locked set would add that picture to the locked set.
 
-    Unlike the propagation paths (which skip - see :func:`drop_locked_set_ids`),
-    stacking is a **direct user request**, so it fails loudly. Skipping instead
-    would leave the stack violating its own atomicity invariant, and a later
-    reconcile would then quietly pull the new picture into the locked set anyway.
-
     Args:
         session: Pre-opened DB session.
         picture_ids: Pictures being joined into the stack.
         stack_id: Target stack id, or ``None`` when a new stack is being created
             from *picture_ids* alone.
-        action: Short human-facing verb phrase, echoed in the error detail.
 
-    Raises:
-        HTTPException: ``423`` with ``detail`` =
-            ``{"code": "set_locked", "action", "sets": [{"id","name"}]}``.
+    Returns:
+        ``([{"id", "name"}], picture_ids)``: the sets, and which of
+        *picture_ids* they would gain. Both empty when no locked set is touched.
     """
     ids = {int(pid) for pid in picture_ids if pid is not None}
     if not ids:
-        return
+        return [], []
 
     # The resulting stack = the incoming pictures (expanded to any stack they are
     # already in, since those come along on a merge) plus the target stack's
@@ -368,7 +361,7 @@ def enforce_stack_membership_not_locked(
         )
     if len(members) < 2:
         # A single-member stack has no sibling to inherit membership from.
-        return
+        return [], []
 
     member_scope = scope_id_subquery(
         session, members, name="_pixlstash_stack_lock_members"
@@ -382,7 +375,7 @@ def enforce_stack_membership_not_locked(
         )
     ).all()
     if not rows:
-        return
+        return [], []
 
     # Only a locked set that does not already contain every resulting member
     # would gain a row from the reconcile. One that already contains them all is
@@ -396,7 +389,7 @@ def enforce_stack_membership_not_locked(
         set_id for set_id, present in members_by_set.items() if present != members
     }
     if not gaining:
-        return
+        return [], []
 
     set_list = [{"id": sid, "name": names[sid]} for sid in sorted(gaining)]
     # Name the pictures each gaining set would swallow, so a client can point at
@@ -406,10 +399,40 @@ def enforce_stack_membership_not_locked(
     gaining_pids = sorted(
         ids & {pid for sid in gaining for pid in members - members_by_set[sid]}
     )
+    return set_list, gaining_pids
+
+
+def enforce_stack_membership_not_locked(
+    session: Session, picture_ids, stack_id, action: str
+) -> None:
+    """Raise ``423`` if stacking *picture_ids* into *stack_id* would change a
+    locked set's membership (:func:`locked_sets_a_stacking_would_grow`).
+
+    Unlike the propagation paths (which skip - see :func:`drop_locked_set_ids`),
+    stacking is a **direct user request**, so it fails loudly. Skipping instead
+    would leave the stack violating its own atomicity invariant, and a later
+    reconcile would then quietly pull the new picture into the locked set anyway.
+
+    Args:
+        session: Pre-opened DB session.
+        picture_ids: Pictures being joined into the stack.
+        stack_id: Target stack id, or ``None`` when a new stack is being created
+            from *picture_ids* alone.
+        action: Short human-facing verb phrase, echoed in the error detail.
+
+    Raises:
+        HTTPException: ``423`` with ``detail`` =
+            ``{"code": "set_locked", "action", "sets": [{"id","name"}]}``.
+    """
+    set_list, gaining_pids = locked_sets_a_stacking_would_grow(
+        session, picture_ids, stack_id
+    )
+    if not set_list:
+        return
     logger.info(
         "Blocked '%s' on picture(s) %s, would add member(s) %s to locked set(s) %s",
         action,
-        sorted(ids),
+        sorted({int(pid) for pid in picture_ids if pid is not None}),
         gaining_pids,
         [s["name"] for s in set_list],
     )

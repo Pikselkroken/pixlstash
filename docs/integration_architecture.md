@@ -1219,7 +1219,8 @@ Seven rules the client must not re-derive:
    one picture's own graph, so the output genuinely was another take of it,
    while this runs a card. With `stack: true` and a selection feeding an input,
    **each selected picture is its own source**: its outputs join its own stack,
-   not the first picture's.
+   not the first picture's. A source in a locked set is the exception: its
+   outputs are imported without a stack.
 5. **`allow_unchecked` is the consent rule and it does something.** Without it
    an uninspectable ComfyUI (`comfyui_unreachable` / `comfyui_not_configured`)
    blocks the batch and nothing is submitted. With it the runs go ahead **and

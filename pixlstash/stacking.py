@@ -396,6 +396,22 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
             list(picture_ids),
         )
         return
+    # Imported here: set_lock_service reaches this module through
+    # pixlstash.utils.service, so a top-level import is circular.
+    from pixlstash.services.set_lock_service import locked_sets_a_stacking_would_grow
+
+    # In the stack of a picture a locked set froze, a result would be frozen
+    # too, and would stand in for its original in that set.
+    locked_sets, _ = locked_sets_a_stacking_would_grow(session, picture_ids, stack_id)
+    if locked_sets:
+        logger.info(
+            "Stack %s holds pictures of locked set(s) %s; new pictures %s stay "
+            "out of it, so they are not frozen with the set",
+            stack_id,
+            [locked["name"] for locked in locked_sets],
+            list(picture_ids),
+        )
+        return
     ids = list(picture_ids)
     for idx, pic_id in enumerate(ids):
         pic = session.get(Picture, pic_id)

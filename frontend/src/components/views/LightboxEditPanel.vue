@@ -684,6 +684,7 @@ import {
 } from "../../api/workflows";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
+import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
@@ -830,6 +831,7 @@ const helpId = useId();
 
 const runDialog = useRunDialogStore();
 const libraries = useLibrariesStore();
+const lockedSets = useLockedSetsStore();
 const tasksStore = useTasksStore();
 
 const cards = ref([]);
@@ -1661,7 +1663,8 @@ function follow(sourceId, workflowName, text, stacked, before, count = 1) {
     sourceId,
     workflowName: workflowName || "Untitled workflow",
     instruction: text,
-    stack: stacked,
+    // The result of a picture a locked set froze stays out of its stack.
+    stack: stacked && !lockedSets.isLocked(sourceId),
     status: "running",
     message: "",
     beforeIds: before,
