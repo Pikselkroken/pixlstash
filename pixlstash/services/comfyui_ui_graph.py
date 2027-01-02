@@ -325,6 +325,28 @@ def _declared_inputs(node_spec: dict) -> list[tuple[str, object, dict, bool]]:
 _DYNAMIC_COMBO = "COMFY_DYNAMICCOMBO_V3"
 
 
+def with_chosen_options(node_spec, values: dict):
+    """*node_spec* with the inputs that the options chosen in *values* bring.
+
+    A graph names those ``<list>.<input>`` (``model.seed``), and the class
+    itself has no entry under that name.
+    """
+    declared = _declared_inputs(node_spec) if isinstance(node_spec, dict) else []
+    brought = {}
+    # Grows while it is read: an option can bring a list with options again.
+    for name, type_field, options, _required in declared:
+        if type_field == _DYNAMIC_COMBO:
+            nested = _dynamic_option_inputs(name, options, values.get(name)) or []
+            declared += nested
+            brought.update({n: [t, o] for n, t, o, _nested_required in nested})
+    if not brought:
+        return node_spec
+    inputs = node_spec["input"]
+    optional = inputs.get("optional")
+    optional = {**optional, **brought} if isinstance(optional, dict) else brought
+    return {**node_spec, "input": {**inputs, "optional": optional}}
+
+
 def _dynamic_option_inputs(
     name: str, options: dict, chosen
 ) -> list[tuple[str, object, dict, bool]] | None:

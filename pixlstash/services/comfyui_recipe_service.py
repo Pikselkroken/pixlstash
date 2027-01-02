@@ -34,7 +34,7 @@ import requests
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfy_cloud
-from pixlstash.services.comfyui_ui_graph import control_by_name
+from pixlstash.services.comfyui_ui_graph import control_by_name, with_chosen_options
 from pixlstash.services.workflow_hash import (
     MODEL_EXTENSIONS,
     SHELF_ID_FIELD,
@@ -1273,6 +1273,7 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
         inputs = node.get("inputs")
         if not isinstance(inputs, dict) or not isinstance(spec, dict):
             return
+        spec = with_chosen_options(spec, inputs)
         for field, value in inputs.items():
             found = find_input_spec(spec, field)
             if found is None:

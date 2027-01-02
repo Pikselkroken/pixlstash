@@ -289,6 +289,50 @@ def test_form_inputs_are_typed_and_listed_from_object_info():
     assert (offline["kind"], offline["options"]) == (None, None)
 
 
+def test_form_inputs_of_a_chosen_option_are_typed_and_listed(monkeypatch):
+    """ComfyUI's newer nodes keep settings behind a choice, as ``<choice>.<setting>``."""
+    centre = {"key": "centre", "inputs": {"optional": {"margin": ["INT", {}]}}}
+    settings = {
+        "multiplier": ["FLOAT", {}],
+        "ratio": ["COMBO", {"options": ["1:1", "16:9"]}],
+        "sharpen": ["BOOLEAN", {}],
+        # An option can bring another choice.
+        "crop": ["COMFY_DYNAMICCOMBO_V3", {"options": [centre]}],
+    }
+    option = {"key": "scale by multiplier", "inputs": {"required": settings}}
+    spec = ["COMFY_DYNAMICCOMBO_V3", {"options": [option]}]
+    declared = {
+        "required": {"resize": spec, "pad": ["INT", {}]},
+        "optional": {"fill": ["STRING", {}]},
+    }
+    info = {"SomePackNode": {"input": declared}}
+    inputs = {
+        "pad": 4,
+        "fill": "black",
+        "resize": "scale by multiplier",
+        "resize.multiplier": 1.5,
+        "resize.ratio": "16:9",
+        "resize.sharpen": True,
+        "resize.crop": "centre",
+        "resize.crop.margin": 8,
+        "resize.gone": "x",
+    }
+    monkeypatch.setitem(_FORM_GRAPH["9"], "inputs", inputs)
+    rows = _form(object_info=info)
+    assert {name: rows[("9", name)]["kind"] for name in inputs} == {
+        "pad": "number",
+        "fill": "text",
+        "resize": None,
+        "resize.multiplier": "number",
+        "resize.ratio": "choice",
+        "resize.sharpen": "boolean",
+        "resize.crop": None,
+        "resize.crop.margin": "number",
+        "resize.gone": None,
+    }
+    assert rows[("9", "resize.ratio")]["options"] == ["1:1", "16:9"]
+
+
 def test_form_inputs_are_addressed_as_their_row_is_else_by_core():
     core = {"8": "c8", "3": "c3"}
     rows = _form(

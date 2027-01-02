@@ -560,6 +560,71 @@ class TestDetectSeedTargets:
             ("9", "seed"),
         ]
 
+    # A paid partner node keeps its seed behind its model list: each option
+    # brings its own inputs, and ComfyUI names them `<list>.<input>`.
+    PARTNER_INFO = {
+        **OBJECT_INFO,
+        "PartnerImage": {
+            "input": {
+                "required": {
+                    "model": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                            "options": [
+                                {
+                                    "key": "fast",
+                                    "inputs": {
+                                        "required": {"prompt": ["STRING", {}]},
+                                        "optional": {
+                                            "seed": [
+                                                "INT",
+                                                {
+                                                    "control_after_generate": True,
+                                                    "max": 2147483647,
+                                                },
+                                            ]
+                                        },
+                                    },
+                                },
+                                {
+                                    "key": "steady",
+                                    "inputs": {"required": {"seed": ["INT", {}]}},
+                                },
+                            ]
+                        },
+                    ]
+                }
+            }
+        },
+    }
+
+    @pytest.mark.parametrize(
+        ("model", "seed", "found"),
+        [
+            ("fast", 7, [("1", "model.seed", 2147483647)]),
+            ("fast", ["10", 0], [("10", "value", 2**63)]),
+            # ComfyUI's editor keeps a seed without the flag as it is.
+            ("steady", 7, []),
+            ("withdrawn", 7, []),
+        ],
+        ids=["marked", "wired", "unmarked", "unknown-option"],
+    )
+    def test_a_seed_behind_a_model_list_is_found(self, model, seed, found):
+        graph = {
+            "1": {
+                "class_type": "PartnerImage",
+                "inputs": {"model": model, "model.prompt": "a cat", "model.seed": seed},
+            },
+            "10": {"class_type": "PrimitiveInt", "inputs": {"value": 5}},
+        }
+        targets = detect_seed_targets(graph, self.PARTNER_INFO)
+        assert [(t["node_id"], t["field"], t["max"]) for t in targets] == found
+
+    def test_a_dotted_name_no_option_brings_is_not_a_seed(self):
+        inputs = {"seed.seed": 7, "gone.seed": 7}
+        graph = {"3": {"class_type": "KSampler", "inputs": inputs}}
+        assert detect_seed_targets(graph, self.OBJECT_INFO) == []
+
     def test_a_plain_int_input_is_not_a_seed(self):
         graph = {"3": {"class_type": "KSampler", "inputs": {"steps": 20}}}
         assert detect_seed_targets(graph, self.OBJECT_INFO) == []
