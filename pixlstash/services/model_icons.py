@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import discard_partial
@@ -154,9 +155,11 @@ def store_icon(hub_path: str, data: bytes) -> str:
     # Written to a temporary name and renamed, so a crash mid-write cannot leave
     # a truncated file under a name that claims to be the hash of its content -
     # which every later reader would then trust.
-    partial = f"{target}.partial"
+    # The temporary name is this call's own: two stores of the same new picture
+    # at once must not write to, rename or discard each other's file.
+    descriptor, partial = tempfile.mkstemp(dir=directory, suffix=".partial")
     try:
-        with open(partial, "wb") as handle:
+        with os.fdopen(descriptor, "wb") as handle:
             handle.write(data)
         replace_file(partial, target)
     except OSError:

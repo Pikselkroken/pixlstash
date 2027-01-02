@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -150,3 +152,21 @@ def test_a_partial_write_is_never_left_under_the_final_name(hub_path):
     """
     store_icon(hub_path, PNG)
     assert not [n for n in os.listdir(icon_dir(hub_path)) if n.endswith(".partial")]
+
+
+def test_two_stores_of_the_same_new_bytes_at_once_both_succeed(hub_path, monkeypatch):
+    """Adding one ComfyUI template twice at once stores its picture twice.
+
+    Both stores find no file yet; neither may then fail for the other's rename.
+    """
+    both_written = threading.Barrier(2, timeout=5)
+    real_replace = os.replace
+
+    def replace_once_both_have_written(source, target):
+        both_written.wait()
+        real_replace(source, target)
+
+    monkeypatch.setattr(model_icons.os, "replace", replace_once_both_have_written)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stores = [pool.submit(store_icon, hub_path, PNG) for _ in range(2)]
+    assert [store.exception() for store in stores] == [None, None]
