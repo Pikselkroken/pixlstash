@@ -482,33 +482,48 @@ def _add_person(
         faces = session.exec(
             select(Face).where(Face.picture_id == picture.id).order_by(Face.id)
         ).all()
-    real = [f for f in faces if f.face_index != -1]
-    if real:
-        unassigned = [f for f in real if f.character_id is None]
-        if not unassigned:
-            # Every real face already names someone. Nothing here is spare to
-            # give to a new person, and an addition must not take one that is
-            # already spoken for.
-            return False, "every face in the picture already names someone"
+    refusal = person_refusal(picture, character_id, faces)
+    if refusal is not None:
+        return False, refusal
+    unassigned = [f for f in faces if f.face_index != -1 and f.character_id is None]
+    if unassigned:
         best = max(unassigned, key=lambda f: (f.width or 0) * (f.height or 0))
         best.character_id = character_id
         session.add(best)
         return True, None
-    if faces:
-        # Extraction ran and found no real face in this picture at all.
-        return False, "no face was found in the picture"
     if picture.pending_character_id == character_id:
         # Already waiting for this person: the addition is already true.
         return False, None
-    if picture.pending_character_id is not None:
-        # The one face the pending id will name is already spoken for.
-        return False, "the picture is waiting to be linked to another person"
     # Extraction has not run yet: defer, the same way a drop-to-person import
     # and POST /characters/{id}/faces already do (Picture.pending_character_id
     # docstring; vault._process_pending_character_assignments consumes it).
     picture.pending_character_id = character_id
     session.add(picture)
     return True, None
+
+
+def person_refusal(picture: Picture, character_id: int, faces: list) -> Optional[str]:
+    """Why :func:`add_person` would not add this person, or ``None``.
+
+    *faces* is every face row of the picture, the no-face sentinel included.
+    Only ``face_index`` and ``character_id`` are read, so a preview can pass
+    plain rows with those two columns.
+    """
+    real = [f for f in faces if f.face_index != -1]
+    if real:
+        if all(f.character_id is not None for f in real):
+            # Every real face already names someone. Nothing here is spare to
+            # give to a new person, and an addition must not take one that is
+            # already spoken for.
+            return "every face in the picture already names someone"
+        return None
+    if faces:
+        # Extraction ran and found no real face in this picture at all.
+        return "no face was found in the picture"
+    if picture.pending_character_id not in (None, character_id):
+        # The one face the pending id will name is already spoken for.
+        return "the picture is waiting to be linked to another person"
+    return None
 
 
 _REMOVERS = {
