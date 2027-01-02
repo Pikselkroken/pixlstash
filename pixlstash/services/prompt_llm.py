@@ -16,6 +16,7 @@ import time
 from typing import Callable, Optional
 
 import requests
+from fastapi import HTTPException
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfy_cloud
@@ -202,7 +203,19 @@ def _ask(base_url: str, graph: dict, loader: dict, ask: dict) -> str:
     while time.monotonic() < deadline:
         if ask["stopped"]:
             raise PromptLlmStopped("Stopped.")
-        history = _fetch_comfyui_history(base_url, prompt_id)
+        try:
+            history = _fetch_comfyui_history(base_url, prompt_id)
+        except HTTPException as exc:
+            # A busy ComfyUI can drop or be slow on one answer while the run
+            # goes on, so only the deadline ends the wait.
+            logger.warning(
+                "Could not check on embellish prompt %s at %s, asking again: %s",
+                prompt_id,
+                base_url,
+                exc.detail,
+            )
+            time.sleep(POLL_SECONDS)
+            continue
         status, error = _extract_history_status_and_error(history, prompt_id)
         if error or status in {"error", "interrupted"}:
             if ask["stopped"]:

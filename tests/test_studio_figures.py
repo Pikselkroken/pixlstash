@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 from PIL import Image
 
 from pixlstash.services import location_angles
@@ -376,6 +377,48 @@ def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):
         lambda h, pid: ("error", "Out of memory"),
     )
     with pytest.raises(RuntimeError, match="Out of memory"):
+        shoot._run_graph("http://comfy.invalid", {}, "render")
+
+
+def test_one_failed_check_does_not_end_a_shoot(monkeypatch, caplog):
+    answers = []
+
+    def history(_url, _prompt_id):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"p1": answer}
+
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        shoot, "_submit_comfyui_prompt", lambda url, g: {"prompt_id": "p1"}
+    )
+    monkeypatch.setattr(shoot, "_fetch_comfyui_history", history)
+    png = shoot._png(Image.new("RGB", (4, 3), (1, 2, 3)))
+    monkeypatch.setattr(shoot, "_download_comfyui_image", lambda url, e: (png, ".png"))
+    missed = HTTPException(status_code=502, detail="Failed to fetch ComfyUI history")
+
+    answers[:] = [
+        missed,
+        {
+            "status": {"status_str": "success"},
+            "outputs": {"save": {"images": [{"filename": "a.png"}]}},
+        },
+    ]
+    assert shoot._run_graph("http://comfy.invalid", {}, "render").size == (4, 3)
+    assert "p1" in caplog.text and missed.detail in caplog.text
+
+    # A definite answer still ends the wait.
+    answers[:] = [missed, {"status": {"status_str": "interrupted"}}]
+    with pytest.raises(RuntimeError, match="The render failed in ComfyUI"):
+        shoot._run_graph("http://comfy.invalid", {}, "render")
+    assert answers == []
+
+    # And so does the deadline, when no check is answered at all.
+    monkeypatch.setattr(shoot, "WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
+    answers[:] = [missed] * 50
+    with pytest.raises(RuntimeError, match="took longer than"):
         shoot._run_graph("http://comfy.invalid", {}, "render")
 
 

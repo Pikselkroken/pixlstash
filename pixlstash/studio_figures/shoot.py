@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fastapi import HTTPException
 from PIL import Image
 from platformdirs import user_cache_dir
 from sqlmodel import select
@@ -405,7 +406,23 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
             # Before the history, so a run that ends in between is still read.
             lost = not comfy_cloud.going(prompt_id)
             check = time.monotonic() + CHECK_SECONDS
-        history = _fetch_comfyui_history(comfyui_url, prompt_id)
+        try:
+            history = _fetch_comfyui_history(comfyui_url, prompt_id)
+        except HTTPException as exc:
+            if getattr(exc.__cause__, "status", None) in {401, 403}:
+                # Comfy Cloud does not take the key: asking again changes nothing.
+                raise
+            # A busy ComfyUI can drop or be slow on one answer while the run
+            # goes on, so only the deadline ends the wait.
+            logger.warning(
+                "Could not check on the %s, prompt %s at %s, asking again: %s",
+                what,
+                prompt_id,
+                comfyui_url,
+                exc.detail,
+            )
+            time.sleep(POLL_SECONDS)
+            continue
         status, error = _extract_history_status_and_error(history, prompt_id)
         if error or status in {"error", "interrupted"}:
             raise RuntimeError(f"The {what} failed in ComfyUI: {error or status}")

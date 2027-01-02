@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 from sqlmodel import select
@@ -1894,6 +1895,60 @@ def test_embellish_prepares_the_graph_before_it_is_sent(monkeypatch):
     assert prompt_llm.embellish("http://x", loader, "a pub", prepare=prepare) == "ok"
     # The shelf's loader is what ComfyUI is sent.
     assert order == [("prepare", "CLIPLoader"), ("submit", "PixlStashClipLoader")]
+
+
+def test_one_failed_check_does_not_end_an_embellish(monkeypatch, caplog):
+    answers = []
+
+    def history(_base_url, _prompt_id):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"p4": answer}
+
+    monkeypatch.setattr(
+        prompt_llm, "_submit_comfyui_prompt", lambda *_a, **_k: {"prompt_id": "p4"}
+    )
+    monkeypatch.setattr(prompt_llm, "_fetch_comfyui_history", history)
+    monkeypatch.setattr(prompt_llm, "POLL_SECONDS", 0)
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    missed = HTTPException(status_code=502, detail="Failed to fetch ComfyUI history")
+
+    answers[:] = [
+        missed,
+        {
+            "status": {"status_str": "success"},
+            "outputs": {"3": {"text": ["a richer pub"]}},
+        },
+    ]
+    assert prompt_llm.embellish("http://x", loader, "a pub") == "a richer pub"
+    assert "p4" in caplog.text and missed.detail in caplog.text
+
+    # A definite answer still ends the wait.
+    answers[:] = [
+        missed,
+        {
+            "status": {
+                "status_str": "error",
+                "messages": [
+                    ["execution_error", {"exception_message": "Out of memory"}]
+                ],
+            }
+        },
+    ]
+    with pytest.raises(prompt_llm.PromptLlmUnavailable, match="Out of memory"):
+        prompt_llm.embellish("http://x", loader, "a pub")
+    assert answers == []
+
+    # And so does the deadline, when no check is answered at all.
+    monkeypatch.setattr(prompt_llm, "WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(prompt_llm, "POLL_SECONDS", 0.01)
+    answers[:] = [missed] * 50
+    with pytest.raises(prompt_llm.PromptLlmUnavailable, match="too long"):
+        prompt_llm.embellish("http://x", loader, "a pub")
 
 
 def test_a_stopped_embellish_is_dropped_from_comfyui_and_answers_409(
