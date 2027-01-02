@@ -35,6 +35,9 @@ const creating = ref(false);
 const createError = ref("");
 const createSuccess = ref("");
 const dailyToggleError = ref("");
+// True while the saved daily setting is being read. The switch waits for it,
+// or the read would put the old value back over a toggle made meanwhile.
+const dailySettingLoading = ref(false);
 
 // Map of snapshot id → editing state.
 const editingLabel = ref({});
@@ -50,7 +53,10 @@ watch(
     if (isOpen) {
       store.fetchSnapshots();
       store.fetchStatus();
-      store.fetchSnapshotSettings();
+      dailySettingLoading.value = true;
+      store.fetchSnapshotSettings().finally(() => {
+        dailySettingLoading.value = false;
+      });
     }
   },
   { immediate: true },
@@ -199,6 +205,7 @@ function handleRestore(cp) {
       <template #action>
         <v-switch
           :model-value="store.dailySnapshotsEnabled"
+          :disabled="dailySettingLoading"
           label="Automatic snapshots"
           density="compact"
           hide-details
