@@ -15,7 +15,13 @@ import requests
 
 import pixlstash.services.comfyui_service as comfyui_service
 from pixlstash.resources import comfyui_tenant
-from pixlstash.services import comfyui_recipe_service
+from pixlstash.services import (
+    comfyui_link_service,
+    comfyui_pack_service,
+    comfyui_recipe_service,
+    node_pack_install_service,
+    prompt_llm,
+)
 
 WORKFLOW = {
     "3": {
@@ -69,7 +75,7 @@ class TestSubmitPayload:
     def test_prompt_carries_the_cleaned_workflow(self, monkeypatch):
         captured = _capture_submit_payload(monkeypatch)
         payload = captured["payload"]
-        assert captured["url"] == "http://127.0.0.1:8188/prompt"
+        assert captured["url"] == "http://127.0.0.1:8188/api/prompt"
         assert payload["prompt"] == {
             k: v for k, v in WORKFLOW.items() if not k.startswith("pixlstash_")
         }
@@ -328,7 +334,7 @@ def test_a_run_already_started_is_read_off_the_queue(monkeypatch):
     comfyui_service.follow_run("run-a", COMFY, library_uuid="lib")
     comfyui_service.follow_run("run-b", COMFY, library_uuid="lib")
     comfyui_service._note_running_prompts(COMFY)
-    assert asked == [f"{COMFY}/queue"]
+    assert asked == [f"{COMFY}/api/queue"]
     assert {
         run["prompt_id"]: run["status"] for run in comfyui_service.live_runs("lib")
     } == {
@@ -443,7 +449,12 @@ def _free_an_idle_comfyui(monkeypatch):
     return probe.free()
 
 
-# Every request PixlStash sends a ComfyUI it runs graphs on.
+def _restart_an_idle_comfyui(monkeypatch):
+    monkeypatch.setattr(comfyui_pack_service, "_comfyui_busy", lambda url: None)
+    comfyui_pack_service.restart_comfyui(f"{PLAIN}/")
+
+
+# Every request PixlStash sends to one of the routes ComfyUI has under ``/api``.
 _REQUESTS_TO_COMFYUI = {
     "stop a run": lambda mp, tmp: _cancel_a_running_run(mp),
     "listener's queue read": lambda mp, tmp: comfyui_service._note_running_prompts(
@@ -466,16 +477,28 @@ _REQUESTS_TO_COMFYUI = {
     "object_info": lambda mp, tmp: comfyui_recipe_service.fetch_object_info(PLAIN),
     "memory read": lambda mp, tmp: _read_memory(),
     "free memory": lambda mp, tmp: _free_an_idle_comfyui(mp),
+    "probe": lambda mp, tmp: comfyui_service.probe_comfyui(PLAIN),
+    "drop a rewrite": lambda mp, tmp: prompt_llm._drop_prompt(PLAIN, "test-p"),
+    "connect": lambda mp, tmp: comfyui_link_service._write_settings(f"{PLAIN}/", {}),
+    "connection check": lambda mp, tmp: comfyui_link_service._check_round_trip(
+        f"{PLAIN}/", "test-token"
+    ),
+    "busy check": lambda mp, tmp: comfyui_pack_service._comfyui_busy(f"{PLAIN}/"),
+    "restart": lambda mp, tmp: _restart_an_idle_comfyui(mp),
+    "pack install": lambda mp, tmp: node_pack_install_service._call(
+        "GET", f"{PLAIN}/", "v2/manager/version"
+    ),
 }
 
 
 @pytest.mark.parametrize("request_name", list(_REQUESTS_TO_COMFYUI))
-def test_a_request_to_comfyui_goes_to_its_address_alone(
+def test_a_request_to_comfyui_goes_to_its_api_address_alone(
     request_name, monkeypatch, tmp_path
 ):
     """Never through a proxy named in the environment, which would see the
     pictures and prompts, and never on to wherever a redirect points: both are
-    hosts nobody checked."""
+    hosts nobody checked. Always under ``/api``: ComfyUI 0.50 calls its
+    addresses without it outdated and will remove them."""
     monkeypatch.setattr(comfyui_service, "_queue_cleared", 0)
     monkeypatch.setattr(comfyui_service, "_held_cancels", {})
     sent = _requests_sent(monkeypatch, redirect=True)
@@ -486,7 +509,7 @@ def test_a_request_to_comfyui_goes_to_its_address_alone(
     strays = [
         (method, url, proxies)
         for method, url, proxies in sent
-        if not url.startswith(f"{PLAIN}/") or proxies
+        if not url.startswith(f"{PLAIN}/api/") or proxies
     ]
     assert strays == []
 
@@ -497,7 +520,7 @@ def test_a_comfyui_answering_at_its_address_is_still_read(monkeypatch):
     sent = _requests_sent(monkeypatch, redirect=False)
     result = comfyui_service._submit_comfyui_prompt(PLAIN, WORKFLOW)
     assert result == {"prompt_id": "test-p"}
-    assert sent == [("POST", f"{PLAIN}/prompt", {})]
+    assert sent == [("POST", f"{PLAIN}/api/prompt", {})]
 
 
 def test_a_redirect_from_free_is_not_taken_as_memory_freed(monkeypatch):

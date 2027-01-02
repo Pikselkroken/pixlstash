@@ -297,9 +297,9 @@ def test_cancel_runs_takes_only_its_prompts_off_comfyui(monkeypatch):
                 comfyui_service._run_ids.pop(f"run-{pid}", None)
     assert stopped == 2
     assert calls == [
-        (f"{base}/interrupt", {"prompt_id": "p-running"}),
-        (f"{base}/queue", {"delete": ["p-running"]}),
-        (f"{base}/queue", {"delete": ["p-queued"]}),
+        (f"{base}/api/interrupt", {"prompt_id": "p-running"}),
+        (f"{base}/api/queue", {"delete": ["p-running"]}),
+        (f"{base}/api/queue", {"delete": ["p-queued"]}),
     ]
 
 

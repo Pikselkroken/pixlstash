@@ -70,7 +70,9 @@ class _FakeManager:
         assert kwargs.get("proxies") == comfyui_link_service.NO_PROXY
         assert kwargs.get("allow_redirects") is False
         assert kwargs.get("timeout")
-        path = urlsplit(url).path.lstrip("/")
+        path = urlsplit(url).path
+        assert path.startswith("/api/")
+        path = path.removeprefix("/api/")
         self.calls.append((method, path, json))
         answer = self.routes.get(f"{method} {path}", 404)
         if callable(answer):

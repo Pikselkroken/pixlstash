@@ -76,7 +76,7 @@ def _call(
     try:
         return requests.request(
             method,
-            f"{pinned}{path}",
+            f"{pinned}api/{path}",
             json=body,
             timeout=timeout,
             allow_redirects=False,

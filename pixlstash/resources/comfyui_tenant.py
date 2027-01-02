@@ -121,7 +121,7 @@ class ComfyUIProbe:
 
     def _get(self, path: str):
         response = requests.get(
-            f"{self._base_url}{path}",
+            f"{self._base_url}/api{path}",
             timeout=5,
             allow_redirects=False,
             proxies=_NO_PROXY,
@@ -493,7 +493,7 @@ class ComfyUIProbe:
         before = self.usage_mb() or 0
         try:
             response = requests.post(
-                f"{self._base_url}/free",
+                f"{self._base_url}/api/free",
                 json={"unload_models": True, "free_memory": True},
                 timeout=10,
                 allow_redirects=False,

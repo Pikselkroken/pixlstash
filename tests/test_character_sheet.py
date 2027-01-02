@@ -1984,10 +1984,10 @@ def test_a_stopped_embellish_is_interrupted_only_while_it_runs(monkeypatch, runn
     )
     monkeypatch.setattr(prompt_llm, "requests", fake)
     prompt_llm._drop_prompt("http://x", "p5")
-    deleted = ("http://x/queue", {"delete": ["p5"]})
+    deleted = ("http://x/api/queue", {"delete": ["p5"]})
     # Another's run is never interrupted: an older ComfyUI stops whatever runs.
     if running:
-        assert posted == [("http://x/interrupt", {"prompt_id": "p5"}), deleted]
+        assert posted == [("http://x/api/interrupt", {"prompt_id": "p5"}), deleted]
     else:
         assert posted == [deleted]
 

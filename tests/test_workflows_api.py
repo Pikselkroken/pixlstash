@@ -1696,7 +1696,7 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
     }
     # Asked at the address the name was vetted to, not by the name again.
     pinned = comfyui_link_service.locate("https://localhost:8188/")[1]
-    assert asked == [f"{pinned}system_stats", f"{pinned}extensions"]
+    assert asked == [f"{pinned}api/system_stats", f"{pinned}api/extensions"]
 
 
 @pytest.mark.parametrize(
@@ -3766,7 +3766,7 @@ def test_a_comfyui_on_the_docker_host_is_linked_through_loopback(
     ), fake.asked
     # The key went to the address that was vetted, not to a second lookup.
     assert fake.posted and set(fake.posted) == {
-        f"http://{PRIVATE_172_IPV4}:8188/settings"
+        f"http://{PRIVATE_172_IPV4}:8188/api/settings"
     }
 
 
@@ -4201,7 +4201,7 @@ def test_each_linked_comfyui_here_is_told_once_a_session(monkeypatch):
         }
     )
     writes = []
-    down = {"http://127.0.0.1:8189/settings"}
+    down = {"http://127.0.0.1:8189/api/settings"}
 
     def fake_post(url, json=None, timeout=None, allow_redirects=True, proxies=None):
         assert allow_redirects is False
@@ -4219,10 +4219,10 @@ def test_each_linked_comfyui_here_is_told_once_a_session(monkeypatch):
     }
     # One ComfyUI is not running yet: the pass says so, to be tried again.
     assert comfyui_link_service.reannounce(server) is False
-    assert writes == [("http://127.0.0.1:8188/settings", told)]
+    assert writes == [("http://127.0.0.1:8188/api/settings", told)]
     down.clear()
     assert comfyui_link_service.reannounce(server) is True
-    assert writes[1:] == [("http://127.0.0.1:8189/settings", told)]
+    assert writes[1:] == [("http://127.0.0.1:8189/api/settings", told)]
     for connection_id, now in (
         ("a", "http://127.0.0.1:61002"),
         ("b", "http://127.0.0.1:61002"),
@@ -4239,7 +4239,7 @@ def test_each_linked_comfyui_here_is_told_once_a_session(monkeypatch):
     relinked["token_public_id"] = "example-relinked"
 
     def relink_meanwhile(url, json=None, **_):
-        if url == "http://127.0.0.1:8188/settings":
+        if url == "http://127.0.0.1:8188/api/settings":
             comfyui_link_service._save_record(server, "a", relinked)
         return _http_answer(200, None)
 
@@ -4299,8 +4299,8 @@ def test_reannounce_until_told_survives_a_failed_record_write(
     with caplog.at_level(logging.ERROR, logger=comfyui_link_service.logger.name):
         comfyui_link_service.reannounce_until_told(server, interval=7)
     assert writes == [
-        "http://127.0.0.1:8188/settings",
-        "http://127.0.0.1:8189/settings",
+        "http://127.0.0.1:8188/api/settings",
+        "http://127.0.0.1:8189/api/settings",
     ]
     assert slept == [7]
     (failure,) = [r for r in caplog.records if r.exc_info]
@@ -4784,7 +4784,9 @@ class _FakeComfyForInstall:
     def request(self, method, url, **kwargs):
         assert kwargs.get("proxies") == comfyui_link_service.NO_PROXY
         assert kwargs.get("allow_redirects") is False
-        key = f"{method} {urlsplit(url).path.lstrip('/')}"
+        path = urlsplit(url).path
+        assert path.startswith("/api/"), url
+        key = f"{method} {path.removeprefix('/api/')}"
         self.asked.append(key)
         if key == "GET queue":
             return _http_answer(200, self.queue)

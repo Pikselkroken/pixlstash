@@ -355,7 +355,7 @@ def _get_object_info_text(base_url: str) -> str:
 
     if comfy_cloud.is_cloud(base_url):
         return comfy_cloud.object_info_text(OBJECT_INFO_TIMEOUT_S)
-    url = f"{base_url}/object_info"
+    url = f"{base_url}/api/object_info"
     try:
         response = requests.get(
             url,
