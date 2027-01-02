@@ -20,8 +20,10 @@
 //     differ only by number-vs-string, so a route tick that changes nothing
 //     re-renders nothing;
 //   * a resource-scoped credential's PROJECT scope comes from the token, never
-//     from the URL (`scopeProjectToSession`, issue #717). Parsing stays pure;
-//     the narrowing happens in `applyRoute`, between the parse and the write.
+//     from the URL (`scopeProjectToSession`, issue #717), and so does what a
+//     person or set link has selected (`scopeSetsToSession`,
+//     `scopeCharacterToSession`). Parsing stays pure; the narrowing happens in
+//     `applyRoute`, between the parse and the write.
 
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
@@ -372,6 +374,8 @@ function scopeProjectToSession(view, ctx) {
  * URL names none it can see), a `project` token sees the sets linked to its
  * project, which are the sets `GET /picture_sets` returned it, and keeps every
  * set on its own project's set route; any other scoped token sees no set.
+ * A `picture_set` token has its own set selected on every page, so a route tick
+ * that names no set (`/`, or a picture opened over it) does not change it.
  * Owner and whole-library READ sessions keep the URL's sets.
  *
  * Must run before `scopeProjectToSession`, which replaces the URL's project.
@@ -384,7 +388,7 @@ function scopeProjectToSession(view, ctx) {
  */
 function scopeSetsToSession(view, ctx, projectSetIds) {
   const resourceType = ctx?.resource_type;
-  if (!view?.selectedSetIds.length || !resourceType) return view;
+  if (!view || !resourceType) return view;
   if (
     resourceType === "project" &&
     view.selectedProjectId === parseProjectId(ctx.resource_id)
@@ -404,6 +408,44 @@ function scopeSetsToSession(view, ctx, projectSetIds) {
     ? Number(view.selectedSet)
     : (setIds[0] ?? null);
   view.selectedSetIds = setIds;
+  return view;
+}
+
+/**
+ * Narrow a parsed view's PERSON to what the current credential has to show.
+ *
+ * A person link shows its own person on every page. A project link keeps the
+ * people picked on its own project's routes. Everything else a scoped token can
+ * land on (the owner's page in an older link, the scrapheap) falls back to its
+ * set when it has one, or to everything it can see. Owner and whole-library
+ * READ sessions keep the URL's people.
+ *
+ * Must run after `scopeSetsToSession`, whose sets it reads, and before
+ * `scopeProjectToSession`, which replaces the URL's project.
+ *
+ * @param {object|null} view the parsed view, mutated in place
+ * @param {object|null} ctx `sessionContext` from the transport
+ * @returns {object|null} the same view
+ */
+function scopeCharacterToSession(view, ctx) {
+  const resourceType = ctx?.resource_type;
+  if (!view || !resourceType) return view;
+  if (
+    resourceType === "project" &&
+    view.selectedProjectId === parseProjectId(ctx.resource_id)
+  ) {
+    return view;
+  }
+
+  if (resourceType === "character") {
+    view.selectedCharacter = Number(ctx.resource_id);
+    view.selectedCharacterIds = [view.selectedCharacter];
+  } else {
+    view.selectedCharacter = view.selectedSetIds.length
+      ? null
+      : ALL_PICTURES_ID;
+    view.selectedCharacterIds = [];
+  }
   return view;
 }
 
@@ -511,14 +553,11 @@ export const useViewStore = defineStore("view", () => {
    * @param {object} route a (reactive) route location
    */
   function applyRoute(route) {
-    view.value = scopeProjectToSession(
-      scopeSetsToSession(
-        parseRouteView(route),
-        sessionContext.value,
-        projectSetIds.value,
-      ),
-      sessionContext.value,
-    );
+    const ctx = sessionContext.value;
+    const parsed = parseRouteView(route);
+    scopeSetsToSession(parsed, ctx, projectSetIds.value);
+    scopeCharacterToSession(parsed, ctx);
+    view.value = scopeProjectToSession(parsed, ctx);
     applyView(view.value, selectionStore, projectStore, filterStore);
   }
 

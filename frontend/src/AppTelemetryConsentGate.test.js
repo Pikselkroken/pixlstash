@@ -13,7 +13,8 @@
 // It fails CLOSED - `telemetry_send_install_id` defaults false - so what was
 // lost was the prompt, not the choice. Still a bug: the owner is never asked.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { watch } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 
@@ -94,6 +95,9 @@ import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useNoticeStore } from "./stores/useNoticeStore";
+import { useProjectStore } from "./stores/useProjectStore";
+import { useSelectionStore } from "./stores/useSelectionStore";
+import { sessionContext } from "./utils/apiClient";
 import { useOperationStore } from "./stores/useOperationStore";
 import {
   keepFullRestoreFailure,
@@ -315,6 +319,85 @@ describe("a full restore that failed before the reload", () => {
     );
     // Shown once: the next reload finds nothing.
     expect(takeFullRestoreFailure()).toBeNull();
+  });
+});
+
+// The grid loads its list again, from the top, whenever the selection changes.
+// Opening a picture adds `?overlay=` to the address and closing it takes it
+// away, so neither may change what a guest has selected.
+describe("a guest opening and closing a picture", () => {
+  const atRoute = (name, params = {}, query = {}) =>
+    Object.assign(nav.route, { name, params, query });
+
+  afterEach(() => {
+    sessionContext.value = null;
+    atRoute("all-pictures");
+  });
+
+  it.each([
+    ["a set link", "picture_set", 3, "set", { id: "3" }],
+    ["a person link", "character", 9, "character", { id: "9" }],
+    ["an older person link, on /", "character", 9, "all-pictures", {}],
+    ["a project link", "project", 5, "project", { id: "5" }],
+    [
+      "a person in a shared project",
+      "project",
+      5,
+      "project-character",
+      { projectId: "5", id: "7" },
+    ],
+    [
+      "a set in a shared project",
+      "project",
+      5,
+      "project-set",
+      { projectId: "5", id: "3" },
+    ],
+  ])("keeps the selection for %s", async (_, type, id, name, params) => {
+    sessionContext.value = {
+      is_owner: false,
+      scope: "READ",
+      resource_type: type,
+      resource_id: id,
+    };
+    atRoute(name, params);
+    const wrapper = await mountApp();
+    const selection = useSelectionStore();
+    const changes = [];
+    const stop = watch(
+      () => [
+        selection.selectedCharacter,
+        selection.selectedCharacterIds,
+        selection.selectedSet,
+        selection.selectedSetIds,
+      ],
+      (now) => changes.push(now),
+      { flush: "sync" },
+    );
+
+    atRoute(name, params, { overlay: "12" });
+    await flushPromises();
+    atRoute(name, params);
+    await flushPromises();
+
+    expect(changes).toEqual([]);
+    stop();
+    wrapper.unmount();
+  });
+
+  it("puts a project guest in their project on a page the address says nothing for", async () => {
+    sessionContext.value = {
+      is_owner: false,
+      scope: "READ",
+      resource_type: "project",
+      resource_id: 5,
+    };
+    atRoute("no-grid-here");
+    const wrapper = await mountApp();
+
+    expect(useProjectStore().projectViewMode).toBe("project");
+    expect(useProjectStore().selectedProjectId).toBe(5);
+    wrapper.unmount();
   });
 });
 

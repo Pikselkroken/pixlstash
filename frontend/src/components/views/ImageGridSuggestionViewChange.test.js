@@ -19,6 +19,8 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useDedupStore } from "../../stores/useDedupStore.js";
+import { useSearchStore } from "../../stores/useSearchStore.js";
+import { sessionContext } from "../../utils/apiClient";
 import { ref } from "vue";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
@@ -90,6 +92,7 @@ vi.mock("vue-router", () => ({
 }));
 
 import ImageGrid from "./ImageGrid.vue";
+import SearchResultBar from "../widgets/SearchResultBar.vue";
 
 const ALL_PICTURES_ID = "ALL";
 
@@ -108,10 +111,11 @@ function faceSearchCount() {
   ).length;
 }
 
-function mountGrid(props = {}) {
+function mountGrid(props = {}, stubs = {}) {
   return mount(ImageGrid, {
     shallow: true,
     global: {
+      stubs,
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
@@ -423,5 +427,53 @@ describe("character navigation while duplicate scanning continues", () => {
       );
     expect(gridUrls.some((url) => url.includes("character_id=42"))).toBe(true);
     wrapper.unmount();
+  });
+});
+
+// "Search everything" leaves the person or set for the wider library. A guest
+// on a person or set link has no wider library: every page shows them that one
+// thing, so the button could only clear the selection under them.
+describe("the search bar's Search everything button", () => {
+  /** What the grid tells the search bar while a search runs in one set. */
+  async function nothingWiderToSearch(ctx) {
+    sessionContext.value = ctx;
+    useSelectionStore().selectedSetIds = [3];
+    useSearchStore().searchQuery = "beach";
+    const wrapper = mountGrid(
+      {},
+      {
+        GridActionPill: { template: '<div><slot name="search" /></div>' },
+      },
+    );
+    await wrapper.vm.$nextTick();
+    const nothingWider = wrapper
+      .getComponent(SearchResultBar)
+      .props("isAllPicturesActive");
+    wrapper.unmount();
+    sessionContext.value = { scope: "ALL" };
+    return nothingWider;
+  }
+
+  it.each(["picture_set", "character"])(
+    "is not offered to a guest on a %s link",
+    async (resourceType) => {
+      expect(
+        await nothingWiderToSearch({
+          scope: "READ",
+          resource_type: resourceType,
+          resource_id: 3,
+        }),
+      ).toBe(true);
+    },
+  );
+
+  it.each([
+    ["the owner", { scope: "ALL" }],
+    [
+      "a guest on a project link",
+      { scope: "READ", resource_type: "project", resource_id: 5 },
+    ],
+  ])("is offered to %s", async (_, ctx) => {
+    expect(await nothingWiderToSearch(ctx)).toBe(false);
   });
 });

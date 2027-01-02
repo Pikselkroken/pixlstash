@@ -10,19 +10,17 @@
 // These tests exercise the real code on both halves of the chain:
 //
 //   * the ORDERING App.vue depends on - `useViewStore.startRouteSync` is
-//     installed at setup with `immediate: true` (App.vue:322), so the URL's
-//     project scope is already written by the time the scoped-session block in
-//     `onMounted` (App.vue:384) runs. Proven below with the real store and the
-//     real Vue lifecycle, not asserted from reading the file;
+//     installed at setup with `immediate: true`, so the URL's project scope is
+//     already written by the time App.vue's `onMounted` runs. Proven below with
+//     the real store and the real Vue lifecycle, not asserted from reading the
+//     file;
 //   * the CONSEQUENCE - the real `useGridFetch` builds the real query string,
 //     so `project_id` is asserted on the wire rather than inferred from
 //     `projectViewMode`.
 //
-// What these tests do NOT prove: they do not mount `App.vue` (≈2 580 lines of
-// shell, WebSocket and Vuetify), so the scoped-session block's own selection
-// writes are represented by their VALUES (`selectedCharacter = 9`), not by
-// running that block. The ordering test above is what makes that substitution
-// safe: whatever that block writes, it writes it after the route has landed.
+// They do not mount `App.vue`. `AppTelemetryConsentGate.test.js` does, and
+// checks there that a guest's selection stays the same while a picture is
+// opened and closed.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
@@ -75,8 +73,7 @@ function scopedSession(resourceType, resourceId) {
  * `immediate: true`, inside a mounted component's effect scope.
  *
  * @param {object} route reactive route location
- * @param {Function} [atMounted] runs in `onMounted`, i.e. where App.vue's
- *   scoped-session normalisation runs
+ * @param {Function} [atMounted] runs in `onMounted`, after the first route tick
  */
 function mountWithRouteSync(route, atMounted) {
   const Probe = defineComponent({
@@ -171,11 +168,9 @@ async function queryForCurrentState(options) {
 
 describe("the ordering issue #717 depends on", () => {
   it("writes the URL's project scope before onMounted runs", () => {
-    // App.vue installs the route watcher at setup with `immediate: true`
-    // (App.vue:322) and normalises the scoped session in `onMounted`
-    // (App.vue:384). If that order were reversed there would be no bug: the
-    // mount-time block would have the last word and the URL could not impose a
-    // project the token cannot see.
+    // App.vue installs the route watcher at setup with `immediate: true`, so
+    // anything it writes in `onMounted` comes after the first route tick and is
+    // replaced by the next one.
     //
     // Measured on an owner session on purpose. The ordering is a property of
     // the lifecycle, not of the credential, and pinning it against a scoped
@@ -198,10 +193,7 @@ describe("the ordering issue #717 depends on", () => {
 describe("a scoped share session landing on a project URL", () => {
   it("does not ask the server for a project a character token cannot see", async () => {
     scopedSession("character", 9);
-    const wrapper = mountWithRouteSync(routeOf("project", { id: "5" }), () => {
-      // App.vue:390 - the scoped-session block selects the shared character.
-      useSelectionStore().selectedCharacter = 9;
-    });
+    const wrapper = mountWithRouteSync(routeOf("project", { id: "5" }));
 
     const query = await queryForCurrentState();
 
@@ -212,12 +204,11 @@ describe("a scoped share session landing on a project URL", () => {
 
   it("does not ask the server for a project a picture-set token cannot see", async () => {
     scopedSession("picture_set", 3);
-    const wrapper = mountWithRouteSync(routeOf("project", { id: "5" }), () => {
-      // App.vue:387 - the scoped-session block selects the shared set.
-      useSelectionStore().selectedSet = 3;
-    });
+    const wrapper = mountWithRouteSync(routeOf("project", { id: "5" }));
 
-    const query = await queryForCurrentState({ primarySelectedSetId: 3 });
+    const query = await queryForCurrentState({
+      primarySelectedSetId: useSelectionStore().selectedSet,
+    });
 
     expect(query).toContain("set_id=3");
     expect(query).not.toContain("project_id");
@@ -395,5 +386,100 @@ describe("a scoped share session landing on a set URL", () => {
 
     expect(useSelectionStore().selectedSetIds).toEqual([5]);
     wrapper.unmount();
+  });
+});
+
+// What is selected follows the same rule, on every route tick: a person or set
+// link has only the one thing to show, whatever page its address names.
+describe("what a scoped share session has selected", () => {
+  // One route per row, wrapped so a test takes it whole.
+  const PAGES = [
+    ["all-pictures"],
+    ["scrapheap"],
+    ["character", { id: "9" }],
+    ["character", { id: "4" }, { ids: "4,9", mode: "union" }],
+    ["character", { id: "UNASSIGNED" }],
+    ["set", { id: "3" }],
+    ["set", { id: "8" }, { ids: "8,3", mode: "union" }],
+    ["project", { id: "5" }],
+    ["project-character", { projectId: "5", id: "7" }],
+    ["project-set", { projectId: "5", id: "8" }],
+  ].map((route) => [route]);
+
+  /** The selection after landing on a route. */
+  function selectionAt(...route) {
+    const wrapper = mountWithRouteSync(routeOf(...route));
+    const {
+      selectedCharacter,
+      selectedCharacterIds,
+      selectedSet,
+      selectedSetIds,
+    } = useSelectionStore();
+    wrapper.unmount();
+    return {
+      selectedCharacter,
+      selectedCharacterIds,
+      selectedSet,
+      selectedSetIds,
+    };
+  }
+
+  it.each(PAGES)("is a set token's own set on %j", (route) => {
+    scopedSession("picture_set", 3);
+    expect(selectionAt(...route)).toEqual({
+      selectedCharacter: null,
+      selectedCharacterIds: [],
+      selectedSet: 3,
+      selectedSetIds: [3],
+    });
+  });
+
+  it.each(PAGES)("is a person token's own person on %j", (route) => {
+    scopedSession("character", 9);
+    expect(selectionAt(...route)).toEqual({
+      selectedCharacter: 9,
+      selectedCharacterIds: [9],
+      selectedSet: null,
+      selectedSetIds: [],
+    });
+  });
+
+  it("keeps the people a project token picked in its own project", () => {
+    scopedSession("project", 5);
+    expect(
+      selectionAt(
+        "project-character",
+        { projectId: "5", id: "7" },
+        { ids: "7,9", mode: "union" },
+      ),
+    ).toMatchObject({ selectedCharacter: 7, selectedCharacterIds: [7, 9] });
+  });
+
+  // Links made before they opened on what they share carry the owner's page.
+  it.each([
+    [["character", { id: "7" }]],
+    [["project-character", { projectId: "99", id: "7" }]],
+    [["scrapheap"]],
+  ])("is all of a project token's project on %j", (route) => {
+    scopedSession("project", 5);
+    expect(selectionAt(...route)).toEqual({
+      selectedCharacter: "ALL",
+      selectedCharacterIds: [],
+      selectedSet: null,
+      selectedSetIds: [],
+    });
+  });
+
+  it.each([
+    ["an owner", { is_owner: true, scope: "ALL" }],
+    [
+      "a whole-library share",
+      { is_owner: false, scope: "READ", resource_type: null },
+    ],
+  ])("is what the address says for %s", (_, ctx) => {
+    sessionContext.value = ctx;
+    expect(
+      selectionAt("character", { id: "4" }, { ids: "4,9", mode: "union" }),
+    ).toMatchObject({ selectedCharacter: 4, selectedCharacterIds: [4, 9] });
   });
 });

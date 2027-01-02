@@ -1095,27 +1095,15 @@ onMounted(async () => {
     // before the tab existed.
     operationStore.refresh({ narrate: false });
   }
-  // Select the scoped resource when a share token is active. This normalises
-  // what is SELECTED only; what the grid is scoped BY is
-  // `useViewStore.scopeProjectToSession`, which runs on every route tick rather
-  // than once here (issue #717 - a share link carries whatever pathname the
-  // owner minted it from, and a mount-time write loses to the next navigation).
-  // The project branch below therefore agrees with that store rather than
-  // competing with it, and still covers the routes it parses no view from.
+  // Put a project share link in its project on the pages `useViewStore` parses
+  // no view from (the guide, say). What a share link shows on the grid's pages,
+  // its project and its selection, is that store's to write, on every route
+  // tick: a second answer written here lasts only until the next one, and the
+  // change reloads the grid under a guest who only opened a picture.
   const ctx = sessionContext.value;
-  if (ctx && ctx.scope !== "ALL") {
-    if (ctx.resource_type === "picture_set") {
-      selectionStore.selectedSet = ctx.resource_id;
-      selectionStore.selectedCharacter = ALL_PICTURES_ID;
-    } else if (ctx.resource_type === "character") {
-      selectionStore.selectedCharacter = ctx.resource_id;
-      selectionStore.selectedSet = null;
-    } else if (ctx.resource_type === "project") {
-      projectStore.selectedProjectId = ctx.resource_id;
-      projectStore.projectViewMode = "project";
-      selectionStore.selectedSet = null;
-      selectionStore.selectedCharacter = ALL_PICTURES_ID;
-    }
+  if (ctx?.resource_type === "project") {
+    projectStore.selectedProjectId = ctx.resource_id;
+    projectStore.projectViewMode = "project";
   }
   updateIsMobile();
   window.addEventListener("resize", updateIsMobile);
