@@ -41,6 +41,7 @@ from pixlstash.services.set_lock_service import (
     locked_set_ids,
     locked_sets_for_pictures,
 )
+from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
 
@@ -585,6 +586,7 @@ class ResourceRestoreMixin:
 
                         self._vault.db.run_task(_restore_confirmed_parents, priority=0)
 
+                    batch_stack_ids: set[int] = set()
                     for item in resources:
                         rtype = item.get("type", "")
                         rid = int(item.get("id", 0))
@@ -606,6 +608,7 @@ class ResourceRestoreMixin:
                                 vault_root,
                                 taken_ids,
                                 restored_set_ids=batch_missing.get("picture_sets", ()),
+                                batch_stack_ids=batch_stack_ids,
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
@@ -618,6 +621,14 @@ class ResourceRestoreMixin:
                                 exc_info=True,
                             )
                             total.errors.append(f"{rtype}/{rid}: {failure_detail(exc)}")
+                    if batch_stack_ids:
+
+                        def _order_stacks(session):
+                            for stack_id in sorted(batch_stack_ids):
+                                normalize_stack_positions(session, stack_id)
+                            session.commit()
+
+                        self._vault.db.run_task(_order_stacks, priority=0)
                 finally:
                     try:
                         os.remove(upgraded_snapshot)
@@ -658,6 +669,7 @@ class ResourceRestoreMixin:
         taken_ids: set[int],
         confirm_restore_dependencies: bool = False,
         restored_set_ids: Collection[int] = (),
+        batch_stack_ids: set[int] | None = None,
     ) -> RestoreReport:
         """Upsert resource rows from the snapshot into the live database.
 
@@ -671,6 +683,8 @@ class ResourceRestoreMixin:
                 (:meth:`_follow_live_files`); they count as missing.
             restored_set_ids: Sets a batch restored from this snapshot before
                 this item; their locks do not refuse it.
+            batch_stack_ids: Collects the stacks this item touches, for a batch
+                that puts them in order after its last item. None does it now.
 
         Returns:
             RestoreReport with counts.
@@ -816,10 +830,10 @@ class ResourceRestoreMixin:
                 if not confirm_restore_dependencies:
                     raise MissingDependenciesError(missing)
                 self._restore_parent_rows(session, candidate_parents, missing)
-            return (
-                self._upsert_rows(session, snap_rows, valid_picture_ids, unshare),
-                unshare,
+            upserted = self._upsert_rows(
+                session, snap_rows, valid_picture_ids, unshare, batch_stack_ids
             )
+            return upserted, unshare
 
         upserted, unshare = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
         for share_type, ids in unshare.items():
@@ -1258,6 +1272,7 @@ class ResourceRestoreMixin:
         snap_rows: dict,
         valid_picture_ids: list[int],
         unshare: dict[str, set[int]] | None = None,
+        batch_stack_ids: set[int] | None = None,
     ) -> int:
         """Upsert all collected snapshot rows into the live session.
 
@@ -1269,6 +1284,7 @@ class ResourceRestoreMixin:
                 the restored pictures mirror the snapshot exactly.
             unshare: Output of ``_live_sets_and_people_to_unshare``; a reference
                 set a membership moves to is added to it.
+            batch_stack_ids: See :meth:`_restore_resource_from_snapshot`.
 
         Returns:
             Total number of objects upserted.
@@ -1328,6 +1344,16 @@ class ResourceRestoreMixin:
                 merged_picture_set,
                 snap_rows.get("picture_set_project_ids", []),
             )
+
+        # The stacks these pictures are in now, and the ones they go back to.
+        stack_ids = {pic.stack_id for pic in snap_rows.get("pictures", [])}
+        for chunk in chunked(valid_picture_ids):
+            stack_ids.update(
+                session.exec(
+                    select(Picture.stack_id).where(Picture.id.in_(chunk)).distinct()
+                ).all()
+            )
+        stack_ids.discard(None)
 
         # Scrapheap rows carry the snapshot's ORIGINAL ``deleted_at``. Merging
         # that verbatim hands the retention auto-purge an already-expired
@@ -1430,5 +1456,14 @@ class ResourceRestoreMixin:
         # the merged snapshot Picture rows already carry them, so the restored
         # resource comes back fully populated with no regeneration pass.
 
+        # A place from the snapshot's time may belong to another member by now,
+        # which leaves a stack with two covers or with none. In a batch, a later
+        # item may be that member. The row of an emptied stack stays: a newer
+        # snapshot can bring its pictures back.
+        if batch_stack_ids is None:
+            for stack_id in sorted(stack_ids):
+                normalize_stack_positions(session, stack_id)
+        else:
+            batch_stack_ids.update(stack_ids)
         session.commit()
         return count

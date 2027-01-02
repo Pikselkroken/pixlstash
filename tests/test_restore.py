@@ -2015,6 +2015,72 @@ def test_restore_resource_reverts_description_change(server):
     )
 
 
+@pytest.mark.parametrize(
+    "in_snapshot, now, restored, expected",
+    [
+        pytest.param((0, 1, 2), (1, 0, 2), (1,), (0, 1, 2), id="cover-changed-since"),
+        pytest.param((0, 1, 2), (1, 0, 2), (0,), (0, 1, 2), id="the-old-cover"),
+        pytest.param((None,) * 3, (0, 1, 2), (0,), (None, 0, 1), id="stacked-since"),
+        # Several at once: the places only fit together after the last one.
+        pytest.param((1, 0, 2), (0, 1, 2), (0, 1), (1, 0, 2), id="batch-swaps-two"),
+        pytest.param(
+            (None,) * 3, (0, 1, None), (0, 1), (None,) * 3, id="batch-empties-the-stack"
+        ),
+    ],
+)
+def test_restore_resource_leaves_the_stack_one_cover(
+    server, in_snapshot, now, restored, expected
+):
+    """The snapshot's place in the stack may be another member's by now. The
+    grid hides a stack with no live member at position 0, and shows one with
+    two there as two pictures. A batch that takes back every change can also be
+    taken back itself, from a snapshot made after the change."""
+    ids = []
+    for index in range(3):
+        name = f"one_cover_{index}.jpg"
+        _create_file(server, name)
+        ids.append(_add_picture(server, filename=name).id)
+
+    def _add_stack(session):
+        stack = PictureStack(name="stack")
+        session.add(stack)
+        session.commit()
+        return stack.id
+
+    stack_id = server.vault.db.run_task(_add_stack)
+
+    def _place(session, positions):
+        for picture_id, position in zip(ids, positions):
+            picture = session.get(Picture, picture_id)
+            picture.stack_id = None if position is None else stack_id
+            picture.stack_position = position
+        session.commit()
+
+    server.vault.db.run_task(_place, in_snapshot)
+    before = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_place, now)
+    after = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _assert_restores(snapshot, expected):
+        service = server.vault.restore_service
+        if len(restored) == 1:
+            report = service.restore_resource(snapshot.id, "picture", ids[restored[0]])
+        else:
+            report = service.restore_batch(
+                snapshot.id,
+                [{"type": "picture", "id": ids[index]} for index in restored],
+            )
+        assert not report.errors, report.errors
+        pictures = [_get_picture(server, picture_id) for picture_id in ids]
+        assert [(pic.stack_id, pic.stack_position) for pic in pictures] == [
+            (None if position is None else stack_id, position) for position in expected
+        ]
+
+    _assert_restores(before, expected)
+    if len(restored) > 1:
+        _assert_restores(after, now)
+
+
 # ---------------------------------------------------------------------------
 # Per-resource restore: invalid resource_type raises ValueError
 # ---------------------------------------------------------------------------
@@ -2626,10 +2692,11 @@ def test_restore_picture_whose_stack_or_source_was_removed_since(server):
     restored = [_get_picture(server, pic.id) for pic in pics]
     assert [p.description for p in restored] == ["orig"] * 3
     # A live stack is restored; a removed one leaves the picture where it is.
+    # The live stack had no cover at 7 and 4, so it is put in order.
     assert [(p.stack_id, p.stack_position) for p in restored] == [
         (None, None),
-        (live_stack, 7),
-        (live_stack, 4),
+        (live_stack, 1),
+        (live_stack, 0),
     ]
     assert restored[2].source_picture_id is None
 
