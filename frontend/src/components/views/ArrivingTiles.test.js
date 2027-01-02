@@ -273,3 +273,46 @@ describe("ArrivingTiles upload note", () => {
     }
   });
 });
+
+describe("ArrivingTiles failed tiles", () => {
+  // A file the server could not read, whose preview the browser can still
+  // draw: a truncated JPEG.
+  async function failedWithPreview(name = "truncated.jpg") {
+    URL.createObjectURL = vi.fn(() => `blob:${name}`);
+    const store = useImportArrivalsStore();
+    const keys = store.begin("r1", [new File(["x"], name)]);
+    store.markChecking("r1");
+    store.applyOutcomes("r1", [{ key: keys[0], outcome: "failed" }]);
+    await mountTiles();
+    return wrapper.find('[data-arriving-state="failed"]');
+  }
+
+  it("names the file over a preview", async () => {
+    const tile = await failedWithPreview();
+
+    expect(tile.find("img").exists()).toBe(true);
+    expect(tile.find(".arr-strip").text()).toContain("truncated.jpg");
+    expect(tile.find(".arr-strip").text()).toContain("Could not be read");
+  });
+
+  it("says it once when the preview cannot be drawn either", async () => {
+    const tile = await failedWithPreview("text.png");
+    await tile.find("img").trigger("error");
+
+    expect(tile.find("img").exists()).toBe(false);
+    expect(tile.text().match(/Could not be read/g)).toHaveLength(1);
+    expect(tile.find(".arr-named").text()).toContain("text.png");
+    // A long name is cut off on the tile, so its title holds all of it.
+    expect(tile.find(".arr-fn").attributes("title")).toBe("text.png");
+  });
+
+  it("keeps each strip line whole in its title for a narrow tile", async () => {
+    const tile = await failedWithPreview("a-long-name-that-is-cut.jpg");
+
+    const lines = tile.findAll(".arr-strip [title]");
+    expect(lines.map((line) => line.attributes("title"))).toEqual([
+      "a-long-name-that-is-cut.jpg",
+      "Could not be read",
+    ]);
+  });
+});

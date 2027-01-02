@@ -300,6 +300,10 @@ function markBroken(tile) {
   broken.value = new Set(broken.value).add(tile.key);
 }
 
+function showsPreview(tile) {
+  return Boolean(tile.previewUrl) && !broken.value.has(tile.key);
+}
+
 function markIcon(tile) {
   if (tile.state === "uploading") return "mdi-tray-arrow-up";
   if (tile.state === "landed") return "mdi-check";
@@ -318,6 +322,12 @@ function tileLabel(tile) {
     failed: "could not be read",
   }[tile.state];
   return `${tile.name}: ${what}`;
+}
+
+function stripReason(tile) {
+  if (tile.state === "duplicate") return "In library";
+  if (tile.state === "failed") return "Could not be read";
+  return "Restored";
 }
 
 const showReading = computed(
@@ -484,7 +494,7 @@ onBeforeUnmount(() => {
             :data-arriving-state="tile.state"
           >
             <img
-              v-if="tile.previewUrl && !broken.has(tile.key)"
+              v-if="showsPreview(tile)"
               :src="tile.previewUrl"
               :alt="tileLabel(tile)"
               loading="lazy"
@@ -507,7 +517,7 @@ onBeforeUnmount(() => {
                       ? "mdi-folder-zip-outline"
                       : "mdi-image-outline"
               }}</VIcon>
-              <span class="arr-fn">{{ tile.name }}</span>
+              <span class="arr-fn" :title="tile.name">{{ tile.name }}</span>
               <span v-if="tile.state === 'unsupported'">Not a supported format</span>
               <span v-else-if="tile.state === 'failed'">Could not be read</span>
             </div>
@@ -526,11 +536,13 @@ onBeforeUnmount(() => {
             >
               <VIcon size="14">{{ markIcon(tile) }}</VIcon>
             </span>
+            <!-- Over a preview the name is not on the tile, so a file that
+                 failed says which one it is here. The named tile already does. -->
             <div
               v-if="
                 tile.state === 'duplicate' ||
                 tile.state === 'scrapheaped' ||
-                (tile.state === 'failed' && tile.previewUrl)
+                (tile.state === 'failed' && showsPreview(tile))
               "
               class="arr-strip"
             >
@@ -541,13 +553,17 @@ onBeforeUnmount(() => {
                     ? "mdi-alert-circle-outline"
                     : "mdi-delete-restore"
               }}</VIcon>
-              {{
-                tile.state === "duplicate"
-                  ? "In library"
-                  : tile.state === "failed"
-                    ? "Could not be read"
-                    : "Restored"
-              }}
+              <span class="arr-strip-text">
+                <span
+                  v-if="tile.state === 'failed'"
+                  class="arr-fn"
+                  :title="tile.name"
+                  >{{ tile.name }}</span
+                >
+                <span class="arr-strip-line" :title="stripReason(tile)">{{
+                  stripReason(tile)
+                }}</span>
+              </span>
               <button
                 v-if="tile.state !== 'failed' && tile.pictureId"
                 type="button"
@@ -853,10 +869,24 @@ button.arr-chip:hover {
 }
 
 .arr-strip .v-icon {
+  flex-shrink: 0;
   opacity: var(--opacity-text-secondary);
 }
 
+/* A narrow tile cuts a line with an ellipsis; its title holds the line whole. */
+.arr-strip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.arr-strip-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .arr-strip-link {
+  flex-shrink: 0;
   margin-left: auto;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
