@@ -991,7 +991,13 @@ describe("a location's pictures", () => {
     // The selection pill, as on every grid.
     await wrapper.find('[data-testid="studio-pics-bar"] [data-verb="remove"]').trigger("click");
     await flushPromises();
-    expect(api.removePictureFromSet.mock.calls).toEqual([[30, 31], [30, 33]]);
+    const [[, , { batchId }]] = api.removePictureFromSet.mock.calls;
+    expect(batchId).toMatch(/^cli-/);
+    // One id for both, so one Undo puts both back.
+    expect(api.removePictureFromSet.mock.calls).toEqual([
+      [30, 31, { batchId }],
+      [30, 33, { batchId }],
+    ]);
     // The picture is only taken out of the location, never deleted.
     expect(api.deletePictures).not.toHaveBeenCalled();
   });

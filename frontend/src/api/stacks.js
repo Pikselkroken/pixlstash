@@ -59,12 +59,18 @@ export async function listStackPictures(
  * calling rather than relying on the server.
  *
  * @param {Array<number|string>} pictureIds
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - groups several new stacks into one undo.
  * @returns {Promise<Object>} the created stack (the response body).
  */
-export async function createStack(pictureIds) {
-  return unwrap(apiClient.post(stacksUrl(""), {
-    picture_ids: pictureIds,
-  }));
+export async function createStack(pictureIds, { batchId } = {}) {
+  return unwrap(
+    apiClient.post(
+      stacksUrl(""),
+      { picture_ids: pictureIds },
+      operationBatchHeaders(batchId),
+    ),
+  );
 }
 
 /**
@@ -104,11 +110,14 @@ export async function setStackMemberPosition(
  *
  * @param {number|string} id
  * @param {Array<number|string>} pictureIds
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - groups several removals into one undo.
  * @returns {Promise<Object>} the response body.
  */
-export async function removeStackMembers(id, pictureIds) {
+export async function removeStackMembers(id, pictureIds, { batchId } = {}) {
   return unwrap(apiClient.delete(stacksUrl(`/${id}/members`), {
     data: { picture_ids: pictureIds },
+    ...operationBatchHeaders(batchId),
   }));
 }
 

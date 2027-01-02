@@ -6,7 +6,12 @@
 // skips pictures already in the set. The per-picture add answers 400 for one
 // already there, which failed a whole drop, so the client no longer calls it.
 
-import { API_BASE_URL, apiClient, appendShareToken } from "../utils/apiClient";
+import {
+  API_BASE_URL,
+  apiClient,
+  appendShareToken,
+  operationBatchHeaders,
+} from "../utils/apiClient";
 import { unwrap } from "../utils/unwrap";
 import { notifySetMembershipChange } from "../utils/setDrag.js";
 
@@ -140,12 +145,17 @@ export async function bulkAddPicturesToSet(setId, pictureIds) {
  *
  * @param {number|string} setId
  * @param {number|string} pictureId
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - groups several removals into one undo.
  * @returns {Promise<Object|null>} the response body, or `null` when the picture
  *   had already left.
  */
-export async function removePictureFromSet(setId, pictureId) {
+export async function removePictureFromSet(setId, pictureId, { batchId } = {}) {
   const result = await unwrap(
-    apiClient.delete(setsUrl(`/${setId}/members/${pictureId}`)),
+    apiClient.delete(
+      setsUrl(`/${setId}/members/${pictureId}`),
+      operationBatchHeaders(batchId),
+    ),
   ).catch((err) => {
     if (err?.response?.status !== 404) throw err;
     console.debug(`Picture ${pictureId} had already left set ${setId}`);

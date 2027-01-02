@@ -13,6 +13,7 @@ vi.mock("../../utils/apiClient", async () => {
     API_BASE_URL: "/api/v1",
     apiClient: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
     isReadOnly: ref(false),
+    newOperationBatchId: () => `cli-${crypto.randomUUID()}`,
     onSessionReset: () => () => {},
     sessionContext: ref(null),
   };
@@ -39,6 +40,7 @@ vi.mock("../../api/projects", () => ({
 }));
 
 import AddToEntityControl from "./AddToEntityControl.vue";
+import { getPictureSetMembership, removePictureFromSet } from "../../api/pictureSets";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 
 enableAutoUnmount(afterEach);
@@ -91,5 +93,23 @@ describe("the set last added to", () => {
     lists.lastUsedSet = { id: 2, name: "Calendar 2027" };
     lists.reset();
     expect(lists.lastUsedSet).toBe(null);
+  });
+});
+
+describe("taking a selection out of a set", () => {
+  it("sends every removal under one undo id", async () => {
+    getPictureSetMembership.mockResolvedValueOnce({ 1: [10, 11] });
+    const wrapper = menu({ subjectIds: ["10", "11"] });
+    await wrapper.find(".ate-btn").trigger("click");
+    await flushPromises();
+    await wrapper.findAll(".ate-item")[0].trigger("click");
+    await flushPromises();
+
+    const [[, , { batchId }]] = removePictureFromSet.mock.calls;
+    expect(batchId).toMatch(/^cli-/);
+    expect(removePictureFromSet.mock.calls).toEqual([
+      [1, "10", { batchId }],
+      [1, "11", { batchId }],
+    ]);
   });
 });

@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 vi.mock("../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
   apiClient: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  operationBatchHeaders: () => undefined,
 }));
 
 import { apiClient } from "../utils/apiClient";

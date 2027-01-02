@@ -116,6 +116,7 @@ vi.mock("../../utils/apiClient", async () => ({
     delete: vi.fn(),
   },
   appendShareToken: (u) => u,
+  operationBatchHeaders: () => undefined,
   isReadOnly: (await import("vue")).ref(false),
 }));
 
@@ -1474,7 +1475,11 @@ describe("the lightbox Edit tab", () => {
     stripVerb("stack").click();
     await flush();
     await flush();
-    expect(postMock).toHaveBeenCalledWith("/stacks", { picture_ids: [5, 9] });
+    expect(postMock).toHaveBeenCalledWith(
+      "/stacks",
+      { picture_ids: [5, 9] },
+      undefined,
+    );
     expect(stripMenu()).toBeNull();
     expect(wrapper.vm.filmstripPicks).toEqual([]);
     expect(wrapper.emitted("lightbox-change")).toContainEqual([

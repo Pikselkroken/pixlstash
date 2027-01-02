@@ -8,7 +8,12 @@
 //
 // See docs/frontend_architecture.md §8 ("The `src/api/` resource layer").
 
-import { API_BASE_URL, apiClient, appendShareToken } from "../utils/apiClient";
+import {
+  API_BASE_URL,
+  apiClient,
+  appendShareToken,
+  operationBatchHeaders,
+} from "../utils/apiClient";
 import { unwrap } from "../utils/unwrap";
 
 /**
@@ -137,12 +142,15 @@ export async function addCharacterFaces(id, pictureIds) {
  *
  * @param {number|string} id
  * @param {Array<number|string>} pictureIds
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - groups several removals into one undo.
  * @returns {Promise<Object>} the response body.
  */
-export async function removeCharacterFaces(id, pictureIds) {
+export async function removeCharacterFaces(id, pictureIds, { batchId } = {}) {
   return unwrap(
     apiClient.delete(charactersUrl(`/${id}/faces`), {
       data: { picture_ids: pictureIds },
+      ...operationBatchHeaders(batchId),
     }),
   );
 }
@@ -244,12 +252,19 @@ export async function getCharacterSummary(id, params) {
  *
  * @param {number|string} id
  * @param {Array<number|string>} faceIds
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - groups several removals into one undo.
  * @returns {Promise<Object>} the response body.
  */
-export async function removeCharacterFacesByFaceId(id, faceIds) {
+export async function removeCharacterFacesByFaceId(
+  id,
+  faceIds,
+  { batchId } = {},
+) {
   return unwrap(
     apiClient.delete(charactersUrl(`/${id}/faces`), {
       data: { face_ids: faceIds },
+      ...operationBatchHeaders(batchId),
     }),
   );
 }

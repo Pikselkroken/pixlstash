@@ -389,6 +389,7 @@ import { useOpenInLightbox } from "../../composables/useOpenInLightbox";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { newOperationBatchId } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import { addOutfitToWardrobe, renameCard, withDraws } from "../../utils/studioCardActions";
@@ -503,9 +504,11 @@ async function removeSelected() {
   const ids = [...selected.value];
   if (!ids.length) return;
   const failed = [];
+  // One id for the whole gesture, so it is one undo step.
+  const batchId = newOperationBatchId();
   for (const id of ids) {
     try {
-      await removePictureFromSet(props.itemId, id);
+      await removePictureFromSet(props.itemId, id, { batchId });
     } catch (e) {
       console.warn("Couldn't take a picture out of the Studio item", props.itemId, id, e);
       failed.push(id);

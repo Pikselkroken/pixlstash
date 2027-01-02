@@ -3747,6 +3747,19 @@ async function removeFromGroup() {
     .map((entry) => entry.faceId)
     .filter((id) => id !== undefined && id !== null);
   const pictureIds = selectedImageIds.value.slice();
+  // The answer can come after another view was opened. The pictures there, the
+  // new selection and its shift anchor then stay.
+  const view = currentViewKey();
+  const takeOffGrid = (ids) => {
+    if (currentViewKey() !== view) return;
+    const gone = new Set(ids.map(String));
+    allGridImages.value = allGridImages.value.filter(
+      (img) => !gone.has(String(img?.id)),
+    );
+    selectedImageIds.value = [];
+    clearFaceSelection();
+    lastSelectedImageId.value = null;
+  };
   if (isScrapheapView.value) {
     if (!pictureIds.length) {
       clearFaceSelection();
@@ -3767,12 +3780,7 @@ async function removeFromGroup() {
     // The pictures are restored from here on: a fault in the grid's own
     // update must not report the restore as failed.
     try {
-      allGridImages.value = allGridImages.value.filter(
-        (img) => !pictureIds.includes(img.id),
-      );
-      selectedImageIds.value = [];
-      clearFaceSelection();
-      lastSelectedImageId.value = null;
+      takeOffGrid(pictureIds);
       fetchAllGridImages().then(() => {
         loadedRanges.value = [];
         updateVisibleThumbnails();
@@ -3797,9 +3805,13 @@ async function removeFromGroup() {
     selectionStore.selectedCharacter !== UNASSIGNED_PICTURES_ID
   ) {
     const requests = [];
+    // One id for the whole gesture, so it is one undo step.
+    const batchId = newOperationBatchId();
     if (pictureIds.length) {
       requests.push(
-        removeCharacterFaces(selectionStore.selectedCharacter, pictureIds),
+        removeCharacterFaces(selectionStore.selectedCharacter, pictureIds, {
+          batchId,
+        }),
       );
     }
     if (faceIds.length) {
@@ -3807,6 +3819,7 @@ async function removeFromGroup() {
         removeCharacterFacesByFaceId(
           selectionStore.selectedCharacter,
           faceIds,
+          { batchId },
         ),
       );
     }
@@ -3820,15 +3833,7 @@ async function removeFromGroup() {
         );
       })
       .finally(() => {
-        if (pictureIds.length) {
-          // Remove affected images from grid immediately
-          allGridImages.value = allGridImages.value.filter(
-            (img) => !pictureIds.includes(img.id),
-          );
-        }
-        selectedImageIds.value = [];
-        clearFaceSelection();
-        lastSelectedImageId.value = null;
+        takeOffGrid(pictureIds);
         fetchAllGridImages().then(() => {
           loadedRanges.value = [];
           updateVisibleThumbnails();
@@ -3917,15 +3922,19 @@ async function removeFromGroup() {
       for (const id of memberIds) idsToRemoveFromSet.add(id);
     }
 
+    let left = new Set();
     try {
       // Remove from picture set (all affected IDs in parallel). A refusal waits
       // for the others, so the refresh below reads what the server ended with.
+      // One id for the whole gesture, the stacks below included, so it is one
+      // undo step.
+      const batchId = newOperationBatchId();
       const removalIds = [...idsToRemoveFromSet];
       const removals = await Promise.allSettled(
-        removalIds.map((id) => removePictureFromSet(setId, id)),
+        removalIds.map((id) => removePictureFromSet(setId, id, { batchId })),
       );
       const refused = removals.find((r) => r.status === "rejected");
-      const left = new Set(
+      left = new Set(
         removalIds
           .filter((_, i) => removals[i].status === "fulfilled")
           .map(String),
@@ -3940,7 +3949,7 @@ async function removeFromGroup() {
       if (unstacks.length) {
         await Promise.all(
           unstacks.map(([stackId, ids]) =>
-            removeStackMembers(stackId, ids).catch(
+            removeStackMembers(stackId, ids, { batchId }).catch(
               (err) => {
                 console.error("Failed to remove from stack:", err);
                 // The set removal below still runs, so the user sees the
@@ -3961,10 +3970,6 @@ async function removeFromGroup() {
         );
       }
 
-      // Optimistic grid update: remove everything that left the set.
-      allGridImages.value = allGridImages.value.filter(
-        (img) => !left.has(String(img?.id)),
-      );
       if (refused) throw refused.reason;
     } catch (err) {
       console.error("Failed to remove pictures from set", err);
@@ -3974,9 +3979,7 @@ async function removeFromGroup() {
       );
     }
 
-    selectedImageIds.value = [];
-    clearFaceSelection();
-    lastSelectedImageId.value = null;
+    takeOffGrid([...left]);
     await fetchAllGridImages();
     loadedRanges.value = [];
     updateVisibleThumbnails();

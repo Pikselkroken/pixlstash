@@ -17,7 +17,9 @@ vi.mock("../api/stacks", () => ({
 import { useStackOrdering } from "./useStackOrdering.js";
 import {
   createStack,
+  getStack,
   listStackPictures,
+  removeStackMembers,
   setStackMemberPosition,
 } from "../api/stacks";
 import { useSortStore } from "../stores/useSortStore";
@@ -580,6 +582,55 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
       { id: 3 },
     ]);
     expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
+  });
+});
+
+describe("useStackOrdering: one gesture over several stacks is one undo step", () => {
+  beforeEach(() => {
+    createStack.mockReset();
+    removeStackMembers.mockReset().mockResolvedValue({});
+  });
+  const sharedBatch = (calls) => {
+    const ids = calls.map((args) => args.at(-1).batchId);
+    expect(ids[0]).toMatch(/^cli-/);
+    expect(new Set(ids).size).toBe(1);
+  };
+
+  it("unstacks every selected stack under one id", async () => {
+    const stack = makeStack([member(1, 0), { id: 5, stack_id: 8, stack_position: 0 }]);
+    stack.selection.value = [1, 5];
+    getStack.mockImplementation(async (id) => ({
+      picture_ids: String(id) === "7" ? [1, 2] : [5, 6],
+    }));
+
+    await stack.dissolveSelectedStacks();
+
+    expect(removeStackMembers.mock.calls.map(([, ids]) => ids)).toEqual([
+      [1, 2],
+      [5, 6],
+    ]);
+    sharedBatch(removeStackMembers.mock.calls);
+  });
+
+  it("stacks every selected group under one id", async () => {
+    useSortStore().selectedSort = "LIKENESS_GROUPS";
+    // Under this sort `stack_index` is the likeness group.
+    const stack = makeStack([
+      { id: 1, stack_index: 0 },
+      { id: 2, stack_index: 0 },
+      { id: 3, stack_index: 1 },
+      { id: 4, stack_index: 1 },
+    ]);
+    stack.selection.value = [1, 3];
+    createStack.mockImplementation(async (ids) => ({ id: ids[0], picture_ids: ids }));
+
+    await stack.createStacksFromSelectedGroups();
+
+    expect(createStack.mock.calls.map(([ids]) => ids)).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+    sharedBatch(createStack.mock.calls);
   });
 });
 

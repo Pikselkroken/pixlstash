@@ -63,8 +63,27 @@ describe("api/stacks", () => {
   it("createStack sends the ids in the caller's order", async () => {
     apiClient.post.mockResolvedValue({ data: { id: 9 } });
     await createStack([5, 3, 4]);
-    expect(apiClient.post).toHaveBeenCalledWith("/stacks", {
-      picture_ids: [5, 3, 4],
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/stacks",
+      { picture_ids: [5, 3, 4] },
+      undefined,
+    );
+  });
+
+  it("createStack and removeStackMembers go in the caller's batch", async () => {
+    const headers = { batch: "cli-1" };
+    apiClient.post.mockResolvedValue({ data: { id: 9 } });
+    await createStack([5, 3], { batchId: "cli-1" });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/stacks",
+      { picture_ids: [5, 3] },
+      { headers },
+    );
+    apiClient.delete.mockResolvedValue({ data: {} });
+    await removeStackMembers(9, [5, 3], { batchId: "cli-1" });
+    expect(apiClient.delete).toHaveBeenCalledWith("/stacks/9/members", {
+      data: { picture_ids: [5, 3] },
+      headers,
     });
   });
 

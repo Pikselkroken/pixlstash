@@ -298,7 +298,7 @@ import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { ancestorsOf } from "../../utils/setTree.js";
 import { errorDetail } from "../../utils/apiError";
-import { API_BASE_URL } from "../../utils/apiClient";
+import { API_BASE_URL, newOperationBatchId } from "../../utils/apiClient";
 import {
   assignmentMessage,
   faceAssignmentOutcome,
@@ -1363,9 +1363,11 @@ async function toggleSet(item) {
   statusMessage.value = shouldRemove ? "Removing..." : "Adding...";
   try {
     if (shouldRemove) {
+      // One id for the whole gesture, so it is one undo step.
+      const batchId = newOperationBatchId();
       await Promise.all(
         idsToRemove.map((id) =>
-          removePictureFromSet(item.id, id),
+          removePictureFromSet(item.id, id, { batchId }),
         ),
       );
       statusMessage.value = `Removed from ${item.name}`;
