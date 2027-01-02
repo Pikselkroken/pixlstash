@@ -3211,9 +3211,22 @@ def create_router(server) -> APIRouter:
                 if comfy_cloud.is_cloud(url)
                 else comfyui_link_service.locate(url)
             )
-            if where is None:
+            lookup = where is None and comfyui_link_service.unresolved_detail(url)
+            if lookup:
+                # Not asked, and not called another computer: try again later.
+                answer = {
+                    "reachable": False,
+                    "url": url,
+                    "version": None,
+                    "detail": lookup,
+                    "listens_on_network": None,
+                    "gpu": None,
+                    "vram_mb": None,
+                }
+            elif where is None:
                 raise ValueError(OTHER_COMPUTER_DETAIL)
-            answer = probe_comfyui(pinned)
+            else:
+                answer = probe_comfyui(pinned)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         answer["url"] = url

@@ -3614,7 +3614,8 @@ def test_start_up_revokes_the_key_of_a_comfyui_on_another_computer(
         {
             "token_public_id": public_id,
             "comfyui_url": elsewhere,
-            "where": "local_network",
+            # Mislabelled, so the address alone has to catch it.
+            "where": "this_computer",
         },
     )
     older = bearer_client(server, minted["token"])
@@ -3819,6 +3820,36 @@ def test_every_address_a_host_resolves_to_must_be_local(
     steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
     assert steps["reach"]["reason"] == "other_computer", steps
     assert fake.writes == []
+    assert _link_tokens(workflow_env.server) == []
+
+
+def test_a_name_that_does_not_resolve_is_a_lookup_to_retry(
+    workflow_env, comfy_at, monkeypatch
+):
+    """A failed lookup of a name on this computer asks nothing, like another
+    computer, but says to try again instead of calling it another computer."""
+    real = socket.getaddrinfo
+
+    def answers(host, *args, **kwargs):
+        if host == "localhost":
+            raise socket.gaierror("test- lookup failed")
+        return real(host, *args, **kwargs)
+
+    fake = comfy_at("http://localhost:18188/")
+    monkeypatch.setattr(comfyui_link_service.socket, "getaddrinfo", answers)
+    asked = _system_stats_answer(monkeypatch, (200, {"system": {}}))
+    steps = _steps(workflow_env.owner.post(f"{API}/comfyui/link").json())
+    assert steps["reach"]["state"] == "failed", steps
+    assert steps["reach"]["reason"] is None
+    assert "try again" in steps["reach"]["detail"]
+    r = workflow_env.owner.post(
+        f"{API}/comfyui/probe", json={"url": "http://localhost:18188"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["reachable"] is False
+    assert "try again" in r.json()["detail"]
+    assert fake.writes == []
+    assert asked == []
     assert _link_tokens(workflow_env.server) == []
 
 

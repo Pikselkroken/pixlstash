@@ -166,6 +166,20 @@ def locate(comfyui_url: str) -> tuple[Optional[str], Optional[str]]:
     return where, f"{parts.scheme}://{netloc}{parts.path}"
 
 
+def unresolved_detail(comfyui_url: str) -> Optional[str]:
+    """Why :func:`locate` found no place, when the name is on this computer
+    but did not resolve just now: a lookup to try again, not another
+    computer. None otherwise."""
+    base = normalize_comfyui_url(comfyui_url)
+    host = urlsplit(base).hostname or ""
+    if comfyui_place(base) is None or _addresses(host):
+        return None
+    return (
+        f"PixlStash could not look up {host} just now. Check that ComfyUI is "
+        "running, then try again."
+    )
+
+
 def _cert_covers(cert_pem: bytes, ip: str) -> bool:
     """Whether the PEM certificate names *ip*; False for one that will not
     parse (DER, a key, a corrupt file), which the pack could not verify by."""
@@ -495,7 +509,12 @@ def _link(server, request: Request, connection: Optional[dict]) -> dict:
         steps["reach"] = _step("failed", str(exc))
         return reply()
     if where is None:
-        steps["reach"] = _step("failed", OTHER_COMPUTER_DETAIL, OTHER_COMPUTER)
+        lookup = unresolved_detail(saved_url)
+        steps["reach"] = (
+            _step("failed", lookup)
+            if lookup
+            else _step("failed", OTHER_COMPUTER_DETAIL, OTHER_COMPUTER)
+        )
         return reply()
     if not probe["reachable"]:
         steps["reach"] = _step("failed", probe["detail"])
