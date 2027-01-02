@@ -52,7 +52,9 @@ vi.mock("../../utils/apiClient", () => ({
 const revealWord = vi.fn();
 
 const STUBS = {
-  RailTags: true,
+  RailTags: {
+    template: '<div><slot name="lead" /><slot name="sections" /></div>',
+  },
   LightboxFilmstrip: true,
   LightboxDescriptionPanel: {
     name: "LightboxDescriptionPanel",
