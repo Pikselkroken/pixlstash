@@ -520,6 +520,10 @@ def _progress_map(session: Session, review_ids: list[int]) -> dict[int, dict]:
     session whose pictures were locked mid-review, while still reporting the
     withheld rows so the UI can explain *why* the count dropped. Only PENDING rows
     can be ``locked``; a row decided before the lock stays counted as ``done``.
+
+    A PENDING row whose suspect is in the Scrapheap is in no count, because the
+    queue does not serve it either. It counts again when the picture is restored.
+    A decided or skipped row stays counted, as the record of what was done.
     """
     progress = {
         rid: {"done": 0, "pending": 0, "skipped": 0, "locked": 0} for rid in review_ids
@@ -534,7 +538,11 @@ def _progress_map(session: Session, review_ids: list[int]) -> dict[int, dict]:
             is_locked.label("is_locked"),
             func.count().label("n"),
         )
-        .where(TagSuggestion.review_id.in_(review_ids))
+        .join(Picture, Picture.id == TagSuggestion.picture_id)
+        .where(
+            TagSuggestion.review_id.in_(review_ids),
+            or_(TagSuggestion.status != "PENDING", Picture.deleted.is_(False)),
+        )
         .group_by(TagSuggestion.review_id, TagSuggestion.status, is_locked)
     ).all()
     for rid, status, locked_flag, n in rows:

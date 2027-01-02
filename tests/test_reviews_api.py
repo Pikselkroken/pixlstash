@@ -1103,6 +1103,38 @@ def test_soft_deleted_suspect_absent_from_queue_and_unacceptable(client, server)
     assert _get_suggestion(server, sid).status == "PENDING"  # not accepted
 
 
+def test_progress_counts_no_open_card_of_a_picture_in_the_scrapheap(client, server):
+    """The open count is the number of cards served; a decision stays counted."""
+    _make_pair(client, server, axis=0)
+    _make_pair(client, server, axis=1)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    judged, still_open = client.get(f"{API}/reviews/{rid}/suggestions").json()
+    assert client.post(f"/tag_suggestions/{judged['id']}/dismiss").status_code == 200
+
+    def _set_deleted(value):
+        def _write(session):
+            for card in (judged, still_open):
+                session.get(Picture, card["picture_id"]).deleted = value
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    def _progress():
+        listed = {r["id"]: r for r in client.get(f"{API}/reviews").json()}[rid]
+        detail = client.get(f"{API}/reviews/{rid}").json()
+        assert listed["progress"] == detail["progress"]
+        cards = client.get(f"{API}/reviews/{rid}/suggestions").json()
+        assert detail["progress"]["pending"] == len(cards)
+        return detail["progress"]
+
+    before = {"done": 1, "pending": 1, "skipped": 0, "locked": 0}
+    assert _progress() == before
+    _set_deleted(True)
+    assert _progress() == {**before, "pending": 0}
+    _set_deleted(False)
+    assert _progress() == before
+
+
 def test_preview_review_survives_large_scope(client, server):
     # F5: a >1000-id scope must not trip SQLite's bound-parameter ceiling. Pin
     # the ceiling to the historical 999 floor; the temp-table scope path keeps
