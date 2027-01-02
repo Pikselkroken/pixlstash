@@ -35,3 +35,25 @@ export function findInDescription(text, quote) {
   const match = new RegExp(pattern, "i").exec(text);
   return match ? [match.index, match.index + match[0].length] : null;
 }
+
+const graphemes =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+/**
+ * How many characters a person sees in `text`: an emoji, a flag or a letter
+ * with its accent is one, though JavaScript's `length` counts each UTF-16
+ * unit. Without `Intl.Segmenter`, code points, which still count an emoji
+ * outside the Basic Multilingual Plane once.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+export function countCharacters(text) {
+  if (!text) return 0;
+  if (!graphemes) return [...text].length;
+  let count = 0;
+  for (const _segment of graphemes.segment(text)) count += 1;
+  return count;
+}
