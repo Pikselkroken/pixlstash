@@ -665,3 +665,27 @@ describe("character thumbnail object URLs", () => {
     wrapper.unmount();
   });
 });
+
+describe("saving a new person", () => {
+  it("closes the editor at once, then opens the person when the lists are read", async () => {
+    const wrapper = await mountSidebar();
+    const editor = wrapper.findComponent({ name: "CharacterEditor" });
+    wrapper.vm.createCharacter();
+    await wrapper.vm.$nextTick();
+    expect(editor.props("open")).toBe(true);
+
+    let answer;
+    const held = new Promise((resolve) => (answer = resolve));
+    apiGet.mockImplementation((url) => held.then(() => respond(url)));
+    editor.vm.$emit("saved", GRACE);
+    await flushPromises();
+    expect(editor.props("open")).toBe(false);
+
+    answer();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    expect(wrapper.emitted("select-character")?.at(-1)?.[0]).toMatchObject({
+      id: GRACE.id,
+    });
+    wrapper.unmount();
+  });
+});

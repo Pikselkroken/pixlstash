@@ -1,0 +1,1 @@
+- Fixed: the new person dialog in the sidebar stayed open for a moment after Save, so a second click made the same person twice. It now closes as soon as the person is saved.

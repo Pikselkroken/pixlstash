@@ -4763,11 +4763,12 @@ async function characterSaved(saved) {
     // comes from the refetch below - the shared list is never written locally.
     nextCharacterNumber.value++;
   }
+  // Before the reads: an editor left open through them can be saved twice.
+  const handOver = characterCreatedHandler;
+  closeCharacterEditor();
   await fetchCharacters(); // Refresh characters
   await fetchSortOptions(); // Ensure sort options include similarity when characters exist
   await fetchPictureSets(); // Refresh picture sets to include reference sets
-  const handOver = characterCreatedHandler;
-  closeCharacterEditor();
   // A new person opens, as a new project does.
   if (created && saved?.id) {
     if (handOver) handOver(saved);
