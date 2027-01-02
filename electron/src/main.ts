@@ -2245,6 +2245,8 @@ function registerIpc(): void {
   // directory is abbreviated because the full path wraps the settings panel,
   // which is the same reason cli_hint._shorten exists.
   const shellCommandState = () => (shimSupported() ? shimReachable : null);
+  // null where there is no tray icon to hide to (macOS, some Linux desktops).
+  const hideToTrayState = () => (tray ? hideToTrayOnClose : null);
   const shellCommandDir = () => {
     const dir = dirname(shimPath());
     const home = homedir();
@@ -2256,7 +2258,7 @@ function registerIpc(): void {
   ipcMain.handle('desktop:getPrefs', (event) => {
     requireAppRenderer(event, 'desktop:getPrefs');
     return {
-      hideToTrayOnClose,
+      hideToTrayOnClose: hideToTrayState(),
       shellCommand: shellCommandState(),
       shellCommandDir: shellCommandDir(),
     };
@@ -2290,7 +2292,7 @@ function registerIpc(): void {
         }
       }
       return {
-        hideToTrayOnClose,
+        hideToTrayOnClose: hideToTrayState(),
         shellCommand: shellCommandState(),
         shellCommandDir: shellCommandDir(),
       };
