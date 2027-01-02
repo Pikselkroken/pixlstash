@@ -13,9 +13,10 @@ use the older ``/api`` paths, which v2 has no equivalent of.
 
 **The key.** Kept in one file beside the hub, for this account only, outside
 the hub and every library so that no backup or library copy carries it. No
-route answers with it. It is sent only to :data:`ORIGIN`, in a header, and never
-along a redirect: a picture's bytes come from a signed address on a storage
-host, which is asked without it.
+route answers with it. It is sent only to :data:`ORIGIN`, and never along a
+redirect: a picture's bytes come from a signed address on a storage host, which
+is asked without it. It goes in a header, and once more in the body of a run
+(:func:`submit`).
 """
 
 import json
@@ -870,12 +871,21 @@ def _with_assets(graph: dict) -> dict:
 def submit(graph: dict) -> dict:
     """Start *graph* as a job: ``{"prompt_id"}``, as ``POST /prompt`` answers."""
     try:
+        key = read_key()
         job = _json(
             _call(
                 "POST",
                 "/api/v2/jobs",
                 "start the run",
-                json={"workflow": _with_assets(graph)},
+                key=key,
+                json={
+                    "workflow": _with_assets(graph),
+                    # Comfy's paid partner nodes read the account from here, not
+                    # from the header, and fail without it. Every run carries it,
+                    # as in Comfy's own command-line tool, so that no list of
+                    # such nodes has to be kept.
+                    "extra_data": {"api_key_comfy_org": key},
+                },
             ),
             "start the run",
         )

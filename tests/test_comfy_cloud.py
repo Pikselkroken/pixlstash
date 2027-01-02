@@ -463,8 +463,13 @@ def test_a_run_uploads_submits_waits_and_collects(cloud, tmp_path):
                 },
             },
             "9": GRAPH["9"],
-        }
+        },
+        # Comfy's paid partner nodes read the account from here.
+        "extra_data": {"api_key_comfy_org": KEY},
     }
+    assert [a.path for a in cloud.asked if KEY.encode() in (a.body or b"")] == [
+        "/api/v2/jobs"
+    ]
     assert all(a.headers["authorization"] == f"Bearer {KEY}" for a in cloud.asked)
     assert all(KEY not in a.path for a in cloud.asked)
     # The storage host is somebody else's: it is never handed the key.
