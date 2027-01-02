@@ -191,8 +191,7 @@ def create_router(server) -> APIRouter:
             "`seeded` ranks every face, and unassigned look-alikes marked "
             "`probable`, by likeness to the centre of those pictures' faces, "
             "the seeds `pinned` (422 when none has the person's face). "
-            "Computed on each call; "
-            "nothing is stored. Not to be confused with "
+            "Nothing is stored. Not to be confused with "
             "`/pictures/likeness-groups`, which joins near-duplicate pictures."
         ),
         response_model=FaceClusters,
@@ -241,11 +240,7 @@ def create_router(server) -> APIRouter:
                 status_code=422,
                 detail=f"Picture {centre} is not one of this person's faces.",
             )
-        # ponytail: a re-centre re-runs the clustering below (about 3 s at 5k
-        # faces); cache it keyed like person_cluster_ids if that is felt.
-        clusters, unclustered = face_clusters.cluster_faces(
-            [(face.picture_id, face.vector) for face in faces], threshold
-        )
+        clusters, unclustered = face_clusters.person_clusters(faces, threshold)
         best, shares = face_clusters.reference_shares(clusters, reference)
         in_reference = [by_id[pid].vector for pid in reference if pid in by_id]
         if in_reference:
