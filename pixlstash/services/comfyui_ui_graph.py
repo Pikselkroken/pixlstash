@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import NamedTuple
 
 from pixlstash.services.workflow_hash import (
     _MAX_INLINED_NODES,
@@ -495,6 +496,17 @@ def _constant_name(node: dict) -> str | None:
 # node's own `widgets_values`, which hold the definition's default.
 _WIDGET_OVERRIDES = "_pixlstash_widget_overrides"
 
+# On an inlined node's socket: the inner widget whose value it takes.
+_SHARED_WIDGET = "_pixlstash_shared_widget"
+
+
+class _InnerWidget(NamedTuple):
+    """A widget inside an expanded subgraph. No file can hold one."""
+
+    node: object
+    name: str
+
+
 # A subgraph's two boundary nodes, as their definitions number them.
 _SUBGRAPH_INPUT_ID = -10
 _SUBGRAPH_OUTPUT_ID = -20
@@ -585,19 +597,18 @@ class _Inliner:
                 return index
         return None
 
-    def _instance_value(self, instance: dict, slot: int):
+    def _instance_value(self, instance: dict, slot: int, name):
         """``(True, value)`` the instance supplies for definition input *slot*."""
         node, definition = instance["node"], instance["definition"]
+        named = node.get(_NAMED_VALUES)
+        if isinstance(named, dict):
+            return name in named, named.get(name)
         values = node.get("widgets_values")
         if not isinstance(values, list) or not values:
             return False, None
         feeding = sorted(self._widget_slots(definition))
         if slot not in feeding:
             return False, None
-        named = node.get(_NAMED_VALUES)
-        if isinstance(named, dict):
-            name = definition["inputs"][slot].get("name")
-            return name in named, named.get(name)
         rank = feeding.index(slot)
         if len(values) != len(feeding):
             self.problems.append(
@@ -607,12 +618,16 @@ class _Inliner:
             return False, None
         return True, values[rank]
 
-    def _widget_slots(self, definition: dict) -> set[int]:
-        """Definition input slots that feed a widget of an inner node."""
+    def _widget_slots(self, definition: dict) -> dict[int, tuple]:
+        """Definition input slots that feed a widget of an inner node.
+
+        Each with the first such widget, ``(node id, input name)``: the one the
+        instance shows, and whose value it has while it keeps none of its own.
+        """
         inner = {
             n.get("id"): n for n in definition.get("nodes") or () if isinstance(n, dict)
         }
-        slots = set()
+        slots: dict[int, tuple] = {}
         for origin, origin_slot, target, target_slot in _normalized_ui_links(
             definition.get("links")
         ):
@@ -621,14 +636,15 @@ class _Inliner:
             inputs = (inner.get(target) or {}).get("inputs") or []
             entry = inputs[target_slot] if 0 <= target_slot < len(inputs) else None
             if isinstance(entry, dict) and entry.get("widget"):
-                slots.add(origin_slot)
+                slots.setdefault(origin_slot, (target, entry.get("name")))
         return slots
 
     def origin(self, key, slot: int, depth: int = 0):
         """What really feeds output *slot* of *key*.
 
         ``("node", key, slot)``, ``("value", v)`` for an instance's own value,
-        or ``None`` when nothing does.
+        ``("widget", w)`` for an input with neither, which the instance shows as
+        the :class:`_InnerWidget` *w*, or ``None`` when nothing does.
         """
         if depth > _MAX_LINK_DEPTH:
             self.problems.append("a wire runs in a circle through subgraphs")
@@ -651,12 +667,17 @@ class _Inliner:
                 if outer_slot is not None
                 else None
             )
-            if edge is not None:
-                found = self.origin(*edge, depth + 1)
-                if found is not None:
-                    return found
-            has, value = self._instance_value(instance, slot)
-            return ("value", value) if has else None
+            found = self.origin(*edge, depth + 1) if edge is not None else None
+            if found is not None and found[0] != "widget":
+                return found
+            has, value = self._instance_value(instance, slot, name)
+            if has:
+                return ("value", value)
+            shown = self._widget_slots(instance["definition"]).get(slot)
+            if shown is None:
+                return found
+            inner = self._key(f"{entry['instance']}:", shown[0])
+            return ("widget", _InnerWidget(inner, shown[1]))
         if entry["kind"] == "instance":
             outputs = entry["node"].get("outputs") or []
             name = (
@@ -714,6 +735,9 @@ class _Inliner:
                         )
                     else:
                         overrides[str(name)] = found[1]
+                elif found and not slot_entry.get("widget"):
+                    # A widget keeps its own value; a plain socket has none.
+                    slot_entry[_SHARED_WIDGET] = found[1]
                 inputs.append(slot_entry)
             node["inputs"] = inputs
             if overrides:
@@ -791,6 +815,8 @@ class _Converter:
     def __init__(self, workflow: dict, object_info: dict):
         self.object_info = object_info
         self.problems: list[str] = []
+        # (a node's inputs, socket name, the inner widget that fills it)
+        self.shared: list[tuple[dict, str, _InnerWidget]] = []
         self.nodes: dict = {}
         for node in workflow.get("nodes") or []:
             if not isinstance(node, dict) or node.get("id") is None:
@@ -1102,7 +1128,10 @@ class _Converter:
             if isinstance(entry, dict)
         }
         widget_values = node.get("widgets_values")
-        overrides = node.get(_WIDGET_OVERRIDES) or {}
+        overrides = node.get(_WIDGET_OVERRIDES)
+        if not isinstance(overrides, dict):
+            # None, or a key a file wrote itself.
+            overrides = {}
         by_name = isinstance(widget_values, dict)
         positional = widget_values if isinstance(widget_values, list) else []
         named = node.get(_NAMED_VALUES)
@@ -1266,6 +1295,16 @@ class _Converter:
                 return None
             if resolved is not None:
                 inputs[name] = resolved
+        # So is a value a subgraph holds for a plain socket of this node, where
+        # no widget above has taken it.
+        for entry in node.get("inputs") or []:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if name is None or name in widget_names or entry.get("widget"):
+                continue
+            if name in overrides:
+                inputs[name] = _prompt_value(overrides[name])
+            elif isinstance(entry.get(_SHARED_WIDGET), _InnerWidget):
+                self.shared.append((inputs, name, entry[_SHARED_WIDGET]))
         if by_name:
             unknown = sorted(k for k in widget_values if k not in declared_names)
             missing = sorted(
@@ -1288,8 +1327,10 @@ class _Converter:
             return inputs
         if node_class == _CUSTOM_COMBO:
             if named:
-                # Laid out as the array has them, which is how they are read.
-                choices = [named[name] for name in named if name.startswith("option")]
+                # Laid out as the array has them, which is how they are read. By
+                # the number in the name: a saved map may hold them in any order.
+                options = (name for name in named if name.startswith("option"))
+                choices = [named[n] for n in sorted(options, key=lambda n: (len(n), n))]
                 positional = [named.get("choice"), named.get("index"), *choices]
                 consumed = 1
             chosen_at = self._custom_combo_index(positional, consumed, inputs, where)
@@ -1361,6 +1402,10 @@ class _Converter:
                 "class_type": node_class,
                 "_meta": {"title": title},
             }
+        for inputs, name, widget in self.shared:
+            source = (prompt.get(str(widget.node)) or {}).get("inputs", {})
+            if widget.name in source:
+                inputs[name] = source[widget.name]
         return prompt
 
 

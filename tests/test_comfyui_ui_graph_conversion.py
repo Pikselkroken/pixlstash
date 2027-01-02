@@ -1982,6 +1982,24 @@ class TestValuesSavedByName:
         assert problems == []
         assert prompt["1"]["inputs"] == {"choice": "Music", "index": 1}
 
+    def test_a_custom_combo_takes_its_options_by_their_number(self):
+        named = {"option2": "Music", "option1": "SFX", "choice": "Music", "index": 0}
+        node = _node(1, "CustomCombo", widgets=["Music", 0, "SFX", "Music", ""])
+        prompt, problems = convert_ui_graph_to_api(
+            _graph([node | {"widgets_values_named": named}], []),
+            CUSTOM_WIDGET_OBJECT_INFO,
+        )
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"choice": "Music", "index": 1}
+
+    def test_a_subgraph_keeps_its_value_by_name_only(self):
+        """A value typed on the instance is read without the array beside it."""
+        graph = _subgraph_workflow(instance_values=[])
+        graph["nodes"][1]["widgets_values_named"] = {"factor": 2.5}
+        prompt, problems = convert_ui_graph_to_api(graph, SUBGRAPH_OBJECT_INFO)
+        assert problems == []
+        assert prompt["2:5"]["inputs"]["factor"] == 2.5
+
     def test_a_persons_lora_named_only_by_name_refuses_the_export(self):
         """What is converted here is what was checked for people's LoRAs."""
         node = _node(1, "LoraLoader", widgets=["style.safetensors", 1])
@@ -1990,6 +2008,89 @@ class TestValuesSavedByName:
         with pytest.raises(HTTPException) as refused:
             without_peoples_picks(graph, {"0" * 64}, filenames={"ann.safetensors"})
         assert refused.value.status_code == 409
+
+
+class TestSubgraphValueOnAPlainSocket:
+    """A subgraph's setting that also goes to a socket with no setting of its own.
+
+    Here *factor* goes to ``Scale``, which has a widget for it, and to
+    ``Compare``, which only has a socket.
+    """
+
+    OBJECT_INFO = SUBGRAPH_OBJECT_INFO | {
+        "Compare": {
+            "input": {"required": {"image": ["IMAGE"], "value": ["*"]}},
+            "output": ["IMAGE"],
+        },
+    }
+
+    def _workflow(self, *, socket="value", scale=True, **instance):
+        """The subgraph, and the key its ``Compare`` has once it is expanded."""
+        definition = _definition()
+        scaled = definition["nodes"][0]
+        compare = _node(
+            6,
+            "Compare",
+            inputs=[
+                {"name": "image", "type": "IMAGE", "link": 4},
+                {"name": socket, "type": "*", "link": 5},
+            ],
+            outputs=[{"name": "IMAGE", "type": "IMAGE", "links": [3]}],
+        )
+        scaled["outputs"][0]["links"] = [4]
+        definition["nodes"].append(compare)
+        link = {"type": "*", "target_id": 6}
+        definition["links"][2] |= {"origin_id": 6, "origin_slot": 0}
+        definition["links"] += [
+            link | {"id": 4, "origin_id": 5, "origin_slot": 0, "target_slot": 0},
+            link | {"id": 5, "origin_id": -10, "origin_slot": 1, "target_slot": 1},
+        ]
+        if not scale:
+            # Only the plain socket is left on the subgraph's *factor*.
+            definition["links"] = [e for e in definition["links"] if e["id"] != 2]
+            scaled["inputs"][1]["link"] = None
+        return _subgraph_workflow(definitions=[definition], **instance)
+
+    def _sent(self, graph):
+        prompt, problems = convert_ui_graph_to_api(graph, self.OBJECT_INFO)
+        assert problems == []
+        return prompt["2:5"]["inputs"]["factor"], prompt["2:6"]["inputs"]
+
+    @pytest.mark.parametrize("socket", ["value", "values.b"])
+    def test_the_value_typed_on_the_subgraph_is_sent(self, socket):
+        """*values.b* is a socket the editor added, which no server declares."""
+        factor, sent = self._sent(self._workflow(socket=socket, instance_values=[2.5]))
+        assert factor == 2.5
+        assert sent == {"image": ["2:5", 0], socket: 2.5}
+
+    def test_a_value_kept_by_name_reaches_the_socket(self):
+        graph = self._workflow(scale=False)
+        graph["nodes"][1]["widgets_values_named"] = {"factor": 2.5}
+        factor, sent = self._sent(graph)
+        assert factor == 1.5
+        assert sent["value"] == 2.5
+
+    @pytest.mark.parametrize("socket", ["value", "values.b"])
+    def test_without_one_the_inner_settings_value_is_sent(self, socket):
+        """The subgraph shows ``Scale``'s own setting, so that is its value."""
+        factor, sent = self._sent(self._workflow(socket=socket))
+        assert factor == 1.5
+        assert sent == {"image": ["2:5", 0], socket: 1.5}
+
+    def test_a_wire_into_the_subgraph_comes_first(self):
+        factor, sent = self._sent(self._workflow(instance_values=[2.5], factor_link=9))
+        assert factor == ["4", 0]
+        assert sent["value"] == ["4", 0]
+
+    def test_a_file_cannot_write_the_expanded_form_itself(self):
+        """The marks an expanded node carries mean nothing in a file."""
+        node = _node(5, "Scale", inputs=[{"name": "image", "link": None}], widgets=[1])
+        node["_pixlstash_widget_overrides"] = "factor"
+        node["inputs"].append(
+            {"name": "value", "_pixlstash_shared_widget": ["5", "factor"]}
+        )
+        prompt, _ = convert_ui_graph_to_api(_graph([node], []), self.OBJECT_INFO)
+        assert prompt is None or "value" not in prompt["5"]["inputs"]
 
 
 class TestRowsOfSettings:
