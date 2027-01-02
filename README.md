@@ -16,7 +16,7 @@
 PixlStash is an image library for photographers and creators. It searches,
 tags, scores and organises large picture collections. Connect ComfyUI to
 generate and edit pictures, and AI-toolkit to train LoRAs. Every model runs on
-your own machine.
+your own machine, unless you choose Comfy Cloud or a rented GPU for a run.
 
 PixlStash is first of all a desktop app. The headless server, with the full
 interface in a browser, is maintained alongside it.
@@ -58,8 +58,10 @@ same in the desktop app and in a browser.
 - Object detection and segmentation with labelled boxes, exportable as COCO or
   Ideogram JSON.
 - Every model runs on your own hardware: the CPU, an NVIDIA GPU (CUDA), the
-  GPU of an Apple Silicon Mac, or an AMD GPU with ROCm (experimental). No
-  cloud API.
+  GPU of an Apple Silicon Mac, or an AMD GPU with ROCm (experimental). A cloud
+  service is used only for a ComfyUI run on Comfy Cloud or a training run on a
+  rented GPU, and only if you connect your own account
+  ([what is sent](https://github.com/Pikselkroken/pixlstash/blob/main/PRIVACY.md#optional-cloud-services-only-when-you-connect-an-account)).
 
 <p align="center">
   <img src="https://pixlstash.dev/assets/ScreenshotSemanticSearch.jpg" alt="Semantic search for an old man surrounded by photographs" width="800"/>

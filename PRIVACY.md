@@ -1,6 +1,6 @@
 # PixlStash Privacy Policy
 
-_Last updated: 2026-10-28_
+_Last updated: 2027-01-02_
 
 PixlStash is a self-hosted application for managing your own picture and video
 library. It is private by design: your content stays on hardware you control.
@@ -14,10 +14,13 @@ PixlStash derives from them (thumbnails, tags, captions, face data, search
 embeddings, ratings, and other metadata), is stored **locally**, in the library
 folder and database on the machine where you run PixlStash.
 
-PixlStash does **not** upload, transmit, or send this content anywhere. There is
-no PixlStash account, no cloud sync, and no central server that receives your
-library. We cannot see your library, because it never reaches us. It stays under
-your control on your own hardware.
+PixlStash does **not** upload, transmit, or send this content anywhere on its
+own. There is no PixlStash account, no cloud sync, and no central server that
+receives your library. We cannot see your library, because it never reaches us.
+It stays under your control on your own hardware.
+
+Content leaves your hardware only when you choose it: when you share something, or
+when you use one of the optional cloud services described below.
 
 ## Sharing is explicit and user-controlled
 
@@ -26,6 +29,37 @@ you choose to share it, **only** with the people you share it with, and **only**
 within the scope you select (specific images, sets, characters, or projects).
 Nothing is shared automatically or by default, and you can revoke a share at any
 time.
+
+## Optional cloud services (only when you connect an account)
+
+PixlStash can use two services run by other companies. Both are off until you
+connect your own account there. What you send goes from the computer PixlStash
+runs on straight to that company, never through us, and the company's own privacy
+policy applies to it.
+
+- **Comfy Cloud** runs ComfyUI workflows on Comfy's computers
+  ([privacy policy](https://www.comfy.org/privacy-policy)). When you start a run
+  there, PixlStash sends the workflow with its prompts and settings, and the
+  pictures and videos the run uses. These can still contain details saved in the
+  file, such as where a photo was taken. Workflows you open on Comfy Cloud and
+  LoRAs you upload are saved in your account there. PixlStash does not delete
+  anything from that account.
+- **Vast.ai** rents you a computer with a GPU for a training run
+  ([privacy policy](https://vast.ai/privacy)). The computer belongs to someone
+  else. When you start such a run, PixlStash sends the training pictures or
+  videos, including any details saved in the files, their captions, and the
+  training settings. It sends your HuggingFace token only if you allow that in
+  the Vast.ai settings. PixlStash copies the results back and then deletes the
+  rented computer. If the results could not be copied yet, it can be kept for up
+  to 7 days.
+
+The key of each account is stored on the computer PixlStash runs on. PixlStash
+sends it only to the company it belongs to. While an account is connected,
+PixlStash also asks that company for account details it shows you, such as your
+balance.
+
+If you sign up for Vast.ai through the link in PixlStash, Vast.ai can see that you
+came from PixlStash, and PixlStash gets a commission.
 
 ## Optional update check (off until you turn it on)
 

@@ -51,7 +51,10 @@
           >Save</AppButton
         >
       </div>
-      <p class="hft-note">It stays on this PixlStash server and is never shown again.</p>
+      <p class="hft-note">
+        It stays on this PixlStash server, unless you let a rented machine use it, and is
+        never shown again.
+      </p>
     </div>
   </SettingsSection>
 </template>
