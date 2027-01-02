@@ -190,6 +190,8 @@ let quitting = false;
 // Set once before-quit has finished tearing the backend down, so the deferred
 // re-quit is allowed straight through instead of looping.
 let teardownComplete = false;
+// Settles when the backend that a quit closed has finished its work and stopped.
+let backendStopping: Promise<void> | null = null;
 // Desktop-shell preference: when true, closing the window hides it to the tray
 // (keeping the backend / remote server alive) instead of quitting. Loaded from
 // disk at startup and toggled from Settings → Backend.
@@ -467,6 +469,14 @@ function createMainWindow(): void {
 
 /** Bring the main window to the front, recreating it if it was destroyed. */
 function showWindow(): void {
+  if (quitting && backendStopping) {
+    // Opened again while the quit still waits for the backend: the app stays,
+    // and startAndLoad starts a new backend once the old one has stopped.
+    quitting = false;
+    currentUrl = null;
+    runningServer = null;
+    createTray();
+  }
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
@@ -1053,6 +1063,8 @@ async function startAndLoad(
   // Await teardown so the previous backend has released its port/files before
   // the new one binds (a restart must not race the old process).
   await serverProcess?.stop();
+  await backendStopping;
+  if (quitting) return;
   serverProcess = new ServerProcess(
     (code) => {
       if (!quitting) {
@@ -2609,11 +2621,19 @@ if (cliArgs !== null) {
     // stop can orphan it holding resources\python locked - which then wedges the
     // next over-the-top update at "Installing" (issue #486). Defer the quit once
     // while we tear down, then let it through.
-    if (teardownComplete || !serverProcess) return;
+    if (teardownComplete || (!serverProcess && !backendStopping)) return;
     event.preventDefault();
+    // The backend may need a minute to finish its running work. The windows go
+    // now, so the app is closed for the person who closed it.
+    if (mainWindow) saveWindowState(mainWindow);
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.destroy();
+    // Opened and quit again during that wait: it goes on, and ends this quit too.
     const proc = serverProcess;
+    if (!proc || backendStopping) return;
     serverProcess = null;
-    void proc.stop().finally(() => {
+    backendStopping = proc.stop().finally(() => {
+      backendStopping = null;
+      if (!quitting) return;
       teardownComplete = true;
       app.quit();
     });
@@ -2624,6 +2644,7 @@ if (cliArgs !== null) {
     // normally won't fire. It does fire when the tray is unavailable OR the user
     // turned hide-to-tray off - in both cases closing the window should quit
     // (macOS keeps its usual dock behavior).
-    if (process.platform !== 'darwin' && !(tray && hideToTrayOnClose)) app.quit();
+    // A quit that waits for the backend has closed the windows itself.
+    if (!quitting && process.platform !== 'darwin' && !(tray && hideToTrayOnClose)) app.quit();
   });
 }
