@@ -32,6 +32,7 @@ class TaskType(str, Enum):
     PENDING_SCORE_INVALIDATION = "PendingScoreInvalidationTask"
     THUMBNAIL_GENERATION = "ThumbnailGenerationTask"
     PIXEL_SHA = "PixelShaTask"
+    METADATA_HASH_BACKFILL = "MetadataHashBackfillTask"
     ORIENTATION = "OrientationTask"
     COLOUR_SHARES = "ColourSharesTask"
     DEDUP_SCAN = "DedupScanTask"

@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import update
 from sqlmodel import select
 
 from pixlstash.database import _HASH_SKIP_COLS
@@ -33,8 +34,11 @@ from pixlstash.db_models import (
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.tasks.metadata_hash_backfill_task import MetadataHashBackfillTask
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.tasks.task_type import TaskType
 from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
+from pixlstash.work_planner import WorkPlanner
 from tests.utils import wipe_tables
 
 API = "/api/v1"
@@ -464,6 +468,48 @@ def test_an_unchanged_picture_keeps_the_hash_v2_1_1_stored(server):
 def test_every_picture_column_is_hashed_or_skipped():
     columns = {attr.key for attr in sa_inspect(Picture).column_attrs}
     assert columns - _HASH_SKIP_COLS == _HASHED_PICTURE_COLUMNS
+
+
+def _reset_hashes(session):
+    session.execute(update(Picture.__table__).values(metadata_hash=None))
+    session.commit()
+
+
+def _backfill_finder(server):
+    return WorkPlanner.work_finders(
+        database=server.vault.db,
+        engine_getter=lambda: None,
+        library_picture_path=server.vault.library_picture_path,
+    )[TaskType.METADATA_HASH_BACKFILL]
+
+
+def test_a_reset_hash_is_stored_again_batch_after_batch(server, monkeypatch):
+    """A migration that changes what the hash covers resets it to NULL. The
+    planner's backfill stores the digest the hook writes, and follows a full
+    batch with the next one at once."""
+    monkeypatch.setattr(MetadataHashBackfillTask, "BATCH_SIZE", 2)
+    pics = [_add_picture(server, f"reset-{index}.jpg") for index in range(3)]
+    expected = {pic.id: _hash_of(server, pic.id) for pic in pics}
+    server.vault.db.run_task(_reset_hashes)
+    finder = _backfill_finder(server)
+    while (task := finder.find_task()) is not None:
+        task.run()
+        finder.on_task_complete(task, None)
+
+    assert {pic.id: _hash_of(server, pic.id) for pic in pics} == expected
+
+
+def test_a_look_starts_after_the_last_batch_handed_out(server, monkeypatch):
+    """The column has no index, so a look that started over would walk every
+    row stored so far for each batch. The batch here is never run, so its
+    rows stay NULL: a look that started over would hand them out again."""
+    monkeypatch.setattr(MetadataHashBackfillTask, "BATCH_SIZE", 2)
+    pics = [_add_picture(server, f"after-{index}.jpg") for index in range(3)]
+    server.vault.db.run_task(_reset_hashes)
+    finder = _backfill_finder(server)
+    finder.on_task_complete(finder.find_task(), None)
+
+    assert finder.find_task().params["picture_ids"] == [pics[2].id]
 
 
 # ---------------------------------------------------------------------------

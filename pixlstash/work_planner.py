@@ -114,6 +114,9 @@ class WorkPlanner:
         from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
         from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
         from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
+        from pixlstash.tasks.missing_metadata_hash_finder import (
+            MissingMetadataHashFinder,
+        )
         from pixlstash.tasks.missing_orientation_finder import MissingOrientationFinder
         from pixlstash.tasks.missing_colour_shares_finder import (
             MissingColourSharesFinder,
@@ -223,6 +226,9 @@ class WorkPlanner:
                 open_picture=open_picture,
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(
+                database=database,
+            ),
+            TaskType.METADATA_HASH_BACKFILL: MissingMetadataHashFinder(
                 database=database,
             ),
             TaskType.ORIENTATION: MissingOrientationFinder(

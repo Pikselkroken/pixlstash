@@ -3782,6 +3782,13 @@ class Vault:
                     or 0
                 )
                 label = "thumbnails_generated"
+            elif worker_type == TaskType.METADATA_HASH_BACKFILL:
+                # Not counted: `metadata_hash` has no index, so a count would
+                # walk the picture table on every poll. Zeros show no figures;
+                # the default below would show the picture count as finished.
+                total = 0
+                missing = 0
+                label = "planner_managed"
             else:
                 missing = 0
                 label = "planner_managed"

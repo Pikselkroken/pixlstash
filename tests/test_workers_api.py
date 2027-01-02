@@ -144,6 +144,27 @@ def test_checkpoint_hash_does_not_report_the_picture_library_as_its_progress(
         gc.collect()
 
 
+def test_metadata_hash_backfill_does_not_report_the_picture_library_as_its_progress(
+    monkeypatch,
+):
+    """The hash backfill keeps no count, so the `planner_managed` default
+    would show the picture count with nothing left: finished, while a batch
+    runs. The sentinel picture count tells the two branches apart."""
+    temp_dir, _client, server = _setup()
+    try:
+        monkeypatch.setattr(
+            server.vault, "_count_total_pictures", lambda _session: 4242
+        )
+        workers = server.vault.get_worker_progress()
+        snapshot = workers[TaskType.METADATA_HASH_BACKFILL.value]
+        assert workers[TaskType.QUALITY.value]["total"] == 4242
+        assert (snapshot["total"], snapshot["current"]) == (0, 0)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_smart_score_progress_counts_the_pictures_left_to_score():
     temp_dir, _client, server = _setup()
     try:
