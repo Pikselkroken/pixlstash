@@ -1,0 +1,1 @@
+- Fixed: When removing share links fails, a message now says so and that the links may still work.
