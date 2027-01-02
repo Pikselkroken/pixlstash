@@ -398,7 +398,8 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
         return
     ids = list(picture_ids)
     for idx, pic_id in enumerate(ids):
-        pic = session.get(Picture, pic_id)
+        with session.no_autoflush:
+            pic = session.get(Picture, pic_id)
         if pic is None:
             continue
         pic.stack_id = stack_id

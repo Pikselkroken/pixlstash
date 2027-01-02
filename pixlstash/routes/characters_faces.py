@@ -407,39 +407,66 @@ def create_router(server) -> APIRouter:
                 bootstrap_refs = []
                 deferred_multi_face = []
 
-                for pic_id in selection_picture_ids:
-                    faces = Face.find(session, picture_id=pic_id)
-                    if not faces:
-                        # Face.find excludes sentinel records (face_index == -1),
-                        # so an empty result means either extraction hasn't run yet
-                        # or ran and found nothing.  Check for any record at all.
-                        any_face_id = session.exec(
-                            select(Face.id).where(Face.picture_id == pic_id).limit(1)
-                        ).first()
-                        if any_face_id is None:
-                            # Extraction not yet run; defer assignment until it does.
-                            pic = session.get(Picture, pic_id)
-                            if pic is not None:
-                                pic.pending_character_id = character_id
-                                session.add(pic)
-                                pending_picture_ids.append(int(pic_id))
-                        else:
-                            # Only the sentinel: extraction found no face, so
-                            # there is nothing to assign. Report it rather
-                            # than let the caller count it as assigned.
-                            no_face_picture_ids.append(int(pic_id))
-                        continue
+                # Only pending_character_id changes in this block and nothing
+                # reads it back, so the changes flush together below.
+                with session.no_autoflush:
+                    # One read for the whole selection: it can be a filtered
+                    # grid, and this runs on the writer.
+                    faces_by_picture: dict[int, list[Face]] = {}
+                    for face in session.exec(
+                        select(Face)
+                        .where(
+                            Face.picture_id.in_(
+                                scope_id_subquery(session, selection_picture_ids)
+                            )
+                        )
+                        .order_by(Face.id)
+                    ).all():
+                        faces_by_picture.setdefault(face.picture_id, []).append(face)
+                    # No face record at all: extraction hasn't run yet, so the
+                    # assignment waits until it does.
+                    unscanned_ids = [
+                        pic_id
+                        for pic_id in selection_picture_ids
+                        if pic_id not in faces_by_picture
+                    ]
+                    if unscanned_ids:
+                        for pic in session.exec(
+                            select(Picture).where(
+                                Picture.id.in_(
+                                    scope_id_subquery(session, unscanned_ids)
+                                )
+                            )
+                        ).all():
+                            pic.pending_character_id = character_id
+                            session.add(pic)
+                            pending_picture_ids.append(int(pic.id))
+                    for pic_id in selection_picture_ids:
+                        # A face_index of -1 records that extraction ran and
+                        # found no face.
+                        faces = [
+                            face
+                            for face in faces_by_picture.get(pic_id, [])
+                            if face.face_index != -1
+                        ]
+                        if not faces:
+                            if pic_id in faces_by_picture:
+                                # Only the sentinel: extraction found no face, so
+                                # there is nothing to assign. Report it rather
+                                # than let the caller count it as assigned.
+                                no_face_picture_ids.append(int(pic_id))
+                            continue
 
-                    if not reference_faces and len(faces) > 1:
-                        deferred_multi_face.append((pic_id, faces))
-                        continue
+                        if not reference_faces and len(faces) > 1:
+                            deferred_multi_face.append((pic_id, faces))
+                            continue
 
-                    best_face = pick_best_face(
-                        faces, references_of if reference_faces else None
-                    )
-                    record_face(best_face)
-                    if not reference_faces and best_face.features:
-                        bootstrap_refs.append(best_face)
+                        best_face = pick_best_face(
+                            faces, references_of if reference_faces else None
+                        )
+                        record_face(best_face)
+                        if not reference_faces and best_face.features:
+                            bootstrap_refs.append(best_face)
 
                 if deferred_multi_face:
                     deferred_pic_ids = [pic_id for pic_id, _ in deferred_multi_face]
@@ -485,8 +512,6 @@ def create_router(server) -> APIRouter:
                 face.character_id = character_id
                 session.add(face)
             session.flush()
-            for face in unique_faces:
-                session.refresh(face)
             character = session.get(Character, character_id)
             if character is not None:
                 # Issue #125: a character may belong to several projects, so the
@@ -627,13 +652,16 @@ def create_router(server) -> APIRouter:
         ):
             faces = []
             if picture_ids:
-                for pic_id in picture_ids:
-                    pic_faces = Face.find(session, picture_id=pic_id)
-                    for face in pic_faces:
-                        if face.character_id == character_id:
-                            face.character_id = None
-                            session.add(face)
-                            faces.append(face)
+                for face in session.exec(
+                    select(Face).where(
+                        Face.picture_id.in_(scope_id_subquery(session, picture_ids)),
+                        Face.face_index != -1,
+                        Face.character_id == character_id,
+                    )
+                ).all():
+                    face.character_id = None
+                    session.add(face)
+                    faces.append(face)
             elif face_ids:
                 for face_id in face_ids:
                     face = session.get(Face, face_id)
