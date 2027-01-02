@@ -3269,19 +3269,35 @@ and on the reads named in the list below:
   read must not start. Only the allowlists
   (scrapheap delete, restore containment, serving, thumbnails) read the
   validated list. The FS watches are started only for validated rows.
-- **A drive mounted below a reference folder is recorded, not inferred (#3046).**
-  Once unplugged it leaves an ordinary-looking subfolder, possibly holding a
-  guard file, so listing cannot tell it from a folder whose files were deleted.
-  The reference-folder scan records every mount point it sees at or below the
-  folder (`os.path.ismount`, `"."` for the folder itself) in
-  `reference_folder.mount_points`, a JSON list that is only ever added to.
-  `Vault.reference_folder_mount_points()` gives them as absolute paths, and
-  `file_location_is_unreachable` treats a file under one that is not mounted
+- **A drive mounted below a reference folder or the library folder is recorded,
+  not inferred (#3046).** Once unplugged it leaves an ordinary-looking
+  subfolder, possibly holding a guard file, so listing cannot tell it from a
+  folder whose files were deleted. The scan records every mount point it sees
+  (`os.path.ismount`) in a JSON list that is only ever added to:
+  `reference_folder.mount_points` for a reference folder, with `"."` for the
+  folder itself, and `library_settings.mount_points` for the library folder.
+  The library folder itself is not recorded: `vault.db` lies in it, so a
+  library whose own drive is away is not open, and a library copied to a plain
+  folder must still drop the files deleted there.
+  `Vault.reference_folder_mount_points()` gives all of them as absolute paths,
+  and `file_location_is_unreachable` treats a file under one that is not mounted
   now as unreachable. The purge, the start-up cleanup, delete-forever and the
   restores (and their preview) pass it; the scan itself skips such a mount
-  point as an unscanned subtree. A folder not yet scanned is judged as before.
-  Whoever found no file looks for it again once its location answered: a share
-  can come back between the two, and the picture would count as deleted.
+  point as an unscanned subtree. A full restore adds the live library's record
+  to the restored one, because the snapshot may be older than the drive. It
+  reads that record once the running tasks have stopped and their queued writes
+  are done, since a scan among them can record a drive. A folder not yet
+  scanned with its drive present is judged as before. Whoever found no file
+  looks for it again once its location answered: a share can come back between
+  the two, and the picture would count as deleted.
+- **A scan leaves a picture whose drive is away alone.** Besides keeping the
+  row, it reads, writes and clears no caption file for it, and does not store
+  the hash of a file that lies under its name. The folder a drive leaves behind
+  can hold other files, and a caption written there is hidden once the drive is
+  back. This holds for a mount point that is not mounted now, a link whose
+  target is missing, a folder that could not be listed, and a scan that finds
+  no files at all. The caption pass asks about the mount points for each
+  picture, because a drive can drop while it runs.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is

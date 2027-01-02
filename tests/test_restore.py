@@ -30,6 +30,7 @@ from pixlstash.db_models import (
     CharacterProjectMember,
     DeletedFileLog,
     Face,
+    LibrarySettings,
     Picture,
     PictureSet,
     PictureSetMember,
@@ -1043,6 +1044,55 @@ def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_p
     assert _get_picture(server, linked.id) is not None
     assert report.missing_files_count == 0
     assert preview.summary["missing_files"] == 0, preview.summary
+
+
+def test_full_restore_keeps_the_mount_points_recorded_since_the_snapshot(
+    server, task_runner, tmp_path
+):
+    """A snapshot from before a drive was recorded knows no mount point. The
+    first scan after its restore must still know that the drive is unplugged,
+    so the live library's record is carried over, beside the snapshot's own.
+    That includes what a running scan records as the restore stops it."""
+
+    def _record(library, folder, priority=DBPriority.IMMEDIATE):
+        def _set(session: Session):
+            settings = session.exec(select(LibrarySettings)).one()
+            settings.mount_points = library
+            row = session.exec(select(ReferenceFolder)).first()
+            if row is None:
+                row = ReferenceFolder(folder=str(tmp_path), label="ref")
+            row.mount_points = folder
+            session.add_all([settings, row])
+            session.commit()
+
+        return server.vault.db.submit_task(_set, priority=priority)
+
+    class _RunningScan(BaseTask):
+        """Records its mounts once it is asked to stop, as its last write."""
+
+        started = threading.Event()
+
+        def _run_task(self):
+            self.started.set()
+            self._cancel_event.wait(60)
+            _record(json.dumps(["usb"]), json.dumps(["new"]), DBPriority.LOW)
+
+    _record(None, json.dumps(["old"])).result()
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _record(None, None).result()
+    scan = _RunningScan(task_type="ReferenceFolderScanTask")
+    task_runner.submit(scan)
+    assert scan.started.wait(5)
+    try:
+        server.vault.restore_service.restore_full(cp.id)
+
+        assert set(server.vault.reference_folder_mount_points()) == {
+            os.path.join(server.vault.image_root, "usb"),
+            str(tmp_path / "old"),
+            str(tmp_path / "new"),
+        }
+    finally:
+        _record(None, None).result()
 
 
 def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):

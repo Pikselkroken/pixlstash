@@ -1392,16 +1392,19 @@ class Vault:
     def reference_folder_mount_points(self) -> tuple[str, ...]:
         """The mount points the reference-folder scan has recorded, as absolute paths.
 
-        A drive mounted at or below a reference folder looks like an ordinary
-        folder once unplugged, so the "is this location reachable" verdicts
+        A drive mounted at or below a reference folder, or inside the library
+        root (which the same scan walks), looks like an ordinary folder once
+        unplugged, so the "is this location reachable" verdicts
         (:func:`~pixlstash.services.scrapheap_service.file_location_is_unreachable`)
-        need this record to keep its pictures' rows. Each one is given in the
-        same forms as :meth:`reference_folder_roots`. Unvalidated: an extra
-        entry can only make a missing file read as unreachable, which keeps it.
+        need this record to keep its pictures' rows. A reference folder's are
+        given in the same forms as :meth:`reference_folder_roots`. Unvalidated:
+        an extra entry can only make a missing file read as unreachable, which
+        keeps it.
 
         Raises:
             LibraryRootsUnavailable: The folder list could not be read.
         """
+        from pixlstash.db_models.library_settings import LibrarySettings
         from pixlstash.db_models.reference_folder import (
             ReferenceFolder,
             parse_mount_points,
@@ -1412,13 +1415,17 @@ class Vault:
                 (row.folder, row.mount_points)
                 for row in session.exec(select(ReferenceFolder)).all()
                 if row.folder and row.mount_points
+            ] + [
+                (self.image_root, row.mount_points)
+                for row in session.exec(select(LibrarySettings)).all()
+                if row.mount_points
             ]
 
         try:
             rows = self.db.run_immediate_read_task(fetch)
         except Exception as exc:
             logger.warning(
-                "Could not read the reference folders' mount points of %s: %s",
+                "Could not read the recorded mount points of %s: %s",
                 self.image_root,
                 exc,
             )

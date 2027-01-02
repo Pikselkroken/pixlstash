@@ -2999,6 +2999,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {
 }
 _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "mount_points")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3866,7 +3867,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3876,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():

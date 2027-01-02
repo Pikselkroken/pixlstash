@@ -435,12 +435,17 @@ class ReferenceFolderScanTask(BaseTask):
         # REMEMBERED, not merely skipped: a kept row costs one stale record
         # until the next scan, a wrong delete costs the pictures.
         unscanned_roots: list[str] = []
+        # The ones among them that could not be looked in, as opposed to left
+        # out on purpose. What lies under one may be the empty folder an absent
+        # drive leaves behind, so the caption pass below stays away from it.
+        away_roots: list[str] = []
 
         def _walk_error(exc: OSError) -> None:
             # os.walk swallows listdir/scandir failures silently by default,
             # which turns an unreadable directory into an empty one.
             failed = getattr(exc, "filename", None) or resolved
             unscanned_roots.append(failed)
+            away_roots.append(failed)
             logger.warning(
                 "Reference folder %s: could not list %s (%s); the records under "
                 "it are kept rather than removed.",
@@ -451,7 +456,9 @@ class ReferenceFolderScanTask(BaseTask):
 
         # Mount points at or below the folder (ReferenceFolder.mount_points):
         # the ones recorded by earlier scans, and the ones this walk sees.
-        recorded_mounts = set() if self._is_root else self._fetch_mount_points()
+        # The library root itself is not one of them, see
+        # LibrarySettings.mount_points.
+        recorded_mounts = self._fetch_mount_points()
         found_mounts: set[str] = set()
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
@@ -485,7 +492,7 @@ class ReferenceFolderScanTask(BaseTask):
                     # under it was looked at either.
                     unscanned_roots.append(full)
                     continue
-                if not self._is_root and os.path.ismount(full):
+                if os.path.ismount(full):
                     found_mounts.add(os.path.relpath(full, resolved))
                 kept.append(name)
             dirs[:] = kept
@@ -514,6 +521,7 @@ class ReferenceFolderScanTask(BaseTask):
                     # so a link whose target is missing lands here even when it
                     # is a folder on an unplugged drive.
                     unscanned_roots.append(full_path)
+                    away_roots.append(full_path)
                 if _is_supported_file(full_path):
                     disk_paths.add(full_path)
                     if self._is_root:
@@ -543,6 +551,10 @@ class ReferenceFolderScanTask(BaseTask):
                 )
         if found_mounts - recorded_mounts:
             self._record_mount_points(recorded_mounts | found_mounts)
+        mounts = tuple(
+            os.path.normpath(os.path.join(resolved, relative))
+            for relative in recorded_mounts | found_mounts
+        )
 
         # Fetch all picture paths already indexed for this reference folder,
         # including scrapheap (deleted=True) pictures.  Scrapheap pictures must
@@ -711,6 +723,7 @@ class ReferenceFolderScanTask(BaseTask):
                 len(removed_paths),
             )
             removed_paths = set()
+            away_roots.append(resolved)
 
         # --- Override the ledger on an explicit re-import ---
         # Clear the permanent-deletion ledger rows for the re-imported paths so a
@@ -996,10 +1009,6 @@ class ReferenceFolderScanTask(BaseTask):
             # read as deleted. Both are looked at again just before the write
             # is queued. Here rather than inside the write: a stat on a hung
             # share would hold up every write.
-            mounts = tuple(
-                os.path.normpath(os.path.join(resolved, relative))
-                for relative in recorded_mounts | found_mounts
-            )
             removals: list[tuple[int, str]] = []
             unplugged = 0
             # A path that is gone, link included, is judged by its folder
@@ -1128,6 +1137,16 @@ class ReferenceFolderScanTask(BaseTask):
         for file_path, pic in sidecar_candidates:
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
+                continue
+            # A picture whose drive is away is left alone, whatever lies in the
+            # folder the drive leaves behind: a caption written or read there
+            # is not the picture's. The mounts are asked again for each
+            # picture, since a drive can drop while this pass runs.
+            if any(path_is_within(file_path, away) for away in away_roots) or any(
+                path_is_within(file_path, mount)
+                and not os.path.ismount(os.path.realpath(mount))
+                for mount in mounts
+            ):
                 continue
             update: dict = {"pic_id": pic.id}
             self._reconcile_sidecar(
@@ -1688,10 +1707,13 @@ class ReferenceFolderScanTask(BaseTask):
             picture = existing_by_path.get(path)
             if picture is None:
                 continue
+            if any(path_is_within(path, root) for root in unscanned_roots):
+                # Not looked for, so its row is kept and its edit waits too. A
+                # file of the same name in the folder an absent drive leaves
+                # behind is another file, so this comes before disk_paths.
+                unread.add(path)
+                continue
             if path not in disk_paths:
-                # Not looked for, so its row is kept and its edit waits too.
-                if any(path_is_within(path, root) for root in unscanned_roots):
-                    unread.add(path)
                 continue
             try:
                 size_bytes = os.path.getsize(path)
@@ -2155,11 +2177,7 @@ class ReferenceFolderScanTask(BaseTask):
             return
 
         def update(session: Session) -> None:
-            rf = (
-                session.exec(select(LibrarySettings)).first()
-                if self._is_root
-                else session.get(ReferenceFolder, self._folder_id)
-            )
+            rf = self._settings_row(session)
             if rf is None:
                 return
             if tags_suffix and rf.tags_suffix is None:
@@ -2179,11 +2197,19 @@ class ReferenceFolderScanTask(BaseTask):
 
         self._db.run_task(update, priority=DBPriority.LOW)
 
+    def _settings_row(
+        self, session: Session
+    ) -> ReferenceFolder | LibrarySettings | None:
+        """The row holding this folder's settings and mount points."""
+        if self._is_root:
+            return session.exec(select(LibrarySettings)).first()
+        return session.get(ReferenceFolder, self._folder_id)
+
     def _fetch_mount_points(self) -> set[str]:
         """The mount points earlier scans recorded for this folder."""
 
         def fetch(session: Session):
-            rf = session.get(ReferenceFolder, self._folder_id)
+            rf = self._settings_row(session)
             return rf.mount_points if rf is not None else None
 
         return parse_mount_points(self._db.run_task(fetch, priority=DBPriority.LOW))
@@ -2204,7 +2230,7 @@ class ReferenceFolderScanTask(BaseTask):
         )
 
         def update(session: Session) -> None:
-            rf = session.get(ReferenceFolder, self._folder_id)
+            rf = self._settings_row(session)
             if rf is None:
                 return
             rf.mount_points = json.dumps(

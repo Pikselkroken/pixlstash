@@ -61,6 +61,10 @@ class LibrarySettings(LibraryScoped, table=True):
             ``Unassigned``. Kept out of ``layout`` on purpose - it is a name the
             owner types, and a free-text name has no business inside a
             separator-bearing format.
+        mount_points: The mount points the scan has seen inside the library's
+            own picture root, in the form ``ReferenceFolder.mount_points`` has.
+            Never the root itself (``"."``): the vault lies in it, so a library
+            whose own drive is away is not open. NULL until a scan finds one.
         similarity_character: The character the grid sorts "most like" against.
             A row id **in this vault's** character table, which is exactly why it
             cannot live in the hub: character 7 in one library and character 7 in
@@ -89,6 +93,9 @@ class LibrarySettings(LibraryScoped, table=True):
     )
     layout: Optional[str] = Field(default=None, sa_column=Column(String, nullable=True))
     layout_unfiled: Optional[str] = Field(
+        default=None, sa_column=Column(String, nullable=True)
+    )
+    mount_points: Optional[str] = Field(
         default=None, sa_column=Column(String, nullable=True)
     )
     # Caption-file sync for the library's own picture root: the same four

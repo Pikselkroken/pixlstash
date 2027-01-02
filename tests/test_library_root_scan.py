@@ -11,6 +11,7 @@ drops what they deleted - the same code path a reference folder gets, with
 import builtins
 import contextlib
 import errno
+import json
 import ntpath
 import os
 import shutil
@@ -1342,3 +1343,110 @@ def test_the_purge_sweep_leaves_root_owned_rows_to_the_scan(server):
     assert MissingFilePurgeFinder(db, is_ready=lambda: True).find_task() is None, (
         "every picture here is root-owned, so the sweep has nothing to do"
     )
+
+
+@pytest.fixture
+def drives(server, monkeypatch):
+    """The folders ``os.path.ismount`` calls mounted, as a set a test edits.
+
+    The library root is one of them, as for a library kept on its own drive.
+    """
+    mounted = {os.path.realpath(server.vault.image_root)}
+    real_ismount = os.path.ismount
+    monkeypatch.setattr(
+        os.path,
+        "ismount",
+        lambda path: os.path.realpath(path) in mounted or real_ismount(path),
+    )
+    yield mounted
+    _set_library_mounts(server, None)
+
+
+def _set_library_mounts(server, value):
+    def _set(session: Session):
+        settings = session.exec(select(LibrarySettings)).one()
+        settings.mount_points = value
+        session.add(settings)
+        session.commit()
+
+    server.vault.db.run_task(_set)
+
+
+def _library_mounts(server):
+    return server.vault.db.run_task(
+        lambda s: s.exec(select(LibrarySettings)).one().mount_points
+    )
+
+
+@pytest.mark.parametrize("reader", ["scan", "startup"])
+def test_pictures_on_an_unplugged_drive_in_the_root_keep_their_rows(
+    server, drives, tmp_path, reader
+):
+    """A drive mounted in a folder of the library is unplugged, leaving the
+    folder with a guard file in it. Neither the scan nor the start-up cleanup
+    reads its pictures as deleted, and they are the same pictures once it is
+    back. A file deleted from the library's own drive meanwhile is dropped by
+    the scan at once. The cleanup deletes for good, so it keeps that row while
+    the drive is away: the picture may have been moved there."""
+    prefix = f"drive-{reader}"
+    root = server.vault.image_root
+    drive = os.path.join(root, prefix, "photos", "usb")
+    shade = 60 if reader == "scan" else 61
+    _make_image(os.path.join(drive, "trip", "away.png"), (shade, 1, 1))
+    _make_image(os.path.join(root, prefix, "stays.png"), (shade, 2, 2))
+    deleted = _make_image(os.path.join(root, prefix, "deleted.png"), (shade, 3, 3))
+    drives.add(os.path.realpath(drive))
+    _run_root_scan(server)
+    (away,) = _managed(server, f"{prefix}/photos/")
+    _tag(server, away.id, "holiday")
+
+    unplugged = tmp_path / "unplugged"
+    shutil.move(drive, unplugged)
+    drives.discard(os.path.realpath(drive))
+    os.makedirs(drive)
+    open(os.path.join(drive, "NOT_MOUNTED"), "w").close()
+    os.remove(deleted)
+
+    def look():
+        if reader == "scan":
+            _run_root_scan(server)
+        else:
+            server._cleanup_missing_pictures()
+
+    look()
+
+    on_disk = {f"{prefix}/photos/usb/trip/away.png", f"{prefix}/stays.png"}
+    kept = set() if reader == "scan" else {f"{prefix}/deleted.png"}
+    live = {p.file_path for p in _live_managed(server, f"{prefix}/")}
+    assert live == on_disk | kept
+
+    shutil.rmtree(drive)
+    shutil.move(unplugged, drive)
+    drives.add(os.path.realpath(drive))
+    look()
+
+    assert {p.file_path for p in _live_managed(server, f"{prefix}/")} == on_disk
+    _run_root_scan(server)
+
+    assert [p.id for p in _live_managed(server, f"{prefix}/photos/")] == [away.id]
+    assert _tags(server, away.id) == ["holiday"]
+
+
+def test_a_file_deleted_from_a_mounted_drive_in_the_root_drops_its_row(server, drives):
+    """The drive is recorded relative to the library, so the library can move,
+    and only what is mounted inside it: a library on a drive of its own that is
+    copied to a plain folder must still drop the files deleted there."""
+    root = server.vault.image_root
+    drive = os.path.join(root, "drive-present")
+    deleted = _make_image(os.path.join(drive, "deleted.png"), (62, 1, 1))
+    _make_image(os.path.join(drive, "stays.png"), (62, 2, 2))
+    drives.add(os.path.realpath(drive))
+    _run_root_scan(server)
+    assert json.loads(_library_mounts(server)) == ["drive-present"]
+
+    os.remove(deleted)
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _live_managed(server, "drive-present/")] == [
+        "drive-present/stays.png"
+    ]

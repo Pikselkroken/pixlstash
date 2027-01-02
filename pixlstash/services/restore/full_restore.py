@@ -9,6 +9,7 @@ load-bearing and preserved verbatim.
 """
 
 import gc
+import json
 import os
 import shutil
 import time
@@ -30,9 +31,11 @@ from pixlstash.db_models import (
     Face,
     GuestScore,
     GuestSession,
+    LibrarySettings,
     Picture,
     PictureProjectMember,
     PictureSetMember,
+    ReferenceFolder,
     Tag,
     UserToken,
 )
@@ -40,6 +43,7 @@ from pixlstash.db_models.picture_likeness import (
     PictureLikenessFrontier,
     PictureLikenessQueue,
 )
+from pixlstash.db_models.reference_folder import parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -511,6 +515,24 @@ class FullRestoreMixin:
                     continue
                 live_active_map.setdefault(key, set()).add(sha)
 
+            # Capture the recorded mount points before the swap, and here rather
+            # than with the captures above: a scan still running up to the stop
+            # can record a drive. The snapshot may be older than the drive, and
+            # the first scan after the restore would then read an unplugged
+            # drive's pictures as deleted.
+            live_mount_points = self._vault.db.run_immediate_read_task(
+                lambda s: (
+                    [
+                        (None, r.mount_points)
+                        for r in s.exec(select(LibrarySettings)).all()
+                    ]
+                    + [
+                        (r.folder, r.mount_points)
+                        for r in s.exec(select(ReferenceFolder)).all()
+                    ]
+                )
+            )
+
             logger.info(
                 "RestoreService: swapping live DB with snapshot (snapshot id=%d)",
                 snapshot_id,
@@ -558,6 +580,27 @@ class FullRestoreMixin:
                     self._clear_guest_state(session)
 
             def _post_restore_cleanup(session):
+                # Add the live library's mount points to the restored ones; the
+                # library's own row is the one without a folder.
+                for folder, recorded in live_mount_points:
+                    if not recorded:
+                        continue
+                    owners = (
+                        select(LibrarySettings)
+                        if folder is None
+                        else select(ReferenceFolder).where(
+                            ReferenceFolder.folder == folder
+                        )
+                    )
+                    for row in session.exec(owners).all():
+                        row.mount_points = json.dumps(
+                            sorted(
+                                parse_mount_points(recorded)
+                                | parse_mount_points(row.mount_points)
+                            )
+                        )
+                session.commit()
+
                 deleted_ids = self._match_deleted_picture_ids(session, *purged_shas)
                 report.permanently_deleted_count = len(deleted_ids)
 

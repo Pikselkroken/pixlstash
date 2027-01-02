@@ -7,8 +7,10 @@ reconcile pass, ``sync_picture_sidecar``'s write-back, and a settings route
 that mirrors ``PATCH /reference-folders/{folder_id}``.
 """
 
+import errno
 import json
 import os
+import shutil
 import tempfile
 import time
 
@@ -22,6 +24,7 @@ from pixlstash.db_models.folder_mapping_commit import (
     FolderMappingCommit,
 )
 from pixlstash.db_models.library_settings import LibrarySettings
+from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     TAG_SOURCE_HUMAN,
@@ -394,6 +397,176 @@ def test_an_import_reads_only_the_caption_kinds_switched_on(env):
     _set_sync(
         server, sync_tags=False, sync_descriptions=False, tagger_adds_to_captions=False
     )
+
+
+def _caption_state(server, folder_id):
+    """Everything a scan may write on the folder's pictures, by file path."""
+
+    def read(session: Session):
+        rows = session.exec(
+            select(Picture).where(
+                Picture.reference_folder_id == folder_id,
+                Picture.file_path.contains("usb"),
+            )
+        ).all()
+        return {
+            pic.file_path: (
+                pic.id,
+                pic.deleted,
+                sorted(t.tag for t in pic.tags),
+                pic.description,
+                (pic.tags_file, pic.tags_file_mtime),
+                (pic.description_file, pic.description_file_mtime),
+                (pic.pixel_sha, pic.size_bytes),
+            )
+            for pic in rows
+        }
+
+    return server.vault.db.run_immediate_read_task(read)
+
+
+@pytest.mark.parametrize(
+    "owner, away",
+    [
+        ("library", "unmounted"),
+        ("folder", "unmounted"),
+        ("folder", "unmounted during the scan"),
+        ("folder", "empty"),
+        ("folder", "link"),
+        ("folder", "unlistable"),
+    ],
+)
+def test_a_scan_leaves_the_pictures_of_a_drive_that_is_away_alone(
+    env, tmp_path, monkeypatch, owner, away
+):
+    """The folder a drive leaves behind can hold other files, under the names
+    of the drive's own. A synced scan reads none of them over the pictures it
+    keeps, forgets no caption file, and writes none where the drive will hide
+    it. An edit made meanwhile is still there when the drive is back."""
+    server = env["server"]
+    in_library = owner == "library"
+    top = server.vault.image_root if in_library else str(tmp_path / "pictures")
+    drive = os.path.join(top, "usb")
+    stored = "usb/" if in_library else f"{drive}{os.sep}"
+    shade = 100 + len(owner + away)
+    for number, name in enumerate(("captioned", "exported")):
+        _make_image(os.path.join(drive, f"{name}.png"), (shade, number, 1))
+    _write(os.path.join(drive, "captioned.txt"), "cat, calm")
+    sync = {
+        "sync_tags": True,
+        "sync_descriptions": True,
+        "tags_suffix": ".txt",
+        "description_suffix": ".caption",
+    }
+
+    folder_id = None
+    if in_library:
+        _set_sync(server, **sync)
+    else:
+
+        def add(session: Session):
+            row = ReferenceFolder(folder=top, label="drive", **sync)
+            session.add(row)
+            session.commit()
+            return row.id
+
+        folder_id = server.vault.db.run_task(add)
+
+    mounted = {drive} if away.startswith("unmounted") else set()
+    real_ismount = os.path.ismount
+    monkeypatch.setattr(
+        os.path, "ismount", lambda path: path in mounted or real_ismount(path)
+    )
+    unlistable = set()
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if path in unlistable:
+            raise OSError(errno.EIO, "Input/output error", path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    def scan(changed=()):
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=folder_id,
+            folder_path=top,
+            resolved_path=top,
+            changed_paths=frozenset(changed),
+        )._run_task()
+
+    unplugged = str(tmp_path / "unplugged")
+
+    def unplug():
+        shutil.move(drive, unplugged)
+        mounted.clear()
+        if away == "link":
+            os.symlink(str(tmp_path / "missing"), drive)
+            return
+        os.makedirs(drive)
+        _write(os.path.join(drive, "captioned.txt"), "stale")
+        if away == "unlistable":
+            unlistable.add(drive)
+        elif away != "empty":
+            _make_image(os.path.join(drive, "captioned.png"), (shade, 9, 9))
+
+    try:
+        scan()
+        rows = _caption_state(server, folder_id)
+        _give(server, rows[f"{stored}exported.png"][0], "dog", description="a dog")
+        scan()
+        assert os.path.isfile(os.path.join(drive, "exported.txt"))
+        assert os.path.isfile(os.path.join(drive, "exported.caption"))
+        _give(server, rows[f"{stored}captioned.png"][0], "edited")
+        before = _caption_state(server, folder_id)
+
+        if away == "unmounted during the scan":
+            # The drive drops halfway through the caption pass: after both
+            # sidecars of the first picture, before those of the second.
+            reconcile = ReferenceFolderScanTask._reconcile_sidecar
+            seen = []
+
+            def reconcile_then_unplug(self, update, file_path, *args, **kwargs):
+                reconcile(self, update, file_path, *args, **kwargs)
+                seen.append(file_path)
+                if len(seen) == 2:
+                    unplug()
+
+            with monkeypatch.context() as patched:
+                patched.setattr(
+                    ReferenceFolderScanTask, "_reconcile_sidecar", reconcile_then_unplug
+                )
+                scan()
+            assert seen == [os.path.join(drive, "captioned.png")] * 2
+        else:
+            unplug()
+            scan(changed={os.path.join(drive, "captioned.png")})
+
+        assert _caption_state(server, folder_id) == before
+        if away != "link":
+            left = {name for name in os.listdir(drive) if not name.endswith(".png")}
+            assert left == {"captioned.txt"}
+
+        if away == "link":
+            os.unlink(drive)
+        else:
+            shutil.rmtree(drive)
+        unlistable.clear()
+        shutil.move(unplugged, drive)
+        if away.startswith("unmounted"):
+            mounted.add(drive)
+        scan()
+        assert _caption_state(server, folder_id) == before
+    finally:
+        _set_sync(
+            server,
+            sync_tags=False,
+            sync_descriptions=False,
+            tags_suffix=None,
+            description_suffix=None,
+            mount_points=None,
+        )
 
 
 def test_the_route_is_refused_to_a_remote_owner(env):

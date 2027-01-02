@@ -1805,12 +1805,11 @@ def file_location_is_unreachable(
     judged by where it points, so a link into a drive that is not mounted is
     unreachable and a link to a deleted file is not.
 
-    A drive mounted at or below a reference folder looks like an ordinary
-    folder once it is unplugged, and a guard file left in a mount point makes
-    it look non-empty, so neither is told apart by listing. A file under a
-    mount point the reference-folder scan recorded, and that is not mounted
-    now, is therefore unreachable too. Mounts below the image root are not
-    recorded.
+    A drive mounted at or below a reference folder, or below the image root,
+    looks like an ordinary folder once it is unplugged, and a guard file left
+    in a mount point makes it look non-empty, so neither is told apart by
+    listing. A file under a mount point the reference-folder scan recorded, and
+    that is not mounted now, is therefore unreachable too.
 
     Args:
         file_path: Absolute path the file should be at.
