@@ -15,6 +15,8 @@ vi.mock("../../api/characters", () => ({
   removeCharacterFacesByFaceId: vi.fn(),
 }));
 
+import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
+import FoldList from "../widgets/FoldList.vue";
 import RailPicture from "./RailPicture.vue";
 
 const STUBS = {
@@ -53,6 +55,26 @@ describe("RailPicture's File", () => {
     expect(
       value({ id: 1, format: "png", size_bytes: 3_000_000 }, "Type, size"),
     ).toMatch(/^PNG, .*MB$/);
+  });
+
+  it("gives a quarter-turned photo's size as it is shown", () => {
+    // A phone's portrait photo is stored on its side with orientation 6 or 8;
+    // its stored width and height are the sideways ones.
+    const turned = { id: 1, width: 4032, height: 3024, orientation: 6 };
+    expect(value(turned, "Dimensions")).toBe("3024 × 4032 (3:4)");
+    expect(value({ ...turned, orientation: 1 }, "Dimensions")).toBe("4032 × 3024 (4:3)");
+    // Its one line while folded says the same size.
+    foldSection("file");
+    const wrapper = mount(
+      {
+        components: { FoldList, RailPicture },
+        data: () => ({ image: turned }),
+        template: '<FoldList><RailPicture :picture-id="1" :image="image" /></FoldList>',
+      },
+      { global: { stubs: STUBS } },
+    );
+    expect(wrapper.text()).toContain("3024 × 4032");
+    resetFoldSections();
   });
 
   it("has no id row without an id", () => {

@@ -518,6 +518,9 @@ describe("a row with nothing in its header", () => {
       ]),
     );
     expect(chips["a.safetensors"].text()).toBe("Trigger word: ohwx +1");
+    // In its own span, which ends in "…" when the column is narrow: the
+    // chip's own ellipsis never reaches a bare text node.
+    expect(chips["a.safetensors"].find(".shelf-chip-text").text()).toBe("ohwx +1");
     expect(chips["a.safetensors"].classes()).not.toContain("shelf-chip--none");
     // The person's name is not a word out of the file, so it takes the dashed
     // "nothing recorded" chip rather than the mono one.

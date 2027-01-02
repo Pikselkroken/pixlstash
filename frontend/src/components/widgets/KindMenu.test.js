@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { mount } from "@vue/test-utils";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import KindMenu from "./KindMenu.vue";
 
@@ -36,6 +38,25 @@ async function open(wrapper) {
 }
 
 describe("KindMenu", () => {
+  it("puts each text in its own span that ends in an ellipsis in a narrow column", () => {
+    // A flex box's own `text-overflow` never reaches a bare text node, so a
+    // narrow Type column cut "Unclassified" to "Unclassifie" with no "…".
+    // jsdom draws no layout: this checks the structure and the rule.
+    const wrapper = mountMenu();
+    expect(wrapper.find(".kmenu-chip .kmenu-text").text()).toBe("Unclassified");
+    expect(
+      wrapper.find("[data-testid='kind-suggestion'] .kmenu-text").text(),
+    ).toBe("Text encoder?");
+    const source = readFileSync(
+      resolve(process.cwd(), "src/components/widgets/KindMenu.vue"),
+      "utf8",
+    );
+    const rule = source.match(/\.kmenu-text \{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toContain("min-width: 0;");
+    expect(rule).toContain("overflow: hidden;");
+    expect(rule).toContain("text-overflow: ellipsis;");
+  });
+
   it("writes the suggestion out under the chip, and names it to a screen reader", () => {
     const wrapper = mountMenu();
     expect(wrapper.find("[data-testid='kind-suggestion']").text()).toBe(

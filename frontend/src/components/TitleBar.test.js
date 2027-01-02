@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { reactive } from "vue";
+import { nextTick, reactive } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 vi.mock("vuetify/components", () => ({
@@ -759,6 +759,39 @@ describe("the rest of the strip", () => {
     await wrapper.find('button[aria-label="Close"]').trigger("click");
     expect(window.pixlstashDesktop.windowClose).toHaveBeenCalled();
     wrapper.unmount();
+  });
+
+  it("offers Restore while the window is maximized, and Maximize after", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    let report = null;
+    const stop = vi.fn();
+    window.pixlstashDesktop = {
+      windowIsMaximized: vi.fn().mockResolvedValue(true),
+      onWindowMaximized: vi.fn((cb) => {
+        report = cb;
+        return stop;
+      }),
+    };
+    const wrapper = await mountBar("/");
+    await flushPromises();
+    expect(wrapper.find('button[aria-label="Restore"]').exists()).toBe(true);
+    expect(
+      wrapper.find('[data-testid="titlebar-restore-glyph"]').exists(),
+    ).toBe(true);
+
+    report(false);
+    await nextTick();
+    expect(wrapper.find('button[aria-label="Maximize"]').exists()).toBe(true);
+    expect(wrapper.find('button[aria-label="Restore"]').exists()).toBe(false);
+    expect(
+      wrapper.find('[data-testid="titlebar-restore-glyph"]').exists(),
+    ).toBe(false);
+
+    report(true);
+    await nextTick();
+    expect(wrapper.find('button[aria-label="Restore"]').exists()).toBe(true);
+    wrapper.unmount();
+    expect(stop).toHaveBeenCalled();
   });
 
   it("leaves the window controls to macOS's own traffic lights", async () => {

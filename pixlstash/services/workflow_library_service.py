@@ -695,13 +695,6 @@ def picture_pixels(session: Session, picture_ids: list[int]) -> dict[int, int]:
     }
 
 
-def read_picture_sizes(vault, picture_ids: list[int]) -> dict[int, tuple[int, int]]:
-    """:func:`picture_sizes` in its own read task; no read when empty."""
-    if not picture_ids:
-        return {}
-    return vault.db.run_immediate_read_task(picture_sizes, picture_ids)
-
-
 def picture_shapes(
     session: Session, picture_ids: list[int]
 ) -> dict[int, tuple[int, int]]:

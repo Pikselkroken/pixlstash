@@ -273,11 +273,12 @@
     <!-- The active filters, one chip each with its own ×, on their own row
          under the bar as on the picture grid: in the bar they crowded out
          Search. Only there while a filter is on. Templates keep their own
-         chips in the templates store. -->
+         chips in the templates store, and show them only over a list: over
+         the not-set-up card they would count templates nobody can see. -->
     <FilterStrip
       inline
       class="wfv-strip"
-      :chips="onTemplates ? templates.filterChips : store.filterChips"
+      :chips="onTemplates ? (templates.listed ? templates.filterChips : []) : store.filterChips"
       :of-label="onTemplates ? templates.filterOfLabel : store.filterOfLabel"
       :on-clear-all="onTemplates ? templates.clearFilters : store.clearFilters"
     />

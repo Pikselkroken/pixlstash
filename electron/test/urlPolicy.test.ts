@@ -323,6 +323,7 @@ const DELIBERATELY_OPEN: Record<string, string> = {
   'window:minimize': 'frameless-window title-bar control; changes no state but the window',
   'window:toggleMaximize': 'frameless-window title-bar control; changes no state but the window',
   'window:close': 'frameless-window title-bar control; changes no state but the window',
+  'window:isMaximized': 'read-only: whether the asking window is maximized',
 
   // ---- Bound to a save that the app-gated media:beginSaveAs started ----
   'media:completeSaveAs':
