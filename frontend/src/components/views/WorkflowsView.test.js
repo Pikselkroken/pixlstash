@@ -2280,6 +2280,22 @@ describe("the keyboard can reach everything the pointer can", () => {
     await flush();
     expect(document.activeElement.getAttribute("data-key")).toBe("a");
   });
+
+  it("steps into the open card menu with an arrow, and comes back to its card", async () => {
+    const wrapper = await grid();
+    const row = wrapper.find('.wfv-row[data-key="a"]');
+    row.element.focus();
+    await row.trigger("keydown", { key: "F10", shiftKey: true });
+    await flush();
+
+    await row.trigger("keydown", { key: "ArrowDown" });
+    await flush();
+    expect(document.activeElement.closest(".ctx-menu")).not.toBe(null);
+
+    bar(wrapper).vm.closeContextMenu();
+    await flush();
+    expect(document.activeElement.getAttribute("data-key")).toBe("a");
+  });
 });
 
 describe("a bulk verb that half worked says so", () => {

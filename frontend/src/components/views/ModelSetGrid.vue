@@ -71,6 +71,7 @@
           '--wf-column-min': `${COLUMN_MIN}px`,
           '--wf-gap': `${COLUMN_GAP}px`,
         }"
+        @focusin="onFocusIn"
         @keydown="onKeyDown"
       >
         <template v-for="(entry, index) in flatRows" :key="entry.id">
@@ -2221,6 +2222,17 @@ function moveCursor(index, extend = false) {
   if (entry.kind === "slot") store.clearSetSelection();
   if (extend) selectEntry(entry, { shiftKey: true });
   nextTick(() => rowElement(entry)?.focus());
+}
+
+/**
+ * The cursor follows the focus. An arrow pressed before a card's menu takes the
+ * focus moves the cursor on, and closing the menu focuses the menu's own card.
+ */
+function onFocusIn({ target }) {
+  const entry = flatRows.value.find(
+    (row) => row.key === target.dataset.key && rowElement(row) === target,
+  );
+  if (entry) cursorId.value = entry.id;
 }
 
 /**

@@ -188,7 +188,7 @@
     origin="top start"
     :offset="2"
   >
-    <VerbMenu />
+    <VerbMenu class="wf-card-menu" />
   </v-menu>
 </template>
 
@@ -338,6 +338,13 @@ async function openContextMenu(x, y, picture = null) {
  * a stale pointer target behind. */
 function closeContextMenu() {
   contextOpen.value = false;
+}
+
+/** Put the keyboard on the open card menu's first live row. */
+function focusContextMenu() {
+  document
+    .querySelector(".wf-card-menu .ctx-item:not(.ctx-item--disabled)")
+    ?.focus();
 }
 
 watch(contextOpen, (open, wasOpen) => {
@@ -1089,6 +1096,8 @@ const VerbMenu = () => {
 defineExpose({
   openContextMenu,
   closeContextMenu,
+  contextOpen,
+  focusContextMenu,
   coverPictureId,
   openTarget,
   coverOpenable,

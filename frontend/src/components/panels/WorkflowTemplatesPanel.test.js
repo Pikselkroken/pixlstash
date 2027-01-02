@@ -176,12 +176,13 @@ describe("WorkflowTemplatesPanel card menu", () => {
   ];
 
   let store;
-  async function mounted(selection = []) {
+  async function mounted(selection = [], options = {}) {
     listTemplates.mockResolvedValue({ reachable: true, templates: TEMPLATES });
     store = useWorkflowTemplatesStore();
     await store.fetchTemplates();
     store.selectRange(selection);
     return mount(WorkflowTemplatesPanel, {
+      ...options,
       props: { columnMin: 240, columnGap: 16 },
       global: {
         stubs: {
@@ -315,5 +316,19 @@ describe("WorkflowTemplatesPanel card menu", () => {
       shiftKey: true,
     });
     expect(wrapper.find('[data-testid="wtp-menu"]').exists()).toBe(true);
+  });
+
+  it("steps into the open card menu with an arrow, and leaves the cursor on its card", async () => {
+    const wrapper = await mounted([], { attachTo: document.body });
+    try {
+      const first = row(wrapper, store.sortedTemplates[0].key);
+      first.element.focus();
+      await first.trigger("keydown", { key: "F10", shiftKey: true });
+      await first.trigger("keydown", { key: "ArrowRight" });
+      expect(document.activeElement).toBe(menuRow(wrapper, "add").element);
+      expect(first.attributes("tabindex")).toBe("0");
+    } finally {
+      wrapper.unmount();
+    }
   });
 });

@@ -1514,6 +1514,13 @@ function moveCursor(index) {
 function onKeyDown(event) {
   // The sort popover owns its own keys, Escape included.
   if (sortMenuOpen.value) return;
+  // The card menu opens with focus still on its card. An arrow then steps into
+  // the menu and leaves the cursor, which gets focus back when the menu closes.
+  if (selBarRef.value?.contextOpen && event.key.startsWith("Arrow")) {
+    event.preventDefault();
+    selBarRef.value.focusContextMenu();
+    return;
+  }
   const entry = flatRows.value[cursorIndex.value];
   // Select all shown, the chord the pill's count menu prints a keycap for.
   // Checked before the switch because it is the only binding here that takes a

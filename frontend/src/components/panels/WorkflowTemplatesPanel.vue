@@ -197,6 +197,7 @@
       :offset="2"
     >
       <div
+        ref="menuEl"
         class="ctx-menu"
         role="menu"
         tabindex="-1"
@@ -329,6 +330,7 @@ const addLabel = computed(() => {
 });
 
 const { contextOpen, contextAt, openContextMenu } = useContextMenuAt();
+const menuEl = ref(null);
 
 /**
  * The selection's missing files PixlStash knows where to get, less those
@@ -460,6 +462,12 @@ function moveCursor(index) {
 }
 
 function onKeyDown(event) {
+  // The open card menu's arrows are the menu's own, also before it has focus.
+  if (contextOpen.value && event.key.startsWith("Arrow")) {
+    event.preventDefault();
+    menuEl.value?.querySelector(".ctx-item:not(.ctx-item--disabled)")?.focus();
+    return;
+  }
   const template = store.sortedTemplates[cursorIndex.value];
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
     event.preventDefault();
