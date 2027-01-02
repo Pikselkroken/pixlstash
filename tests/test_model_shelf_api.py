@@ -36,6 +36,7 @@ import itertools
 import json
 import os
 import re
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -1785,6 +1786,18 @@ def test_favourites_are_marked_and_unmarked_per_kind(shelf_env):
     )
     assert r.json()["model"] == [gone]
     assert owner.get(f"{API}/favourites").json()["set"] == ["hand:3"]
+
+
+def test_a_whole_large_shelf_is_marked_favourite_in_one_write(shelf_env):
+    owner = shelf_env.owner
+    keys = [_h(f"large shelf {n:04d}") for n in range(1806)]
+    for favourite, expected in ((True, sorted(keys)), (False, [])):
+        r = owner.put(
+            f"{API}/favourites",
+            json={"kind": "model", "keys": keys, "favourite": favourite},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["model"] == expected
 
 
 def test_favourites_refuse_an_unknown_kind_and_an_empty_write(shelf_env):
@@ -9337,6 +9350,23 @@ def test_clearing_reports_what_changed_not_what_was_sent(shelf_env):
     assert r.status_code == 200, r.text
     assert r.json()["cleared"] == [alice]
     assert _model_row(shelf_env, alice)["icon_sha256"] is None
+
+
+def test_clearing_takes_a_whole_large_shelf(shelf_env):
+    alice = shelf_env.model_ids["alice.safetensors"]
+    shelf_env.owner.post(
+        f"{API}/models/{alice}/icon", files={"file": ("a.png", _PNG, "image/png")}
+    )
+    ids = [*range(1_000_000, 1_001_805), alice]
+    # 999 values per statement is SQLite's limit before 3.32.
+    conn = shelf_env.server.hub.connection
+    limit = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+    try:
+        r = shelf_env.owner.post(f"{API}/models/icons/clear", json={"ids": ids})
+    finally:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+    assert r.status_code == 200, r.text
+    assert r.json()["cleared"] == [alice]
 
 
 def test_clearing_leaves_the_stored_file_for_the_rows_still_using_it(shelf_env):

@@ -27,6 +27,7 @@ const listSupport = vi.fn();
 
 const editModels = vi.fn();
 const listBaseModelCompletions = vi.fn();
+const lookupBaseModelsOnline = vi.fn();
 const forgetModels = vi.fn();
 const deleteModels = vi.fn();
 const undoDeleteModels = vi.fn();
@@ -57,6 +58,7 @@ vi.mock("../api/modelShelf", () => ({
   listCheckpoints: (...args) => listCheckpoints(...args),
   editModels: (...args) => editModels(...args),
   listBaseModelCompletions: (...args) => listBaseModelCompletions(...args),
+  lookupBaseModelsOnline: (...args) => lookupBaseModelsOnline(...args),
   forgetModels: (...args) => forgetModels(...args),
   deleteModels: (...args) => deleteModels(...args),
   undoDeleteModels: (...args) => undoDeleteModels(...args),
@@ -1871,6 +1873,54 @@ describe("the receipts", () => {
     expect(
       lookupReceipt({ filled: [], not_found: [], skipped: [], not_asked: [] }),
     ).toBe("Filled 0 models");
+  });
+
+  describe("looking up more base models than one request takes", () => {
+    const ids = Array.from({ length: 250 }, (_, i) => i + 1);
+    const answer = (asked, over = {}) => ({
+      filled: asked.map((id) => ({ id, base_model: "SDXL 1.0" })),
+      not_found: [],
+      skipped: [],
+      not_asked: [],
+      ...over,
+    });
+    const lastNotice = () => useNoticeStore().notices.at(-1);
+
+    beforeEach(() => {
+      lookupBaseModelsOnline.mockReset();
+    });
+
+    it("asks in requests of at most 100 and reports them as one", async () => {
+      lookupBaseModelsOnline.mockImplementation(async (asked) => answer(asked));
+      expect(await useModelShelfStore().lookupBaseModels(ids)).toBe(true);
+      const asked = lookupBaseModelsOnline.mock.calls.map(([sent]) => sent);
+      expect(asked.map((sent) => sent.length)).toEqual([100, 100, 50]);
+      expect(asked.flat()).toEqual(ids);
+      expect(lastNotice().text).toBe("Filled 250 models");
+    });
+
+    it("stops when Civitai stops answering and counts the rest", async () => {
+      lookupBaseModelsOnline.mockImplementation(async (asked) =>
+        answer(asked.slice(0, 60), { not_asked: asked.slice(60) }),
+      );
+      expect(await useModelShelfStore().lookupBaseModels(ids)).toBe(true);
+      expect(lookupBaseModelsOnline).toHaveBeenCalledTimes(1);
+      expect(lastNotice().text).toBe(
+        "Filled 60 models · 190 not asked (Civitai stopped answering)",
+      );
+    });
+
+    it("says how far it got when a later request fails", async () => {
+      lookupBaseModelsOnline
+        .mockImplementationOnce(async (asked) => answer(asked))
+        .mockRejectedValueOnce(new Error("offline"));
+      const store = useModelShelfStore();
+      expect(await store.lookupBaseModels(ids)).toBe(false);
+      expect(lookupBaseModelsOnline).toHaveBeenCalledTimes(2);
+      expect(listAdapters).toHaveBeenCalled();
+      expect(lastNotice().text).toContain("Looked up only 100 of 250 models.");
+      expect(store.lookupBusy).toBe(false);
+    });
   });
 
   it("names the entity Assign wrote to, not its type", () => {

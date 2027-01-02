@@ -424,11 +424,14 @@ function modelCount(n) {
   return `${Number(n).toLocaleString()} ${n === 1 ? "model" : "models"}`;
 }
 
-// Ceiling on one bulk thumbnail set, mirroring the clear route's
-// `MAX_MODELS_PER_CLEAR` (`pixlstash/routes/model_icons.py`). The set route is
-// per-model, so no server cap can see the gesture: Ctrl+A on a long shelf is
-// one keystroke, and this is where it stops being one.
+// Ceiling on one bulk thumbnail set. The set route is per-model, so no server
+// cap can see the gesture: Ctrl+A on a long shelf is one keystroke, and this is
+// where it stops being one.
 const MAX_MODELS_PER_ICON_SET = 500;
+
+// The server's `MAX_MODELS_PER_LOOKUP` (`pixlstash/routes/model_shelf.py`): it
+// asks Civitai once per model while the request waits.
+const MAX_MODELS_PER_LOOKUP = 100;
 
 // How many of those uploads are in the air at once. A browser gives ~6 sockets
 // per origin, so a wider fan-out only queues - and a queued request still burns
@@ -4703,35 +4706,55 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
    * The caller owns the confirmation: this is the one shelf call that leaves
    * the machine, and the prompt is what says so.
    *
+   * Sent in requests the server accepts, one after another. Once Civitai stops
+   * answering, the models not sent yet count as not asked.
+   *
    * @param {number[]} ids - the eligible models (`lookupEligible`).
    * @returns {Promise<boolean>} true when the call was made at all.
    */
   async function lookupBaseModels(ids) {
     const notices = useNoticeStore();
-    // One at a time: a second press would queue up to 100 more requests.
+    // One at a time: a second press would ask about the same models again.
     if (!ids.length || lookupBusy.value) return false;
     lookupBusy.value = true;
     notices.push({
       level: "info",
       text: `Looking up ${ids.length === 1 ? "1 base model" : `${ids.length} base models`} on Civitai…`,
     });
-    try {
-      const body = await lookupBaseModelsOnline(ids);
-      if (body?.filled?.length) invalidateBaseModelCompletions();
+    const receipt = { filled: [], not_found: [], skipped: [], not_asked: [] };
+    const land = async () => {
+      if (receipt.filled.length) invalidateBaseModelCompletions();
       await fetchRows();
+    };
+    let sent = 0;
+    try {
+      while (sent < ids.length && !receipt.not_asked.length) {
+        const chunk = ids.slice(sent, sent + MAX_MODELS_PER_LOOKUP);
+        const body = await lookupBaseModelsOnline(chunk);
+        for (const key of Object.keys(receipt)) {
+          receipt[key].push(...(body?.[key] ?? []));
+        }
+        sent += chunk.length;
+      }
+      receipt.not_asked.push(...ids.slice(sent));
+      await land();
       notices.push({
-        level: body?.not_asked?.length
+        level: receipt.not_asked.length
           ? "warning"
-          : body?.filled?.length
+          : receipt.filled.length
             ? "success"
             : "info",
-        text: lookupReceipt(body),
+        text: lookupReceipt(receipt),
       });
       return true;
     } catch (err) {
+      const why = errorDetail(err) || "Could not look those base models up.";
+      if (sent) await land();
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not look those base models up.",
+        text: sent
+          ? `Looked up only ${sent} of ${modelCount(ids.length)}. ${why}`
+          : why,
       });
       return false;
     } finally {

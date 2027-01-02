@@ -42,14 +42,10 @@ from pixlstash.services.model_icons import (
     media_type_of,
     store_icon,
 )
+from pixlstash.services.model_shelf_service import MAX_MODELS_PER_EDIT
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
-
-# Ceiling on one clear. Mirrors the shelf's other bulk verbs rather than
-# inventing a number: a selection is what a person made, not a script. The
-# client's bulk *set* uses the same figure, enforced there rather than here
-# because a set is N single-model calls this route cannot correlate.
-MAX_MODELS_PER_CLEAR = 500
 
 
 class IconSetResponse(BaseModel):
@@ -191,13 +187,12 @@ def create_router(server) -> APIRouter:
         ids = list(dict.fromkeys(payload.ids))
         if not ids:
             raise HTTPException(status_code=400, detail="No models named.")
-        if len(ids) > MAX_MODELS_PER_CLEAR:
+        if len(ids) > MAX_MODELS_PER_EDIT:
             raise HTTPException(
                 status_code=400,
-                detail=f"At most {MAX_MODELS_PER_CLEAR} models in one clear.",
+                detail=f"At most {MAX_MODELS_PER_EDIT} models in one clear.",
             )
 
-        placeholders = ",".join("?" for _ in ids)
         with server.hub.transaction() as conn:
             # The rows that actually HAVE an icon, read and cleared in one
             # transaction. Reported rather than counted, so the receipt can say
@@ -205,17 +200,18 @@ def create_router(server) -> APIRouter:
             # twenty where three had icons is "3 cleared", not "20".
             cleared = [
                 int(row[0])
+                for chunk in chunked(ids)
                 for row in conn.execute(
-                    f"SELECT id FROM model WHERE id IN ({placeholders}) "
+                    f"SELECT id FROM model WHERE id IN ({','.join('?' * len(chunk))}) "
                     f"AND icon_sha256 IS NOT NULL",
-                    tuple(ids),
+                    tuple(chunk),
                 ).fetchall()
             ]
-            if cleared:
+            for chunk in chunked(cleared):
                 conn.execute(
                     f"UPDATE model SET icon_sha256 = NULL "
-                    f"WHERE id IN ({','.join('?' for _ in cleared)})",
-                    tuple(cleared),
+                    f"WHERE id IN ({','.join('?' * len(chunk))})",
+                    tuple(chunk),
                 )
         logger.info("Cleared the icon on %d model(s).", len(cleared))
         return ClearIconsResponse(cleared=cleared)
