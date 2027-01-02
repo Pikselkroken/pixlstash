@@ -641,7 +641,7 @@
           :aria-label="img.id ? imageCardAriaLabel(img) : undefined"
           :aria-selected="
             img.id && !isImageGhosted(img)
-              ? selectedImageIds.includes(img.id)
+              ? isImageSelected(img.id)
                 ? 'true'
                 : 'false'
               : undefined
@@ -5475,12 +5475,12 @@ const selectedPictures = computed(() => selectedPictureRecords());
 // Why the context menu's rotate items are greyed, or null while at least one
 // selected picture can be rotated in place.
 const selectionRotateBlockReason = computed(() =>
-  buildRotateBlockReason(selectedPictureRecords()),
+  buildRotateBlockReason(selectedPictures.value),
 );
 
 // Why Compare is greyed in both menus, or null for exactly two pictures.
 const selectionCompareBlockReason = computed(() =>
-  compareBlockReason(selectedPictureRecords()),
+  compareBlockReason(selectedPictures.value),
 );
 
 /** The grid's *Compare*, as the lightbox reads it: `{beforeId, afterId}`. */
@@ -5683,11 +5683,12 @@ const selectionLockReason = computed(() => {
     .map((id) => Number(id))
     .filter((id) => Number.isFinite(id) && id > 0);
   if (!ids.length) return null;
-  const lockedIds = ids.filter((id) => lockedSetsStore.isLocked(id));
+  const lockedNames = lockedSetsStore.pictureSetNames;
+  const lockedIds = ids.filter((id) => lockedNames.has(id));
   if (!lockedIds.length) return null;
   const names = new Set();
   for (const id of lockedIds) {
-    for (const name of lockedSetsStore.lockedSetNames(id)) names.add(name);
+    for (const name of lockedNames.get(id)) names.add(name);
   }
   const joined = [...names].join(", ");
   const noun = lockedIds.length === 1 ? "picture is" : "pictures are";
@@ -5711,7 +5712,7 @@ const selectionLockReason = computed(() => {
 // rebuilds only when the grid does, so the selection computeds below can find a
 // stack's members without walking every card on each click (#3336).
 const gridCardsByStackId = computed(() =>
-  groupCardsByStackId(allGridImages.value),
+  groupCardsByStackId(rawRows(allGridImages.value)),
 );
 
 // The helper only reads the selected cards and their stacks' members, so it is
@@ -5846,10 +5847,11 @@ const selectedExpandedCount = computed(() => {
     return totalCurrentCategoryCount.value;
   }
 
+  const cardById = gridCardById.value;
   const seenStacks = new Set();
   let total = 0;
   for (const id of selectedSet) {
-    const img = gridCardById.value.get(String(id));
+    const img = cardById.get(String(id));
     if (!img) continue;
     const stackId = getPictureStackId(img);
     const stackCount = Number(img.stack_count ?? img.stackCount ?? 0);
@@ -5870,10 +5872,11 @@ const selectedExpandedCount = computed(() => {
 const selectedDeleteCount = computed(() => {
   const ids = selectedImageIds.value;
   if (isScrapheapView.value) return ids.length;
+  const cardById = gridCardById.value;
   const seenStacks = new Set();
   let total = 0;
   for (const id of ids) {
-    const img = gridCardById.value.get(String(id));
+    const img = cardById.get(String(id));
     if (!deleteTakesWholeStack(img)) {
       total += 1;
       continue;
@@ -7568,6 +7571,7 @@ const {
   expandedStackIds,
   expandedStackMembers,
   expandedStackLoading,
+  gridCardById,
   selectedStackId,
   selectedMultipleStackIds,
   mapGridImages,
@@ -10057,15 +10061,14 @@ defineExpose({
   handleLightboxChange,
 });
 
-// The cards by id, for `cardsByIds`. Rating and favouriting replace a card
-// object rather than mutate it, so the rail looks its pictures up afresh.
-const gridCardById = computed(() => indexCardsById(allGridImages.value));
-
-/** The loaded cards for these ids, in the order given; unloaded ones skipped. */
+/**
+ * The loaded cards for these ids, in the order given; unloaded ones skipped.
+ * Rating and favouriting replace a card object rather than mutate it, so the
+ * rail looks its pictures up afresh.
+ */
 function cardsByIds(ids) {
-  return (ids ?? [])
-    .map((id) => gridCardById.value.get(String(id)))
-    .filter(Boolean);
+  const cardById = gridCardById.value;
+  return (ids ?? []).map((id) => cardById.get(String(id))).filter(Boolean);
 }
 
 // Queue a deferred in-place grid reconcile to run when the lightbox closes.
@@ -10411,12 +10414,13 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
  * its own.
  */
 function countExportPictures(images, named) {
+  const binned = isScrapheapView.value;
   const stacks = new Map();
   let singles = 0;
   for (const img of images) {
     if (!img?.id) continue;
     const stackId = getPictureStackId(img);
-    if (stackId == null || isScrapheapView.value) {
+    if (stackId == null || binned) {
       singles += 1;
       continue;
     }
@@ -10462,14 +10466,11 @@ function selectionCoversView() {
     selectedImageIds.value.map((id) => String(getPictureId(id))),
   );
   const ghosts = ghostedIdSet.value;
-  let sawPicture = false;
-  for (const img of allGridImages.value) {
-    const id = getPictureId(img?.id);
-    if (id == null) continue;
-    sawPicture = true;
-    if (!selected.has(String(id)) && !ghosts?.has(String(id))) return false;
+  const cardById = gridCardById.value;
+  for (const id of cardById.keys()) {
+    if (!selected.has(id) && !ghosts?.has(id)) return false;
   }
-  return sawPicture;
+  return cardById.size > 0;
 }
 
 /**

@@ -3,7 +3,7 @@
 // all known to be on screen must offer no order at all.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 vi.mock("../api/stacks", () => ({
@@ -446,6 +446,28 @@ describe("useStackOrdering: a selection change does not walk the grid", () => {
     expect(stack.selectedStackId.value).toBeNull();
     expect(stack.selectedMultipleStackIds.value).toEqual(["7"]);
     expect(reads.id).toBe(0);
+  });
+
+  it("reads the selected cards without a dependency on each", () => {
+    const { cards } = countingGrid(500);
+    const stack = makeStack(cards);
+    stack.selection.value = cards.map((card) => card.id);
+    let tracked = 0;
+    const stacked = computed(
+      () => {
+        const cardById = stack.gridCardById.value;
+        return stack.selection.value.filter(
+          (id) => cardById.get(String(id)).stack_id != null,
+        ).length;
+      },
+      { onTrack: () => (tracked += 1) },
+    );
+    expect(stacked.value).toBe(2);
+    // The index, the selection and its array, not two per selected card.
+    expect(tracked).toBeLessThan(10);
+
+    stack.grid.value[2] = { id: 3, stack_id: 7 };
+    expect(stacked.value).toBe(3);
   });
 
   it("still sees a card the grid gains", () => {
