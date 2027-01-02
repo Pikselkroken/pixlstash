@@ -1,15 +1,27 @@
 <template>
   <!-- One picture, tag-first: who it is (the tile's rating strip, a small
-       thumbnail and its faces), the tag field T focuses with its tags and
-       rejected tags, then the Description panel, as tall as its text, and
-       Properties. The grid rail's one-picture view and the lightbox's Info
+       thumbnail and its faces) and the tag field T focuses, which stay put,
+       then a line for each of Tags, Rejected, Description, Colours and File,
+       open for as long as they fit (`FoldList`). The grid rail's one-picture view and the lightbox's Info
        tab are both this; `on-dark` is the lightbox's pane. -->
   <div
-    ref="rootRef"
     class="rail-picture"
     :class="onDark ? 'rail-picture--on-dark' : 'dark-inks-on-theme'"
-    :style="heldHeight ? { minHeight: `${heldHeight}px` } : null"
   >
+    <RailTags
+      ref="tagsRef"
+      pane
+      :hold="stepping"
+      :ids="[pictureId]"
+      :locked="locked"
+      :lock-note="lockNote"
+      :takes-tag-key="takesTagKey"
+      :boxed-tags="boxedTags"
+      :tag-keys="tagKeys"
+      @tags-applied="emit('tags-applied', $event)"
+      @hover-tag="emit('hover-tag', $event)"
+    >
+    <template #lead>
     <!-- In the lightbox (`pinnable`) the faces stand beside the title and
          stars, as tall as them, with no thumbnail: the picture is beside the
          pane. Without faces the title takes the width and "No faces" ends the
@@ -18,6 +30,7 @@
       class="rail-id"
       :class="{
         'rail-id--head': pinnable,
+        'rail-id--inline': inline,
         'rail-id--faceless': pinnable && !faces.length,
       }"
     >
@@ -92,7 +105,7 @@
             class="rail-face__crop"
             :style="{ ...faceCropStyle(face, cropSize), '--ring': faceBoxColor(idx) }"
           ></span>
-          <span v-if="!compact && !pinnable" class="rail-face__name">{{
+          <span v-if="!compact && !pinnable && !solo" class="rail-face__name">{{
             faceName(face)
           }}</span>
         </button>
@@ -112,7 +125,7 @@
           v-if="!isReadOnly"
           ref="pencilRef"
           :class="
-            pinnable
+            pinnable || inline
               ? {
                   'rail-face-edit': true,
                   'rail-face-edit--cell': !pencilText,
@@ -171,18 +184,9 @@
       </FacesPanel>
     </div>
 
-    <RailTags
-      ref="tagsRef"
-      :ids="[pictureId]"
-      :locked="locked"
-      :lock-note="lockNote"
-      :takes-tag-key="takesTagKey"
-      :boxed-tags="boxedTags"
-      :tag-keys="tagKeys"
-      @tags-applied="emit('tags-applied', $event)"
-      @hover-tag="emit('hover-tag', $event)"
-    />
+    </template>
 
+    <template #sections>
     <!-- The lightbox fills this with its own panel, wired to the picture's
          read text. -->
     <slot name="description" :highlight="descriptionMark">
@@ -203,17 +207,17 @@
          the filters at the slider's amount, never at this picture's share,
          so the bar and the search list cannot disagree on what a colour
          filter means. Absent until the picture has been counted. -->
-    <section
-      v-if="colourSegments.length"
-      class="rail-picture__section"
-      aria-label="Colours"
-    >
-      <SectionHeader
-        v-model:collapsed="coloursCollapsed"
-        label="Colours"
-        on-dark
-      />
-      <template v-if="!coloursCollapsed">
+    <FoldSection v-if="showColours" name="colours" label="Colours" :rank="2">
+      <template #summary>
+        <span class="rail-picture__colours rail-picture__colours--line" aria-hidden="true">
+          <span
+            v-for="seg in colourSegments"
+            :key="seg.id"
+            class="rail-picture__colour"
+            :style="{ width: `${seg.share}%`, '--swatch': seg.fill }"
+          ></span>
+        </span>
+      </template>
         <div class="rail-picture__colours" role="group" aria-label="Colours">
           <button
             v-for="seg in colourSegments"
@@ -245,22 +249,17 @@
             >{{ seg.label }} <b>{{ Math.round(seg.share) }}%</b>
           </li>
         </ul>
-      </template>
-    </section>
+    </FoldSection>
 
-    <section class="rail-picture__section" aria-label="Properties">
-      <SectionHeader
-        v-model:collapsed="propertiesCollapsed"
-        label="Properties"
-        on-dark
-      />
-      <dl v-if="!propertiesCollapsed" class="rail-picture__props">
+    <FoldSection name="file" label="File" :rank="1">
+      <template #summary>{{ fileSummary }}</template>
+      <dl class="rail-picture__props">
         <template v-for="row in properties" :key="row.label">
           <dt>{{ row.label }}</dt>
           <dd v-if="row.folder && !isReadOnly" class="rail-picture__file">
-            <span
+            <span class="rail-picture__name"
               >{{ row.value
-              }}<Tooltip v-if="row.path" :text="row.path" activator="parent"
+              }}<Tooltip :text="row.path || row.value" activator="parent"
             /></span>
             <button
               type="button"
@@ -275,7 +274,9 @@
           <dd v-else>{{ row.value }}</dd>
         </template>
       </dl>
-    </section>
+    </FoldSection>
+    </template>
+    </RailTags>
   </div>
 </template>
 
@@ -298,7 +299,6 @@ import {
 } from "../../utils/media.js";
 import { formatModelSize } from "../../utils/modelShelf.js";
 import { errorDetail } from "../../utils/apiError";
-import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { colourShareSegments } from "../../utils/colourSwatches";
@@ -306,7 +306,7 @@ import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import FacesPanel from "../widgets/FacesPanel.vue";
-import SectionHeader from "../widgets/SectionHeader.vue";
+import FoldSection from "../widgets/FoldSection.vue";
 import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import LightboxDescriptionPanel from "../views/LightboxDescriptionPanel.vue";
@@ -319,6 +319,8 @@ const props = defineProps({
   /** The details read for the rail (`useRailPicture`); null while reading. */
   image: { type: Object, default: null },
   faces: { type: Array, default: () => [] },
+  /** The picture's details are still being read (false once that failed). */
+  reading: { type: Boolean, default: false },
   /** The rating the tile shows (a guest's own, in a read-only session). */
   score: { type: Number, default: 0 },
   /** The tile's heart rule: not read-only, not the Scrapheap. */
@@ -387,11 +389,6 @@ const lockedSetsStore = useLockedSetsStore();
 const noticeStore = useNoticeStore();
 const userPrefsStore = useUserPrefsStore();
 
-const propertiesCollapsed = useSectionCollapse("properties", {
-  defaultCollapsed: true,
-});
-const coloursCollapsed = useSectionCollapse("colours");
-
 const filters = useFilterStore();
 const colourSegments = computed(() =>
   colourShareSegments(props.image?.colour_shares),
@@ -428,12 +425,15 @@ const faceName = (face) => personName(face.character_id) || "Unknown";
 // there every face shows.
 const CROWD = 4;
 const HEAD_CELLS = 6;
-const solo = computed(() => props.pinnable && props.faces.length === 1);
+const solo = computed(() => props.faces.length === 1);
+// The rail's head is one line for none or one face: the thumbnail, the face,
+// and the stars over its name. With more, the faces take a line of their own.
+const inline = computed(() => !props.pinnable && props.faces.length < 2);
 const compact = computed(() =>
   props.pinnable ? props.faces.length > 1 : props.faces.length >= CROWD,
 );
 const cropSize = computed(() => {
-  if (solo.value) return 64; // px
+  if (solo.value) return props.pinnable ? 60 : 48; // px
   return compact.value ? 32 : 42;
 });
 const shownFaces = computed(() => {
@@ -446,13 +446,13 @@ const shownFaces = computed(() => {
   return compact.value ? faces.slice(0, CROWD - 1) : faces;
 });
 const moreFaces = computed(() => props.faces.length - shownFaces.value.length);
-// The lightbox's pencil carries words where it has room: the lone face's name,
+// The pencil carries words where it has room: the lone face's name,
 // or "No faces".
 const soloNamed = computed(
   () => solo.value && props.faces[0].character_id != null,
 );
 const pencilText = computed(() => {
-  if (!props.pinnable || props.faces.length > 1) return "";
+  if (props.faces.length > 1) return "";
   return solo.value ? faceName(props.faces[0]) : "No faces";
 });
 
@@ -525,26 +525,36 @@ watch(
   },
 );
 
-// A step to another picture keeps the pane where it was scrolled (#3341). The
-// next picture's details and tags are cleared while they are read, and the
-// shorter column would pull the scroll back to the top, so the column keeps
-// its height until both have landed.
-// ponytail: a failed details read keeps the hold until the next picture; it is
-// only blank room below Properties.
-const rootRef = ref(null);
-const heldHeight = ref(0);
+// A step to another picture keeps the pane as it was (#3341): the next
+// picture's details and tags are cleared while they are read, and shorter
+// sections would pull the ones below them up, and fold or open others. So the
+// open sections keep their height until both reads have ended.
+const stepping = ref(false);
+const settled = computed(() => !props.reading && !tagsRef.value?.loading);
 watch(
-  () => props.pictureId,
+  () => String(props.pictureId),
   () => {
-    heldHeight.value = rootRef.value?.offsetHeight ?? 0;
+    stepping.value = true;
   },
   { flush: "pre" },
 );
+// Checked after each step as well as on the change: a step with nothing left
+// to read would otherwise never let go.
 watch(
-  () => Boolean(props.image) && !tagsRef.value?.loading,
-  (settled) => {
-    if (settled) heldHeight.value = 0;
+  [settled, () => String(props.pictureId)],
+  ([done]) => {
+    if (done) stepping.value = false;
   },
+  { flush: "post" },
+);
+// Likewise, the Colours section comes or goes once the step is over.
+const showColours = ref(false);
+watch(
+  () => [stepping.value || props.reading, colourSegments.value.length],
+  ([busy, count]) => {
+    if (!busy) showColours.value = count > 0;
+  },
+  { immediate: true },
 );
 
 function replaceFace(pictureId, faceId, patch) {
@@ -656,15 +666,14 @@ function formatRuntime(seconds) {
 const properties = computed(() => {
   const img = props.image;
   if (!img) return [];
-  // The id first (#1379): what a bug report or a share link names.
-  const rows = img.id != null ? [{ label: "ID", value: String(img.id) }] : [];
+  const rows = [];
   const file =
     img.original_file_name || String(img.file_path || "").split(/[\\/]/).pop();
   // Shown in its folder only when there is a stored path to open; the whole
   // path is the name's tooltip.
   if (file) {
     rows.push({
-      label: "File",
+      label: "Name",
       value: file,
       folder: !!img.file_path,
       path: img.file_path || "",
@@ -674,19 +683,16 @@ const properties = computed(() => {
   const shown = shownSize(img);
   if (shown) {
     const { width, height } = shown;
-    rows.push({ label: "Dimensions", value: `${width} × ${height}` });
-    rows.push({ label: "Aspect", value: aspectRatio(width, height) });
-  }
-  const size = formatModelSize(img.size_bytes);
-  if (size) rows.push({ label: "Size", value: size });
-  const format = getLightboxFormat(img);
-  const isVideo = format ? isSupportedVideoFile(format) : false;
-  if (format) {
     rows.push({
-      label: "Type",
-      value: `${isVideo ? "Video" : "Image"} · ${format.toUpperCase()}`,
+      label: "Dimensions",
+      value: `${width} × ${height} (${aspectRatio(width, height)})`,
     });
   }
+  const format = getLightboxFormat(img);
+  const isVideo = format ? isSupportedVideoFile(format) : false;
+  const size = formatModelSize(img.size_bytes);
+  const typeAndSize = [format?.toUpperCase(), size].filter(Boolean).join(", ");
+  if (typeAndSize) rows.push({ label: "Type, size", value: typeAndSize });
   // A still image is one frame, which says nothing.
   const frames = Number(img.frame_count) || 0;
   if (frames > 1 || (isVideo && frames > 0)) {
@@ -714,7 +720,23 @@ const properties = computed(() => {
     .map((set) => set?.name)
     .filter(Boolean);
   if (lockedBy.length) rows.push({ label: "Locked by", value: lockedBy.join(", ") });
+  // What a bug report or a share link names (#1379).
+  if (img.id != null) rows.push({ label: "ID", value: String(img.id) });
   return rows;
+});
+
+/** File's one line while folded: size in pixels, type, size on disk. */
+const fileSummary = computed(() => {
+  const img = props.image;
+  if (!img) return "";
+  const shown = shownSize(img);
+  return [
+    shown ? `${shown.width} × ${shown.height}` : "",
+    getLightboxFormat(img)?.toUpperCase(),
+    formatModelSize(img.size_bytes),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 });
 
 defineExpose({
@@ -724,8 +746,8 @@ defineExpose({
   tagsEditing: computed(() => Boolean(tagsRef.value?.editing)),
   /** Ctrl+V: the copied tags onto this picture. */
   pasteTags: () => tagsRef.value?.pasteClipboard(),
-  /** Q and R: switch the key's tag on a picture, or choose one for the key. */
-  switchTag: (pictureId, tag) => tagsRef.value?.switchTag(pictureId, tag),
+  /** Q and R: switch the key's tags on a picture, or choose one for the key. */
+  switchTag: (pictureId, tags) => tagsRef.value?.switchTag(pictureId, tags),
   chooseKeyTag: (index, pictureId) =>
     tagsRef.value?.chooseKeyTag(index, pictureId),
   focusPencil: () => pencilRef.value?.focus(),
@@ -740,7 +762,10 @@ defineExpose({
 .rail-picture {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+  /* Only on a pane too short for its heads: the sections fit themselves. */
+  overflow: hidden auto;
   font-size: var(--text-xs);
 }
 
@@ -851,6 +876,43 @@ defineExpose({
   gap: var(--space-1);
   min-width: 64px;
   max-width: 96px;
+}
+
+/* The rail with one face or none: thumbnail, face, then stars over the name. */
+.rail-id--inline {
+  grid-template-columns: 48px auto minmax(0, 1fr);
+  column-gap: var(--space-3);
+  row-gap: 0;
+}
+
+.rail-id--inline .rail-id__thumb {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  width: 48px;
+  height: 48px;
+}
+
+.rail-id--inline .rail-faces,
+.rail-id--inline .rail-faces--solo {
+  display: contents;
+}
+
+.rail-id--inline .rail-face {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.rail-id--inline .rail-picture__strip {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.rail-id--inline .rail-faces .rail-face-edit {
+  grid-column: 3;
+  grid-row: 2;
+  width: auto;
+  justify-self: start;
+  max-width: 100%;
 }
 
 .rail-id__thumb {
@@ -1065,17 +1127,15 @@ button.rail-face-edit:hover,
   background: rgba(var(--v-theme-on-surface), 0.05);
 }
 
-.rail-picture__section {
-  display: flex;
-  flex-direction: column;
-}
-
 .rail-picture__colours {
   display: flex;
   height: var(--space-5);
   border-radius: var(--radius-sm);
   overflow: hidden;
   box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-surface), 0.12);
+}
+.rail-picture__colours--line {
+  height: var(--space-3);
 }
 .rail-picture__colour {
   flex: none;
@@ -1114,8 +1174,8 @@ button.rail-face-edit:hover,
 }
 .rail-picture__props {
   display: grid;
-  grid-template-columns: minmax(0, 96px) minmax(0, 1fr);
-  gap: var(--space-3);
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
   margin: 0;
 }
 
@@ -1133,9 +1193,15 @@ button.rail-face-edit:hover,
   font-variant-numeric: tabular-nums;
 }
 
+.rail-picture__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rail-picture__file {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-2);
 }
 

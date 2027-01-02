@@ -11,6 +11,10 @@
 // Overlays here are opened programmatically, so Vuetify does not hand focus
 // back: after a menu action, an inline edit or a confirm, focus goes to the
 // row's ⋯ button by hand (`focusMore`).
+//
+// A row with `unsupported` (the server's reason: a ComfyUI on another computer,
+// kept from an older version) says so on its status. It is not offered for Run
+// on, Test or Link; it can still be moved to this computer or removed.
 import { computed, nextTick, reactive, ref } from "vue";
 import { VIcon, VMenu, VProgressCircular } from "vuetify/components";
 import {
@@ -90,7 +94,7 @@ function hostPort(url) {
 function offlineTip(row) {
   const why = row.detail || `Nothing answered at ${hostPort(row.url)}.`;
   if (row.cloud) return why;
-  return `${why} If ComfyUI is running there, start it with --listen, or edit the address.`;
+  return `${why} Check that ComfyUI is running on this computer, or edit the address.`;
 }
 
 const rows = computed(() =>
@@ -424,7 +428,7 @@ function onMenuKey(event, row) {
                   class="cct-radio"
                   :checked="row.isCurrent"
                   :aria-label="`Run on ${row.name}`"
-                  :disabled="linking === row.id"
+                  :disabled="linking === row.id || !!row.unsupported"
                   :data-testid="`comfyui-run-on-${row.id}`"
                   @change="switchTo(row)"
                 />
@@ -454,7 +458,24 @@ function onMenuKey(event, row) {
                 </template>
               </td>
               <td>
-                <span v-if="testing[row.id]" class="cct-st">
+                <Tooltip
+                  v-if="row.unsupported"
+                  :text="row.unsupported"
+                  location="bottom"
+                >
+                  <template #activator="{ props: tipProps }">
+                    <span
+                      v-bind="tipProps"
+                      class="cct-st cct-st--bad"
+                      tabindex="0"
+                      :data-testid="`comfyui-unsupported-${row.id}`"
+                      ><v-icon size="16" aria-hidden="true"
+                        >mdi-alert-rhombus-outline</v-icon
+                      >Not supported</span
+                    >
+                  </template>
+                </Tooltip>
+                <span v-else-if="testing[row.id]" class="cct-st">
                   <v-progress-circular indeterminate size="14" width="2" />
                   Testing
                 </span>
@@ -484,7 +505,10 @@ function onMenuKey(event, row) {
                   </template>
                 </Tooltip>
                 <span v-else class="cct-st cct-muted">Not checked</span>
-                <span v-if="row.status === 'connected' && row.card" class="cct-sub">{{
+                <span
+                  v-if="!row.unsupported && row.status === 'connected' && row.card"
+                  class="cct-sub"
+                >{{
                   row.card
                 }}</span>
               </td>
@@ -518,6 +542,9 @@ function onMenuKey(event, row) {
                   >
                   <span class="cct-sub">{{ row.linkedOn }}</span>
                 </template>
+                <span v-else-if="row.unsupported" class="cct-muted" aria-label="Not available"
+                  >—</span
+                >
                 <AppButton
                   v-else
                   variant="outline"
@@ -538,7 +565,7 @@ function onMenuKey(event, row) {
                   icon-left="refresh"
                   :tooltip="`Test ${row.name}`"
                   :loading="testing[row.id]"
-                  :disabled="linking === row.id"
+                  :disabled="linking === row.id || !!row.unsupported"
                   :data-testid="`comfyui-test-${row.id}`"
                   @click="test(row)"
                 />
@@ -603,6 +630,7 @@ function onMenuKey(event, row) {
                         type="button"
                         class="ctx-item"
                         role="menuitem"
+                        v-if="!row.unsupported"
                         data-testid="comfyui-menu-relink"
                         @click="link(row)"
                       >
