@@ -533,7 +533,7 @@
                   </div>
                 </template>
                 <img
-                  v-else-if="deletePreview?.src && deletePreview.id === String(image.id)"
+                  v-else-if="deletePreview?.id === String(image.id)"
                   :key="deletePreview.id"
                   :src="deletePreview.src"
                   :alt="image.description || 'Preview'"
@@ -2343,6 +2343,7 @@ const lightboxStackReloadToken = ref(0);
 const frozenAllImages = ref(null);
 // Pending id → the picture on screen when this gesture began, for Undo.
 const pendingDeletes = ref(new Map());
+// The next picture's thumbnail, up after a delete until that picture is decoded.
 const deletePreview = ref(null);
 
 // Membership source for everything that builds the navigation sequence. While
@@ -4087,24 +4088,22 @@ function previewDelete(ids) {
   // Keep the last picture up until we know whether to close.
   if (gone.has(currentId) && !target) return;
   const pending = pendingDeletes.value;
-  // Show the next thumb immediately. Keep full-size media and its controls
-  // for the committed step, so rapid deletes don't compete with original
-  // downloads and a preview is distinguishable from a completed move.
+  // Show the next thumb at once, unless the picture itself is already loaded:
+  // then it takes over as on any other step (#4240).
   const id = target && String(target.id);
-  const src = target && filmstripCanvasData.value.items.find(
-    (item) => String(item.id) === id,
-  )?.thumbSrc;
+  const row = target && filmstripImageById.value.get(id);
+  const src = target && !imageWindow.loaded(buildFullImageSrc(row))
+    ? filmstripCanvasData.value.items.find((item) => String(item.id) === id)
+        ?.thumbSrc
+    : "";
   for (const id of gone) pending.set(id, currentId);
   if (target) {
-    deletePreview.value = src ? { id, src, from: currentId } : null;
+    deletePreview.value = src ? { id, src } : null;
     setLightboxImageById(target.id);
     playArrival(target.from);
     void ensureLightboxFilmstripForImage();
   }
   return () => {
-    if (target && deletePreview.value?.from === currentId) {
-      deletePreview.value = null;
-    }
     for (const id of gone) pending.delete(id);
   };
 }
@@ -6050,14 +6049,23 @@ watch(
     } else if (src) {
       releaseVideoHold();
     }
-    if (!src || !decoded) {
+    // A delete's thumbnail is held like a decoded picture.
+    const previewed = deletePreview.value?.id === String(image.value?.id);
+    if (!previewed) deletePreview.value = null;
+    if (!src || !(decoded || previewed)) {
       shownImageSrc.value = src;
+      deletePreview.value = null;
       return;
     }
-    if (src === shownImageSrc.value) return;
+    if (src === shownImageSrc.value) {
+      deletePreview.value = null;
+      return;
+    }
     void imageWindow.ready(src, LIGHTBOX_SWAP_WAIT_MS).then(() => {
       // Overtaken: the reader stepped on again meanwhile.
-      if (fullImageSrc.value === src) shownImageSrc.value = src;
+      if (fullImageSrc.value !== src) return;
+      shownImageSrc.value = src;
+      deletePreview.value = null;
     });
   },
   { immediate: true },

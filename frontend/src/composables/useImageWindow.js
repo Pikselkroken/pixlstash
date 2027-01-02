@@ -123,6 +123,11 @@ export function useImageWindow({ parallel = 2 } = {}) {
     });
   }
 
+  /** Whether `url` is held and has finished loading. */
+  function loaded(url) {
+    return held.get(url)?.loaded ?? false;
+  }
+
   /**
    * Say which pictures to hold. Everything else is cancelled and let go of;
    * nothing is started until `start`.
@@ -163,5 +168,5 @@ export function useImageWindow({ parallel = 2 } = {}) {
     failed.clear();
   }
 
-  return { ready, plan, start, clear };
+  return { ready, loaded, plan, start, clear };
 }

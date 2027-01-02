@@ -82,7 +82,7 @@ const URL_7 = "http://test/pictures/7.jpg";
 const URL_8 = "http://test/pictures/8.jpg";
 const URL_9 = "http://test/pictures/9.jpg";
 
-async function openOn7() {
+async function openOn7(extra = () => ({})) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
@@ -93,7 +93,7 @@ async function openOn7() {
         { id: 9, format: "jpg", tags: [] },
         { id: 10, format: "mp4", tags: [] },
         { id: 11, format: "mp4", tags: [] },
-      ],
+      ].map((row) => ({ ...row, ...extra(row) })),
       backendUrl: "http://test",
     },
     global: { stubs: STUBS },
@@ -222,6 +222,67 @@ describe("stepping to the next picture in the lightbox", () => {
     await video.trigger("loadeddata");
     expect(wrapper.find("canvas").exists()).toBe(false);
     expect(video.classes()).not.toContain("lightbox-incoming--held");
+  });
+});
+
+// A delete shows the next picture before the server answers (#3836).
+describe("deleting the picture on screen", () => {
+  const openWithThumbs = () =>
+    openOn7(({ id }) => ({ thumbnail: `/thumb-${id}.webp` }));
+  const thumb = (id) => `http://test/thumb-${id}.webp`;
+
+  it("shows a next picture that is already loaded, not its thumbnail (#4240)", async () => {
+    const wrapper = await openWithThumbs();
+    await wrapper.find("img.lightbox-img").trigger("load");
+    await finishProbes(URL_8);
+
+    wrapper.vm.previewDelete([7]);
+    await wrapper.vm.$nextTick();
+    expect(shownSrc(wrapper)).not.toBe(thumb(8));
+    await flush();
+    expect(shownSrc(wrapper)).toBe(URL_8);
+  });
+
+  it("keeps the thumbnail up until the next picture is decoded", async () => {
+    const wrapper = await openWithThumbs();
+    const clear = wrapper.vm.previewDelete([7]);
+    await flush();
+    expect(shownSrc(wrapper)).toBe(thumb(8));
+
+    // The server answers first: the deleted picture must not come back.
+    wrapper.vm.removePictures([7]);
+    clear();
+    await flush();
+    expect(shownSrc(wrapper)).toBe(thumb(8));
+
+    await finishProbes(URL_8);
+    expect(shownSrc(wrapper)).toBe(URL_8);
+  });
+
+  it("shows each next thumbnail when pictures are deleted quickly", async () => {
+    const wrapper = await openWithThumbs();
+    wrapper.vm.previewDelete([7]);
+    await flush();
+    wrapper.vm.previewDelete([8]);
+    await flush();
+    expect(shownSrc(wrapper)).toBe(thumb(9));
+
+    await finishProbes(URL_8);
+    expect(shownSrc(wrapper)).toBe(thumb(9));
+    await finishProbes(URL_9);
+    expect(shownSrc(wrapper)).toBe(URL_9);
+  });
+
+  it("goes back to the picture still up when the one stepped to is deleted", async () => {
+    const wrapper = await openWithThumbs();
+    await wrapper.setProps({ initialImageId: 8 });
+    await flush();
+    expect(shownSrc(wrapper)).toBe(URL_7);
+
+    // Nothing is left after 8, so 7 takes its place.
+    wrapper.vm.previewDelete([8, 9, 10, 11]);
+    await flush();
+    expect(shownSrc(wrapper)).toBe(URL_7);
   });
 });
 
