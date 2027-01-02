@@ -257,6 +257,66 @@ def test_a_description_reads_the_stored_conversion_once_it_lands(folders, hub):
     assert workflows_routes._manual_model_widgets(hub, workflow_id) == (
         ("control_net_name", "canny.safetensors"),
     )
+    # And a conversion that replaces it on the same version.
+    converted["1"]["inputs"]["control_net_name"] = "depth.safetensors"
+    set_manual_api_document(hub, [workflow_id], converted)
+    assert workflows_routes._manual_model_widgets(hub, workflow_id) == (
+        ("control_net_name", "depth.safetensors"),
+    )
+
+
+def test_a_workflow_type_follows_the_stored_conversion_once_it_lands(folders, hub):
+    # KJNodes' Set and Get nodes pass the photo on by name, with no link an
+    # editor file shows; the conversion links the two ends.
+    def node(node_id, class_type, inputs=(), outputs=(), widgets=()):
+        return {
+            "id": node_id,
+            "type": class_type,
+            "inputs": [{"name": n, "type": t, "link": k} for n, t, k in inputs],
+            "outputs": [{"name": t, "type": t, "links": k} for t, k in outputs],
+            "widgets_values": list(widgets),
+        }
+
+    editor = {
+        "nodes": [
+            node(1, "LoadImage", (), [("IMAGE", [1])], ["a.png", "image"]),
+            node(2, "SetNode", [("IMAGE", "IMAGE", 1)], (), ["photo"]),
+            node(3, "GetNode", (), [("IMAGE", [2])], ["photo"]),
+            node(4, "VAEEncode", [("pixels", "IMAGE", 2)], [("LATENT", [3])]),
+            node(5, "KSampler", [("latent_image", "LATENT", 3)], [("LATENT", [4])]),
+            node(6, "VAEDecode", [("samples", "LATENT", 4)], [("IMAGE", [5])]),
+            node(7, "SaveImage", [("images", "IMAGE", 5)], (), ["out"]),
+        ],
+        "links": [
+            [1, 1, 0, 2, 0, "IMAGE"],
+            [2, 3, 0, 4, 0, "IMAGE"],
+            [3, 4, 0, 5, 0, "LATENT"],
+            [4, 5, 0, 6, 0, "LATENT"],
+            [5, 6, 0, 7, 0, "IMAGE"],
+        ],
+    }
+    converted = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+        "4": {"class_type": "VAEEncode", "inputs": {"pixels": ["1", 0]}},
+        "5": {"class_type": "KSampler", "inputs": {"latent_image": ["4", 0]}},
+        "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0]}},
+        "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0]}},
+    }
+    workflow_id = comfyui_module.store_manual_workflow(hub, "w", editor, "import")
+    [before] = workflow_card_reads._manual_cards(hub, workflow_id)
+    assert before.workflow_type is None
+    set_manual_api_document(hub, [workflow_id], converted)
+    [after] = workflow_card_reads._manual_cards(hub, workflow_id)
+    assert after.workflow_type == "img2img"
+    # Another conversion replaces it on the same version: that one is read now.
+    replaced = {
+        **converted,
+        "4": {"class_type": "EmptyLatentImage", "inputs": {"width": 512}},
+    }
+    del replaced["1"]
+    set_manual_api_document(hub, [workflow_id], replaced)
+    [again] = workflow_card_reads._manual_cards(hub, workflow_id)
+    assert again.workflow_type == "txt2img"
 
 
 def test_a_cached_description_is_not_handed_to_a_workflow_reusing_the_id(folders, hub):

@@ -81,6 +81,7 @@ from pixlstash.hub.workflow_card_reads import (
     Workflow,
     asset_names,
     card_index,
+    conversion_digest,
     find_card,
     find_workflow,
     group_picture_inputs,
@@ -4856,11 +4857,12 @@ def _manual_model_widgets(hub, workflow_id: str) -> tuple:
 
     Cached per version, so the grid parses each document once rather than
     once per request, a document that will not read is logged once, and the
-    document itself is read only when its version is not cached.
+    document itself is read only when its version is not cached. Its stored
+    conversion is read each time: only its text tells which one it is.
     """
     row = hub.fetchone(
         "SELECT v.version, COALESCE(v.created_at, d.created_at) AS version_at, "
-        "d.api_document IS NOT NULL AS converted "
+        "d.api_document "
         "FROM workflow_document d LEFT JOIN workflow_version v "
         "ON v.workflow_id = d.workflow_id AND v.version = (SELECT MAX(version) "
         "FROM workflow_version WHERE workflow_id = d.workflow_id) "
@@ -4870,22 +4872,26 @@ def _manual_model_widgets(hub, workflow_id: str) -> tuple:
     if row is None:
         return ()
     return _model_widgets_at(
-        hub, workflow_id, row["version"], row["version_at"], bool(row["converted"])
+        hub,
+        workflow_id,
+        row["version"],
+        row["version_at"],
+        conversion_digest(row["api_document"]),
     )
 
 
 # Bounded, so a deleted workflow's entry ages out. Keyed on when the version
 # was stored as well as its number: a workflow made from a file reuses its id
 # (`hub/workflow_group_convert.py`), so a deleted one's version 1 and its
-# successor's must not share an entry. And on whether a conversion is stored,
-# which lands on a version after it was first read.
+# successor's must not share an entry. And on which conversion is stored, which
+# lands on a version, or replaces the one there, after it was first read.
 @functools.lru_cache(maxsize=512)
 def _model_widgets_at(
     hub,
     workflow_id: str,
     version: int | None,
     version_at: str | None,
-    converted: bool,
+    conversion: str | None,
 ) -> tuple:
     """:func:`_manual_model_widgets` of the version *version* stored at *version_at*.
 

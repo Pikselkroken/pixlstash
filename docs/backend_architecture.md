@@ -4176,11 +4176,12 @@ leaves it `ui_format`. `workflow_defaults` samples the document's own API graph
 once and addresses it by **its own slot labels, never `core:`**, with model names read
 off the graph (each loader a row of `default_recipe.models`, by slot label), its
 stages the ones the graph has, and the `workflow_group_default` edits over it; a
-document with no API graph samples nothing. The grid reads its models off the stored API conversion where
-there is one, else off the document (`routes/workflows._manual_model_widgets`,
-cached per id: a row's document is never rewritten, and the cache key says
-whether a conversion is stored, since one lands on a version after it is first
-read). The conversion names every widget; an editor file's bare
+document with no API graph samples nothing. The grid reads its models, its type and its traits off the stored API
+conversion where there is one, else off the document
+(`routes/workflows._manual_model_widgets`, `workflow_card_reads._manual_facts_of`,
+cached per id: a row's document is never rewritten, and the cache key holds the
+stored conversion's digest, `conversion_digest`, since one lands on a version, or
+replaces the one there, after it is first read). The conversion names every widget; an editor file's bare
 `widgets_values` name a loader's model only where it is the first widget
 (`comfyui_utilities._NAME_FIRST_CLASSES`: the checkpoint, UNET and LoRA
 families and the one-widget ControlNet, upscale and style loaders, #1939). A loader no node reads is left out where some loader is read (`loaded_model_widgets`), so a leftover second checkpoint loader wired into nothing is not the model the card names; a graph wiring none of its loaders keeps them all, since nothing says which are used. A saved recipe on a manual workflow stores the id as both
