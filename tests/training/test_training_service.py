@@ -1678,8 +1678,8 @@ def test_a_job_does_not_train_into_a_source_folder_the_path_rules_now_refuse(
         _run_to_terminal(hub, service, refused, expect="error")
         error = _job_status(hub, refused["uuid"]).error
         assert error == (
-            "The model shelf's ai-toolkit folder is not allowed now; the server "
-            "log says why."
+            "Trained LoRAs can't go to the folder set for them on this "
+            "computer. Choose another in Settings › Training."
         )
         assert os.listdir(shelf) == []
         assert importer.calls == []
@@ -1768,13 +1768,24 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
             start=lambda: order.append("start"),
         ),
         _idle_release_loop=noop,
+        # Older cluster picks get their set before any task can read them.
+        db=SimpleNamespace(
+            run_immediate_read_task=lambda *_a: order.append("old picks") or []
+        ),
     )
 
     Vault.start(stand_in)
 
-    assert order == ["adopt", "tasks", "reconcile", "start"]
+    assert order == ["old picks", "adopt", "tasks", "reconcile", "start"]
     # The arbiter can then suspend PixlStash's CUDA context for that run (#2557).
     assert suspenders == [stand_in._queue_cuda_suspend]
+
+    # Without workers older cluster picks still get their set, as training
+    # reads only the link; nothing else starts.
+    order.clear()
+    stand_in._disable_background_workers, stand_in._started = True, False
+    Vault.start(stand_in)
+    assert order == ["old picks"]
 
 
 def test_a_poll_does_not_undo_a_cancel_the_trainer_has_not_seen_yet(hub, repo_dir):
@@ -3513,19 +3524,14 @@ def test_a_run_completed_from_the_shelf_gets_its_chosen_cover_and_attachment(
     without them. The run completed from the shelf gets both."""
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
+    def move(vault, entity, old_shas, new_sha):
+        for sha in old_shas:
+            if entity in held.get(sha, []):
+                held[sha] = [e for e in held[sha] if e != entity]
+        if entity not in held.get(new_sha, []):
+            held[new_sha] = held.get(new_sha, []) + [entity]
 
-    def replace(vault, sha256, wanted):
-        held[sha256] = list(wanted)
-        return []
-
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    monkeypatch.setattr(vault_module, "move_attachment", move)
     service, job, checkpoints, importer = _a_finished_run_left_running(
         hub,
         repo_dir,

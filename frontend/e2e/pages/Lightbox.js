@@ -70,6 +70,12 @@ export class Lightbox {
     return this.cropOptions.getByRole('button', { name: label })
   }
 
+  /** Open a section of the sidebar that is folded, by hand or for want of room. */
+  async openSection(name) {
+    const expand = this.root.getByRole('button', { name: `Expand ${name}` })
+    if (await expand.count()) await expand.click()
+  }
+
   /** Show the Edit tab, where the Quick changes are. */
   async openEditTab() {
     await this.editTab.click()

@@ -114,10 +114,10 @@ describe("Lightbox filmstrip scrolls independently", () => {
 
   it("says where the picture sits in the view's order", async () => {
     const wrapper = await openLightboxOn(16);
-    expect(wrapper.find(".lightbox-position").text()).toBe("16 of 60");
+    expect(wrapper.find(".lightbox-position").text()).toBe("16 / 60");
     strip(wrapper).vm.$emit("select", 59);
     await flush();
-    expect(wrapper.find(".lightbox-position").text()).toBe("60 of 60");
+    expect(wrapper.find(".lightbox-position").text()).toBe("60 / 60");
   });
 
   it("sizes each thumb to its picture's shape, 2px apart", async () => {
@@ -220,7 +220,7 @@ describe("Lightbox stack chip", () => {
 
   it("steps through a folded stack, wrapping at either end", async () => {
     const wrapper = await openLightboxOn(2, STACK);
-    expect(chipText(wrapper)).toBe("1 of 3 in this stack");
+    expect(chipText(wrapper)).toBe("1 / 3 in this stack");
     // Washed with the stack's own hue.
     const chip = wrapper.find(".lightbox-stack-chip");
     expect(chip.classes()).toContain("lightbox-stack-chip--tinted");
@@ -235,7 +235,7 @@ describe("Lightbox stack chip", () => {
     expect(activeId(wrapper)).toBe(3);
     // Unfolded, so the member stepped to is on the strip.
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
-    expect(chipText(wrapper)).toBe("2 of 3 in this stack");
+    expect(chipText(wrapper)).toBe("2 / 3 in this stack");
 
     await step(wrapper, 1);
     await step(wrapper, 1);
@@ -245,7 +245,7 @@ describe("Lightbox stack chip", () => {
     await step(wrapper, 0);
     await flush();
     expect(activeId(wrapper)).toBe(4);
-    expect(chipText(wrapper)).toBe("3 of 3 in this stack");
+    expect(chipText(wrapper)).toBe("3 / 3 in this stack");
   });
 
   it("wears the grid's colour for the stack, not one of its own", async () => {
@@ -279,19 +279,19 @@ describe("Lightbox stack chip", () => {
     const wrapper = await openLightboxOn(1, STACK);
     await arrow("ArrowRight");
     expect(activeId(wrapper)).toBe(2);
-    expect(place(wrapper)).toBe("2 of 3");
+    expect(place(wrapper)).toBe("2 / 3");
     // Into the stack with the chip: unfolded to show the member.
     await step(wrapper, 1);
     await flush();
     expect(activeId(wrapper)).toBe(3);
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
     // Counted as → walks it: still one place, the folded stack's.
-    expect(place(wrapper)).toBe("2 of 3");
+    expect(place(wrapper)).toBe("2 / 3");
     // → leaves the stack rather than walking it, and folds it again.
     await arrow("ArrowRight");
     expect(activeId(wrapper)).toBe(9);
     expect(strip(wrapper).props("offsets")).toHaveLength(3);
-    expect(place(wrapper)).toBe("3 of 3");
+    expect(place(wrapper)).toBe("3 / 3");
     // ← comes back in at the cover.
     await arrow("ArrowLeft");
     expect(activeId(wrapper)).toBe(2);
@@ -310,7 +310,7 @@ describe("Lightbox stack chip", () => {
     await flush();
     expect(activeId(wrapper)).toBe(3);
     // One place, so the toolbar arrows are off as well.
-    expect(place(wrapper)).toBe("1 of 1");
+    expect(place(wrapper)).toBe("1 / 1");
     expect(topbarArrows(wrapper)).toHaveLength(2);
     for (const button of topbarArrows(wrapper)) {
       expect(button.attributes("disabled")).toBeDefined();

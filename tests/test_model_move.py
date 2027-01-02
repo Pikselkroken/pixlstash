@@ -28,6 +28,7 @@ import errno
 import hashlib
 import logging
 import os
+import shutil
 import sqlite3
 import stat
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ from types import SimpleNamespace
 import pytest
 
 from pixlstash.hub.db import HubDatabase
+from pixlstash.routes import model_moves
 from pixlstash.services import model_dir_mover as dir_mover_module
 from pixlstash.services import model_mover as mover_module
 from pixlstash.services.model_dir_mover import (
@@ -151,6 +153,45 @@ def two_folders(hub, tmp_path):
         "source_path": source_path,
         "destination_path": str(destination_dir / "alice.safetensors"),
     }
+
+
+def _lost_at_each_removal(monkeypatch, source, destination):
+    """What a power cut would have lost of the copy, each time an original goes.
+
+    A power cut cannot be staged, so this notes what was flushed: a file by its
+    bytes, and its name by a flush of the folder it is in while it had that
+    name. Every removal under *source* adds a list to the returned one, of what
+    was in *destination* and not on disk by then.
+    """
+    flushed_files, flushed_names, removals = set(), {}, []
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            flushed_names[info.st_ino] = set(os.listdir(fd))
+        else:
+            flushed_files.add(info.st_ino)
+        return real_fsync(fd)
+
+    def noting(real):
+        def remove(path, *args, **kwargs):
+            if str(path).startswith(str(source) + os.sep):
+                lost = []
+                for folder, dirs, files in os.walk(destination):
+                    on_disk = flushed_names.get(os.stat(folder).st_ino, set())
+                    lost += [n for n in dirs + files if n not in on_disk]
+                    paths = [os.path.join(folder, name) for name in files]
+                    lost += [p for p in paths if os.stat(p).st_ino not in flushed_files]
+                removals.append(lost)
+            return real(path, *args, **kwargs)
+
+        return remove
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "unlink", noting(os.unlink))
+    monkeypatch.setattr(shutil, "rmtree", noting(shutil.rmtree))
+    return removals
 
 
 @pytest.fixture
@@ -790,6 +831,47 @@ def test_a_move_carries_the_samples_directory(two_folders, monkeypatch, force_co
     assert os.listdir(moved) == ["1712345678901__000000500_0.jpg"]
     assert not (two_folders["source_dir"] / "alice_samples").exists()
     assert not (moved.parent / ("alice_samples" + PARTIAL_SUFFIX)).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no folder fsync")
+def test_copied_samples_are_on_disk_before_the_originals_go(
+    two_folders, cross_device, monkeypatch
+):
+    _with_samples(two_folders, "a.jpg", "b.jpg")
+    lost = _lost_at_each_removal(
+        monkeypatch, two_folders["source_dir"], two_folders["destination_dir"]
+    )
+
+    mover = ModelMover(two_folders["hub"])
+    items = [(two_folders["source_id"], "alice.safetensors")]
+    mover.execute(mover.plan(items, two_folders["destination_id"]))
+
+    assert lost and not any(lost), lost
+    assert os.listdir(two_folders["source_dir"]) == []
+    moved = two_folders["destination_dir"] / "alice_samples"
+    assert sorted(os.listdir(moved)) == ["a.jpg", "b.jpg"]
+
+
+def test_samples_whose_copy_cannot_be_flushed_stay_behind(
+    two_folders, cross_device, monkeypatch
+):
+    samples = _with_samples(two_folders, "a.jpg")
+    flush = mover_module._fsync_directory
+
+    def refused(path):
+        if "alice_samples" in path:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        flush(path)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", refused)
+    mover = ModelMover(two_folders["hub"])
+    items = [(two_folders["source_id"], "alice.safetensors")]
+    report = mover.execute(mover.plan(items, two_folders["destination_id"]))
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    assert "not carried" in (report.outcomes[0].detail or "")
+    assert os.listdir(samples) == ["a.jpg"]
+    assert os.listdir(two_folders["destination_dir"]) == ["alice.safetensors"]
 
 
 def test_the_samples_are_counted_into_the_space_check(two_folders, monkeypatch):
@@ -2132,6 +2214,29 @@ def test_relocating_a_folder_keeps_its_subdirectories(hub, tmp_path, cross_devic
     assert_no_dangling_rows(hub)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no folder fsync")
+def test_the_folders_a_relocation_makes_are_on_disk_before_an_original_goes(
+    hub, tmp_path, cross_device, monkeypatch
+):
+    """The copy's own folder is flushed with it; the folders above it hold the
+    only name that leads there."""
+    store, target = tmp_path / "store", tmp_path / "elsewhere"
+    store.mkdir()
+    target.mkdir()
+    store_id = register_folder(hub, store)
+    target_id = register_folder(hub, target)
+    nested = os.path.join("trained", "runA", "model.safetensors")
+    register_file(hub, store_id, store, nested)
+    lost = _lost_at_each_removal(monkeypatch, store, target)
+
+    mover = ModelMover(hub)
+    mover.execute(mover.plan([(store_id, nested)], target_id, flatten=False))
+
+    assert lost and not any(lost), lost
+    assert (target / nested).is_file()
+    assert not (store / nested).exists()
+
+
 # ===========================================================================
 # Cancel
 # ===========================================================================
@@ -2364,6 +2469,57 @@ def test_a_cross_drive_directory_move_copies_verifies_and_removes(
     _assert_moved_to(
         dir_tree, dir_tree["destination_dir"], dir_tree["destination_id"], "sdxl"
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no folder fsync")
+def test_a_copied_directory_is_on_disk_before_the_original_goes(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    destination_dir = dir_tree["destination_dir"]
+    lost = _lost_at_each_removal(monkeypatch, dir_tree["source_dir"], destination_dir)
+
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert (outcome.status, outcome.detail) == (STATUS_MOVED, None)
+    assert lost and not any(lost), lost
+    _assert_moved_to(dir_tree, destination_dir, dir_tree["destination_id"], "sdxl")
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [os.path.join("sdxl" + PARTIAL_SUFFIX, "alice_samples"), ""],
+    ids=["inside the copy", "around the copy"],
+)
+def test_a_directory_copy_that_cannot_be_flushed_is_dropped(
+    dir_tree, dir_cross_device, monkeypatch, folder
+):
+    """The move fails with the original and its row as they were, and the name
+    is free for the next try."""
+    destination_dir = dir_tree["destination_dir"]
+    refuses = os.path.normpath(os.path.join(destination_dir, folder))
+    flush = mover_module._fsync_directory
+
+    def refused(path):
+        if path == refuses:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        flush(path)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", refused)
+
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_FAILED
+    assert os.listdir(destination_dir) == []
+    source = dir_tree["source_dir"] / "sdxl"
+    assert sorted(os.listdir(source)) == [
+        "alice.safetensors",
+        "alice_samples",
+        "notes.txt",
+    ]
+    assert os.listdir(source / "alice_samples") == ["step_100.png"]
+    assert set(locations(dir_tree["hub"])) == {
+        (dir_tree["source_id"], dir_tree["relpath"])
+    }
 
 
 def test_a_folder_swapped_for_a_link_during_a_directory_copy_is_left_alone(
@@ -2887,6 +3043,52 @@ def test_relocating_the_download_folder_never_overwrites_a_registered_copy(
     assert (new / "alice.safetensors").read_bytes() == b"registered copy"
     assert (old / "alice.safetensors").read_bytes() == b"kept original"
     assert (new / "selected_tags.csv").read_text() == "companion"
+
+
+@pytest.fixture
+def leftovers(tmp_path, cross_device, monkeypatch):
+    """An old and a new download folder on two drives, and a companion file."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    (old / "wd14").mkdir(parents=True)
+    new.mkdir()
+    (old / "wd14" / "selected_tags.csv").write_text("companion")
+    rename = os.rename
+
+    def across_drives(source, destination, *args, **kwargs):
+        if str(source).startswith(str(old)):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), source)
+        return rename(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", across_drives)
+    return old, new
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no folder fsync")
+def test_a_download_folders_leftovers_are_on_disk_before_the_originals_go(
+    leftovers, monkeypatch
+):
+    old, new = leftovers
+    lost = _lost_at_each_removal(monkeypatch, old, new)
+
+    model_moves._move_leftovers(str(old), str(new))
+
+    assert lost and not any(lost), lost
+    assert (new / "wd14" / "selected_tags.csv").read_text() == "companion"
+    assert not (old / "wd14" / "selected_tags.csv").exists()
+
+
+def test_a_leftover_whose_copy_cannot_be_flushed_stays_behind(leftovers, monkeypatch):
+    old, new = leftovers
+
+    def refused(path):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+    monkeypatch.setattr(model_moves, "_fsync_directory", refused)
+
+    model_moves._move_leftovers(str(old), str(new))
+
+    assert (old / "wd14" / "selected_tags.csv").read_text() == "companion"
+    assert os.listdir(new / "wd14") == []
 
 
 def test_a_kept_source_linked_back_is_not_reported_stranded(
