@@ -6,6 +6,7 @@ import os
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.services.builtin_models import UNHASHED_FOLDER_SQL
+from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import BaseDeferringFinder
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
@@ -52,6 +53,10 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
     under the same id. A cancelled task never ran, so its rows stay eligible:
     deferring them would strand checkpoints over a plain planner stop or a
     queue drain (every restore does both).
+
+    A row whose merge met a move or an import holding the shelf is neither: it
+    is left out until the shelf is free, and then handed out with the digest the
+    task already has, so its file is not read a second time.
     """
 
     _IDS_PARAM = "checkpoint_ids"
@@ -68,6 +73,8 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
         self._hub = hub
         # ``(file_size, file_mtime)`` each id was last handed out with.
         self._handed_out_with: dict[int, tuple[int, int]] = {}
+        # Digest of each id whose merge has to wait for the shelf.
+        self._shelf_busy: dict[int, str] = {}
 
     def finder_name(self) -> str:
         return "MissingCheckpointHashFinder"
@@ -109,6 +116,7 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
         # unit of work is one file read, not one path. The size and mtime go
         # with the path, so the task reads only the file the scan recorded.
         size = CheckpointHashTask.BATCH_SIZE
+        skipped = self._deferred | self._handed_out | self._shelf_busy.keys()
         rows = [
             (
                 row["id"],
@@ -126,18 +134,31 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
                 "AND mf.state = 'present' "
                 f"AND NOT {UNHASHED_FOLDER_SQL} "
                 "GROUP BY m.id ORDER BY m.id LIMIT ?",
-                (size + len(self._deferred | self._handed_out),),
+                (size + len(skipped),),
             )
         ]
-        # A rescan keeps the id of a file rewritten in place, so a deferral
-        # lasts only while the row records the size and mtime that failed.
-        self._deferred.difference_update(
-            item[0]
-            for item in rows
-            if self._handed_out_with.get(item[0], item[2:]) != item[2:]
-        )
+        # A rescan keeps the id of a file rewritten in place, so a deferral or a
+        # digest lasts only while the row records the size and mtime it is for.
+        for item in rows:
+            if self._handed_out_with.get(item[0], item[2:]) != item[2:]:
+                self._deferred.discard(item[0])
+                self._shelf_busy.pop(item[0], None)
+        if SHELF_IO_LOCK.locked():
+            rows = [item for item in rows if item[0] not in self._shelf_busy]
         batch = self._take(lambda limit: rows[:limit], size, key=lambda item: item[0])
         self._handed_out_with.update((item[0], item[2:]) for item in batch)
         if not batch:
             return None
-        return CheckpointHashTask(hub=self._hub, checkpoints=batch)
+        digests = {
+            item[0]: self._shelf_busy.pop(item[0])
+            for item in batch
+            if item[0] in self._shelf_busy
+        }
+        return CheckpointHashTask(hub=self._hub, checkpoints=batch, digests=digests)
+
+    def on_task_complete(self, task, error) -> None:
+        """Keep the digests whose merge has to wait, then release the batch."""
+        self._shelf_busy.update(
+            (getattr(task, "result", None) or {}).get("shelf_busy", {})
+        )
+        super().on_task_complete(task, error)

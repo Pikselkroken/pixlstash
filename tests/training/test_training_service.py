@@ -1953,6 +1953,49 @@ def _enqueue_resolved(service, resolution, template, name="probed", caption_mode
     )
 
 
+def _deferred_service(hub, repo_dir, importer, lease=None):
+    return _make_service(
+        hub,
+        repo_dir,
+        lease=lease or StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=importer,
+    )
+
+
+def _deferred_run(hub, repo_dir, monkeypatch, importer):
+    """A queued run of 4 steps saved every 2, slow enough to be closed midway,
+    whose previews wait until training is done."""
+    # No profile's previews fit, so none is worth trying for them (#2411).
+    for profile in _ZIT["fit"]["auto"]:
+        _record_big_previews(hub, profile)
+    monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.5")
+    service = _deferred_service(hub, repo_dir, importer)
+    job = _enqueue_resolved(
+        service,
+        _resolve_small(hub),
+        _write_template(repo_dir, steps=4, save_every=2),
+    )
+    return service, job
+
+
+def _until_training(hub, job):
+    def training():
+        row = _job_status(hub, job["uuid"])
+        return row.status == "running" and row.pid is not None
+
+    assert _poll_until(training)
+
+
+def _until_the_trainer_ends(hub, service, job):
+    """Wait for the trainer of a closed PixlStash to exit on its own."""
+    info = training_runs.get_run_by_uuid(hub, job["uuid"])
+    backend = service._make_backend(info)
+    handle = service._handle_for_job(backend, info)
+    assert _poll_until(lambda: not backend.is_alive(handle))
+
+
 @pytest.fixture
 def watched(monkeypatch, tmp_path):
     """A stub trainer slow enough to be seen in each phase, read as holding
@@ -2367,50 +2410,97 @@ def test_deferred_previews_are_drawn_from_each_checkpoint_after_training(
     assert _resolve_small(hub)["previews_deferred"] is True
 
 
+@pytest.mark.parametrize(
+    ("closed", "last_passes"),
+    [
+        ("while training", ["steps=2", "steps=4"]),
+        ("until training had ended", ["steps=2", "steps=4"]),
+        # Step 2's previews were drawn before, so step 4's alone are drawn again.
+        ("while drawing", ["steps=2", "steps=4", "steps=4"]),
+    ],
+)
 def test_deferred_previews_are_drawn_for_a_run_a_restart_interrupted(
-    hub, repo_dir, watched, monkeypatch
+    hub, repo_dir, watched, monkeypatch, closed, last_passes
 ):
-    """PixlStash is closed while the trainer works and started again before it
-    ends: the run re-attached still draws each checkpoint's previews."""
-    for profile in _ZIT["fit"]["auto"]:
-        _record_big_previews(hub, profile)
-    monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.5")
+    """PixlStash is closed at some point of a run and started again: each
+    checkpoint still gets its previews, whether the trainer is found working,
+    found ended, or was stopped among the previews."""
     importer = _RecordingImport()
-    parts = dict(
-        notify=_CapturingNotify(),
-        dataset_builder=_make_dataset_builder(),
-        importer=importer,
-    )
-    service = _make_service(hub, repo_dir, lease=StubLease(), **parts)
-    job = _enqueue_resolved(
-        service,
-        _resolve_small(hub),
-        _write_template(repo_dir, steps=4, save_every=2),
-    )
+    service, job = _deferred_run(hub, repo_dir, monkeypatch, importer)
     service.start()
     try:
-        assert _poll_until(
-            lambda: (
-                _job_status(hub, job["uuid"]).status == "running"
-                and _job_status(hub, job["uuid"]).pid is not None
-            )
-        )
+        if closed == "while drawing":
+            assert _poll_until(lambda: len(watched()) == 3)
+        else:
+            _until_training(hub, job)
     finally:
         service.stop()
-    assert _job_status(hub, job["uuid"]).status == "running"
+    row = _job_status(hub, job["uuid"])
+    assert row.completed_at is None and not importer.calls
+    assert row.status == ("completed" if closed == "while drawing" else "running")
 
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0")
-    restarted = _make_service(hub, repo_dir, lease=StubLease(), **parts)
+    restarted = _deferred_service(hub, repo_dir, importer)
+    if closed == "until training had ended":
+        _until_the_trainer_ends(hub, restarted, job)
     restarted.reconcile_on_startup()
     assert _poll_until(lambda: _job_status(hub, job["uuid"]).completed_at)
 
-    assert watched() == ["steps=4", "steps=2", "steps=4"]
-    samples = os.listdir(os.path.join(importer.calls[0][0], "samples"))
-    assert len(samples) == 2
+    assert watched() == ["steps=4", *last_passes]
+    assert [sample.step for sample in read_run(importer.calls[0][0]).samples] == [2, 4]
+    row = _job_status(hub, job["uuid"])
+    assert row.status == "completed", row.error
+    if closed == "until training had ended":
+        assert row.finished_unwatched == 1
     # The spec is kept only until the run has ended.
     assert _poll_until(
         lambda: not os.path.exists(restarted._pending_sidecar_path(job["uuid"]))
     )
+
+
+@pytest.mark.parametrize("ends", ["skipped", "closed again"])
+def test_a_run_found_ended_waits_for_the_gpu_to_draw_its_previews(
+    hub, repo_dir, watched, monkeypatch, ends
+):
+    """Until the GPU is free for them the run can be imported without its
+    previews, and closing PixlStash again leaves them for the next start. The
+    owner's yes to quitting ComfyUI counts for this wait too, and a quit is kept
+    for the run page."""
+    importer = _RecordingImport()
+    service, job = _deferred_run(hub, repo_dir, monkeypatch, importer)
+    service.start()
+    try:
+        _until_training(hub, job)
+    finally:
+        service.stop()
+
+    lease = _WaitingLease()
+    lease.warnings = [{"code": "comfyui_quit", "text": "ComfyUI was quit"}]
+    training_runs.update_run(hub, job["uuid"], comfyui_quit="allowed")
+    restarted = _deferred_service(hub, repo_dir, importer, lease=lease)
+    _until_the_trainer_ends(hub, restarted, job)
+    restarted.reconcile_on_startup()
+    assert lease.acquire_count == 1
+    row = _job_status(hub, job["uuid"])
+    assert (row.status, row.completed_at) == ("completed", None)
+
+    if ends == "skipped":
+        assert restarted.cancel(job["id"]) is True
+        assert _poll_until(lambda: _job_status(hub, job["uuid"]).completed_at)
+        assert len(importer.calls) == 1
+    else:
+        restarted.stop()
+    assert _poll_until(lambda: not restarted._late_previews)
+    assert _poll_until(lambda: lease.release_count)
+    assert watched() == ["steps=4"]
+    row = _job_status(hub, job["uuid"])
+    assert row.status == "completed", row.error
+    assert bool(row.completed_at) == (ends == "skipped")
+    assert lease.events.count("allow_comfyui_quit") == 1
+    assert row.comfyui_quit == "quit"
+    # What is left to draw is drawn from the spec.
+    spec = restarted._pending_sidecar_path(job["uuid"])
+    assert _poll_until(lambda: os.path.exists(spec) == (ends == "closed again"))
 
 
 def test_the_lease_shrinks_to_the_peak_once_the_first_checkpoint_is_saved(
@@ -2558,9 +2648,14 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
     assert _poll_until(lambda: adopted.release_count == 1)
 
 
-def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_dir):
-    """A restart while a finished run draws its previews (or is imported) leaves
-    it completed with no completed_at; the next start's reconcile imports it."""
+@pytest.mark.parametrize("rented", [False, True])
+def test_a_run_trained_but_not_imported_before_a_restart_is_imported(
+    hub, repo_dir, rented
+):
+    """A restart while a finished run is imported leaves it completed with no
+    completed_at; the next start's reconcile imports it. A rented run has no
+    previews to draw here first, so it never asks for this computer's GPU."""
+    lease = StubLease()
     final = os.path.join(repo_dir, "output", "run", "run.safetensors")
     importer = _RecordingImport()
 
@@ -2571,6 +2666,9 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
             )
 
         def is_alive(self, handle):
+            return False
+
+        def resume(self, handle):
             return False
 
         def reconcile(self, handle):
@@ -2587,7 +2685,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         hub,
         _LIBRARY_UUID,
         os.path.dirname(hub.path),
-        request_gpu=StubLease().request,
+        request_gpu=lease.request,
         import_run=importer,
         settle_cover=_no_settle,
         notify=_CapturingNotify(),
@@ -2601,7 +2699,8 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         base_model="m",
         trigger_word="t",
         template_path="unused.json",
-        resolution=_RESOLUTION,
+        resolution={**_RESOLUTION, "previews_deferred": rented},
+        rented={"offer_id": 1} if rented else None,
     )
     training_runs.update_run(
         hub,
@@ -2612,6 +2711,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
 
     service.reconcile_on_startup()
 
+    assert lease.acquire_count == 0
     row = _job_status(hub, job["uuid"])
     assert row.status == "completed" and row.completed_at
     assert [call[0] for call in importer.calls] == [os.path.dirname(final)]

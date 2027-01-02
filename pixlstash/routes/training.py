@@ -1755,6 +1755,14 @@ def create_router(server) -> APIRouter:
             and not job["completed_at"]
         ):
             phase = shown
+        elif (
+            phase == "importing"
+            and lease is not None
+            and lease.state is LeaseState.WAITING
+        ):
+            # Found trained at start-up: it asks for the GPU again, to draw the
+            # previews it misses, before it is imported.
+            phase = "waiting_gpu"
         previews = trainer.preview_progress(info) if phase == "previews" else None
         # A model the trainer has not loaded before is fetched while it loads,
         # by the probe while checking or by the run itself.
@@ -2703,14 +2711,14 @@ def create_router(server) -> APIRouter:
 
     @router.post(
         "/training/jobs/{job_id}/quit-comfyui",
-        summary="Let PixlStash quit ComfyUI for a queued run",
+        summary="Let PixlStash quit ComfyUI for a waiting run",
         response_model=CancelJobResponse,
         description=(
             "The owner's yes, from the run page, to quitting a local ComfyUI "
-            "when only that makes this queued run fit (#2558). PixlStash "
+            "when only that makes this waiting run fit (#2558). PixlStash "
             "quits it once it is idle and the run still needs it, and cannot "
-            "start it again. 404 for an unknown job, 409 unless it is queued. "
-            "Owner-only."
+            "start it again. 404 for an unknown job, 409 unless it is queued "
+            "or waits for the GPU to draw its previews. Owner-only."
         ),
     )
     def quit_comfyui_for_job(job_id: int, request: Request):
@@ -2719,7 +2727,11 @@ def create_router(server) -> APIRouter:
         job = training_runs.get_run(hub, library_uuid, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Training job not found")
-        if job["status"] != "queued":
+        # A trained run waits as well, for the previews a restart left undrawn.
+        if job["status"] != "queued" and not any(
+            lease.job_id == job["uuid"] and lease.state is LeaseState.WAITING
+            for lease in arbiter().leases()
+        ):
             raise HTTPException(status_code=409, detail="That run is not waiting.")
         # The row first, then the lease: the worker asks its lease and then
         # reads the row, so one of the two sees the other's answer.

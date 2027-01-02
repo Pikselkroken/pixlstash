@@ -2648,7 +2648,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("POST", "/api/v1/training/jobs/{job_id}/quit-comfyui"): RoutePolicy(
         _LOCAL,
-        justification="§16.3 lets PixlStash end the owner's local ComfyUI process (terminate) to make room for a queued run; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
+        justification="§16.3 lets PixlStash end the owner's local ComfyUI process (terminate) to make room for a waiting run; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
     ),
     ("DELETE", "/api/v1/training/jobs/{job_id}"): RoutePolicy(
         _LOCAL,

@@ -314,6 +314,9 @@ class TrainingService:
         self._adopted: dict[str, Lease] = {}
         # Runs whose remaining after-training previews were cancelled.
         self._skip_previews: set[str] = set()
+        # The lease of each run found trained at start-up that draws its
+        # previews then, by job uuid, so cancel() can reach it.
+        self._late_previews: dict[str, Lease] = {}
         # One Train longer at a time: it renames files in the run's folder.
         self._train_longer_lock = threading.Lock()
 
@@ -717,11 +720,14 @@ class TrainingService:
             return False
 
         with self._active_lock:
-            drawing = self._active_job_uuid == info["uuid"]
+            late = self._late_previews.get(info["uuid"])
+            drawing = late is not None or self._active_job_uuid == info["uuid"]
         if info["status"] == "completed" and not info["completed_at"] and drawing:
             # Trained, and drawing its deferred previews: stop those and
             # import the run as it is.
             self._skip_previews.add(info["uuid"])
+            if late is not None:
+                late.release(only_waiting=True)
             logger.info("cancel: job %s skips its remaining previews.", info["uuid"])
             return True
 
@@ -852,7 +858,8 @@ class TrainingService:
         resume polling it on the worker thread (a restart must not kill an
         in-flight multi-hour run). If it is dead, finalize from its persisted
         status / on-disk checkpoints (completed → imported to the shelf, else
-        ``error``).
+        ``error``). A completed one that still misses previews deferred to after
+        training draws them first, on a thread of its own.
         """
         if self._disable_background_workers or self._hub is None:
             return
@@ -954,8 +961,100 @@ class TrainingService:
             # A completed run left unimported was watched to its end.
             self._update_job(info["uuid"], finished_unwatched=1)
         progress = backend.reconcile(handle)
+        if self._misses_previews(handle, info, progress):
+            # Completed with no completed_at, as while a watched run draws: a
+            # shutdown from here on leaves it for the next start.
+            self._update_job(info["uuid"], status="completed", step=progress.step)
+            lease = self._request_gpu(
+                self._lease_label(info),
+                info["uuid"],
+                *(self._lease_need(info) or (0, 0)),
+            )
+            with self._active_lock:
+                self._late_previews[info["uuid"]] = lease
+            threading.Thread(
+                target=self._draw_late_previews_and_finalize,
+                args=(backend, handle, info, progress, lease),
+                name=f"TrainingPreviews-{info['uuid'][:8]}",
+                daemon=True,
+            ).start()
+            return
         self._finalize(backend, handle, info, progress)
         self._drop_pending_spec(info["uuid"])
+
+    def _misses_previews(self, handle, info: dict, progress: TrainingProgress) -> bool:
+        """Whether a run found ended at start-up still has previews to draw.
+
+        False as well for a run whose spec is gone: a preview pass is built from
+        it, so such a run is imported as it is. A rented run draws none here.
+        """
+        job_uuid = info["uuid"]
+        return bool(
+            not _rented(info)
+            and progress.status == "completed"
+            and progress.final_checkpoint
+            and self._resolution(job_uuid).get("previews_deferred")
+            and self._undrawn_checkpoints(handle, progress)
+            and self._load_pending_spec(job_uuid)
+        )
+
+    def _draw_late_previews_and_finalize(
+        self,
+        backend: TrainerBackend,
+        handle,
+        info: dict,
+        progress: TrainingProgress,
+        lease: Lease,
+    ) -> None:
+        """Draw the previews a run trained before this start misses, then import it.
+
+        Args:
+            backend: The backend bound to the run.
+            handle: The reconstructed handle.
+            info: Persisted job fields.
+            progress: The run's end, as the adapter reconciled it.
+            lease: The lease asked for the previews; released here.
+        """
+        job_uuid = info["uuid"]
+        try:
+            granted = self._wait_for_gpu(job_uuid, lease)
+            if self._stop.is_set():
+                logger.info(
+                    "Job %s: shut down before its previews were drawn; the next "
+                    "start draws them.",
+                    job_uuid,
+                )
+                return
+            if not granted:
+                logger.info(
+                    "Job %s: its previews were cancelled while waiting for the GPU; "
+                    "importing the run without them.",
+                    job_uuid,
+                )
+            elif not self._after_training(
+                backend, handle, info, progress, lease, _Watch()
+            ):
+                return
+            self._finalize(backend, handle, info, progress)
+        except Exception:
+            logger.exception("Job %s failed while drawing its previews", job_uuid)
+            if self._update_job(
+                job_uuid,
+                status="error",
+                error="Drawing the previews failed after a restart",
+                only_if_status=("completed", "error"),
+            ):
+                self._emit_progress(
+                    job_uuid,
+                    status="error",
+                    message="Drawing the previews failed after a restart",
+                )
+        finally:
+            with self._active_lock:
+                self._late_previews.pop(job_uuid, None)
+                self._skip_previews.discard(job_uuid)
+            lease.release()
+            self._drop_pending_spec(job_uuid)
 
     def _poll_and_finalize_reattached(
         self, backend: TrainerBackend, handle, info: dict, lease: Lease
@@ -1103,24 +1202,14 @@ class TrainingService:
         # 2. Wait for the arbiter: PixlStash yields the card, an idle ComfyUI
         # frees it, and the Tasks tab shows the job waiting until then.
         lease = self._request_gpu(self._lease_label(info), job_uuid, *need)
-        # Read now, not from the claim: Quit ComfyUI now on the run page may
-        # have answered while the dataset was built. It writes the row first
-        # and then looks for this lease, so one of the two sees the other.
-        run = training_runs.get_run_by_uuid(self._hub, job_uuid) or {}
-        if run.get("comfyui_quit") == "allowed":
-            lease.allow_comfyui_quit()
         watch = _Watch()
         backend: TrainerBackend | None = None
         try:
             with self._active_lock:
                 self._waiting = (job_uuid, lease)
-            granted = lease.wait(self._stop)
+            granted = self._wait_for_gpu(job_uuid, lease)
             with self._active_lock:
                 self._waiting = None
-            if any(w.get("code") == "comfyui_quit" for w in lease.warnings):
-                # The run page says, after the run, it can be started again,
-                # cancelled meanwhile or not.
-                self._update_job(job_uuid, comfyui_quit="quit")
             if self._job_status(job_uuid) != "queued":
                 return  # cancelled while it waited
             if not granted:
@@ -1956,8 +2045,8 @@ class TrainingService:
 
         Returns:
             False when a shutdown stopped the previews: the run is left
-            completed and unimported, and the next start's reconcile imports
-            it. True to import now.
+            completed and unimported, and the next start's reconcile draws
+            the rest and imports it. True to import now.
         """
         if progress.status != "completed":
             return True
@@ -1968,10 +2057,11 @@ class TrainingService:
             return True
         # Recorded even on shutdown: only the preview passes wait for a start.
         self._record_run(info["uuid"], handle, progress, lease, watch, resolution)
+        deferred = resolution.get("previews_deferred") and progress.final_checkpoint
         if self._stop.is_set():
-            return True
+            return not deferred
         self._drop_early_saves(info, progress, resolution)
-        if resolution.get("previews_deferred") and progress.final_checkpoint:
+        if deferred:
             try:
                 return self._sample_after_training(
                     backend, handle, info, progress, lease
@@ -2101,31 +2191,7 @@ class TrainingService:
                 return "shutdown"
             return "cancelled" if job_uuid in self._skip_previews else None
 
-        checkpoints = [*progress.checkpoints, progress.final_checkpoint]
-        # A run trained longer already has the previews it drew before then. One
-        # stopped before it drew them has none, so those steps are drawn now.
-        done = info.get("continued_from_step")
-        drawn: set[int] = (
-            set()
-            if done is None
-            else {
-                sample.step
-                for sample in read_run(handle.save_root).samples
-                if sample.step <= done
-            }
-        )
-        for path in checkpoints:
-            # The final is ``<job_name>.safetensors``, with no step to read: a
-            # job name ending in digits would otherwise read as one.
-            match = (
-                None
-                if path == progress.final_checkpoint
-                else _CHECKPOINT_STEP_RE.search(os.path.basename(path))
-            )
-            step = int(match.group(1)) if match else int(progress.step)
-            if step in drawn:
-                continue  # the final can share its step with the last save
-            drawn.add(step)
+        for step, path in self._undrawn_checkpoints(handle, progress):
             if stop() is not None:
                 break
             pass_dir = os.path.join(handle.work_dir, "after", str(step))
@@ -2172,13 +2238,40 @@ class TrainingService:
                 self._remove_tree(pass_dir)
         if stop() == "shutdown":
             logger.info(
-                "Job %s: previews stopped by shutdown; it is imported on the next "
-                "start.",
+                "Job %s: previews stopped by shutdown; the next start draws the "
+                "rest and imports it.",
                 job_uuid,
             )
             return False
         self._note_phase(job_uuid, "importing")
         return True
+
+    @staticmethod
+    def _undrawn_checkpoints(
+        handle, progress: TrainingProgress
+    ) -> list[tuple[int, str]]:
+        """``(step, path)`` of each kept checkpoint the run has no previews of.
+
+        A run whose previews were deferred draws none while it trains, so what
+        its folder holds was drawn after training: before it was trained longer,
+        or before a shutdown stopped the rest.
+        """
+        drawn = {sample.step for sample in read_run(handle.save_root).samples}
+        undrawn = []
+        for path in [*progress.checkpoints, progress.final_checkpoint]:
+            # The final is ``<job_name>.safetensors``, with no step to read: a
+            # job name ending in digits would otherwise read as one.
+            match = (
+                None
+                if path == progress.final_checkpoint
+                else _CHECKPOINT_STEP_RE.search(os.path.basename(path))
+            )
+            step = int(match.group(1)) if match else int(progress.step)
+            if step in drawn:
+                continue  # the final can share its step with the last save
+            drawn.add(step)
+            undrawn.append((step, path))
+        return undrawn
 
     @staticmethod
     def _move_samples(from_root: str, to_root: str) -> None:
@@ -2424,6 +2517,26 @@ class TrainingService:
                 "Job %s has no readable memory profile: %s", info.get("uuid"), exc
             )
             return None
+
+    def _wait_for_gpu(self, job_uuid: str, lease: Lease) -> bool:
+        """Wait for *lease*, with the owner's answer about quitting ComfyUI.
+
+        Returns:
+            True when it was granted, False when it was cancelled or PixlStash
+            is closing.
+        """
+        # Read now, not from the caller's copy: Quit ComfyUI now may have
+        # answered meanwhile. It writes the row first and then looks for this
+        # lease, so one of the two sees the other.
+        run = training_runs.get_run_by_uuid(self._hub, job_uuid) or {}
+        if run.get("comfyui_quit") == "allowed":
+            lease.allow_comfyui_quit()
+        granted = lease.wait(self._stop)
+        if any(w.get("code") == "comfyui_quit" for w in lease.warnings):
+            # The run page says, after the run, it can be started again,
+            # cancelled meanwhile or not.
+            self._update_job(job_uuid, comfyui_quit="quit")
+        return granted
 
     @staticmethod
     def _lease_label(info: dict) -> str:
@@ -2876,12 +2989,13 @@ class TrainingService:
         """Forget the pending spec of a job that has ended.
 
         A job still queued at shutdown runs on the next start, and one still
-        training is re-attached then and draws its deferred previews from the
-        spec, so both keep it.
+        training or drawing its deferred previews draws them then from the
+        spec, so each keeps it.
         """
-        if self._job_status(job_uuid) in (
-            "queued",
-            *training_runs.UNFINISHED_STATUSES,
+        run = training_runs.get_run_by_uuid(self._hub, job_uuid) or {}
+        status = run.get("status")
+        if status in ("queued", *training_runs.UNFINISHED_STATUSES) or (
+            status == "completed" and not run.get("completed_at")
         ):
             return
         with self._pending_specs_lock:

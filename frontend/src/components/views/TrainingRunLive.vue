@@ -699,6 +699,7 @@ import { gbTenths, pronounOf, roleText } from "../../utils/trainingPlan.js";
 import { reducedMotion } from "../../utils/reducedMotion.js";
 import {
   baseMarkOf,
+  canSkipPreviews,
   failureText,
   FOLDER_RUN_STATUS,
   folderRunLive,
@@ -811,10 +812,8 @@ const Meter = defineComponent({
 const columns = computed(() => live.value?.columns ?? []);
 
 const isLive = computed(() => isBusyJob(live.value));
-// While it draws its deferred previews, the cancel skips the rest of them and
-// imports the run as it is; once it is importing there is nothing to stop.
 const canStop = computed(
-  () => LIVE_STATUSES.includes(live.value?.status) || live.value?.phase === "previews",
+  () => LIVE_STATUSES.includes(live.value?.status) || canSkipPreviews(live.value),
 );
 const busy = computed(() => ["previews", "saving", "importing"].includes(live.value?.phase));
 // A run that has ended and kept a step can train on from it; the popover

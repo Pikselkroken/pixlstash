@@ -29,8 +29,11 @@ if it was in an ``adapter_stack`` that leaves the same hole Forget and Delete
 leave, so the merge calls
 :func:`~pixlstash.services.stack_detector.repair_stacks` for it. The stack is
 not inherited by the survivor: that row may be in a run of its own, and a model
-belongs to one. An import may be filling that stack, so a merge waits for
-:data:`~pixlstash.services.model_mover.SHELF_IO_LOCK` first.
+belongs to one. An import may be filling that stack, so a merge needs
+:data:`~pixlstash.services.model_mover.SHELF_IO_LOCK`. While a move or an import
+holds it the merge is not done: waiting would keep a task-runner worker busy for
+as long as gigabytes take to copy. The digest is handed back to the finder,
+which queues the merge once the shelf is free.
 """
 
 from __future__ import annotations
@@ -49,16 +52,18 @@ from pixlstash.utils.path_utils import open_unchanged
 
 logger = get_logger(__name__)
 
-# How often a merge waiting for the shelf checks whether it was cancelled.
-_CANCEL_CHECK_S = 1.0
-
 
 class CheckpointHashTask(BaseTask):
     """Hash a small batch of registered checkpoints and store the result."""
 
     BATCH_SIZE = 4
 
-    def __init__(self, hub: HubDatabase, checkpoints: list[tuple[int, str, int, int]]):
+    def __init__(
+        self,
+        hub: HubDatabase,
+        checkpoints: list[tuple[int, str, int, int]],
+        digests: dict[int, str] | None = None,
+    ):
         """Initialise the task.
 
         Args:
@@ -66,6 +71,8 @@ class CheckpointHashTask(BaseTask):
             checkpoints: ``(model_id, absolute_path, file_size, file_mtime)``
                 for each file to hash, the size and mtime being the ones the
                 scan recorded for that path.
+            digests: The digest by model id of each file an earlier task read
+                but could not merge. Such a file is checked, not read again.
         """
         super().__init__(
             task_type="CheckpointHashTask",
@@ -73,6 +80,7 @@ class CheckpointHashTask(BaseTask):
         )
         self._hub = hub
         self._checkpoints = checkpoints
+        self._digests = digests or {}
 
     @property
     def priority(self) -> TaskPriority:
@@ -83,13 +91,17 @@ class CheckpointHashTask(BaseTask):
         hashed = 0
         merged = 0
         deferred: list[int] = []
+        shelf_busy: dict[int, str] = {}
         for checkpoint_id, path, size, mtime_ns in self._checkpoints:
             # Read from the descriptor the recorded size and mtime were checked
             # on, so a link repointed since the scan is not followed to another
             # file.
             try:
                 with open_unchanged(path, size, mtime_ns) as handle:
-                    digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                    digest = (
+                        self._digests.get(checkpoint_id)
+                        or hashlib.file_digest(handle, "sha256").hexdigest()
+                    )
             except OSError as exc:
                 logger.warning(
                     "Could not hash checkpoint %s at %s: %s. Leaving sha256 NULL "
@@ -103,12 +115,17 @@ class CheckpointHashTask(BaseTask):
                 continue
             outcome = self._store(checkpoint_id, path, digest, size, deferred)
             if outcome is None:
-                break
-            if outcome:
+                shelf_busy[checkpoint_id] = digest
+            elif outcome:
                 merged += 1
             else:
                 hashed += 1
-        return {"hashed": hashed, "merged": merged, "deferred": deferred}
+        return {
+            "hashed": hashed,
+            "merged": merged,
+            "deferred": deferred,
+            "shelf_busy": shelf_busy,
+        }
 
     def _store(
         self,
@@ -122,33 +139,32 @@ class CheckpointHashTask(BaseTask):
 
         Returns:
             True when the write collided and the two rows were merged, None when
-            the task was cancelled while the merge waited for the shelf.
+            they have to be but a move or an import holds the shelf.
         """
         hashed_at = datetime.now(timezone.utc).isoformat()
         with self._hub.transaction() as conn:
             if self._write_digest(conn, checkpoint_id, digest, hashed_at, size):
                 return False
-        logger.info(
-            "Checkpoint %s at %s hashes to %s, which is already registered. "
-            "Merging the two rows.",
-            checkpoint_id,
-            path,
-            digest,
-        )
-        # Outside the transaction above: an import holds the slot while it
-        # writes to the hub, so waiting for it inside one would block both.
-        while not SHELF_IO_LOCK.acquire(timeout=_CANCEL_CHECK_S):
-            if self._cancel_event.is_set():
-                logger.info(
-                    "Checkpoint %s was not merged: the task was cancelled while "
-                    "a move or an import held the shelf. The row keeps sha256 "
-                    "NULL and is hashed again later.",
-                    checkpoint_id,
-                )
-                return None
+        if not SHELF_IO_LOCK.acquire(blocking=False):
+            logger.info(
+                "Checkpoint %s at %s hashes to %s, which is already registered. "
+                "A move or an import holds the shelf, so the two rows are merged "
+                "after it.",
+                checkpoint_id,
+                path,
+                digest,
+            )
+            return None
         try:
+            logger.info(
+                "Checkpoint %s at %s hashes to %s, which is already registered. "
+                "Merging the two rows.",
+                checkpoint_id,
+                path,
+                digest,
+            )
             with self._hub.transaction() as conn:
-                # Tried again first: the other row may have gone in the wait.
+                # Tried again first: the other row may have gone since.
                 if self._write_digest(conn, checkpoint_id, digest, hashed_at, size):
                     return False
                 return self._merge(

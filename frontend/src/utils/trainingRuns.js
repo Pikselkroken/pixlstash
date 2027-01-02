@@ -19,6 +19,15 @@ export function isBusyJob(job) {
   return job.status === "completed" && !job.completed_at;
 }
 
+/**
+ * True while a trained run draws its previews or waits for the GPU to: a cancel
+ * skips them and imports the run. Once it is importing (or before the live view
+ * says which) there is nothing to stop.
+ */
+export function canSkipPreviews(job) {
+  return job?.status === "completed" && ["waiting_gpu", "previews"].includes(job.phase);
+}
+
 /** True when the run wrote the bare final file that confirms it finished. */
 export function hasBareFinal(run) {
   return (run?.checkpoints || []).some((cp) => cp.step === null);
@@ -155,6 +164,7 @@ export function jobStatus(job) {
     case "completed":
       // Only the live view knows which: a job summary carries no phase.
       if (job.completed_at) return "Trained by PixlStash";
+      if (job.phase === "waiting_gpu") return "Waiting for the GPU";
       if (job.phase === "previews") return "Generating previews";
       if (job.phase === "importing") return "Importing to the shelf";
       return "Finishing";

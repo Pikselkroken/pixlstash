@@ -291,76 +291,80 @@ class TestCollisionIsAMerge:
             is None
         )
 
-    def test_a_merge_waits_while_an_import_holds_the_shelf(self, hub, tmp_path):
-        # The losing row may be in the stack a running import is filling (#3990).
+    @pytest.mark.parametrize(
+        "meanwhile", ["nothing", "other row deleted", "file rewritten"]
+    )
+    def test_a_merge_held_up_by_an_import_is_done_after_it(
+        self, hub, tmp_path, monkeypatch, meanwhile
+    ):
+        """The losing row may be in the stack a running import is filling
+        (#3990). A long import must not keep a worker, nor cost a second read."""
         first = write_model(tmp_path / "one" / "a.safetensors")
         second = write_model(tmp_path / "two" / "b.safetensors")
         first_id = register(hub, first)
-        second_id = register(hub, second)
         CheckpointHashTask(hub, [queued(hub, first_id, first)]).run()
-        task = CheckpointHashTask(hub, [queued(hub, second_id, second)])
-        worker = threading.Thread(target=task.run, daemon=True)
+        second_id = register(hub, second)
+        finder = MissingCheckpointHashFinder(hub)
+        held_up = finder.find_task()
+        worker = threading.Thread(target=held_up.run, daemon=True)
 
         with SHELF_IO_LOCK:
             worker.start()
-            worker.join(timeout=0.5)
-            assert worker.is_alive()
-            # The import goes on writing: the wait holds no hub transaction.
+            worker.join(timeout=5)
+            waited = worker.is_alive()
+        # Ended before the assertion, so a failure cannot close the hub under it.
+        worker.join(timeout=30)
+        assert not waited, "the task waited for the import"
+
+        with SHELF_IO_LOCK:
+            finder.on_task_complete(held_up, None)
+            assert [row["id"] for row in rows(hub)] == [first_id, second_id]
+            assert finder.find_task() is None
+            # Another checkpoint is hashed while the import still runs.
+            other = write_model(tmp_path / "three" / "c.safetensors", b"another")
+            other_id = register(hub, other)
+            task = finder.find_task()
+            assert task.params["checkpoint_ids"] == [other_id]
+            task.run()
+            finder.on_task_complete(task, None)
+
+        if meanwhile == "other row deleted":
+            with hub.transaction() as conn:
+                conn.execute("DELETE FROM model_file WHERE model_id = ?", (first_id,))
+                conn.execute("DELETE FROM model WHERE id = ?", (first_id,))
+        if meanwhile == "file rewritten":
+            write_model(second, b"what a rescan found there, under the same id")
             with hub.transaction() as conn:
                 conn.execute(
-                    "UPDATE model SET display_name = 'Kept' WHERE id = ?", (second_id,)
+                    "UPDATE model SET file_size = ? WHERE id = ?",
+                    (second.stat().st_size, second_id),
                 )
-            assert len(rows(hub)) == 2
+                conn.execute(
+                    "UPDATE model_file SET file_mtime = ? WHERE model_id = ?",
+                    (second.stat().st_mtime_ns, second_id),
+                )
+        reads = []
+        file_digest = hashlib.file_digest
+        monkeypatch.setattr(
+            checkpoint_hash_task.hashlib,
+            "file_digest",
+            lambda *args: reads.append(1) or file_digest(*args),
+        )
+        task = finder.find_task()
+        task.run()
+        finder.on_task_complete(task, None)
 
-        worker.join(timeout=30)
-        assert task.result == {"hashed": 0, "merged": 1, "deferred": []}
-        assert [(r["id"], r["display_name"]) for r in rows(hub)] == [(first_id, "Kept")]
-
-    @pytest.mark.parametrize("meanwhile", ["cancelled", "other row deleted"])
-    def test_what_happens_during_the_wait_decides_the_merge(
-        self, hub, tmp_path, monkeypatch, meanwhile
-    ):
-        first = write_model(tmp_path / "one" / "a.safetensors")
-        second = write_model(tmp_path / "two" / "b.safetensors")
-        first_id = register(hub, first)
-        second_id = register(hub, second)
-        CheckpointHashTask(hub, [queued(hub, first_id, first)]).run()
-        task = CheckpointHashTask(hub, [queued(hub, second_id, second)])
-
-        class BusyOnce:
-            """The shelf's lock, held by something else for the first try."""
-
-            tries = 0
-
-            def acquire(self, timeout):
-                self.tries += 1
-                if self.tries > 1:
-                    return True
-                if meanwhile == "cancelled":
-                    task.on_cancel()
-                else:
-                    with hub.transaction() as conn:
-                        conn.execute(
-                            "DELETE FROM model_file WHERE model_id = ?", (first_id,)
-                        )
-                        conn.execute("DELETE FROM model WHERE id = ?", (first_id,))
-                return False
-
-            def release(self):
-                pass
-
-        monkeypatch.setattr(checkpoint_hash_task, "SHELF_IO_LOCK", BusyOnce())
-        result = task.run()
-
-        hashes = {row["id"]: row["sha256"] for row in rows(hub)}
         digest = hashlib.sha256(second.read_bytes()).hexdigest()
-        if meanwhile == "cancelled":
-            # Left as it was, so the next start hashes it again.
-            assert result == {"hashed": 0, "merged": 0, "deferred": []}
-            assert hashes == {first_id: digest, second_id: None}
-        else:
-            assert result == {"hashed": 1, "merged": 0, "deferred": []}
+        hashes = {row["id"]: row["sha256"] for row in rows(hub)}
+        hashes.pop(other_id)
+        assert finder.find_task() is None
+        assert len(reads) == (1 if meanwhile == "file rewritten" else 0)
+        if meanwhile == "nothing":
+            assert hashes == {first_id: digest}
+        elif meanwhile == "other row deleted":
             assert hashes == {second_id: digest}
+        else:
+            assert hashes[second_id] == digest != hashes[first_id]
 
     def test_the_merge_keeps_what_only_the_dropped_row_knew(self, hub, tmp_path):
         first = write_model(tmp_path / "one" / "a.safetensors")

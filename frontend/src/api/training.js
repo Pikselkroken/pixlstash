@@ -114,7 +114,7 @@ export function cancelTrainingJob(jobId) {
   return unwrap(apiClient.post(`/training/jobs/${jobId}/cancel`, {}));
 }
 
-/** Let PixlStash quit a local ComfyUI so this queued run fits (#2558). */
+/** Let PixlStash quit a local ComfyUI so this waiting run fits (#2558). */
 export function quitComfyuiForTrainingJob(jobId) {
   return unwrap(apiClient.post(`/training/jobs/${jobId}/quit-comfyui`, {}));
 }

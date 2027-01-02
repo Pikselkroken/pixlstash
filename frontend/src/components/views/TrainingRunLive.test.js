@@ -694,6 +694,27 @@ describe("TrainingRunLive", () => {
     expect(cancelTrainingJob).toHaveBeenCalledWith(7);
   });
 
+  it("offers a trained run that waits for the GPU to quit ComfyUI or skip its previews", async () => {
+    const comfyui = { kept_mb: 1638, short_mb: 700, can_quit: true, busy: false, allowed: false };
+    const wrapper = await open(
+      payload({
+        status: "completed",
+        phase: "waiting_gpu",
+        step: 1500,
+        completed_at: null,
+        waiting: { code: "vram", text: "Needs ComfyUI closed", comfyui },
+      }),
+    );
+    expect(wrapper.find(".trl-status").text()).toContain("Waiting for the GPU");
+    expect(wrapper.find('[data-testid="trl-quit-comfyui"]').exists()).toBe(true);
+    cancelTrainingJob.mockResolvedValue({ status: "cancelled" });
+    const skip = wrapper.findAll(".app-btn").find((b) => b.text() === "Skip previews");
+    expect(skip).toBeDefined();
+    await skip.trigger("click");
+    await flushPromises();
+    expect(cancelTrainingJob).toHaveBeenCalledWith(7);
+  });
+
   it("says a run waits for ComfyUI to be closed, and offers to quit it (#2558)", async () => {
     const waitingOn = (comfyui) =>
       payload({

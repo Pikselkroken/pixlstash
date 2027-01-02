@@ -35,7 +35,7 @@ from fastapi.testclient import TestClient
 
 from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.resources import comfyui_tenant
-from pixlstash.resources.arbiter import Tenant, arbiter
+from pixlstash.resources.arbiter import LeaseKind, LeaseState, Tenant, arbiter
 from pixlstash.routes import training as training_routes
 from pixlstash.routes.training import _redact_host_paths
 from pixlstash.training import preset_updates, presets
@@ -1179,6 +1179,8 @@ def test_a_runs_snapshot_reads_back_and_exports_what_it_trained_on():
         for name, data in (("image_00001.png", kept), ("image_00002.png", changed)):
             with open(os.path.join(dataset, name), "wb") as fh:
                 fh.write(data)
+        # A ZIP cannot hold a date before 1980; the image is still in the download.
+        os.utime(os.path.join(dataset, "image_00001.png"), (86400, 86400))
         training_runs.update_run(hub, job_uuid, dataset_snapshot_path=dataset)
         dataset_snapshots.record_snapshot(
             hub,
@@ -1411,6 +1413,48 @@ def test_a_run_that_fits_only_with_comfyui_quit_says_so_and_takes_the_answer():
         body = owner.get(f"/training/jobs/{done_id}/live").json()
         assert body["comfyui_quit"] == {"at": "2026-10-26T09:00:00+00:00"}
     finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_trained_run_waiting_to_draw_its_previews_can_quit_comfyui():
+    """A run found trained at start-up asks for the GPU again, for the previews
+    it misses. While it waits the view says so and the owner's yes is taken as
+    for a queued run; once it has the card there is nothing to say yes to."""
+    temp_dir, owner, server, _ = _setup()
+    leases = []
+    try:
+        job_id, job_uuid, _, _ = _live_run(server, temp_dir, status="completed")
+        quit_url = f"/training/jobs/{job_id}/quit-comfyui"
+        assert owner.post(quit_url).status_code == 409, "it is being imported"
+
+        # The card is someone else's, so the run's lease has to wait.
+        for tenant, fields in (
+            (Tenant.PIXLSTASH, {"kind": LeaseKind.EXCLUSIVE}),
+            (Tenant.AITOOLKIT, {"job_id": job_uuid}),
+        ):
+            leases.append(
+                arbiter().request(tenant, "previews", device="test-card", **fields)
+            )
+        holder, lease = leases
+        assert lease.state is LeaseState.WAITING
+        live = owner.get(f"/training/jobs/{job_id}/live").json()
+        assert (live["status"], live["phase"]) == ("completed", "waiting_gpu")
+        assert live["waiting"]["code"] == "exclusive_held"
+
+        r = owner.post(quit_url)
+        assert r.status_code == 200, r.text
+        assert lease.quit_comfyui is True
+        run = training_runs.get_run_by_uuid(server.vault.hub, job_uuid)
+        assert run["comfyui_quit"] == "allowed"
+
+        holder.release()
+        assert lease.wait(timeout=10)
+        live = owner.get(f"/training/jobs/{job_id}/live").json()
+        assert live["phase"] == "importing"
+        assert owner.post(quit_url).status_code == 409
+    finally:
+        for held in leases:
+            held.release()
         _teardown(temp_dir, server)
 
 

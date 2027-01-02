@@ -261,6 +261,7 @@ import { saveFileAs } from "../../utils/downloadFile";
 import { formatModelSize } from "../../utils/modelShelf";
 import {
   baseOf,
+  canSkipPreviews,
   defaultDestination,
   failureText,
   importDestinations,
@@ -322,13 +323,11 @@ const status = computed(() => {
   return "finished";
 });
 
-// Not while it is already stopping: a second cancel says nothing new. A
-// trained run's cancel skips its remaining previews; once it is importing (or
-// before the live view says which) there is nothing to stop.
+// Not while it is already stopping: a second cancel says nothing new.
 const canStop = computed(() => {
   const job = current.value.job;
   if (!current.value.live || !job || job.status === "stopping") return false;
-  return job.status !== "completed" || job.phase === "previews";
+  return job.status !== "completed" || canSkipPreviews(job);
 });
 const reason = computed(() => failureText(current.value.job));
 const showFull = ref(false);

@@ -194,10 +194,13 @@ describe("the rail's training card", () => {
     expect(cancelTrainingJob).toHaveBeenCalledWith(7);
   });
 
-  it("skips a trained run's previews without asking: the model is kept", async () => {
+  it.each([
+    ["while they are drawn", "previews"],
+    ["while they wait for the GPU", "waiting_gpu"],
+  ])("skips a trained run's previews %s without asking: the model is kept", async (_when, phase) => {
     setActivePinia(createPinia());
-    const trained = { ...card, job: { ...card.job, status: "completed", phase: "previews" } };
-    getTrainingJobLive.mockResolvedValue({ ...live, status: "completed", phase: "previews" });
+    const trained = { ...card, job: { ...card.job, status: "completed", phase } };
+    getTrainingJobLive.mockResolvedValue({ ...live, status: "completed", phase });
     cancelTrainingJob.mockResolvedValue({});
     const wrapper = mount(ModelsRailRun, { props: { card: trained }, global: { stubs } });
     mounted.push(wrapper);

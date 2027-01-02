@@ -95,6 +95,7 @@ describe("whether the worker is done with a job (#2291)", () => {
   it("names what a trained run is still doing", () => {
     const job = { status: "completed", completed_at: null };
     expect(jobStatus(job)).toBe("Finishing");
+    expect(jobStatus({ ...job, phase: "waiting_gpu" })).toBe("Waiting for the GPU");
     expect(jobStatus({ ...job, phase: "previews" })).toBe("Generating previews");
     expect(jobStatus({ ...job, phase: "importing" })).toBe("Importing to the shelf");
     expect(jobStatus({ ...job, completed_at: DONE_AT })).toBe("Trained by PixlStash");
