@@ -52,6 +52,7 @@ from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
+    DERIVED_MEDIA_KINDS,
     STORYBOARD_FRAMES,
     STORYBOARD_TILE_HEIGHT,
     THUMBNAIL_DIR_NAME,
@@ -1467,6 +1468,38 @@ def test_a_storyboard_is_carried_even_without_a_thumbnail(tmp_path):
     assert os.path.isfile(ImageUtils.derived_media_path(root, "b.mp4", "storyboard"))
 
 
+def test_what_a_share_link_is_sent_moves_and_goes_with_its_picture(tmp_path):
+    root = str(tmp_path)
+    kinds = [kind for kind in DERIVED_MEDIA_KINDS if kind.startswith("shared-")]
+    assert len(kinds) == 5
+
+    def cached(stored):
+        paths = [ImageUtils.derived_media_path(root, stored, kind) for kind in kinds]
+        return [path for path in paths if os.path.isfile(path)]
+
+    for kind in kinds:
+        ImageUtils.write_derived_media_bytes(root, "a/clip.mp4", kind, b"shared")
+    ImageUtils.carry_derived_media(root, "a/clip.mp4", "b/clip.mp4")
+    assert (len(cached("a/clip.mp4")), len(cached("b/clip.mp4"))) == (0, 5)
+    ImageUtils.remove_thumbnail(root, "b/clip.mp4")
+    assert cached("b/clip.mp4") == []
+
+
+@pytest.mark.parametrize("event", ["new_thumbnail", "another_picture_moved_there"])
+def test_a_share_links_old_thumbnail_goes_when_the_picture_changes(tmp_path, event):
+    root = str(tmp_path)
+    old = ImageUtils.write_derived_media_bytes(
+        root, "b.png", "shared-thumbnail", b"of the picture that was here"
+    )
+    if event == "new_thumbnail":
+        ImageUtils.write_thumbnail_bytes(root, "b.png", b"new")
+    else:
+        ImageUtils.write_thumbnail_bytes(root, "a.png", b"new")
+        assert ImageUtils.carry_thumbnail(root, "a.png", "b.png") is True
+    assert Path(ImageUtils.get_thumbnail_path(root, "b.png")).read_bytes() == b"new"
+    assert not os.path.exists(old)
+
+
 # ---------------------------------------------------------------------------
 # The route, on one shared server
 # ---------------------------------------------------------------------------
@@ -1853,13 +1886,14 @@ def test_describe_names_the_codec_or_the_container(tmp_path):
 def test_backups_leave_the_video_copies_out(tmp_path):
     assert library_backup_service._VIDEO_COPY_DIR == VIDEO_COPY_DIR
     root = str(tmp_path)
-    copy = ImageUtils.video_copy_path(root, 3)
-    os.makedirs(os.path.dirname(copy))
-    Path(copy).write_bytes(b"copy")
+    copies = [ImageUtils.video_copy_path(root, 3, c) for c in (True, False)]
+    os.makedirs(os.path.dirname(copies[0]))
+    for copy in copies:
+        Path(copy).write_bytes(b"copy")
     thumb = ImageUtils.write_thumbnail_bytes(root, "clip.mp4", b"thumb")
     payload = [path for path, _ in library_backup_service._library_files(root)]
     assert thumb in payload
-    assert copy not in payload
+    assert not set(copies) & set(payload)
 
 
 def _sound_clip(server, tmp_path, name="s.mp4", sound=True) -> int:
@@ -1888,7 +1922,7 @@ def _make_copy(client, pic) -> str:
     r = client.post(COPY.format(id=pic), json={"confirm": True})
     assert r.status_code == 200, r.text
     assert _until_settled(client, pic)["state"] == "ready"
-    return ImageUtils.video_copy_path(client.server.vault.image_root, pic)
+    return ImageUtils.video_copy_path(client.server.vault.image_root, pic, True)
 
 
 @pytest.fixture
@@ -1929,7 +1963,7 @@ def test_a_copy_goes_none_preparing_ready_and_serves_ranges(copier, server, tmp_
     assert r.headers["content-type"] == "video/mp4"
     assert len(r.content) == 100
     row = _row(server, pic)
-    path = ImageUtils.video_copy_path(server.vault.image_root, pic)
+    path = ImageUtils.video_copy_path(server.vault.image_root, pic, True)
     assert row.bytes == os.path.getsize(path) and row.pixel_frames == 10 * 64 * 32
     # Already made: answered, not made again.
     again = copier.post(COPY.format(id=pic), json={"confirm": False}).json()
@@ -1981,6 +2015,25 @@ def test_a_missing_copy_file_counts_as_none(copier, server, tmp_path):
     os.remove(_make_copy(copier, pic))
     assert copier.get(COPY_FILE.format(id=pic)).status_code == 404
     assert _row(server, pic) is None
+
+
+def test_an_older_copy_left_for_share_links_is_not_the_rows_copy(
+    copier, server, tmp_path
+):
+    """An older version makes its copy under the other name and leaves this one."""
+    pic = _sound_clip(server, tmp_path)
+    left = _make_copy(copier, pic)
+    made = ImageUtils.video_copy_path(server.vault.image_root, pic, False)
+    os.replace(left, made)
+    Path(left).write_bytes(b"older")
+    visitor = _mint(
+        copier, scope="READ", resource_type="picture", resource_id=pic, watermark=False
+    )
+    refused = TestClient(server.api).get(
+        COPY_FILE.format(id=pic), headers={"Authorization": f"Bearer {visitor}"}
+    )
+    assert refused.status_code == 404
+    assert copier.get(COPY_FILE.format(id=pic)).content == Path(made).read_bytes()
 
 
 def test_a_failed_copy_is_reported_once(copier, server, tmp_path, monkeypatch):
@@ -2064,6 +2117,7 @@ def test_startup_sweeps_temp_and_orphaned_copy_files(copier, server, tmp_path):
     leftovers = [
         os.path.join(folder, ffmpeg_utils.COPY_TMP_PREFIX + "abc.mp4"),
         os.path.join(folder, "987654.mp4"),
+        os.path.join(folder, "987654-checked.mp4"),
     ]
     strangers = [os.path.join(folder, name) for name in ("notes.txt", "mine.mp4")]
     for path in leftovers + strangers:
@@ -2308,7 +2362,7 @@ def test_a_queued_copy_never_starts_after_a_clear(
         release.set()
     _thumbnails._copy_executor.submit(lambda: None).result(timeout=30)
     root = server.vault.image_root
-    assert started == [ImageUtils.video_copy_path(root, first)]
+    assert started == [ImageUtils.video_copy_path(root, first, True)]
 
 
 def test_shutdown_cancels_queued_copies_too(server, monkeypatch):

@@ -300,17 +300,22 @@ def test_a_re_encoded_picture_is_sent_with_nosniff(env):
 @pytest.fixture
 def turned_png_files(env):
     """The turned PNG's stored file and where the picture route caches its
-    plain and watermarked renders, neither of which is there before or after
-    the test."""
+    plain and watermarked renders for a share link's recipient, neither of
+    which is there before or after the test."""
     stored = env.server.vault.db.run_immediate_read_task(
         lambda session: session.get(Picture, env.ids["turned_png"]).file_path
     )
     root = env.server.vault.image_root
     files = SimpleNamespace(
         source=env.server.vault.library_picture_path(stored),
-        oriented=ImageUtils.render_cache_path(root, stored, ORIENTED_CACHE_SUFFIX),
-        watermarked=ImageUtils.render_cache_path(root, stored, WATERMARK_CACHE_SUFFIX),
+        oriented=ImageUtils.render_cache_path(
+            root, stored, ORIENTED_CACHE_SUFFIX, shared=True
+        ),
+        watermarked=ImageUtils.render_cache_path(
+            root, stored, WATERMARK_CACHE_SUFFIX, shared=True
+        ),
     )
+    os.makedirs(os.path.dirname(files.oriented), exist_ok=True)
     renders = (files.oriented, files.watermarked)
     for path in renders:
         if os.path.exists(path):

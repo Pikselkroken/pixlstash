@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """prewarm_watermark_cache.py - Pre-generate watermarked image files for the demo.
 
-Visits every picture through a share token so the server writes
-{stem}_watermarked-v3.{ext} files next to the originals. Those files are then
-picked up by the Dockerfile.demo COPY step and baked into the image, meaning
-first-time visitors get instant image loads rather than waiting for PIL to
-decode and re-encode each file.
+Visits every picture through a share token so the server writes the watermarked
+files it sends share links' recipients, in .pixlstash-thumbnails/shared/ of the
+library folder. Those files are then picked up by the Dockerfile.demo COPY step
+and baked into the image, meaning first-time visitors get instant image loads
+rather than waiting for PIL to decode and re-encode each file.
 
 Usage:
     # 1. Start the server against demo data:

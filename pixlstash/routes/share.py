@@ -123,14 +123,17 @@ def create_router(server) -> APIRouter:
         )
 
         # Turned with no watermark, the render is the same for every link, so
-        # a plain link reads and fills the picture route's cache of it, valid
-        # while at least as new as the picture. A watermarked link renders
-        # every time and reads no cache. None for a reference-folder picture,
-        # which renders per request.
+        # a plain link reads and fills the picture route's cache of it for
+        # recipients, valid while at least as new as the picture. A
+        # watermarked link renders every time and reads no cache. None for a
+        # reference-folder picture, which renders per request.
         cache_path = None
         if needs_transpose and not (transcoded or apply_wm):
             cache_path = ImageUtils.render_cache_path(
-                server.vault.image_root, pic.file_path, ORIENTED_CACHE_SUFFIX
+                server.vault.image_root,
+                pic.file_path,
+                ORIENTED_CACHE_SUFFIX,
+                shared=True,
             )
         if cache_path and os.path.isfile(cache_path):
             try:

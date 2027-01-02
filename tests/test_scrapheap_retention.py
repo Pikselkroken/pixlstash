@@ -1979,8 +1979,11 @@ def test_delete_forever_keeps_a_file_a_live_picture_still_names(server, tmp_path
         delete_resp = client.delete(f"/pictures/{pid}")
         assert delete_resp.status_code == 200, delete_resp.text
     image_root = server.vault.image_root
-    for pid in (binned_id, live_id):
-        copy_path = ImageUtils.video_copy_path(image_root, pid)
+    copies = {
+        pid: [ImageUtils.video_copy_path(image_root, pid, c) for c in (True, False)]
+        for pid in (binned_id, live_id)
+    }
+    for copy_path in copies[binned_id] + copies[live_id]:
         os.makedirs(os.path.dirname(copy_path), exist_ok=True)
         open(copy_path, "wb").close()
 
@@ -1989,8 +1992,8 @@ def test_delete_forever_keeps_a_file_a_live_picture_still_names(server, tmp_path
     assert _get_picture(server, live_id) is not None
     assert os.path.isfile(shared_path), "the live picture lost its file"
     assert _ledger_flags_for(server, shared_path) == [False]
-    assert not os.path.exists(ImageUtils.video_copy_path(image_root, binned_id))
-    assert os.path.isfile(ImageUtils.video_copy_path(image_root, live_id))
+    assert not any(os.path.exists(path) for path in copies[binned_id])
+    assert all(os.path.isfile(path) for path in copies[live_id])
     assert _get_picture(server, other_id) is None
     assert not os.path.isfile(other_path)
 

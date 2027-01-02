@@ -29,6 +29,7 @@ from pixlstash.tasks.anomaly_region_task import (
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.service.caption_utils import sanitise_tag
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 
 from PIL import Image, UnidentifiedImageError
 
@@ -36,9 +37,11 @@ from PIL import Image, UnidentifiedImageError
 logger = get_logger(__name__)
 
 # Bounded in-process LRU cache for computed regions, keyed by
-# (picture_id, sanitised tag, tagger version, file mtime). The mtime is there
-# because a rotate rewrites the file in place and the region turns with it. A
-# full Grad-CAM pass per request is wasteful; the result is deterministic for a
+# (picture_id, sanitised tag, tagger version, file mtime, whether a share link's
+# recipient asked). The mtime is there because a rotate rewrites the file in place
+# and the region turns with it. A recipient has answers of its own, because the
+# owner's may come from a file the recipient may not read.
+# A full Grad-CAM pass per request is wasteful; the result is deterministic for a
 # given picture+tag+model, so it is cheap to memoise. lru_cache does not fit
 # (the image bytes are not part of the key and are not hashable), so a small
 # OrderedDict LRU is used instead.
@@ -165,8 +168,9 @@ def register_routes(router, server):
         if rel_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        # Opened before the cache is asked: an answer cached from the owner's read
-        # through a link must not reach a request that may not read the file.
+        # Opened before the cache is asked: a request that may not read the file
+        # gets no cached answer either.
+        shared = is_resource_scoped_request(request)
         try:
             picture_file = open_picture_for(server.vault, request, rel_path)
         except OSError as exc:
@@ -179,7 +183,7 @@ def register_routes(router, server):
         with picture_file:
             file_mtime_ns = os.fstat(picture_file.fileno()).st_mtime_ns
             cached = _cache_get(
-                (pic_id, tag_key, int(service.version()), file_mtime_ns)
+                (pic_id, tag_key, int(service.version()), file_mtime_ns, shared)
             )
             if cached is not None:
                 return {"picture_id": pic_id, "tag": tag_clean, **cached}
@@ -239,5 +243,7 @@ def register_routes(router, server):
                 detail=f"Unknown anomaly tag: '{tag_clean}'",
             )
 
-        _cache_put((pic_id, tag_key, result.version, file_mtime_ns), result.region)
+        _cache_put(
+            (pic_id, tag_key, result.version, file_mtime_ns, shared), result.region
+        )
         return {"picture_id": pic_id, "tag": tag_clean, **result.region}
