@@ -135,7 +135,7 @@ class TestSubmitPayload:
         )
         inputs = {"filename_prefix": typed, "images": ["3", 0]}
         graph = {"9": {"class_type": class_type, "inputs": inputs}}
-        comfyui_service._submit_comfyui_prompt("http://comfy.test", graph)
+        comfyui_service._submit_comfyui_prompt("http://127.0.0.1:8188", graph)
         assert payloads[0]["prompt"]["9"]["inputs"] == {
             "filename_prefix": sent,
             "images": ["3", 0],
