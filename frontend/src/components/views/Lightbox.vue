@@ -4858,7 +4858,11 @@ function handleWheelActivity() {
 
 function handleLightboxPointerDown(event) {
   menuWasOpenOnPointerDown = !!(
-    document.querySelector(".v-overlay--active") ||
+    // Menus and dialogs, not any active overlay: a tooltip and the guest
+    // banner are overlays too, and a click does not dismiss them.
+    document.querySelector(
+      ".v-overlay--active.v-menu, .v-overlay--active.v-dialog",
+    ) ||
     document.querySelector(".lightbox .ate.open") ||
     document.querySelector(".lightbox-topbar .tbo-panel") ||
     // Our own right-click context menu (teleported to <body>). It closes itself
