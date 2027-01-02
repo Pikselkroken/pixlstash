@@ -1127,6 +1127,9 @@ def create_configured_engine(
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
         pool_size=SQLITE_POOL_SIZE,
         max_overflow=SQLITE_POOL_MAX_OVERFLOW,
+        # A failed statement's error text reaches logs and, where a handler
+        # passes it on, clients; its bound values can be paths and labels.
+        hide_parameters=True,
     )
     # A flush whose rows need a server-filled value read back (``library_id``)
     # goes out as one multi-row INSERT ... RETURNING. SQLAlchemy sizes those

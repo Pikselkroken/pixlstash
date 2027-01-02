@@ -20,6 +20,9 @@ from pathlib import Path
 
 import pytest
 from alembic import command
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from pixlstash import database
 from pixlstash.database import (
@@ -226,6 +229,50 @@ def test_foreign_key_enforcement_can_be_waived_explicitly(tmp_path):
         assert _pragma(engine, "cache_size") == SQLITE_CACHE_SIZE_KIB
     finally:
         engine.dispose()
+
+
+def _failed_insert_text(engine, value):
+    """The error text of inserting *value* twice into a unique column."""
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE probe (value TEXT UNIQUE)")
+        conn.exec_driver_sql("INSERT INTO probe VALUES (?)", (value,))
+    with pytest.raises(IntegrityError) as caught:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO probe VALUES (?)", (value,))
+    return str(caught.value)
+
+
+def test_a_failed_statement_names_the_failure_but_not_its_values(vault_db):
+    """A database error's text reaches the log and, through handlers that pass
+    an exception's text on, the client; the values bound to the statement can
+    be file paths and labels."""
+    path = "/home/me/private/holiday.png"
+    message = _failed_insert_text(vault_db._engine, path)
+    assert path not in message
+    assert "UNIQUE constraint failed: probe.value" in message
+
+
+def test_the_migration_engine_keeps_bound_values_out_too(tmp_path):
+    """A library downgrade and a snapshot upgrade hand Alembic a URL, so env.py
+    builds its own engine, and a downgrade's failure text reaches the client."""
+    engines = []
+
+    def _record(conn):
+        engines.append(conn.engine)
+
+    event.listen(Engine, "engine_connect", _record)
+    try:
+        command.upgrade(_alembic_config(sqlite_url(tmp_path / "snap.sqlite")), "head")
+    finally:
+        event.remove(Engine, "engine_connect", _record)
+    (engine,) = set(engines)
+    try:
+        path = "/home/me/private/holiday.png"
+        message = _failed_insert_text(engine, path)
+    finally:
+        engine.dispose()
+    assert path not in message
+    assert "UNIQUE constraint failed: probe.value" in message
 
 
 @pytest.mark.parametrize("kwargs", [{}, {"wal": False}, {"foreign_keys": False}])

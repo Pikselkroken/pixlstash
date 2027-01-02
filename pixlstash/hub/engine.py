@@ -60,6 +60,9 @@ class HubEngine:
             sqlite_url(hub_path),
             echo=False,
             connect_args={"timeout": HUB_BUSY_TIMEOUT_S},
+            # Bound values here include password and token hashes; keep them
+            # out of a failed statement's error text.
+            hide_parameters=True,
         )
         event.listen(self._engine, "connect", _configure_connection)
 

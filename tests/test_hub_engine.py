@@ -157,6 +157,21 @@ class TestHubEngine:
         )
         assert remaining == []
 
+    def test_a_failed_statement_names_the_failure_but_not_its_values(self, engine):
+        """As on the vault engine: the values bound to a failed statement stay
+        out of its error text."""
+        from sqlalchemy.exc import IntegrityError
+
+        secret = "$2b$12$not-a-real-password-hash"
+        with engine.engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE probe (secret TEXT UNIQUE)")
+            conn.exec_driver_sql("INSERT INTO probe VALUES (?)", (secret,))
+        with pytest.raises(IntegrityError) as caught:
+            with engine.engine.begin() as conn:
+                conn.exec_driver_sql("INSERT INTO probe VALUES (?)", (secret,))
+        assert secret not in str(caught.value)
+        assert "UNIQUE constraint failed: probe.secret" in str(caught.value)
+
     def test_wal_is_enabled_on_pooled_connections(self, engine):
         from sqlalchemy import text
 

@@ -217,6 +217,9 @@ def run_migrations_online() -> None:
         {"sqlalchemy.url": _get_database_url()},
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        # A library downgrade's failure text reaches the client; keep the
+        # statement's bound values out of it, as the library engine does.
+        hide_parameters=True,
     )
 
     with connectable.connect() as connection:
