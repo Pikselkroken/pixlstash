@@ -960,10 +960,8 @@ class Vault:
         engine.set_undesired_tags(self._undesired_tags)
         engine.set_wd14_tagger_enabled(self._wd14_tagger_enabled)
         engine.set_pixlstash_tagger_enabled(self._pixlstash_tagger_enabled)
-        wd14_threshold = self._wd14_threshold
-        engine.set_wd14_threshold(
-            wd14_threshold if wd14_threshold is not None else 0.85
-        )
+        if self._wd14_threshold is not None:
+            engine.set_wd14_threshold(self._wd14_threshold)
         offset = self._pixlstash_tagger_threshold_offset
         engine.set_pixlstash_tagger_threshold_offset(
             offset if offset is not None else 0.0
@@ -2582,12 +2580,6 @@ class Vault:
         self._pixlstash_tagger_enabled = bool(enabled)
         if self._engine:
             self._engine.set_pixlstash_tagger_enabled(self._pixlstash_tagger_enabled)
-
-    def set_wd14_threshold(self, threshold: Optional[float]):
-        self._wd14_threshold = threshold
-        if self._engine:
-            value = threshold if threshold is not None else 0.85
-            self._engine.set_wd14_threshold(value)
 
     def set_pixlstash_tagger_threshold_offset(self, offset: Optional[float]):
         self._pixlstash_tagger_threshold_offset = offset

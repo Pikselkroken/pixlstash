@@ -204,6 +204,36 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     assert built[0][1]["gpu_mem_limit"] == 7
 
 
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        pytest.param({}, ["1girl", "outdoors"], id="defaults"),
+        pytest.param({"threshold": 0.85}, ["1girl"], id="saved-threshold"),
+    ],
+)
+def test_wd14_default_settings_keep_what_the_model_is_fairly_sure_of(saved, expected):
+    """#4270: the default cut-off hid most tags."""
+    from pixlstash.tagger_plugins.wd14 import WD14Plugin
+
+    scores = {"outdoors": 0.5, "1girl": 0.9, "hat": 0.2}
+    plugin = WD14Plugin()
+    plugin.setup(device="cpu", model_dir="/nonexistent", batch_size_fn=lambda: 1)
+    service = plugin.service
+    service._input_name = "input"
+    service._general_tags = list(scores)
+    # The model's first four outputs are its ratings.
+    output = np.array([[0.0] * 4 + list(scores.values())], dtype=np.float32)
+    service._ort_sess = SimpleNamespace(run=lambda _outputs, _feed: [output])
+
+    results = plugin.tag_images(
+        ["a.png"],
+        {**plugin.default_params(), **saved},
+        preloaded={"a.png": Image.new("RGB", (8, 8))},
+    )
+
+    assert [result.tag for result in results["a.png"]] == expected
+
+
 def test_the_wd14_session_says_so_when_it_did_not_get_the_accelerator(monkeypatch):
     """#1206 item 3b: only the session knows which provider actually loaded.
 

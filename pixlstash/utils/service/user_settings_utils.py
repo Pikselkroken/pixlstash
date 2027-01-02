@@ -236,20 +236,26 @@ def serialize_user_config(user) -> dict:
     return config
 
 
+def _stored_tagger_settings(user) -> dict:
+    """Return the tagger settings the user has saved, without any defaults."""
+    raw = getattr(user, "tagger_settings", None)
+    if raw:
+        try:
+            return json.loads(raw)
+        except (json.JSONDecodeError, TypeError) as exc:
+            logger.warning(
+                "Stored tagger_settings is not JSON (%s); using the defaults. value=%r",
+                exc,
+                raw,
+            )
+    return {}
+
+
 def _load_tagger_settings(user) -> dict:
     """Return the user's tagger_settings dict, filling defaults for missing entries."""
     from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
-    manager = get_tagger_plugin_manager()
-    raw = getattr(user, "tagger_settings", None)
-    if raw:
-        try:
-            parsed = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            parsed = {}
-    else:
-        parsed = {}
-    return manager.fill_defaults(parsed)
+    return get_tagger_plugin_manager().fill_defaults(_stored_tagger_settings(user))
 
 
 def _load_whats_changed(user) -> dict | None:
@@ -784,8 +790,8 @@ def _apply_tagger_settings_patch(user, patch_value) -> bool:
     manager = get_tagger_plugin_manager()
     known_plugins = set(manager.plugin_names())
 
-    # Load and fill current settings.
-    current = _load_tagger_settings(user)
+    # Only what the user saved: a stored default would hide a later, better one.
+    current = _stored_tagger_settings(user)
 
     # Validate and apply active_description_plugin.
     if "active_description_plugin" in patch_value:
@@ -821,7 +827,9 @@ def _apply_tagger_settings_patch(user, patch_value) -> bool:
                 raise ValueError(
                     f"Plugin entry for '{plugin_name}' must be a JSON object"
                 )
-            current_plugin = current["plugins"].setdefault(plugin_name, {})
+            current_plugin = current.setdefault("plugins", {}).setdefault(
+                plugin_name, {}
+            )
             # Merge top-level keys (enabled, params).
             if "enabled" in plugin_patch:
                 current_plugin["enabled"] = bool(plugin_patch["enabled"])
