@@ -2856,6 +2856,61 @@ def test_a_re_attached_runs_failed_poll_keeps_a_stop(
     assert errors == ([job["uuid"]] if expected == "error" else [])
 
 
+def test_a_stop_that_lands_during_a_re_attached_runs_import_ends_with_the_run(
+    hub, repo_dir, monkeypatch
+):
+    """The mark that skips the remaining previews does not outlive a run that
+    was picked up again after a restart, so training it longer draws its own."""
+    stops = []
+
+    def stopped_as_it_imports(run_dir, info):
+        stops.append(service.cancel(job["id"]))
+        assert job["uuid"] in service._skip_previews
+        return {"stack_id": 7, "imported": 1}
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=stopped_as_it_imports,
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="re-attached",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+    monkeypatch.setattr(service, "_check_released", lambda *args, **kwargs: None)
+
+    def poll_to_the_end(*args, **kwargs):
+        service._update_job(job["uuid"], status="completed")
+        return TrainingProgress(
+            status="completed",
+            info="Training completed",
+            step=4,
+            total_steps=4,
+            speed="",
+            final_checkpoint=os.path.join(repo_dir, "output", "run.safetensors"),
+        )
+
+    monkeypatch.setattr(service, "_poll_until_done", poll_to_the_end)
+    service._poll_and_finalize_reattached(
+        service._make_backend(),
+        SimpleNamespace(work_dir=repo_dir),
+        training_runs.get_run(hub, _LIBRARY_UUID, job["id"]),
+        StubLease(),
+    )
+
+    assert stops == [True]
+    row = _job_status(hub, job["uuid"])
+    assert row.status == "completed" and row.completed_at
+    assert job["uuid"] not in service._skip_previews
+
+
 def test_a_finished_run_leaves_the_slot_to_a_later_run(hub, repo_dir, monkeypatch):
     """The worker's end clears the slot only if it still holds its own backend."""
     importer = _RecordingImport()
@@ -3152,6 +3207,42 @@ def test_a_run_trained_longer_draws_deferred_previews_only_for_its_new_steps(
     _run_to_finished(hub, service, job["uuid"], total=6)
 
     # The run carried on from 4, then one preview pass: step 6 alone.
+    assert watched()[3:] == ["steps=6 from=4 optimizer=optimizer at 4", "steps=6"]
+
+
+def test_a_stop_that_lands_during_the_import_ends_with_the_run(hub, repo_dir, watched):
+    """A Stop pressed during the last preview pass can reach the service once
+    the pass is over and the run imports. It ends with that run: training the
+    run longer still draws the previews of its new steps."""
+    for profile in _ZIT["fit"]["auto"]:
+        _record_big_previews(hub, profile)
+    importer = _RecordingImport()
+    stops = []
+
+    def stopped_as_it_imports(run_dir, info):
+        if not importer.calls:
+            stops.append(service.cancel(job["id"]))
+        return importer(run_dir, info)
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=stopped_as_it_imports,
+    )
+    job = _enqueue_resolved(
+        service, _resolve_small(hub), _write_template(repo_dir, steps=4, save_every=2)
+    )
+    assert _run_to_end(hub, service, job).status == "completed"
+    assert stops == [True]
+    assert watched() == ["steps=4", "steps=2", "steps=4"]
+    assert job["uuid"] not in service._skip_previews
+
+    service.train_longer(job["id"], from_step=4, more_steps=2)
+    _run_to_finished(hub, service, job["uuid"], total=6)
+
     assert watched()[3:] == ["steps=6 from=4 optimizer=optimizer at 4", "steps=6"]
 
 
