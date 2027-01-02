@@ -8,6 +8,7 @@ import gc
 import io
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -17,7 +18,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import event as sa_event
 from sqlalchemy import insert as sa_insert
-from sqlmodel import select
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.db_models import (
     Picture,
@@ -511,6 +512,102 @@ def test_tag_health_scoped_survives_large_scope():
         assert mm.get("bigtag") == 1
     finally:
         _teardown(temp_dir, server)
+
+
+def test_scoped_mismatch_reads_only_the_scoped_pictures(tmp_path):
+    """A scoped board reads the live and stacked pictures of its scope and the
+    pairs between them, not those of the whole library."""
+    from pixlstash.services.tag_health_service import _mismatch_counts
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'vault.db'}")
+    SQLModel.metadata.create_all(engine)
+    picture_reads = []
+
+    def record(_conn, _cursor, statement, parameters, _context, _executemany):
+        if re.search(r"\bFROM picture(likeness)?\b", statement):
+            picture_reads.append((statement, parameters))
+
+    with Session(engine) as session:
+        session.add(PictureStack(id=1))
+        session.commit()
+        # 1, 2 and 3 are in scope; 10 (in the same stack) and 11 are not.
+        session.execute(
+            sa_insert(Picture),
+            [
+                {
+                    "id": pid,
+                    "deleted": False,
+                    "stack_id": 1 if pid in (1, 2, 10) else None,
+                    "file_path": f"/x/{pid}.png",
+                }
+                for pid in (1, 2, 3, 10, 11)
+            ],
+        )
+        session.execute(
+            sa_insert(PictureLikeness),
+            [
+                {
+                    "picture_id_a": a,
+                    "picture_id_b": b,
+                    "likeness": 0.99,
+                    "metric": "cosine",
+                }
+                for a, b in ((1, 3), (1, 11), (3, 10))
+            ],
+        )
+        session.commit()
+        sa_event.listen(engine, "before_cursor_execute", record)
+        try:
+            _mismatch_counts(session, {1, 2, 3})
+        finally:
+            sa_event.remove(engine, "before_cursor_execute", record)
+        # Each picture read again on the same connection, where the scope's
+        # temp table still exists, to see which pictures it returned.
+        connection = session.connection()
+        read = [
+            {tuple(row) for row in connection.exec_driver_sql(statement, parameters)}
+            for statement, parameters in picture_reads
+        ]
+    engine.dispose()
+    assert read == [{(1,), (2,), (3,)}, {(1, 1), (2, 1)}, {(1, 3)}]
+
+
+def test_scoped_mismatch_work_does_not_grow_with_the_square_of_the_scope(tmp_path):
+    """Finding a scope's near-duplicate pairs must not try every combination of
+    two pictures in it: with 1000 pictures that is a million lookups."""
+    from pixlstash.services.tag_health_service import _mismatch_counts
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'vault.db'}")
+    SQLModel.metadata.create_all(engine)
+    ids = range(1, 1001)
+    steps = [0]
+
+    def count_steps():
+        steps[0] += 1000
+        return 0
+
+    with Session(engine) as session:
+        session.execute(
+            sa_insert(Picture),
+            [{"id": i, "deleted": False, "file_path": f"/x/{i}.png"} for i in ids],
+        )
+        session.add(Tag(picture_id=1, tag="t"))
+        session.add(
+            PictureLikeness(
+                picture_id_a=1, picture_id_b=2, likeness=0.99, metric="cosine"
+            )
+        )
+        session.commit()
+        sqlite_connection = session.connection().connection.driver_connection
+        # SQLite calls this after every 1000 steps of its own work.
+        sqlite_connection.set_progress_handler(count_steps, 1000)
+        try:
+            counts = _mismatch_counts(session, set(ids))
+        finally:
+            sqlite_connection.set_progress_handler(None, 0)
+    engine.dispose()
+    assert counts == {"t": 1}
+    assert 0 < steps[0] < 500_000
 
 
 def test_tag_health_scoped_has_model_true_for_older_version_in_scope():
