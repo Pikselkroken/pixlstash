@@ -1,8 +1,8 @@
 // FacesPanel - the Edit faces popover shared by the grid rail and the lightbox.
 //
 // It is drawn in place rather than as a Vuetify menu, so it owns the parts a
-// menu would have given it: where focus starts, closing on Escape and on a
-// press outside, and not closing under a press on its own trigger.
+// menu would have given it: where focus starts, closing on Escape, on a Tab
+// out and on a press outside, and not closing under a press on its own trigger.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -76,6 +76,44 @@ describe("FacesPanel", () => {
     await flushPromises();
     await w.find(".faces-panel").trigger("keydown", { key: "Escape" });
     expect(w.emitted("close")).toHaveLength(1);
+    expect(document.activeElement).toBe(anchor);
+  });
+
+  it("closes on a Tab out of either end, so focus never reaches the tag field under it", async () => {
+    const w = mountPanel({
+      rows: [ROWS[0], ROWS[1], { ...ROWS[2], id: null }],
+    });
+    await flushPromises();
+    const panel = w.find(".faces-panel");
+    const tab = (shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement.dispatchEvent(event);
+      return event;
+    };
+    const [close, first, last] = panel.findAll("button").map((b) => b.element);
+
+    // Inside, the browser moves focus as usual.
+    first.focus();
+    expect(tab().defaultPrevented).toBe(false);
+    last.focus();
+    expect(tab(true).defaultPrevented).toBe(false);
+    expect(w.emitted("close")).toBeUndefined();
+
+    // Past the last enabled picker (the third face has none), and back
+    // before Close, it closes and the pencil takes focus.
+    last.focus();
+    expect(tab().defaultPrevented).toBe(true);
+    expect(w.emitted("close")).toHaveLength(1);
+    expect(document.activeElement).toBe(anchor);
+
+    close.focus();
+    expect(tab(true).defaultPrevented).toBe(true);
+    expect(w.emitted("close")).toHaveLength(2);
     expect(document.activeElement).toBe(anchor);
   });
 

@@ -17,6 +17,7 @@
     aria-label="Faces"
     tabindex="-1"
     @keydown.esc.stop.prevent="close(true)"
+    @keydown.tab="onTab"
   >
     <span class="tbm-caret" :style="caretStyle"></span>
     <div class="tbm-header faces-panel__head">
@@ -119,6 +120,24 @@ function close(returnFocus) {
   emit("hover", null);
   emit("close");
   if (returnFocus) props.anchor?.focus?.();
+}
+
+// Tab past the last control, or Shift+Tab before the first, closes it and
+// gives focus back to the pencil, as a Vuetify menu does on a Tab out. The
+// panel is drawn over the rail, so the next stop in the page (the tag field)
+// sits under it. The browser's own move is cancelled: until the next render
+// the panel still follows the pencil, so it would land back inside.
+function onTab(event) {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const stops = [
+    ...rootEl.value.querySelectorAll(
+      "button, [href], input, select, textarea, [tabindex]",
+    ),
+  ].filter((el) => !el.disabled && el.tabIndex >= 0);
+  const at = stops.indexOf(document.activeElement);
+  if (event.shiftKey ? at > 0 : at < stops.length - 1) return;
+  event.preventDefault();
+  close(true);
 }
 
 // A press anywhere else closes it, except on a trigger (which toggles it
