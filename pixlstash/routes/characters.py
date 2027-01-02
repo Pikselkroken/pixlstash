@@ -1145,15 +1145,11 @@ def create_router(server) -> APIRouter:
                     session.add(character)
 
                     if project_change is not None and project_change.changed:
-                        picture_ids = list(
-                            {
-                                face.picture_id
-                                for face in session.exec(
-                                    select(Face).where(Face.character_id == id)
-                                ).all()
-                                if face.picture_id is not None
-                            }
-                        )
+                        picture_ids = session.exec(
+                            select(Face.picture_id)
+                            .where(Face.character_id == id)
+                            .distinct()
+                        ).all()
                         # Project membership is stack-atomic: a character on one
                         # member of a stack moves the whole stack's membership.
                         picture_ids = expand_picture_ids_to_stacks(session, picture_ids)

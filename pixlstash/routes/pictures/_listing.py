@@ -1621,10 +1621,11 @@ def select_pictures_for_listing(
         if character_id is not None and character_id != "":
 
             def get_picture_ids_for_character(session, character_id):
-                faces = session.exec(
-                    select(Face).where(Face.character_id == character_id)
+                return session.exec(
+                    select(Face.picture_id)
+                    .where(Face.character_id == character_id)
+                    .distinct()
                 ).all()
-                return list({face.picture_id for face in faces})
 
             picture_ids = server.vault.db.run_immediate_read_task(
                 get_picture_ids_for_character, character_id

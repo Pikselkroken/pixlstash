@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
@@ -198,22 +199,36 @@ def test_small_character_stream_emits_its_partial_final_batch(total):
     tmp, client, server = _setup_server()
     try:
         character_id, ids = _seed_character_pictures(server, total)
-        count = client.get(
-            "/pictures/count",
-            params={"character_id": character_id, "stack_leaders_only": "true"},
-        )
+        statements = []
+
+        def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        engine = server.vault.db._engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            count = client.get(
+                "/pictures/count",
+                params={"character_id": character_id, "stack_leaders_only": "true"},
+            )
+            response = client.get(
+                "/pictures/stream",
+                params={
+                    "character_id": character_id,
+                    "stack_leaders_only": "true",
+                    "fields": "grid",
+                    "offset": 0,
+                    "batch_limit": 200,
+                },
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        # Which pictures the person is in needs no face embedding.
+        reads = [s for s in statements if s.endswith("WHERE face.character_id = ?")]
+        assert reads
+        assert [s for s in reads if "face.features" in s] == []
         assert count.status_code == 200, count.text
         assert count.json()["count"] == total
-        response = client.get(
-            "/pictures/stream",
-            params={
-                "character_id": character_id,
-                "stack_leaders_only": "true",
-                "fields": "grid",
-                "offset": 0,
-                "batch_limit": 200,
-            },
-        )
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["done"] is True
