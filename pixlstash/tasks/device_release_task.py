@@ -34,6 +34,8 @@ class DeviceReleaseTask(BaseTask):
             ``FaceExtractionTask.release_detection_models``.
         when: Checked on the worker just before *release*; ``False`` skips it.
             For a release whose reason can lapse while it waits in the queue.
+        cpu_only: *release* frees only models on the CPU, so it also runs while
+            the arbiter keeps every task off the card (a training run).
     """
 
     def __init__(
@@ -41,10 +43,12 @@ class DeviceReleaseTask(BaseTask):
         label: str,
         release: Callable[[], None],
         when: Optional[Callable[[], bool]] = None,
+        cpu_only: bool = False,
     ):
         super().__init__(task_type=label)
         self._release = release
         self._when = when
+        self._cpu_only = cpu_only
 
     @property
     def priority(self) -> TaskPriority:
@@ -53,6 +57,9 @@ class DeviceReleaseTask(BaseTask):
     @property
     def queue_type(self) -> QueueType:
         return QueueType.GPU
+
+    def allow_cpu_spillover(self) -> bool:
+        return self._cpu_only
 
     def wait(self, timeout_s: float) -> bool:
         """Block until the task has run, been skipped or been cancelled; True if so."""

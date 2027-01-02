@@ -74,12 +74,19 @@ class DescriptionTask(BaseTask):
         return QueueType.GPU
 
     def allow_cpu_spillover(self) -> bool:
+        # Not at the top: the vault imports this module.
+        from pixlstash.vault import release_cpu_spillover_engines
+
         plugin_name = self._engine_override
         if plugin_name is None:
             plugin_name = self._workflow.tagger_settings.get(
                 "active_description_plugin", "florence2"
             )
-        return plugin_allows_cpu_spillover(plugin_name, self._workflow.tagger_settings)
+        return plugin_allows_cpu_spillover(
+            plugin_name,
+            self._workflow.tagger_settings,
+            make_room=lambda: release_cpu_spillover_engines(force=True),
+        )
 
     def enable_cpu_spillover(self) -> None:
         self._cpu_spillover_enabled = True
@@ -103,7 +110,7 @@ class DescriptionTask(BaseTask):
             return cls._cpu_spillover_engine
 
     @classmethod
-    def _release_idle_cpu_spillover_engine(cls, force: bool = False) -> None:
+    def release_idle_cpu_spillover_engine(cls, force: bool = False) -> None:
         with cls._cpu_spillover_lock:
             engine = cls._cpu_spillover_engine
             if engine is None:
@@ -212,7 +219,6 @@ class DescriptionTask(BaseTask):
             picture_ids,
         )
 
-        self._release_idle_cpu_spillover_engine(force=False)
         active_workflow = self._workflow
         cpu_spillover_engine = None
         if self._cpu_spillover_enabled:
@@ -273,9 +279,10 @@ class DescriptionTask(BaseTask):
             raise
         finally:
             if cpu_spillover_engine is not None:
+                # On the class, where release_idle_cpu_spillover_engine reads
+                # it. The vault frees the engine once it is idle.
                 with self._cpu_spillover_lock:
-                    self._cpu_spillover_last_used_at = time.perf_counter()
-                self._release_idle_cpu_spillover_engine(force=False)
+                    type(self)._cpu_spillover_last_used_at = time.perf_counter()
 
         # Blanking is how a picture the model genuinely cannot caption stops
         # being retried for ever - MissingDescriptionFinder selects only NULL
