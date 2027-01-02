@@ -733,6 +733,73 @@ def test_a_half_size_gif_keeps_transparency_that_starts_after_an_opaque_frame(
     assert seen[1][0][:3] == (0, 255, 0)
 
 
+@pytest.mark.parametrize("export_type", ["FACE", "FULL"])
+def test_an_export_counts_the_pictures_it_leaves_out(tmp_path, caplog, export_type):
+    """A face export cannot use a video, a file it cannot read or a file that is
+    gone, and a stripping export cannot use a file it cannot walk. Each one is
+    counted and logged, leaves no caption behind, and is not in ``processed``."""
+    Image.new("RGB", (80, 80), "blue").save(tmp_path / "good.png")
+    (tmp_path / "broken.png").write_bytes(
+        (tmp_path / "good.png").read_bytes()[:40] + b"not a png chunk"
+    )
+    (tmp_path / "clip.mp4").write_bytes(b"not a real video")
+    face_export = export_type == "FACE"
+    names = ["good.png", "broken.png", "gone.png"]
+    if face_export:
+        names.append("clip.mp4")
+    members = {}
+
+    class Sink:
+        def write(self, full_path, arcname):
+            members[arcname] = Path(full_path).read_bytes()
+
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    def _face(index, bbox):
+        return SimpleNamespace(id=index, face_index=index, frame_index=0, bbox=bbox)
+
+    export_tasks = {"t": {"processed": 0}}
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            library_picture_path=lambda stored: str(tmp_path / stored)
+        )
+    )
+    with caplog.at_level("WARNING", logger=export_utils.logger.name):
+        left_out = ExportUtils._write_export_pictures(
+            Sink(),
+            server,
+            "t",
+            export_tasks,
+            [
+                SimpleNamespace(id=pid, file_path=name, description="a caption")
+                for pid, name in enumerate(names, start=1)
+            ],
+            {
+                "export_type_d": Picture.ExportType[export_type],
+                "caption_mode_d": "description",
+                "include_character_name_enabled": False,
+                "scale_factor": 1.0,
+                "keep_generation_data": False,
+            },
+            # The second row is the marker for "no further face".
+            {1: [_face(0, [0, 0, 40, 40]), _face(-1, None)]},
+            {},
+            {},
+        )
+
+    written = (
+        ["image_00001_face_001.png"]
+        if face_export
+        else ["image_00001.png", "image_00001.txt"]
+    )
+    assert sorted(members) == written
+    assert left_out == len(names) - 1
+    assert export_tasks["t"]["processed"] == 1
+    for name in names[1:]:
+        assert name in caplog.text
+
+
 def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
     """Detection boxes are on the picture as shown, so the sidecars give the
     shown size and normalise the boxes by it."""
@@ -1905,6 +1972,87 @@ def test_a_selection_named_in_the_body_exports_to_a_folder():
             "Bad1_2",
         ]
         assert (Path(destination) / first).read_bytes() == first_bytes
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_an_export_says_how_many_pictures_it_left_out():
+    """The status answers how many pictures the export could not read or
+    convert, and the ZIP is named after what it holds. A share link that
+    watermarks also leaves out an animated picture, and says so."""
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        good = _upload_picture(client, "Bad1.png")
+        gone = _upload_picture(client, "Bad2.png")
+        frames = [Image.new("RGB", (64, 64), c) for c in ("red", "green", "blue")]
+        gif = BytesIO()
+        frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:])
+        gif.seek(0)
+        uploaded = upload_pictures_and_wait(
+            client, [("file", ("moving.gif", gif, "image/gif"))]
+        )
+        moving = uploaded["results"][0]["picture_id"]
+        quiesce_background_work(server)
+
+        def describe(session):
+            for pid in (good, gone, moving):
+                session.get(Picture, pid).description = "a caption"
+            session.commit()
+            return session.get(Picture, gone).file_path
+
+        os.remove(server.vault.library_picture_path(server.vault.db.run_task(describe)))
+
+        def _zip(who, picture_ids, resolution="original"):
+            resp = who.get(
+                f"{API_PREFIX}/pictures/export",
+                params=[("id", pid) for pid in picture_ids]
+                + [("use_original_file_names", "true"), ("resolution", resolution)],
+            )
+            assert resp.status_code == 200, resp.text
+            task_id = resp.json()["task_id"]
+            status = _wait_for_export(who, task_id)
+            resp = who.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+            assert resp.status_code == 200, resp.text
+            with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+                names = sorted(zf.namelist())
+            filename = resp.headers["content-disposition"].split("filename=")[1]
+            counts = (status["processed"], status["total"], status["skipped"])
+            return counts, filename.strip('"'), names
+
+        everything = [good, gone, moving]
+        assert _zip(client, everything) == (
+            (2, 3, 1),
+            "pictures_2_images.zip",
+            ["Bad1.png", "Bad1.txt", "moving.gif", "moving.txt"],
+        )
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+        for resolution in ("original", "half"):
+            assert _zip(marked, everything, resolution) == (
+                (1, 3, 2),
+                "pictures_1_images.zip",
+                ["Bad1.png", "Bad1.txt"],
+            ), resolution
+        assert _zip(client, [good, moving])[:2] == (
+            (2, 2, 0),
+            "pictures_2_images.zip",
+        )
+
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder", params={"destination": destination}
+            )
+            assert resp.status_code == 200, resp.text
+            status = _wait_for_export(client, resp.json()["task_id"])
+        assert (status["processed"], status["skipped"]) == (2, 1)
     finally:
         server.close()
         temp_dir.cleanup()

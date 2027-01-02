@@ -10587,6 +10587,7 @@ async function exportCurrentViewToZip(options = {}) {
     // export runs on without the connection, and Abort or closing the grid
     // ends the loop while the server stays out of reach.
     let downloadUrl = null;
+    let leftOut = "";
     for (;;) {
       if (exportProgress.cancelRequested) {
         await endCancelledExport(taskId);
@@ -10612,6 +10613,7 @@ async function exportCurrentViewToZip(options = {}) {
           : "Exporting images...";
       if (status === "completed") {
         downloadUrl = statusBody?.download_url;
+        leftOut = leftOutOfExport(statusBody);
         break;
       }
       if (status === "failed") {
@@ -10638,6 +10640,7 @@ async function exportCurrentViewToZip(options = {}) {
     link.download = filename;
     document.body.appendChild(link);
     link.click();
+    if (leftOut) noticeStore.warning(leftOut, { key: "export-zip" });
     setTimeout(() => {
       URL.revokeObjectURL(link.href);
       document.body.removeChild(link);
@@ -10657,6 +10660,18 @@ async function exportCurrentViewToZip(options = {}) {
       exportProgress.message = "";
     }, 4000);
   }
+}
+
+/**
+ * What a completed export left out, as a sentence for its notice; "" when
+ * every picture came along. The server's log names each one and the reason.
+ */
+function leftOutOfExport(statusBody) {
+  const count = statusBody?.skipped || 0;
+  if (!count) return "";
+  return count === 1
+    ? "1 picture was left out because it could not be read or converted."
+    : `${count} pictures were left out because they could not be read or converted.`;
 }
 
 function abortExport() {
@@ -10820,10 +10835,17 @@ async function exportCurrentViewToFolder(options = {}) {
     // (a symlink, a trailing slash, a `..`) - this is the spelling the person
     // actually chose, which is the one they recognise anyway.
     const resolvedDestination = destination;
+    const leftOut = leftOutOfExport(completedBody);
     if (completedBody.opened === false) {
       noticeStore.warning(
         `Exported ${count} picture${count === 1 ? "" : "s"} to ${resolvedDestination}, ` +
-          `but couldn't open it - no desktop file manager found on the machine running PixlStash.`,
+          `but couldn't open it - no desktop file manager found on the machine running PixlStash.` +
+          (leftOut && ` ${leftOut}`),
+        { key: "export-folder" },
+      );
+    } else if (leftOut) {
+      noticeStore.warning(
+        `Exported ${count} picture${count === 1 ? "" : "s"} to ${resolvedDestination}. ${leftOut}`,
         { key: "export-folder" },
       );
     } else {

@@ -75,6 +75,10 @@ class ExportStatusResponse(BaseModel):
     # only caller that can ever have a folder task is the one that named the
     # folder in the first place and has nothing to learn from it coming back.
     opened: Optional[bool] = None
+    # How many pictures a completed export left out, because their file could
+    # not be read or this export cannot convert it. A count alone: the log
+    # names them.
+    skipped: Optional[int] = None
 
 
 class ExportCancelResponse(BaseModel):
@@ -698,7 +702,8 @@ def register_routes(router, server):
         summary="Get export job status",
         description=(
             "Returns current progress for an export task id, including "
-            "completion state and download URL when ready. Only the credential "
+            "completion state, the number of pictures left out and the "
+            "download URL when ready. Only the credential "
             "that started the export is answered; any other gets the 404 an "
             "unknown task id gets."
         ),
@@ -727,6 +732,7 @@ def register_routes(router, server):
                     "total": total,
                     "processed": processed,
                     "progress": progress,
+                    "skipped": task["skipped"],
                 }
             return {
                 "status": "completed",
@@ -734,6 +740,7 @@ def register_routes(router, server):
                 "total": total,
                 "processed": processed,
                 "progress": progress,
+                "skipped": task["skipped"],
             }
 
         return {

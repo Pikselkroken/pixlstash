@@ -87,6 +87,11 @@ const kinds = [
     // An unstopped ZIP is only a file nobody downloads; a share token may
     // never cancel, so it must not warn on every Abort.
     failedCancelNotices: [],
+    leftOutNotice: (leftOut) => ({
+      level: "warning",
+      key: "export-zip",
+      text: leftOut,
+    }),
   },
   {
     name: "folder export",
@@ -126,6 +131,11 @@ const kinds = [
         text: "Could not stop the export on the server. It may keep writing pictures into the folder.",
       },
     ],
+    leftOutNotice: (leftOut) => ({
+      level: "warning",
+      key: "export-folder",
+      text: `Exported 6 pictures to ${DESTINATION}. ${leftOut}`,
+    }),
   },
 ];
 
@@ -269,6 +279,23 @@ describe.each(kinds)("$name", (kind) => {
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
 
+  // The files that could not be read were named in the server's log only.
+  it.each([
+    [1, "1 picture was left out because it could not be read or converted."],
+    [4, "4 pictures were left out because they could not be read or converted."],
+  ])("says that it left out %i", async (skipped, sentence) => {
+    await mountGrid();
+    exportStatus.mockResolvedValue({
+      ...kind.completed(6),
+      total: 6 + skipped,
+      skipped,
+    });
+
+    await kind.start(wrapper.vm);
+
+    expect(posted).toEqual([kind.leftOutNotice(sentence)]);
+  });
+
   it("keeps following an export through a dropped connection", async () => {
     await mountGrid();
     const lost = Object.assign(new Error("Network Error"), {
@@ -374,6 +401,40 @@ describe.each(kinds)("$name", (kind) => {
     expect(card().status).toBe("cancelled");
     expect(posted).toEqual(kind.failedCancelNotices);
   });
+});
+
+it("still downloads a ZIP that left a picture out", async () => {
+  await mountGrid();
+  const zip = kinds.find((k) => k.name === "ZIP export");
+  exportStatus.mockResolvedValue({ ...zip.completed(6), total: 7, skipped: 1 });
+
+  await zip.start(wrapper.vm);
+
+  zip.expectFinished();
+});
+
+it("says what a folder export left out when the folder could not be opened", async () => {
+  await mountGrid();
+  const folder = kinds.find((k) => k.name === "folder export");
+  exportStatus.mockResolvedValue({
+    ...folder.completed(6),
+    total: 7,
+    skipped: 1,
+    opened: false,
+  });
+
+  await folder.start(wrapper.vm);
+
+  expect(posted).toEqual([
+    {
+      level: "warning",
+      key: "export-folder",
+      text:
+        `Exported 6 pictures to ${DESTINATION}, but couldn't open it - ` +
+        "no desktop file manager found on the machine running PixlStash. " +
+        "1 picture was left out because it could not be read or converted.",
+    },
+  ]);
 });
 
 // The server has already written every picture and opened the folder, so an
