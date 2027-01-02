@@ -3592,11 +3592,12 @@ carrying the folder, the file and the reason. `app.main` catches it, explains
 what starting over costs, and asks — inline on a TTY, and for Electron by
 printing the single-line `PIXLSTASH_VAULT_UNUSABLE=` record the shell parses
 (`electron/src/backend/VaultRecovery.ts`), exactly as the permission repair
-does. A yes relaunches with `PIXLSTASH_RECREATE_VAULT=1`, the only value
-`set_aside_unusable_vault` acts on; it **renames** `vault.db` and its sidecars
+does. A yes relaunches with `PIXLSTASH_RECREATE_VAULT=1`, and
+`set_aside_unusable_vault` then **renames** `vault.db` and its sidecars
 to `vault.db.unusable-<timestamp>` and never deletes them. A vault we cannot
 read is not a vault that holds nothing, and somebody who is shown a traceback
-instead of an offer deletes the file by hand to get the app started. A
+instead of an offer deletes the file by hand to get the app started. A database
+that was read and has no table holds nothing, so nobody is asked about it. A
 *fingerprint conflict* is not this case — that vault loads fine, and the answer
 is to put the right one back.
 

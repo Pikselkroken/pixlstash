@@ -154,10 +154,12 @@ def upgrade() -> None:
 
     # Foreign keys are off during a migration run, so deleting a picture does
     # not cascade: what points at these pictures is cleared here, read from the
-    # keys of the schema at hand. The rows used to be left behind, env.py then
-    # refused the whole run, and the library never opened. The run stops at
-    # this revision, so no later migration can repair that and this shipped one
-    # has to. A library that is already past it has returned above.
+    # keys of the schema at hand. The rows used to be left behind, env.py's
+    # check at the end of the run then refused all of it, and the library never
+    # opened. The repair is in this shipped migration because only a library
+    # that never committed this revision gets here (one that is past it has
+    # returned above), and because a later migration could not tell these rows
+    # from orphans that are older than the run.
     # One level is enough: at this revision nothing points at those rows.
     if sentinel_rows:
         converted = "SELECT id FROM picture WHERE deleted = 1 AND import_excluded = 1"
