@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { ref, reactive, computed, nextTick } from "vue";
+import { ref, reactive, computed, nextTick, watch } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { useGridStore } from "../stores/useGridStore.js";
 import { useVirtualScroll } from "./useVirtualScroll.js";
@@ -583,5 +583,128 @@ describe("useVirtualScroll square resize keeps the top picture", () => {
     scrollWrapper.value.scrollTop = 10 * 230;
     vs.recalculateVisibleRange();
     expect(vs.visibleStart.value).toBe(10 * gridStore.columns);
+  });
+});
+
+// The cards of the first fetch arrive without a resize, so a jump can come
+// before anything has measured them. In a list of thousands of rows, a guess
+// that is a few pixels off per row lands thousands of pixels away.
+describe("useVirtualScroll measures the rows before the first jump", () => {
+  const ITEMS = 50000;
+  const PITCH = 197.328125;
+
+  // A scroller as tall as the spacers of the last render make it.
+  function firstJumpHarness({ pitch = PITCH } = {}) {
+    const gridStore = useGridStore();
+    gridStore.sizeLevel = 3; // the 6-column step
+    gridStore.thumbnailMode = "square";
+    gridStore.thumbnailSize = 256;
+    gridStore.compactMode = false;
+    const cols = gridStore.columns;
+    const rows = Math.ceil(ITEMS / cols);
+    const measure = vi.fn((i) => ({ top: Math.floor(i / cols) * pitch }));
+    const cards = [];
+    let drawnHeight = 0;
+    let scrollTop = 0;
+    const scrollWrapper = ref({
+      clientHeight: VIEWPORT_H,
+      clientWidth: CONTAINER_W,
+      get scrollTop() {
+        return scrollTop;
+      },
+      set scrollTop(top) {
+        scrollTop = Math.min(Math.max(0, top), drawnHeight - VIEWPORT_H);
+      },
+    });
+    const vs = useVirtualScroll(
+      scrollWrapper,
+      ref({
+        clientWidth: CONTAINER_W,
+        getBoundingClientRect: () => ({ width: CONTAINER_W }),
+        querySelectorAll: () => cards,
+      }),
+      reactive({}),
+      computed(() => ITEMS),
+      { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
+    );
+    watch(vs.rowHeight, (height) => (drawnHeight = rows * height), {
+      flush: "post",
+      immediate: true,
+    });
+    const showCards = () => {
+      for (let i = 0; i < cols * 4; i += 1) {
+        cards.push({ getBoundingClientRect: () => measure(i) });
+      }
+    };
+    return { vs, cols, rows, scrollWrapper, cards, showCards, measure };
+  }
+
+  async function openedGrid(options) {
+    const h = firstJumpHarness(options);
+    h.vs.updateRowHeightFromGrid();
+    await nextTick();
+    h.guess = h.vs.rowHeight.value;
+    h.showCards();
+    return h;
+  }
+
+  it("puts a far picture in the middle, by the height its row really has", async () => {
+    const { vs, cols, scrollWrapper, guess } = await openedGrid();
+    expect(guess).not.toBe(PITCH);
+
+    vs.scrollCursorIntoView(5000 * cols, { center: true });
+    vs.recalculateVisibleRange();
+    await nextTick();
+
+    expect(scrollWrapper.value.scrollTop).toBe(
+      5000 * PITCH - (VIEWPORT_H - PITCH) / 2,
+    );
+    expect(vs.renderStart.value).toBeLessThanOrEqual(5000 * cols);
+    expect(vs.renderEnd.value).toBeGreaterThan(5000 * cols);
+  });
+
+  // Until the next render the list is as tall as the guess made it.
+  it("reaches the last row, which the drawn list is still too short for", async () => {
+    const { vs, rows, scrollWrapper, guess } = await openedGrid();
+    expect(guess).toBeLessThan(PITCH);
+
+    vs.scrollCursorIntoView(ITEMS - 1, { center: true });
+    vs.recalculateVisibleRange();
+    await nextTick();
+    await nextTick();
+
+    expect(scrollWrapper.value.scrollTop).toBe(rows * PITCH - VIEWPORT_H);
+    expect(vs.renderEnd.value).toBe(ITEMS);
+  });
+
+  it("measures once, and again when the rows are laid out anew", async () => {
+    const { vs, cols, cards, showCards, measure } = await openedGrid();
+    vs.scrollCursorIntoView(5000 * cols);
+    await nextTick();
+    measure.mockClear();
+
+    vs.scrollCursorIntoView(40 * cols);
+    expect(vs.measureRowsBeforeJump()).toBe(false);
+    expect(measure).not.toHaveBeenCalled();
+
+    // Another view opens: the rows are a guess again until its cards arrive.
+    cards.length = 0;
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+    expect(vs.rowHeight.value).not.toBe(PITCH);
+    showCards();
+    expect(vs.measureRowsBeforeJump()).toBe(true);
+    expect(vs.rowHeight.value).toBe(PITCH);
+  });
+
+  it("does not measure again when the guess was right", async () => {
+    const guess = (await openedGrid()).guess;
+    const { vs, measure } = await openedGrid({ pitch: guess });
+
+    expect(vs.measureRowsBeforeJump()).toBe(false);
+    expect(measure).toHaveBeenCalled();
+    measure.mockClear();
+    vs.measureRowsBeforeJump();
+    expect(measure).not.toHaveBeenCalled();
   });
 });

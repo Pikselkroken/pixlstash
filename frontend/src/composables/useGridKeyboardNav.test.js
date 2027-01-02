@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { useGridStore } from "../stores/useGridStore.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
@@ -44,6 +44,7 @@ function makeNav({
   moveStackMember = undefined,
   getOpenStackPlace = () => ({ position: 1, count: 3 }),
   scrapheap = false,
+  measureRowsBeforeJump = undefined,
 } = {}) {
   const selectedImageIds = ref(["a", "b"]);
   const deleteSelected = vi.fn();
@@ -84,6 +85,7 @@ function makeNav({
     clearSearchQuery,
     clearFilters,
     scrollCursorIntoView: vi.fn(),
+    measureRowsBeforeJump,
     focusCursor,
     openLightbox,
     deleteSelected,
@@ -847,6 +849,23 @@ describe("useGridKeyboardNav - reordering an open stack", () => {
     const { onGlobalKeyPress } = makeNav({ scrollWrapper: wrapper });
     onGlobalKeyPress("End", {});
     expect(wrapper.scrollTop).toBe(41);
+  });
+
+  // The first jump measures the rows, and the list grows in the next render.
+  it("End goes to the bottom the list has once its rows are measured", async () => {
+    const wrapper = { scrollTop: 0, clientHeight: 100, scrollHeight: 128 };
+    const { onGlobalKeyPress } = makeNav({
+      scrollWrapper: wrapper,
+      measureRowsBeforeJump: vi
+        .fn(() => false)
+        .mockImplementationOnce(() => {
+          nextTick(() => (wrapper.scrollHeight = 200));
+          return true;
+        }),
+    });
+    onGlobalKeyPress("End", {});
+    await nextTick();
+    expect(wrapper.scrollTop).toBe(100);
   });
 });
 

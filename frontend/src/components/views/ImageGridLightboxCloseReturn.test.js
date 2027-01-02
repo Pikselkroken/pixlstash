@@ -17,6 +17,7 @@ import { reactive, ref } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref: makeRef, computed: makeComputed } = await import("vue");
@@ -349,6 +350,124 @@ describe("closing the lightbox gives focus back to the grid", () => {
     } finally {
       sidebarEntry.remove();
     }
+  });
+});
+
+// The height of a row is worked out from the columns until a row has been
+// measured. The first jump after opening has to measure before it scrolls: an
+// error of a few pixels per row is whole screens at the end of a long list.
+describe("the first jump after opening", () => {
+  const ROW_HEIGHT = 230.5;
+  const VIEWPORT = 900;
+  let shown = null;
+  const lightboxStub = {
+    Lightbox: {
+      name: "Lightbox",
+      props: ["open"],
+      template:
+        '<div><button v-if="open" class="lightbox-close">Close</button></div>',
+      methods: { currentPicture: () => shown },
+    },
+  };
+  let wrapper, scroller, rows, columns;
+
+  function drawnHeight() {
+    const cards = wrapper.findAll(".image-card");
+    const spacers = [...cards[0].element.parentElement.children].filter(
+      (el) => el.style.gridColumn === "1 / -1",
+    );
+    return spacers.reduce(
+      (sum, el) => sum + parseFloat(el.style.height),
+      Math.ceil(cards.length / columns) * ROW_HEIGHT,
+    );
+  }
+
+  beforeEach(async () => {
+    wrapper = mountGrid(lightboxStub, { attachTo: document.body });
+    await flushPromises();
+    rows = Array.from({ length: 4000 }, (_, idx) => ({
+      id: idx + 1,
+      idx,
+      stack_id: null,
+    }));
+    wrapper.vm.allGridImages = rows;
+    scroller = wrapper.vm.$refs.scrollWrapper;
+    Object.defineProperty(scroller, "clientHeight", {
+      configurable: true,
+      value: VIEWPORT,
+    });
+    wrapper.vm.visibleStart = 0;
+    wrapper.vm.visibleEnd = 40;
+    await flushPromises();
+    columns = useGridStore().columns;
+    // jsdom lays nothing out, so the cards are given the places a browser
+    // would, in rows taller than the columns foretell, and the scroller stops
+    // at the end of what is drawn.
+    let scrollTop = 0;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (top) => {
+        scrollTop = Math.max(0, Math.min(top, drawnHeight() - VIEWPORT));
+      },
+    });
+    const box = (top, height) => ({
+      top,
+      height,
+      bottom: top + height,
+      left: 0,
+      right: 190,
+      width: 190,
+    });
+    const real = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function () {
+        if (this === scroller) return box(0, VIEWPORT);
+        if (!this.classList?.contains("image-card")) return real.call(this);
+        const idx = wrapper.vm.allGridImages.findIndex(
+          (row) => String(row.id) === this.dataset.pictureId,
+        );
+        const row = Math.floor(idx / columns);
+        return box(row * ROW_HEIGHT - scroller.scrollTop, 190);
+      },
+    );
+    expect(wrapper.vm.rowHeight).toBeLessThan(ROW_HEIGHT);
+  });
+
+  afterEach(() => {
+    vi.mocked(Element.prototype.getBoundingClientRect).mockRestore();
+    wrapper.unmount();
+  });
+
+  it("keeps the selected picture at its height when the sort changes", async () => {
+    wrapper.vm.selectedImageIds = [1];
+    wrapper.vm.lastSelectedImageId = 1;
+    const middle = rows.length / 2;
+    await wrapper.vm.swapInNewSort(() => {
+      wrapper.vm.allGridImages = [
+        ...rows.slice(middle),
+        ...rows.slice(0, middle),
+      ].map((row, idx) => ({ ...row, idx }));
+    });
+    expect(scroller.scrollTop).toBe(Math.floor(middle / columns) * ROW_HEIGHT);
+  });
+
+  it("reaches the last row with End", async () => {
+    wrapper.vm.onGlobalKeyPress("End", {});
+    await flushPromises();
+    expect(scroller.scrollTop).toBe(
+      Math.ceil(rows.length / columns) * ROW_HEIGHT - VIEWPORT,
+    );
+  });
+
+  it("gives focus to a picture far down that the lightbox ended on", async () => {
+    wrapper.vm.lightboxOpen = true;
+    await flushPromises();
+    wrapper.find(".lightbox-close").element.focus();
+    shown = { id: rows.length, stack_id: null };
+    wrapper.vm.closeLightbox();
+    await flushPromises();
+    expect(document.activeElement.dataset.pictureId).toBe(String(rows.length));
   });
 });
 

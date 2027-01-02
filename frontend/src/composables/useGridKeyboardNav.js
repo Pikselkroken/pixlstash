@@ -1,4 +1,4 @@
-import { computed } from "vue";
+import { computed, nextTick } from "vue";
 import { getPictureId } from "../utils/media.js";
 import { isReadOnly } from "../utils/apiClient";
 import {
@@ -71,6 +71,7 @@ export function useGridKeyboardNav(
     clearSearchQuery,
     clearFilters = () => {},
     scrollCursorIntoView,
+    measureRowsBeforeJump = () => false,
     focusCursor = () => {},
     openLightbox,
     deleteSelected,
@@ -265,6 +266,11 @@ export function useGridKeyboardNav(
       !event?.altKey &&
       moveCursorStackMember("cover")
     ) {
+      return;
+    }
+    // The bottom of the list is known once its rows are measured and drawn.
+    if (key === "End" && measureRowsBeforeJump()) {
+      nextTick(() => onGlobalKeyPress(key, event));
       return;
     }
     if (scrollWrapper.value) {
