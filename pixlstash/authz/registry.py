@@ -824,7 +824,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("PATCH", "/api/v1/model-stacks/{stack_id}/cover"): RoutePolicy(
         _OWNER,
-        justification="Chooses which member covers one of the owner's own stacks; renumbers stack_position in the hub, touching no file on disk; PATCH blocked for READ tokens; owner only",
+        justification="Chooses which member covers one of the owner's own stacks; renumbers stack_position in the hub and, on a model of one of the library's training runs, moves the set's or character's LoRA attachment in the vault, touching no file on disk; PATCH blocked for READ tokens; owner only",
     ),
     ("DELETE", "/api/v1/model-stacks/{stack_id}/members/{model_id}"): RoutePolicy(
         _OWNER,

@@ -100,7 +100,11 @@ from pixlstash.services.managed_model_store import (
     find_download_folder,
     refused_by_path_rules,
 )
-from pixlstash.services.model_shelf_service import move_attachment
+from pixlstash.services.model_shelf_service import (
+    AttachmentKey,
+    move_attachment,
+    undo_attachment_move,
+)
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
@@ -201,20 +205,50 @@ def _face_where_the_source_has(
 
 def _move_trained_attachment(
     vault, run: dict, old_shas: Collection[str], new_sha: str
-) -> None:
+) -> tuple[list[AttachmentKey], list[AttachmentKey]]:
     """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
     Every other attachment each model carries is kept, and the move is one
     writer task, so an edit made while the run finishes is not undone. A run of
-    neither a set nor a character attaches nothing.
+    neither a set nor a character attaches nothing. Returns what
+    `move_attachment` does.
     """
     if run.get("character_id") is not None:
         entity = (ENTITY_CHARACTER, run["character_id"])
     elif run.get("set_id") is not None:
         entity = (ENTITY_SET, run["set_id"])
     else:
-        return
-    move_attachment(vault, entity, old_shas, new_sha)
+        return [], []
+    return move_attachment(vault, entity, old_shas, new_sha)
+
+
+def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
+    """Make *target*, a model of *run*, its stack's cover, and attach it to the
+    run's set or character in place of the run's other models (*rows*).
+
+    Returns:
+        The stack's member ids in their new order, cover first.
+    """
+    # One pick at a time: a refused pick puts the attachment back as it found
+    # it, which would undo a pick that moved it in the meantime.
+    with vault._cover_pick_lock:
+        # The attachment before the cover, so a refused move leaves the cover
+        # where it was too.
+        moved = ([], [])
+        if target["sha256"]:
+            # Every other model of the run, not the cover of the target's
+            # stack: a final already on the shelf keeps the stack it was in.
+            others = {row["sha256"] for row in rows} - {target["sha256"], None}
+            moved = _move_trained_attachment(vault, run, others, target["sha256"])
+        try:
+            return set_cover(vault._hub, target["stack_id"], target["id"])
+        except Exception:
+            # set_cover commits nothing when it raises: refused because the
+            # model left its stack after the caller read it (another request
+            # unstacked or released it), or the hub stayed locked. The run's
+            # set or character goes back to the models that held it.
+            undo_attachment_move(vault, *moved)
+            raise
 
 
 def _uncovered_run_lora(hub, run_id: int):
@@ -478,6 +512,9 @@ class Vault:
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
+        # Two cover picks of a trained run, one after the other; see
+        # `_cover_run_model`.
+        self._cover_pick_lock = threading.Lock()
         self._idle_release_stop = threading.Event()
         self._idle_release_thread: threading.Thread | None = None
         self._keep_models_in_memory = True
@@ -2426,13 +2463,40 @@ class Vault:
         )
         if target is None or target["stack_id"] is None:
             raise LookupError(f"No checkpoint of this run was kept at step {step}.")
-        set_cover(hub, target["stack_id"], target["id"])
-        if target["sha256"]:
-            # Every other model of the run, not the cover of the target's
-            # stack: a final already on the shelf keeps the stack it was in.
-            others = {row["sha256"] for row in rows} - {target["sha256"], None}
-            _move_trained_attachment(self, run, others, target["sha256"])
+        _cover_run_model(self, run, rows, target)
         return True
+
+    def choose_stack_cover(self, stack_id: int, model_id: int) -> list[int]:
+        """Make *model_id* the cover of stack *stack_id*: the shelf's cover pick.
+
+        On a model of one of this library's training runs, the run's LoRA
+        attachment moves to it as :meth:`choose_training_cover` moves it. Any
+        other model only takes the cover; so does a run of another library,
+        whose set and character ids name nothing in this vault.
+
+        Returns:
+            The stack's member ids in their new order, cover first.
+
+        Raises:
+            StackRefused: The stack has no members, or the model is not one.
+        """
+        hub = self._hub
+        target = hub.fetchone(
+            "SELECT id, sha256, stack_id, training_run_id FROM model "
+            "WHERE id = ? AND stack_id = ?",
+            (model_id, stack_id),
+        )
+        run = None
+        if target is not None and target["training_run_id"] is not None:
+            run = training_runs.get_run(
+                hub, self._library_uuid, target["training_run_id"]
+            )
+        if run is None:
+            return set_cover(hub, stack_id, model_id)
+        rows = hub.fetchall(
+            "SELECT sha256 FROM model WHERE training_run_id = ?", (run["id"],)
+        )
+        return _cover_run_model(self, run, rows, target)
 
     def _request_training_gpu(
         self, label: str, job_uuid: str, vram_mb: int, ram_mb: int

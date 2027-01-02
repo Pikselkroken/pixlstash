@@ -32,7 +32,9 @@ from pathlib import Path
 import psutil
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
+from pixlstash import vault as vault_module
 from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import Tenant, arbiter
@@ -41,7 +43,8 @@ from pixlstash.routes.training import _redact_host_paths
 from pixlstash.training import preset_updates, presets
 from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
 from pixlstash.server import Server
-from pixlstash.services import comfyui_service
+from pixlstash.services import comfyui_service, stack_detector
+from pixlstash.services.model_shelf_service import fetch_attachments
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
@@ -953,6 +956,221 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
         live = owner.get(f"/training/jobs/{job_id}/live")
         assert live.status_code == 200, live.text
         assert live.json()["cover_step"] == 1000
+    finally:
+        _teardown(temp_dir, server)
+
+
+def _stack_run_models(server, job_id, steps):
+    """Shelve *job_id*'s models, one per ``(step, sha256)`` in *steps*, as one
+    stack whose cover is the first; returns the stack's id."""
+    with server.vault.hub.transaction() as conn:
+        stack_id = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('my_run', '2026-10-26T00:00:00+00:00', "
+            "'2026-10-26T00:00:00+00:00')"
+        ).lastrowid
+        for position, (step, sha) in enumerate(steps):
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id, training_step, stack_id, stack_position) "
+                "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                (sha, job_id, step, stack_id, position),
+            )
+    return stack_id
+
+
+def _two_step_run(owner, server, temp_dir, on_cover=()):
+    """A run trained for a set, shelved as steps 750 (the cover, carrying the
+    run's set and *on_cover*) and 1000; returns the job, the set's attachment,
+    the stack and both shas."""
+    set_id = _make_picture_set(owner, name="Trained for")
+    job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+    cover, picked = "a1" * 32, "b2" * 32
+    stack_id = _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+    ours = {"entity_type": "set", "entity_id": set_id}
+    for sha, attachments in ((cover, [ours, *on_cover]), (picked, [])):
+        r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+        assert r.status_code == 200, r.text
+    return job_id, ours, stack_id, cover, picked
+
+
+def test_a_refused_cover_pick_leaves_the_cover_and_its_attachment():
+    """The set the run trained for was deleted since, so the step picked cannot
+    take it (409), and nothing moves: the old cover keeps the row the deleted
+    set left on it, and the stack its cover."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        job_id, ours, stack_id, cover, picked = _two_step_run(owner, server, temp_dir)
+        r = owner.delete(f"/picture_sets/{ours['entity_id']}")
+        assert r.status_code == 200, r.text
+
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 409, r.text
+        assert fetch_attachments(server.vault) == {cover: [ours]}
+        assert (
+            server.vault.hub.fetchone(
+                "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+                (stack_id,),
+            )["sha256"]
+            == cover
+        )
+    finally:
+        _teardown(temp_dir, server)
+
+
+def _unstack_first(hub, stack_id, model_id):
+    stack_detector.unstack(hub, stack_id)
+    return stack_detector.set_cover(hub, stack_id, model_id)
+
+
+def _hub_locked(hub, stack_id, model_id):
+    raise sqlite3.OperationalError("database is locked")
+
+
+@pytest.mark.parametrize(
+    "failing_set_cover", [_unstack_first, _hub_locked], ids=["unstacked", "hub_locked"]
+)
+def test_a_cover_pick_whose_cover_move_fails_keeps_the_runs_set(
+    monkeypatch, failing_set_cover
+):
+    """The run's set moved to the step picked, then the cover cannot move:
+    another request broke the stack up meanwhile, or the hub stayed locked.
+    The set goes back to the LoRA it was on."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+        ours = [{"entity_type": "set", "entity_id": set_id}]
+        for sha, attachments in ((cover, ours), (picked, [])):
+            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+            assert r.status_code == 200, r.text
+
+        monkeypatch.setattr(vault_module, "set_cover", failing_set_cover)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 500, r.text
+        assert fetch_attachments(server.vault) == {cover: ours}
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_failed_cover_pick_keeps_an_attachment_made_meanwhile(monkeypatch):
+    """While the cover move waits on the hub, another request gives the step
+    picked a second set; the cover then fails. The run's set goes back to the
+    LoRA it was on, and the second set stays where it was put."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        other_id = _make_picture_set(owner, name="Added meanwhile")
+        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+        ours, other = (
+            {"entity_type": "set", "entity_id": i} for i in (set_id, other_id)
+        )
+        for sha, attachments in ((cover, [ours]), (picked, [])):
+            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+            assert r.status_code == 200, r.text
+        edits = []
+
+        def edited_then_locked(hub, stack_id, model_id):
+            r = owner.put(f"/adapters/{picked}/attachments", json=[ours, other])
+            edits.append(r.status_code)
+            _hub_locked(hub, stack_id, model_id)
+
+        monkeypatch.setattr(vault_module, "set_cover", edited_then_locked)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 500, r.text
+        assert edits == [200]
+        assert fetch_attachments(server.vault) == {cover: [ours], picked: [other]}
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_cover_pick_made_during_another_leaves_the_runs_set_on_a_step():
+    """One tab picks the cover again, whose LoRA carries the run's set; another
+    picks the next step just after the first has read its first step's
+    attachments. The set ends on the step the second tab picked, not on
+    neither."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+        ours = {"entity_type": "set", "entity_id": set_id}
+        for sha, attachments in ((cover, [ours]), (picked, [])):
+            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+            assert r.status_code == 200, r.text
+        writer = server.vault.db._task_worker
+        second, picks = {}, []
+
+        def pick_meanwhile(conn, cursor, statement, parameters, context, executemany):
+            # After the first pick's first read of its steps' attachments.
+            read = statement.lstrip().upper().startswith("SELECT")
+            if picks or not read or "adapter_attachment" not in statement:
+                return
+            if not {cover, picked} & set(parameters):
+                return
+            pick = threading.Thread(
+                target=lambda: second.update(
+                    r=owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+                )
+            )
+            picks.append(pick)
+            pick.start()
+            # A read inside the writer task cannot wait for the second pick,
+            # which needs that task's thread.
+            if threading.current_thread() is not writer:
+                pick.join()
+
+        engine = server.vault.db._engine
+        event.listen(engine, "after_cursor_execute", pick_meanwhile)
+        try:
+            r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 750})
+            for pick in picks:
+                pick.join()
+        finally:
+            event.remove(engine, "after_cursor_execute", pick_meanwhile)
+
+        assert r.status_code == 200, r.text
+        assert len(picks) == 1
+        assert second["r"].status_code == 200, second["r"].text
+        held = fetch_attachments(server.vault)
+        assert (held.get(cover, []), held.get(picked, [])) == ([], [ours])
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_failed_cover_pick_puts_the_set_back_beside_one_deleted_meanwhile(
+    monkeypatch,
+):
+    """The cover also carries a second set, which another request deletes
+    while the cover move waits on the hub; the cover move then fails. The run's
+    set still goes back to the cover, beside the deleted set's row."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        other_id = _make_picture_set(owner, name="Deleted meanwhile")
+        other = {"entity_type": "set", "entity_id": other_id}
+        job_id, ours, _, cover, picked = _two_step_run(
+            owner, server, temp_dir, on_cover=[other]
+        )
+        deletes = []
+
+        def deleted_then_locked(hub, stack_id, model_id):
+            deletes.append(owner.delete(f"/picture_sets/{other_id}").status_code)
+            _hub_locked(hub, stack_id, model_id)
+
+        monkeypatch.setattr(vault_module, "set_cover", deleted_then_locked)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 500, r.text
+        assert deletes == [200]
+        assert fetch_attachments(server.vault) == {cover: [other, ours]}
     finally:
         _teardown(temp_dir, server)
 

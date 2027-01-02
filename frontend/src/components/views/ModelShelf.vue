@@ -2960,11 +2960,12 @@ async function settleInTurn(items, send) {
 /**
  * Make the selected member the file the shelf draws for its run.
  *
- * **No confirmation.** Nothing is moved, renamed or regrouped - one column
- * changes and the strip re-sorts under the reader's eyes - and the gesture is
- * its own undo: the old cover is still in the strip, one right-click away from
- * taking the role back. A prompt in front of that would spend the vocabulary
- * the destructive verbs need.
+ * **No confirmation.** Nothing is moved, renamed or regrouped - the strip
+ * re-sorts under the reader's eyes, and on a trained run's stack the run's set
+ * or character loads the new cover, as "Use this step" makes it - and the
+ * gesture is its own undo: the old cover is still in the strip, one
+ * right-click away from taking the role back. A prompt in front of that would
+ * spend the vocabulary the destructive verbs need.
  *
  * The choice sticks. Detection only ever looks at loose adapters, so no later
  * scan recomputes the order and picks the filename's answer again.

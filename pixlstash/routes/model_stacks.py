@@ -29,8 +29,9 @@ missing code.
 Authorization: all five routes are ``OWNER_ONLY``, declared in
 ``pixlstash/authz/registry.py`` and never inline. None touches the host
 filesystem - detection reads `model` rows the scan already wrote, and applying,
-fusing, unstacking, covering and releasing write hub columns - so none belongs
-on the §16.3 locality tier that ``model-moves`` and the import block sit on.
+fusing, unstacking, covering and releasing write hub columns, and covering a
+trained run's model also its vault attachment - so none belongs on the §16.3
+locality tier that ``model-moves`` and the import block sit on.
 They surface folder ids, not paths.
 """
 
@@ -44,6 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import shelf_slot
+from pixlstash.services.model_shelf_service import UnknownAttachmentEntityError
 from pixlstash.services.stack_detector import (
     MAX_MEMBERS_PER_STACK,
     MIN_GROUP_SIZE,
@@ -51,7 +53,6 @@ from pixlstash.services.stack_detector import (
     apply_stack,
     propose_stacks,
     remove_member,
-    set_cover,
     unstack,
 )
 
@@ -392,6 +393,12 @@ def create_router(server) -> APIRouter:
             "is built - detection only ever looks at *loose* adapters, and the "
             "run importer's upsert keeps an existing `stack_position` - so a "
             "chosen cover survives a re-scan and a re-import.\n\n"
+            "**A trained run's model takes the run's LoRA attachment.** On a "
+            "model of one of this library's training runs, the set or "
+            "character the run trained for loads the new cover, as `PUT "
+            '/training/jobs/{job_id}/cover` ("Use this step") does, and like '
+            "it answers 409, with the cover where it was, when that set or "
+            "character has been deleted since.\n\n"
             "Nothing on disk is touched. A `model_id` that is not in this stack "
             "is a 404 and nothing is written."
         ),
@@ -403,12 +410,15 @@ def create_router(server) -> APIRouter:
     ):
         server.auth.ensure_secure_when_required(request)
         try:
-            model_ids = set_cover(server.hub, stack_id, payload.model_id)
+            model_ids = server.vault.choose_stack_cover(stack_id, payload.model_id)
         except StackRefused as exc:
             # 404 for both refusals this can raise: "no such stack" and "that
             # model is not in it" are each a wrong address rather than a shelf
             # that moved under a well-aimed request.
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except UnknownAttachmentEntityError as exc:
+            # The run's set or character is gone. The cover has not moved.
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return SetCoverResponse(stack_id=stack_id, model_ids=model_ids)
 
     @router.delete(

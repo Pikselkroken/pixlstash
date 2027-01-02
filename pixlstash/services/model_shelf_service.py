@@ -107,6 +107,9 @@ _ENTITY_MODELS = {ENTITY_CHARACTER: Character, ENTITY_SET: PictureSet}
 
 ENTITY_TYPES = tuple(_ENTITY_MODELS)
 
+#: One attachment row, as its primary key: ``(sha256, entity_type, entity_id)``.
+AttachmentKey = tuple[str, str, int]
+
 
 class UnknownAttachmentEntityError(LookupError):
     """An attachment named a character or set that does not exist in this library.
@@ -2244,12 +2247,15 @@ def replace_attachments(
 
 def move_attachment(
     vault, entity: tuple[str, int], old_shas: Iterable[str], new_sha: str
-) -> None:
+) -> tuple[list[AttachmentKey], list[AttachmentKey]]:
     """Attach *entity* to *new_sha* and detach it from each of *old_shas*.
 
     Only *entity*'s own rows are touched, in one writer task. A read followed by
     a :func:`replace_attachments` would write back the list it read, undoing any
     attachment edit queued between the two.
+
+    Returns:
+        The rows removed and the rows added, for :func:`undo_attachment_move`.
 
     Raises:
         UnknownAttachmentEntityError: *new_sha* lacks the attachment and
@@ -2259,15 +2265,19 @@ def move_attachment(
     olds = [sha for sha in old_shas if sha != new_sha]
 
     def write(session: Session):
+        removed, added = [], []
         is_entity = (AdapterAttachment.entity_type == entity_type) & (
             AdapterAttachment.entity_id == entity_id
         )
         if olds:
-            session.exec(
-                delete(AdapterAttachment).where(
-                    AdapterAttachment.adapter_sha256.in_(olds), is_entity
-                )
-            )
+            from_olds = AdapterAttachment.adapter_sha256.in_(olds) & is_entity
+            removed = [
+                (sha, entity_type, entity_id)
+                for sha in session.exec(
+                    select(AdapterAttachment.adapter_sha256).where(from_olds)
+                ).all()
+            ]
+            session.exec(delete(AdapterAttachment).where(from_olds))
         held = session.exec(
             select(AdapterAttachment).where(
                 AdapterAttachment.adapter_sha256 == new_sha, is_entity
@@ -2284,6 +2294,44 @@ def move_attachment(
                     created_at=datetime.now(timezone.utc),
                 )
             )
+            added.append((new_sha, entity_type, entity_id))
+        session.commit()
+        return removed, added
+
+    return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+def undo_attachment_move(
+    vault, removed: list[AttachmentKey], added: list[AttachmentKey]
+) -> None:
+    """Put back the rows an attachment move removed, and take off those it added.
+
+    Only these rows are written, in one writer task, so any other attachment
+    edit made since the move stays. The row of a set deleted since goes back, as
+    deleting a set leaves its rows. The row of a person deleted since does not:
+    deleting a person removes their rows, and their id can go to the next one.
+    """
+
+    def write(session: Session):
+        for key in added:
+            row = session.get(AdapterAttachment, key)
+            if row is not None:
+                session.delete(row)
+        for key in removed:
+            sha256, entity_type, entity_id = key
+            if entity_type == ENTITY_CHARACTER and not session.get(
+                Character, entity_id
+            ):
+                continue
+            if session.get(AdapterAttachment, key) is None:
+                session.add(
+                    AdapterAttachment(
+                        adapter_sha256=sha256,
+                        entity_type=entity_type,
+                        entity_id=entity_id,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
         session.commit()
 
     vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
