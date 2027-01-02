@@ -31,6 +31,8 @@ from pixlstash.services.comfyui_ui_graph import (
     is_ui_graph,
 )
 
+# An input that grows a socket for each wire: `images` becomes `images.image_1`.
+_AUTOGROW = "COMFY_AUTOGROW_V3"
 _COLUMN_PX = 420
 _GAP_PX = 60
 _WIDTH_PX = 340
@@ -159,6 +161,15 @@ def _slots(node: dict, graph: dict, object_info: dict) -> tuple[list, list]:
         shown = type_field if isinstance(type_field, str) else "COMBO"
         if isinstance(type_field, str) and type_field in _UNSAVED_WIDGETS:
             continue
+        if type_field == _AUTOGROW:
+            # The editor saves the sockets a class grew here, not their group,
+            # and can lose a wire when it reads them anywhere else.
+            sockets.extend(
+                (key, "*", grown, False)
+                for key, value in given.items()
+                if key.startswith(f"{name}.") and (grown := _wire(value, graph))
+            )
+            continue
         if not _is_widget(type_field, options):
             sockets.append((name, shown, wire, False))
             continue
@@ -176,8 +187,8 @@ def _slots(node: dict, graph: dict, object_info: dict) -> tuple[list, list]:
             declared[index:index] = _dynamic_option_inputs(name, options, value) or []
     if upload:
         values.append("image")
-    # Sockets a class grows as they are wired, which it does not declare.
-    names = {name for name, *_rest in declared}
+    # Wires to a socket it does not declare.
+    names = {name for name, *_rest in (*declared, *sockets)}
     for name, value in given.items():
         wire = _wire(value, graph)
         if wire and name not in names:
