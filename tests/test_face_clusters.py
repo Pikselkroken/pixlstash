@@ -225,6 +225,65 @@ def test_probable_faces_are_unassigned_look_alikes_on_other_pictures():
         ] == [twice]
 
 
+def test_probable_faces_are_read_a_page_at_a_time_with_the_same_hits(monkeypatch):
+    """A library's unassigned embeddings are never all held at once; read a page
+    at a time, the hits, their order and a tie are as one read gives them."""
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    rng = np.random.default_rng(43)
+    a = rng.standard_normal(DIM)
+    near = a + rng.standard_normal(DIM) * 0.3
+    with Session(engine) as session:
+        person = Character(name="Wren")
+        session.add(person)
+        pictures = [Picture() for _ in range(5)]
+        session.add_all(pictures)
+        session.commit()
+        hers, first, best, twin, split = (p.id for p in pictures)
+        faces = [
+            (hers, a, person.id),
+            (first, near, None),
+            (best, a + rng.standard_normal(DIM) * 0.1, None),
+            (twin, near, None),  # ties with first
+            (split, a + rng.standard_normal(DIM) * 0.6, None),  # a worse face
+            (split, a, None),  # the picture's better face, on the next page
+        ]
+        session.add_all(
+            Face(
+                picture_id=pid,
+                face_index=index,
+                character_id=character,
+                features=vec.astype(np.float32).tobytes(),
+            )
+            for index, (pid, vec, character) in enumerate(faces)
+        )
+        session.commit()
+        held = []
+
+        def read(fn, *args):
+            result = fn(session, *args)
+            if isinstance(result, list):
+                held.append(len(result))
+            return result
+
+        vault = SimpleNamespace(db=SimpleNamespace(run_immediate_read_task=read))
+
+        def hits():
+            return [
+                (face_id, face.picture_id, value)
+                for face_id, face, value in probable_faces(vault, person.id, None, a)
+            ]
+
+        whole = hits()
+        monkeypatch.setattr(face_clusters, "_UNASSIGNED_PAGE", 2)
+        held.clear()
+        paged = hits()
+        assert held == [2, 2, 1]
+        assert paged == whole
+        assert [pid for _, pid, _ in paged] == [split, best, first, twin]
+        assert paged[2][2] == paged[3][2]
+
+
 def test_the_reference_ranks_against_the_face_it_was_picked_round():
     person = _person()
     faces = [(1, person)] + _faces_of(person, range(2, 8), spread=0.8)

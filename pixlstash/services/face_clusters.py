@@ -79,6 +79,10 @@ STRICTNESS = {"loose": 0.35, "normal": SAME_PERSON, "strict": 0.55}
 # faces is clustered on a sample of this many.
 _MOST_LINKED = 5000
 
+# Unassigned faces probable_faces reads and scores at a time: a library's
+# embeddings are about 2 KB each, too many to hold at once.
+_UNASSIGNED_PAGE = 2000
+
 # person_cluster_ids' last answers, keyed on everything they are computed from.
 _PERSON_CLUSTERS: dict[tuple, list[list[int]]] = {}
 _PERSON_CLUSTERS_LOCK = threading.Lock()
@@ -367,11 +371,11 @@ def person_faces(
     return [face for face in out if width and face.vector.size == width[0][0]]
 
 
-def _unassigned_rows(session: Session, character_id: int, model_pack: str | None):
+def _unassigned(character_id: int):
     """Unassigned faces with an embedding, on live pictures with no face of the
-    person; filtered by *model_pack* as :func:`person_faces` filters."""
+    person."""
     carrying = select(Face.picture_id).where(Face.character_id == character_id)
-    rows = session.exec(
+    return (
         select(
             Face.id,
             Face.picture_id,
@@ -393,11 +397,32 @@ def _unassigned_rows(session: Session, character_id: int, model_pack: str | None
             Picture.deleted.is_(False),
             Face.picture_id.not_in(carrying),
         )
-    ).all()
-    packs = {row[3] for row in rows}
-    if model_pack and packs != {None}:
-        rows = [row for row in rows if row[3] == model_pack]
-    return rows
+    )
+
+
+def _unassigned_pack(
+    session: Session, character_id: int, model_pack: str | None
+) -> str | None:
+    """The pack whose unassigned faces are compared: *model_pack*, or ``None``
+    (every face) for a wholly legacy set with no pack recorded, as
+    :func:`person_faces` filters."""
+    if not model_pack:
+        return None
+    recorded = session.exec(
+        _unassigned(character_id).where(Face.model_pack.is_not(None)).limit(1)
+    ).first()
+    return None if recorded is None else model_pack
+
+
+def _unassigned_rows(
+    session: Session, character_id: int, model_pack: str | None, after_id: int
+):
+    """The next :data:`_UNASSIGNED_PAGE` unassigned faces after face *after_id*,
+    in id order; only *model_pack*'s when one is given."""
+    query = _unassigned(character_id).where(Face.id > after_id)
+    if model_pack:
+        query = query.where(Face.model_pack == model_pack)
+    return session.exec(query.order_by(Face.id).limit(_UNASSIGNED_PAGE)).all()
 
 
 def probable_faces(
@@ -417,20 +442,37 @@ def probable_faces(
         ``(face_id, face, likeness)`` for each.
     """
     # ponytail: full scan of unassigned faces; a vector index if libraries pass ~100k faces
-    rows = vault.db.run_immediate_read_task(_unassigned_rows, character_id, model_pack)
+    pack = vault.db.run_immediate_read_task(_unassigned_pack, character_id, model_pack)
+    unit_centre = _unit(centre)
     best: dict[int, tuple[int, PersonFace, float]] = {}
-    for face_id, pid, features, _pack, score, source, fmt, *shape in rows:
-        vec = vector(features)
+    after_id = 0
+    while True:
+        rows = vault.db.run_immediate_read_task(
+            _unassigned_rows, character_id, pack, after_id
+        )
         # Embeddings of another width cannot be compared.
-        if vec is None or vec.size != centre.size:
-            continue
-        value = likeness(vec, centre)
-        if value >= floor and (pid not in best or value > best[pid][2]):
-            best[pid] = (
-                face_id,
-                PersonFace(pid, vec, score, source, fmt, *shape),
-                value,
-            )
+        page = [
+            (row, vec)
+            for row in rows
+            if (vec := vector(row[2])) is not None and vec.size == centre.size
+        ]
+        # A dot a row, not one matrix product: a matrix product can score two
+        # equal embeddings a bit apart, which would reorder tied faces. A row's
+        # dot gives the number likeness() gives.
+        units = _unit([vec for _, vec in page])
+        values = np.clip([unit @ unit_centre for unit in units], -1.0, 1.0)
+        for (row, vec), value in zip(page, values, strict=True):
+            face_id, pid, _features, _pack, score, source, fmt, *shape = row
+            value = float(value)
+            if value >= floor and (pid not in best or value > best[pid][2]):
+                best[pid] = (
+                    face_id,
+                    PersonFace(pid, vec, score, source, fmt, *shape),
+                    value,
+                )
+        if len(rows) < _UNASSIGNED_PAGE:
+            break
+        after_id = rows[-1][0]
     return sorted(best.values(), key=lambda m: (-m[2], m[1].picture_id))[:limit]
 
 

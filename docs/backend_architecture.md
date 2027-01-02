@@ -15672,7 +15672,8 @@ translates.
   likeness to each seed: that mean is `|m|` times the centroid likeness, `m`
   the seeds' mean, so the order is the same and only the scale differs.
   Unassigned faces near the centre join the members as `probable`, with their
-  `face_id` (`probable_faces`: read on the reader, scored outside it, the best
+  `face_id` (`probable_faces`: read on the reader 2,000 at a time in face id
+  order, each page scored outside it, the best
   face a picture, never a picture already carrying the person nor an ignored
   seed, at or above Loose 0.35, at most 200; both uncalibrated, as
   `STRICTNESS` is; `# ponytail:` a full
