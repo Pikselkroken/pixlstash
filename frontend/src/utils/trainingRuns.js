@@ -72,6 +72,26 @@ export function lastSavedStep(run) {
   );
 }
 
+/**
+ * A run's saves, one per step, in the run's own order. A trainer can split one
+ * save into several files (Wan 2.2 writes a high noise and a low noise LoRA),
+ * and an import takes a step with all of its files.
+ *
+ * @returns {Array<{step: number|null, files: string[], size: number|null}>}
+ *   `step` is null for the final, `size` null when a file's size is not known.
+ */
+export function savesOf(run) {
+  const saves = new Map();
+  for (const cp of run?.checkpoints || []) {
+    const step = cp.step ?? null;
+    const save = saves.get(step) ?? { step, files: [], size: 0 };
+    save.files.push(cp.filename);
+    save.size = save.size == null || cp.size == null ? null : save.size + cp.size;
+    saves.set(step, save);
+  }
+  return [...saves.values()];
+}
+
 /** The checkpoint a run's last save left: the bare final, else the highest step. */
 export function lastCheckpoint(run) {
   const checkpoints = run?.checkpoints || [];

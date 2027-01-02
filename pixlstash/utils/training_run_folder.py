@@ -23,6 +23,10 @@ first::
           1712345678901__000000250_0.jpg
           1712345678901__000000250_1.jpg
 
+A model in two parts saves two files at every step, and two finals: a Wan 2.2
+14B run writes ``MyCharacter_000000250_high_noise.safetensors`` beside
+``MyCharacter_000000250_low_noise.safetensors``. Both belong to that step.
+
 A sample's ``_<index>`` is the index of the prompt it was drawn from, which is
 what the live view's prompt rows key on.
 """
@@ -47,10 +51,13 @@ SAMPLE_SUFFIXES = IMAGE_SAMPLE_SUFFIXES + VIDEO_SAMPLE_SUFFIXES
 CONFIG_NAMES = ("config.yaml", "config.yml")
 SAMPLES_DIRNAME = "samples"
 
-# `<run>_000002750.safetensors`. The step is zero-padded and always trails, so
-# anchoring on the end avoids tripping over a run whose own name ends in digits
-# (`sdxl_v2_000000500` is run "sdxl_v2" at step 500, not run "sdxl" at v2).
-_STEP_RE = re.compile(r"^(?P<name>.+)_(?P<step>\d{4,})$")
+# `<run>_000002750.safetensors`. The step is zero-padded and trails, with only
+# the part of a two-part model allowed after it, so anchoring on the end avoids
+# tripping over a run whose own name ends in digits (`sdxl_v2_000000500` is run
+# "sdxl_v2" at step 500, not run "sdxl" at v2).
+_STEP_RE = re.compile(
+    r"^(?P<name>.+)_(?P<step>\d{4,})(?:_(?:high|low)_noise)?$",
+)
 
 # `1712345678901__000002750_3.jpg`, i.e. <timestamp>__<step>_<index>. The
 # separator between timestamp and step is a DOUBLE underscore, which is what
@@ -110,7 +117,7 @@ class TrainingRun:
     @property
     def steps(self) -> list[int]:
         """Every step that has a checkpoint, ascending. Excludes the final."""
-        return sorted(c.step for c in self.checkpoints if c.step is not None)
+        return sorted({c.step for c in self.checkpoints if c.step is not None})
 
     def samples_for_step(self, step: int) -> list[Sample]:
         """Previews for one step, in the order ai-toolkit rendered them."""
@@ -172,9 +179,15 @@ def _read_checkpoints(run_dir: str, run_name: str) -> list[Checkpoint]:
         step = _split_step(stem, run_name)
         found.append(Checkpoint(path=entry.path, filename=entry.name, step=step))
     # Ascending by step with the final last: that is the order a user reads a
-    # run in, and the final is the one they most often want.
+    # run in, and the final is the one they most often want. The files of one
+    # step go by name, as the folder itself promises no order.
     return sorted(
-        found, key=lambda c: (c.step is None, c.step if c.step is not None else 0)
+        found,
+        key=lambda c: (
+            c.step is None,
+            c.step if c.step is not None else 0,
+            c.filename,
+        ),
     )
 
 

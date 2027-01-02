@@ -76,6 +76,31 @@ class TestCheckpoints:
         assert run.steps == [0, 500]
         assert not any(c.is_final for c in run.checkpoints)
 
+    def test_both_files_of_a_two_part_model_carry_their_step(self, tmp_path):
+        # Wan 2.2 14B saves a high noise and a low noise LoRA at every step.
+        run_dir = tmp_path / "MyCharacter"
+        run_dir.mkdir()
+        for stem in ("MyCharacter_000000500", "MyCharacter_000000250", "MyCharacter"):
+            for part in ("low_noise", "high_noise"):
+                (run_dir / f"{stem}_{part}.safetensors").write_bytes(b"")
+        run = read_run(str(run_dir))
+        assert [(c.filename, c.step) for c in run.checkpoints] == [
+            ("MyCharacter_000000250_high_noise.safetensors", 250),
+            ("MyCharacter_000000250_low_noise.safetensors", 250),
+            ("MyCharacter_000000500_high_noise.safetensors", 500),
+            ("MyCharacter_000000500_low_noise.safetensors", 500),
+            ("MyCharacter_high_noise.safetensors", None),
+            ("MyCharacter_low_noise.safetensors", None),
+        ]
+        assert run.steps == [250, 500]
+
+    def test_a_two_part_final_of_a_run_named_with_digits_is_a_final(self, tmp_path):
+        run_dir = tmp_path / "Archive_2025"
+        run_dir.mkdir()
+        (run_dir / "Archive_2025_high_noise.safetensors").write_bytes(b"")
+        run = read_run(str(run_dir))
+        assert run.checkpoints[0].is_final
+
     def test_a_run_whose_name_ends_in_digits_is_not_mis_split(self, tmp_path):
         # "sdxl_v2" at step 500, not "sdxl" at some version.
         run_dir = tmp_path / "sdxl_v2"

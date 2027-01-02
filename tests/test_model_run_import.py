@@ -561,6 +561,24 @@ def test_selecting_steps_takes_only_those(shelf):
     assert os.path.exists(shelf["run_dir"] / "Clementine_000000250.safetensors")
 
 
+def test_selecting_a_step_takes_both_files_of_a_two_part_model(shelf):
+    """Wan 2.2 saves a high noise and a low noise LoRA at every step."""
+    for stem in ("Clementine_000000250", "Clementine_000000500", "Clementine"):
+        os.remove(shelf["run_dir"] / f"{stem}.safetensors")
+        for part in ("high_noise", "low_noise"):
+            name = f"{stem}_{part}"
+            write_adapter(shelf["run_dir"] / f"{name}.safetensors", seed=name.encode())
+    RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[500]
+    )
+    found = models(shelf["hub"])
+    assert set(found) == {
+        "Clementine_000000500_high_noise.safetensors",
+        "Clementine_000000500_low_noise.safetensors",
+    }
+    assert [row["training_step"] for row in found.values()] == [500, 500]
+
+
 def test_a_run_with_no_bare_final_covers_with_its_highest_step(shelf):
     """The fixtures' *unconfirmed cover*: nothing says which step the user meant,
     so the newest is the best available answer rather than a certain one."""
