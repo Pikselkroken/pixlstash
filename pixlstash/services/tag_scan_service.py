@@ -735,14 +735,19 @@ def _write_suspects(
     skip and re-parent existing rows by the same rules. Returns
     ``{"new", "prev_reviewed"}``.
     """
-    # Diff-insert against ALL existing rows for (tag, source): the unique
-    # constraint is on (picture_id, tag, source), so a suspect with any prior
-    # row is updated-or-skipped, never re-inserted. Nothing is ever deleted.
+    # Diff-insert against the incoming pictures' existing rows for (tag,
+    # source): the unique constraint is on (picture_id, tag, source), so a
+    # suspect with any prior row is updated-or-skipped, never re-inserted.
+    # Nothing is ever deleted, so the tag's whole queue keeps growing; only
+    # these pictures' rows are read.
+    incoming = scope_id_subquery(session, {r["picture_id"] for r in suspects})
     existing = {
         row.picture_id: row
         for row in session.exec(
             select(TagSuggestion).where(
-                TagSuggestion.tag == tag, TagSuggestion.source == source
+                TagSuggestion.picture_id.in_(incoming),
+                TagSuggestion.tag == tag,
+                TagSuggestion.source == source,
             )
         ).all()
     }
