@@ -650,21 +650,6 @@ def restore_misread_description(
     return restored, description.strip() != text.strip()
 
 
-def read_tags_sidecar(path: str, folder: str) -> list[str]:
-    """Read a tags sidecar into a normalised, de-duplicated list of tags."""
-    raw = read_caption_text(path, folder)
-    return parse_caption_tags(raw) if raw is not None else []
-
-
-def read_description_sidecar(path: str, folder: str) -> str | None:
-    """Read a description sidecar into stripped text, or ``None`` when empty."""
-    raw = read_caption_text(path, folder)
-    if raw is None:
-        return None
-    text = raw.strip()
-    return text or None
-
-
 def _first_existing_sidecar(
     image_path: str,
     sidecar_type: str,
