@@ -31,6 +31,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -1232,7 +1233,7 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
             held[new_sha] = held.get(new_sha, []) + [entity]
 
     monkeypatch.setattr(vault_module, "move_attachment", move)
-    stand_in = SimpleNamespace(_hub=shelf["hub"])
+    stand_in = SimpleNamespace(_hub=shelf["hub"], _cover_pick_lock=threading.Lock())
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
     Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
     shas = {
@@ -1298,7 +1299,7 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
             held[new_sha] = held.get(new_sha, []) + [entity]
 
     monkeypatch.setattr(vault_module, "move_attachment", move)
-    stand_in = SimpleNamespace(_hub=shelf["hub"])
+    stand_in = SimpleNamespace(_hub=shelf["hub"], _cover_pick_lock=threading.Lock())
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
 
     result = Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
