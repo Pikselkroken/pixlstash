@@ -15829,6 +15829,13 @@ equal to the cent and times equal to the minute are a tie the more reliable
 machine wins. Nothing over the limit is ever picked, and the search is never
 widened: the answer is `recommendation: null` with a `reason`.
 
+**No ssh, no offer.** PixlStash reaches a rented machine only over ssh, so
+`quote_run` first runs `ssh -V` and answers with a `reason` when that fails,
+before Vast.ai is asked or anything is rented. It is run and not only looked
+up: in a container started with `--user`, ssh is installed and still refuses a
+user id that has no account (`-v /etc/passwd:/etc/passwd:ro` gives it one). The
+CPU and GPU images install `openssh-client`.
+
 **A rented run.** With Vast.ai the default, `POST /training/jobs` skips this
 computer's checkout and GPU and runs the quote (`rented_quote.quote_run`, the
 quote route's own code). It is refused (409, the quote's reason) unless a
@@ -15856,7 +15863,9 @@ The runner (`training_plugins/vast_ai/runner.py`):
 2. Attaches a key pair made for the run to this instance only, and opens
    `ssh -L` to the UI's port 8675, which is never opened to the internet.
    The ssh ignores the owner's `~/.ssh/config` (`-F none`, no agent or X
-   forwarding, no shared connection). The tunnel's remote command touches the
+   forwarding, no shared connection). It runs in the run's work folder and
+   gets its key and known-hosts files by name alone, because ssh splits a path
+   at a space and expands a `%` in it. The tunnel's remote command touches the
    heartbeat file for each line a thread writes every 30 s, and ends when the
    runner does. Vast publishes no host keys,
    so the first one is kept for the run (`accept-new`).

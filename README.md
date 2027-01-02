@@ -1232,6 +1232,10 @@ docker run --rm -p 9537:9537 -v pixlstash_data:/home/pixlstash pixlstash:cpu
 docker run --rm --gpus all -p 9537:9537 -v pixlstash_data:/home/pixlstash pixlstash:gpu
 ```
 
+If you start the container with `--user`, also add
+`-v /etc/passwd:/etc/passwd:ro`. Training on a rented GPU needs ssh, and ssh
+does not run for a user id without an account.
+
 Or with Docker Compose:
 
 ```bash

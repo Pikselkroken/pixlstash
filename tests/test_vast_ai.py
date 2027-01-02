@@ -546,6 +546,7 @@ def test_a_gated_recipe_is_quoted_only_with_the_token_allowed_and_accepted(
     monkeypatch,
 ):
     preset = {"id": "x", "label": "Gated", "locked": {"model.name_or_path": "a/b"}}
+    monkeypatch.setattr(rented_quote, "_ssh_problem", lambda: None)
     monkeypatch.setattr(huggingface, "gated", lambda repo: True)
     answer, _ = rented_quote.quote_run(
         None,
@@ -571,6 +572,50 @@ def test_a_gated_recipe_is_quoted_only_with_the_token_allowed_and_accepted(
         pins={},
     )
     assert "Accept the licence for a/b" in answer["reason"]
+
+
+@pytest.mark.parametrize(
+    ("ssh", "ended", "told"),
+    [
+        (None, None, "has no ssh program"),
+        # A container started with --user, whose id has no account.
+        ("ssh", (255, "No user exists for uid 1234\n"), "No user exists for uid 1234"),
+        ("ssh", OSError("test-broken"), "test-broken"),
+        ("ssh", (0, "OpenSSH_test\n"), None),
+    ],
+)
+def test_no_machine_is_offered_when_ssh_cannot_reach_it(monkeypatch, ssh, ended, told):
+    def run(argv, **kwargs):
+        assert argv == [ssh, "-V"]
+        if isinstance(ended, OSError):
+            raise ended
+        return rented_quote.subprocess.CompletedProcess(argv, ended[0], "", ended[1])
+
+    searched = []
+    monkeypatch.setattr(rented_quote.shutil, "which", lambda name: ssh)
+    monkeypatch.setattr(rented_quote.subprocess, "run", run)
+    monkeypatch.setattr(
+        vast_ai, "search_offers", lambda *args: searched.append(args) or []
+    )
+    answer, resolution = rented_quote.quote_run(
+        None,
+        "test-key",
+        _gated_terms(),
+        {
+            "id": "x",
+            "label": "X",
+            "locked": {},
+            "hardware_profiles": {"a": {"vram_mb": 1}},
+        },
+        subject="person",
+        effort="standard",
+        picture_count=10,
+        pins={},
+    )
+    assert answer["recommendation"] is None and resolution is None
+    assert bool(searched) is (told is None)
+    if told:
+        assert told in answer["reason"]
 
 
 def test_a_string_that_is_not_a_repo_id_is_never_asked_with_the_token(monkeypatch):

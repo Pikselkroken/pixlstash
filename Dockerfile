@@ -36,6 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libde265-dev \
     libx265-dev \
     curl \
+    openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

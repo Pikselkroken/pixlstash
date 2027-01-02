@@ -116,6 +116,8 @@ def fresh(env, monkeypatch):
     # Nothing reaches HuggingFace: every recipe is ungated, every token good.
     monkeypatch.setattr(huggingface, "gated", lambda repo: False)
     monkeypatch.setattr(huggingface, "whoami", lambda token: "test-user")
+    # Nor does a quote depend on this computer's own ssh.
+    monkeypatch.setattr(rented_quote, "_ssh_problem", lambda: None)
     yield fake
     vast_ai.forget_key()
     huggingface.forget_token()

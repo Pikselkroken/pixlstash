@@ -256,6 +256,40 @@ def test_the_tunnel_never_reads_the_owners_ssh_config(work, monkeypatch):
     assert argv[argv.index("root@203.0.113.5") + 1].startswith("while read")
 
 
+def test_ssh_finds_its_files_whatever_the_folder_is_called(work, monkeypatch):
+    # ssh splits a path at a space and expands a "%" in it, so the folder's
+    # name may not reach its options.
+    folder = work["dir"] / "My Pictures 100%h"
+    folder.mkdir()
+    ran = []
+
+    class Done:
+        stdin = stderr = None
+
+        def __init__(self, argv, **kwargs):
+            ran.append((argv, kwargs["cwd"]))
+
+        def poll(self):
+            return 0
+
+    def run(argv, **kwargs):
+        ran.append((argv, kwargs["cwd"]))
+        return runner.subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(runner.shutil, "which", lambda name: "/usr/bin/ssh")
+    monkeypatch.setattr(runner.subprocess, "Popen", Done)
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    tunnel = runner.Tunnel("203.0.113.5", 2222, str(folder))
+    tunnel.open()
+    tunnel.put(runner.TRAINER_HOOK, runner.REMOTE_HOOK_DIR)
+    assert len(ran) == 2
+    for argv, cwd in ran:
+        assert cwd == str(folder)
+        assert not any(folder.name in arg for arg in argv)
+        assert argv[argv.index("-i") + 1] == runner.KEY_FILENAME
+        assert f"UserKnownHostsFile={runner.KNOWN_HOSTS_FILENAME}" in argv
+
+
 def test_the_hook_is_copied_over_the_same_locked_down_ssh(work, monkeypatch):
     calls = []
 
