@@ -180,6 +180,24 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+describe("Ctrl-click on one of several selected people", () => {
+  it("leaves the others selected when it lets go of the first", async () => {
+    const wrapper = await mountSidebar();
+    const selection = useSelectionStore();
+    selection.selectedCharacter = ADA.id;
+    selection.selectedCharacterIds = [ADA.id, GRACE.id];
+    await wrapper.vm.$nextTick();
+
+    await characterRow(wrapper, ADA.name).trigger("click", { ctrlKey: true });
+
+    expect(wrapper.emitted("select-character").at(-1)[0]).toMatchObject({
+      id: GRACE.id,
+      label: GRACE.name,
+      ids: [GRACE.id],
+    });
+  });
+});
+
 describe("the character row's single-selection fallback", () => {
   it("exposes selection state and keyboard activation semantics", async () => {
     const selection = useSelectionStore();
