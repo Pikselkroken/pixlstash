@@ -4263,13 +4263,14 @@ async function handleCreateSetFromMenu({
 }
 
 // ── Save the view as a smart set (#2148) ─────────────────────────────────────
-// Not while searching (a search is not a filter the set can keep), in the
-// Scrapheap, or for a share link, which cannot make sets.
+// Not while searching, by words or by picture (a search is not a filter the
+// set can keep), in the Scrapheap, or for a share link, which cannot make sets.
 const canSaveSmartSet = computed(
   () =>
     !isReadOnly.value &&
     !isScrapheapView.value &&
-    !(searchStore.searchQuery || "").trim(),
+    !searchStore.isSearchActive &&
+    !searchStore.isPictureSearchActive,
 );
 
 /**
@@ -5538,10 +5539,7 @@ const showSelectionBar = computed(() => {
 const searchResultsActive = computed(
   () =>
     Boolean(searchStore.searchQuery && searchStore.searchQuery.length > 0) ||
-    reverseImageSearchPictureIds.value.length > 0 ||
-    Boolean(faceLikenessSearchFaceId.value) ||
-    Boolean(faceSearchCharacter.value) ||
-    Boolean(setSuggestSet.value),
+    searchStore.isPictureSearchActive,
 );
 
 /**
@@ -5886,13 +5884,25 @@ const selectedDeleteCount = computed(() => {
   return total;
 });
 
+// Whether the view's query cannot say which pictures the grid shows, so an
+// export of the whole view names the grid's own: a text search narrowed to "In
+// text", a search that stands in for the view (similar pictures or faces, "Suggest
+// more pictures"), and the Likeness Groups sort, which hides the pictures that
+// are in no group. Each of these loads its whole result at once.
+const exportNamesGridPictures = computed(
+  () =>
+    searchStore.textMatchesOnly ||
+    searchStore.isPictureSearchActive ||
+    sortStore.selectedSort === LIKENESS_GROUPS_SORT_KEY,
+);
+
 // What Export will write for the selection, both ways (countExportPictures):
 // the pill names it before the Export panel opens. By id or by the view's query,
 // as `exportPictureParams` sends them.
 const selectedExportCount = computed(() =>
   countExportPictures(
     selectedPictures.value,
-    searchStore.textMatchesOnly || !selectionExportsView(),
+    exportNamesGridPictures.value || !selectionExportsView(),
   ),
 );
 // How many distinct picture ids the grid holds, cached with the grid.
@@ -10439,7 +10449,7 @@ function getExportCount() {
     selectedCount: selectedExportCount.value,
     totalCount: countExportPictures(
       allGridImages.value,
-      searchStore.textMatchesOnly,
+      exportNamesGridPictures.value,
     ),
   };
 }
@@ -10492,19 +10502,19 @@ function selectionExportsView() {
  * The pictures an export sends: the selected ids, or the view's own query when
  * nothing is selected or the selection stands for the whole view
  * (`selectionExportsView`) - which is what the toolbar's whole-grid export
- * sent, collapsed stack members and the unloaded tail included. A search
- * narrowed to "In text" sends the ids of the pictures the grid holds, ghosts
- * left out: the server's search has no such filter, so the query would export
- * every result. Returned as `{ query, ids }`, with `ids` null when the query
- * names the pictures.
+ * sent, collapsed stack members and the unloaded tail included. Where the query
+ * cannot name what the grid shows (`exportNamesGridPictures`), the ids of the
+ * pictures the grid holds go out instead, ghosts left out: the query would
+ * export pictures that are not on screen. Returned as `{ query, ids }`, with
+ * `ids` null when the query names the pictures.
  *
- * Null, after a notice, when that narrowed list is empty: an export naming no
- * picture and no query is read by the server as the whole library.
+ * Null, after a notice, when the grid holds none: an export naming no picture
+ * and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
   let ids = selectedImageIds.value;
   if (!ids?.length || selectionExportsView()) {
-    if (!searchStore.textMatchesOnly) {
+    if (!exportNamesGridPictures.value) {
       return { query: buildPictureIdsQueryParams(), ids: null };
     }
     const ghosts = ghostedIdSet.value;

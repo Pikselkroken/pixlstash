@@ -484,6 +484,102 @@ describe("pictures picked from an expanded stack", () => {
   });
 });
 
+// The listing query cannot say what these views show: a search that stands in
+// for the view ignores the place and the filters, and the Likeness Groups sort
+// hides every picture that is in no group. So the export names the pictures.
+describe("a view the listing query cannot describe", () => {
+  const match = (id) => ({
+    picture_id: id,
+    likeness: 0.9,
+    reference_likeness: [0.9],
+    cohesion: 0.5,
+    tags_matched: 3,
+    tags_total: 3,
+  });
+  const views = [
+    ["similar pictures", (search) => { search.imageSearchPictureIds = [9]; }],
+    ["similar faces", (search) => { search.faceSearchFaceId = 7; }],
+    ["more pictures of a person", (search) => {
+      search.suggestPerson = { id: 4, name: "Example" };
+    }],
+    ["more pictures for a set", (search) => {
+      search.suggestSet = { id: 5, name: "Example" };
+    }],
+    ["the Likeness Groups sort", () => {
+      useSortStore().selectedSort = "LIKENESS_GROUPS";
+    }],
+  ];
+
+  // Picture 2 is the cover of a stack of three.
+  async function open(start) {
+    const get = apiGet.getMockImplementation();
+    const rows = [{ id: 1 }, { id: 2, stack_id: 7, stack_count: 3 }];
+    apiGet.mockImplementation(async (url, config) =>
+      /^\/pictures(\?|\/likeness-groups)/.test(String(url))
+        ? { data: rows }
+        : get(url, config),
+    );
+    apiPost.mockImplementation(async (url) => ({
+      data: /^\/pictures\/(likeness|face)-search/.test(String(url))
+        ? [match(1), match(2)]
+        : { task_id: TASK_ID },
+    }));
+    await mountGrid();
+    start(useSearchStore());
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([1, 2]);
+  }
+
+  it.each(
+    views.flatMap(([view, start]) =>
+      kinds.map((kind) => [view, kind.name, start, kind]),
+    ),
+  )("exports the pictures shown: %s, %s", async (_view, _name, start, kind) => {
+    await open(start);
+    exportStatus.mockResolvedValue(kind.completed(2));
+
+    const sent = [];
+    for (const picked of [[], [1, 2]]) {
+      wrapper.vm.selectedImageIds = picked;
+      apiPost.mockClear();
+      await kind.start(wrapper.vm);
+      sent.push(
+        ...apiPost.mock.calls
+          .filter(([url]) => String(url).startsWith("/pictures/export"))
+          .map(([, body]) => body),
+      );
+    }
+
+    expect(sent).toEqual([
+      { picture_ids: ["1", "2"] },
+      { picture_ids: ["1", "2"] },
+    ]);
+  });
+
+  // A saved rule holds the place and the filters, which such a search ignores.
+  it.each(views)("offers a smart set only where a rule can hold the view: %s", async (view, start) => {
+    await mountGrid();
+    const { setupState } = wrapper.vm.$;
+    expect(setupState.canSaveSmartSet).toBe(true);
+    start(useSearchStore());
+    expect(setupState.canSaveSmartSet).toBe(view === "the Likeness Groups sort");
+  });
+});
+
+// Every member of an open stack is named, so the panel counts each of them.
+it("counts what an export of similar pictures writes", async () => {
+  await mountGrid();
+  useSearchStore().imageSearchPictureIds = [9];
+  await vi.advanceTimersByTimeAsync(2000);
+  wrapper.vm.allGridImages = [
+    { id: 1, stack_id: 7, stack_count: 3 },
+    { id: 2, stack_id: 7, stack_count: 3 },
+    { id: 4, stack_id: null },
+  ];
+  wrapper.vm.selectedImageIds = [];
+  expect(wrapper.vm.getExportCount().totalCount).toEqual({ covers: 3, all: 4 });
+});
+
 it("exports a selection to a folder naming its ids in the body", async () => {
   await mountGrid();
   wrapper.vm.selectedImageIds = [2];

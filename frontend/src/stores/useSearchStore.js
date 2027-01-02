@@ -39,6 +39,15 @@ export const useSearchStore = defineStore("search", () => {
 
   const isSearchActive = computed(() => !!searchQuery.value?.trim());
 
+  /** Whether one of the searches that stand in for the view is open. */
+  const isPictureSearchActive = computed(
+    () =>
+      imageSearchPictureIds.value.length > 0 ||
+      Boolean(faceSearchFaceId.value) ||
+      Boolean(suggestPerson.value) ||
+      Boolean(suggestSet.value),
+  );
+
   /** End every search that stands in for the view. */
   function clearPictureSearches() {
     if (imageSearchPictureIds.value.length) imageSearchPictureIds.value = [];
@@ -106,6 +115,7 @@ export const useSearchStore = defineStore("search", () => {
     suggestPerson,
     suggestSet,
     isSearchActive,
+    isPictureSearchActive,
     filteredSearchHistory,
     requestSearchFocus,
     clearPictureSearches,
