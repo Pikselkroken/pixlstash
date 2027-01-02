@@ -16,13 +16,24 @@ picked as who the person *is*.
   "typical" means.
 * :func:`ranked_by_likeness` ranks every face against one chosen face: the
   cluster view's centred ranking. Nothing is stored.
+* :func:`reference_cluster` ranks the saved reference faces against the face
+  they were picked round (or their centre): the cluster view's "Reference".
 * :func:`seeded_cluster` ranks every face against the centre of picked
   pictures' faces, and :func:`probable_faces` finds unassigned faces near that
   centre: the cluster view's "From your picks". Nothing is stored.
+* The person's **reference** is automatic until the owner picks one. Picked,
+  it is a picture set linked to the person (``Character.reference_set_link_id``):
+  any set the owner chose, which the reference then follows, or the set
+  :func:`pick_cluster_in_session` keeps under the person for a picked face
+  cluster. :func:`reference_cluster_ids` reads the link first, so every
+  reader below, likeness, Edit person, sheets, Studio and training, agrees.
 * The **reference cluster** is stored as picture ids at the moment of the pick
   (``CharacterReferenceMember``) and frozen: a picture added later never
   joins it. An id whose picture is deleted or no longer carries the person's
   face is dropped on read; a person with none left has no reference cluster.
+  The face the owner centred on when picking is stored with it (``is_centre``)
+  so the cluster view ranks the saved faces against that face, not against the
+  centre of all of them.
 
 With a reference cluster, both reference selectors take their faces from it,
 most central first: ``select_reference_faces_for_character`` (sheet ranking,
@@ -38,11 +49,22 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
+import sqlalchemy as sa
 from scipy.cluster.hierarchy import fcluster, linkage
+from fastapi import HTTPException
 from sqlmodel import Session, delete, select
 
-from pixlstash.db_models import Character, CharacterReferenceMember, Face, Picture
+from pixlstash.db_models import (
+    Character,
+    CharacterReferenceMember,
+    Face,
+    Picture,
+    PictureSet,
+    PictureSetMember,
+)
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.picture_set_members import replace_members
+from pixlstash.services.set_lock_service import enforce_set_not_locked
 
 logger = get_logger(__name__)
 
@@ -257,6 +279,29 @@ def seeded_cluster(
     return cluster, ignored
 
 
+def reference_cluster(
+    faces: list[tuple[int, np.ndarray]], reference: list[int], centre: int | None
+) -> Cluster | None:
+    """The saved reference cluster as the cluster view shows it.
+
+    Its members are the faces of *reference*, ranked by likeness to *centre*'s
+    face (the face the owner picked them round), or to their own centroid when
+    there is none. ``None`` when no face of *reference* is in *faces*.
+    """
+    chosen = set(reference)
+    own = [(pid, vec) for pid, vec in faces if pid in chosen]
+    if not own:
+        return None
+    middle = centroid([vec for _, vec in own])
+    by_id = dict(own)
+    target = by_id[centre] if centre in by_id else middle
+    return Cluster(
+        ranked_by_likeness(own, target),
+        _cohesion(_unit([vec for _, vec in own])),
+        middle,
+    )
+
+
 @dataclass
 class PersonFace:
     """One face of a person, as the cluster view reads it."""
@@ -399,27 +444,73 @@ def sheet_panels(faces: list[PersonFace]) -> set[int]:
     }
 
 
-def _carrying_face(session: Session, character_id: int, picture_ids) -> set[int]:
-    """The live pictures among *picture_ids* with a face of the person that has
-    an embedding: one without has nothing to steer with."""
-    if not picture_ids:
-        return set()
+def _carrying_face(
+    session: Session, character_id: int, picture_ids, limit: int | None = None
+) -> set[int]:
+    """The live pictures among *picture_ids* (ids, or a select of them) with a
+    face of the person that has an embedding: one without has nothing to steer
+    with. With *limit*, the lowest ids up to it, read in pages so a large set
+    costs only what the limit takes."""
+    if not isinstance(picture_ids, sa.Select):
+        picture_ids = list(picture_ids)
+        if not picture_ids:
+            return set()
     rows = session.exec(
         select(Face.picture_id, Face.features)
         .join(Picture, Face.picture_id == Picture.id)
         .where(
             Face.character_id == character_id,
-            Face.picture_id.in_(list(picture_ids)),
+            Face.picture_id.in_(picture_ids),
             Face.features.is_not(None),
             Picture.deleted.is_(False),
         )
-    ).all()
-    # A zero or non-finite embedding has no direction to steer with either.
-    return {pid for pid, features in rows if vector(features) is not None}
+        .order_by(Face.picture_id)
+        .execution_options(yield_per=500)
+    )
+    live: set[int] = set()
+    try:
+        for pid, features in rows:
+            # A zero or non-finite embedding has no direction to steer with either.
+            if pid not in live and vector(features) is not None:
+                live.add(pid)
+                if limit is not None and len(live) >= limit:
+                    break
+    finally:
+        rows.close()
+    return live
+
+
+# The most pictures of a linked set read as references: every reader puts them
+# in one IN (...), which SQLite caps. Counted among the pictures with the face.
+# shortcut: the lowest picture ids past it are taken, unranked; rank them if a
+# real person needs a larger reference.
+MAX_LINKED_REFERENCES = 5000
+
+
+def linked_reference_set_id(session: Session, character_id: int) -> int | None:
+    """The set linked as the person's reference, while both exist."""
+    character = session.get(Character, character_id)
+    set_id = character.reference_set_link_id if character is not None else None
+    if set_id is None or session.get(PictureSet, set_id) is None:
+        return None
+    return int(set_id)
 
 
 def reference_cluster_ids(session: Session, character_id: int) -> list[int]:
-    """The person's reference cluster as it stands: live pictures with their face."""
+    """The person's picked reference as it stands: live pictures with their face.
+
+    The linked set's (:func:`linked_reference_set_id`), else the reference
+    cluster's; empty while the references are automatic.
+    """
+    set_id = linked_reference_set_id(session, character_id)
+    if set_id is not None:
+        # Filtered in SQL, so members without the face take no place.
+        members = select(PictureSetMember.picture_id).where(
+            PictureSetMember.set_id == set_id
+        )
+        return sorted(
+            _carrying_face(session, character_id, members, MAX_LINKED_REFERENCES)
+        )
     stored = session.exec(
         select(CharacterReferenceMember.picture_id).where(
             CharacterReferenceMember.character_id == character_id
@@ -427,6 +518,19 @@ def reference_cluster_ids(session: Session, character_id: int) -> list[int]:
     ).all()
     live = _carrying_face(session, character_id, stored)
     return sorted(pid for pid in stored if pid in live)
+
+
+def reference_centre_id(session: Session, character_id: int) -> int | None:
+    """The face the reference cluster was picked round, while it is still in it."""
+    pid = session.exec(
+        select(CharacterReferenceMember.picture_id).where(
+            CharacterReferenceMember.character_id == character_id,
+            CharacterReferenceMember.is_centre.is_(True),
+        )
+    ).first()
+    if pid is None or not _carrying_face(session, character_id, [pid]):
+        return None
+    return pid
 
 
 class NotThePersonsFace(ValueError):
@@ -438,14 +542,24 @@ class NotThePersonsFace(ValueError):
 
 
 def set_reference_cluster(
-    session: Session, character_id: int, picture_ids: list[int]
+    session: Session,
+    character_id: int,
+    picture_ids: list[int],
+    centre: int | None = None,
 ) -> list[int]:
     """Replace the person's reference cluster with *picture_ids*; ``[]`` clears it.
 
+    *centre*, one of *picture_ids*, is the face the owner picked them round;
+    ``None`` when they were picked round a cluster's centre.
+
     Raises :class:`NotThePersonsFace` naming every id that does not carry the
-    person's face, and stores nothing then. Returns the stored ids.
+    person's face, and stores nothing then; :class:`ValueError` for a *centre*
+    outside *picture_ids*. Returns the stored ids. Commits nothing: it is
+    part of the caller's transaction.
     """
     ids = sorted(set(picture_ids))
+    if centre is not None and centre not in ids:
+        raise ValueError(f"Centre {centre} is not one of the picked pictures")
     missing = sorted(set(ids) - _carrying_face(session, character_id, ids))
     if missing:
         raise NotThePersonsFace(missing)
@@ -455,23 +569,52 @@ def set_reference_cluster(
         )
     )
     for pid in ids:
-        session.add(CharacterReferenceMember(character_id=character_id, picture_id=pid))
-    session.commit()
+        session.add(
+            CharacterReferenceMember(
+                character_id=character_id, picture_id=pid, is_centre=pid == centre
+            )
+        )
     logger.info(
-        "Reference cluster of character %s set to %d pictures", character_id, len(ids)
+        "Reference cluster of character %s set to %d pictures, centre %s",
+        character_id,
+        len(ids),
+        centre,
     )
     return ids
 
 
 def read_person_in_session(
     session: Session, character_id: int, model_pack: str | None
-) -> tuple[list[PersonFace], list[int]] | None:
-    """The person's faces and their reference cluster; ``None`` for no person."""
-    if session.get(Character, character_id) is None:
+) -> (
+    tuple[list[PersonFace], list[int], int | None, int | None, int | None, bool] | None
+):
+    """The person's faces, their reference, the face it was picked round, the
+    set linked as it, the set a picked cluster is kept in, and whether the
+    reference is a picked cluster; ``None`` for no person.
+
+    A cluster pick keeps its rows and linking a set clears them, so rows mean
+    the reference is the cluster, whichever set holds it (one made before
+    ``reference_cluster_set_id`` was kept, too).
+    """
+    character = session.get(Character, character_id)
+    if character is None:
         return None
+    reference = reference_cluster_ids(session, character_id)
+    # The set is the reference: a centre an undo or a set edit took out of it
+    # is no centre.
+    centre = reference_centre_id(session, character_id)
     return (
         person_faces(session, character_id, model_pack),
-        reference_cluster_ids(session, character_id),
+        reference,
+        centre if centre in reference else None,
+        linked_reference_set_id(session, character_id),
+        character.reference_cluster_set_id,
+        session.exec(
+            select(CharacterReferenceMember.picture_id)
+            .where(CharacterReferenceMember.character_id == character_id)
+            .limit(1)
+        ).first()
+        is not None,
     )
 
 
@@ -490,16 +633,39 @@ def model_pack_of(vault) -> str | None:
     )
 
 
-def reference_first(
+def comparable_faces(faces: list, model_pack: str | None) -> list:
+    """The faces among *faces* whose embeddings compare with *model_pack*'s.
+
+    Embeddings of two InsightFace packs are not comparable. Faces without
+    features never count (extraction sentinels and drawn faces record a pack
+    too). The embedded faces of *model_pack* are kept; when no embedded face
+    records a pack, all of them are kept as one pack, with a warning;
+    otherwise none are.
+    """
+    embedded = [face for face in faces if face.features]
+    same = [face for face in embedded if face.model_pack == model_pack]
+    if same or any(face.model_pack is not None for face in embedded):
+        return same
+    if embedded:
+        logger.warning(
+            "%d face embedding(s) record no model pack; comparing them as one pack",
+            len(embedded),
+        )
+    return embedded
+
+
+def reference_shares(
     clusters: list[Cluster], reference: list[int]
-) -> tuple[list[int], int | None, list[float]]:
-    """The order the cluster view lists *clusters* in.
+) -> tuple[int | None, list[float]]:
+    """How much of *reference* each cluster holds.
+
+    The clusters keep their own order (largest first) whatever the reference:
+    picking one never renumbers them.
 
     Returns:
-        ``(order, best, shares)``: cluster indices with the reference cluster
-        first and the rest as given (largest first); the index of the cluster
-        holding most of *reference*, or ``None`` when none holds any; and each
-        cluster's share of members in *reference*.
+        ``(best, shares)``: the index of the cluster holding most of
+        *reference*, or ``None`` when none holds any; and each cluster's share
+        of members in *reference*.
     """
     chosen = set(reference)
     shares = [
@@ -508,8 +674,7 @@ def reference_first(
     best = max(range(len(clusters)), key=lambda i: shares[i], default=None)
     if best is not None and shares[best] == 0:
         best = None
-    order = sorted(range(len(clusters)), key=lambda i: i != best)
-    return order, best, shares
+    return best, shares
 
 
 def person_cluster_ids(
@@ -523,7 +688,7 @@ def person_cluster_ids(
     found = read_person(vault, character_id, model_pack_of(vault))
     if found is None:
         return None
-    faces, reference = found
+    faces = found[0]
     # The grid asks once for its count and again for every stream batch; the
     # linkage is what costs (about 3 s at 5k faces), the read is not. Keyed on
     # the faces read, so any change to them clusters afresh.
@@ -531,7 +696,7 @@ def person_cluster_ids(
     for face in faces:
         digest.update(face.picture_id.to_bytes(8, "little"))
         digest.update(face.vector.tobytes())
-    key = (character_id, threshold, tuple(reference), digest.digest())
+    key = (character_id, threshold, digest.digest())
     with _PERSON_CLUSTERS_LOCK:
         cached = _PERSON_CLUSTERS.get(key)
     if cached is not None:
@@ -539,8 +704,7 @@ def person_cluster_ids(
     clusters, _ = cluster_faces(
         [(face.picture_id, face.vector) for face in faces], threshold
     )
-    order, _, _ = reference_first(clusters, reference)
-    result = [[pid for pid, _ in clusters[i].members] for i in order]
+    result = [[pid for pid, _ in c.members] for c in clusters]
     # ponytail: keeps the last four keys, oldest out first; an LRU if several
     # people's grids are filtered at once.
     with _PERSON_CLUSTERS_LOCK:
@@ -550,25 +714,197 @@ def person_cluster_ids(
     return [list(ids) for ids in result]
 
 
-def _save_in_session(session: Session, character_id: int, picture_ids: list[int]):
-    if session.get(Character, character_id) is None:
+def _cluster_set_in_session(session: Session, character_id: int) -> int | None:
+    """The set under the person that holds their picked cluster, made the first
+    time (in the caller's transaction) and found by id after; None for no such
+    person.
+
+    Raises:
+        HTTPException: 423 when that set is locked.
+    """
+    character = session.get(Character, character_id)
+    if character is None:
+        return None
+    kept = character.reference_cluster_set_id
+    found = session.get(PictureSet, kept) if kept is not None else None
+    if found is None:
+        found = PictureSet(
+            name=f"{character.name} reference",
+            description="The face cluster picked as who this person is.",
+            parent_character_id=character_id,
+        )
+        session.add(found)
+        session.flush()
+        character.reference_cluster_set_id = found.id
+        session.add(character)
+    enforce_set_not_locked(session, found, "replace the members of a locked set")
+    return int(found.id)
+
+
+def cluster_set_member_ids(session: Session, character_id: int) -> list[int]:
+    """The pictures in the person's cluster set now; [] before the first pick."""
+    character = session.get(Character, character_id)
+    kept = character.reference_cluster_set_id if character is not None else None
+    if kept is None:
+        return []
+    return list(
+        session.exec(
+            select(PictureSetMember.picture_id).where(PictureSetMember.set_id == kept)
+        ).all()
+    )
+
+
+def pick_cluster_in_session(
+    session: Session, character_id: int, picture_ids: list[int], centre: int | None
+) -> tuple[list[int], int | None] | NotThePersonsFace | None:
+    """Make *picture_ids* the person's reference cluster: the pick, the set under
+    the person holding exactly it (made at the first pick) and the link, all in
+    the caller's transaction, so a failure anywhere keeps none of it. ``[]``
+    clears the pick and makes the reference automatic.
+
+    Returns ``(the reference's ids, set id)``, the picked ids plus any stack
+    siblings with the face the set keeps with them; None for no such person; a refusal
+    (:class:`NotThePersonsFace`) is returned, not raised, since nothing is
+    written before it and the writer should not log it as a failure.
+
+    Raises:
+        HTTPException: 423 when the person's cluster set is locked.
+    """
+    character = session.get(Character, character_id)
+    if character is None:
         return None
     try:
-        return set_reference_cluster(session, character_id, picture_ids)
+        stored = set_reference_cluster(session, character_id, picture_ids, centre)
     except NotThePersonsFace as exc:
         return exc
+    set_id = None
+    if stored:
+        set_id = _cluster_set_in_session(session, character_id)
+        replace_members(session, set_id, stored)
+    character.reference_set_link_id = set_id
+    session.add(character)
+    if stored:
+        # Sets keep stacks whole, so a picked picture's stack siblings with
+        # the face are in the reference too: answer what it holds.
+        session.flush()
+        stored = reference_cluster_ids(session, character_id)
+    return stored, set_id
 
 
-def save_reference_cluster(vault, character_id: int, picture_ids: list[int]):
-    """:func:`set_reference_cluster` on the vault's writer.
+def _link_in_session(
+    session: Session, character_id: int, set_id: int | None, keep_cluster: bool
+) -> bool | None:
+    character = session.get(Character, character_id)
+    if character is None:
+        return None
+    if set_id is not None and session.get(PictureSet, set_id) is None:
+        return False
+    hidden = select(Character.id).where(Character.reference_picture_set_id == set_id)
+    if set_id is not None and session.exec(hidden).first() is not None:
+        # A person's hidden set holds their own pictures, not who they are.
+        raise ValueError(f"Set {set_id} is a person's own hidden set")
+    character.reference_set_link_id = set_id
+    session.add(character)
+    if not keep_cluster:
+        session.exec(
+            delete(CharacterReferenceMember).where(
+                CharacterReferenceMember.character_id == character_id
+            )
+        )
+    session.commit()
+    logger.info("Reference of character %s linked to set %s", character_id, set_id)
+    return True
 
-    Returns the stored ids, or ``None`` when there is no such person; raises
-    :class:`NotThePersonsFace`.
+
+def link_reference_set(
+    vault, character_id: int, set_id: int | None, keep_cluster: bool = False
+) -> bool | None:
+    """Make *set_id* the person's reference; None makes it automatic.
+
+    The reference cluster is cleared unless *keep_cluster* (a cluster pick,
+    whose set this is). Answers None for no such person, False for no such
+    set; raises ValueError for a person's hidden ``reference_picture_set``.
+    On the vault's writer.
     """
-    stored = vault.db.run_task(_save_in_session, character_id, picture_ids)
-    if isinstance(stored, NotThePersonsFace):
-        raise stored
-    return stored
+    return vault.db.run_task(_link_in_session, character_id, set_id, keep_cluster)
+
+
+def _link_picked_cluster_in_session(session: Session, character_id: int) -> int | None:
+    linked = linked_reference_set_id(session, character_id)
+    if linked is not None:
+        return linked
+    ids = reference_cluster_ids(session, character_id)
+    if not ids:
+        return None
+    try:
+        set_id = _cluster_set_in_session(session, character_id)
+        replace_members(session, set_id, ids)
+    except HTTPException as exc:
+        logger.warning(
+            "The reference cluster of character %s has no set to train on: %s",
+            character_id,
+            exc.detail,
+        )
+        return None
+    character = session.get(Character, character_id)
+    character.reference_set_link_id = set_id
+    session.add(character)
+    session.commit()
+    logger.info(
+        "Reference cluster of character %s kept in set %s, linked", character_id, set_id
+    )
+    return set_id
+
+
+def _unlinked_picks(session: Session) -> list[int]:
+    """The people with a picked cluster (rows) and no live linked reference set.
+
+    A link to a deleted set counts as none: readers fall back to the cluster
+    rows then, so training must get the set back too.
+    """
+    return list(
+        session.exec(
+            select(Character.id)
+            .where(
+                Character.reference_set_link_id.is_(None)
+                | Character.reference_set_link_id.not_in(select(PictureSet.id))
+            )
+            .where(Character.id.in_(select(CharacterReferenceMember.character_id)))
+            .order_by(Character.id)
+        ).all()
+    )
+
+
+def link_picked_clusters(vault) -> int:
+    """Give each cluster picked before picks were kept as sets its set: once.
+
+    Called when a library opens, before background work starts, so the picked
+    cluster is the reference without a new pick and every reader, training
+    included, only reads. Returns how many people got their set.
+    """
+    linked = 0
+    for character_id in vault.db.run_immediate_read_task(_unlinked_picks):
+        try:
+            if vault.db.run_task(_link_picked_cluster_in_session, character_id):
+                linked += 1
+        except Exception as exc:
+            logger.error(
+                "Could not keep the reference cluster of character %s in a set; "
+                "it stays automatic for training until it is picked again: %s",
+                character_id,
+                exc,
+                exc_info=True,
+            )
+    return linked
+
+
+def reference_set_for_training(vault, character_id: int) -> int | None:
+    """The set training uses as the person's reference; None while automatic.
+
+    A read: an older cluster pick got its set when the library opened
+    (:func:`link_picked_clusters`).
+    """
+    return vault.db.run_immediate_read_task(linked_reference_set_id, character_id)
 
 
 def most_central(rows: list, vector_of) -> list:
@@ -586,10 +922,11 @@ def most_central(rows: list, vector_of) -> list:
 
 
 def reference_cluster_faces(
-    session: Session, character_id: int, max_refs: int
+    session: Session, character_id: int, max_refs: int, model_pack: str | None = None
 ) -> list[Face]:
     """The person's faces on their reference cluster, most central first.
 
+    With *model_pack*, only :func:`comparable_faces` are ranked and capped.
     Empty when the person has no reference cluster (or none of it is left).
     """
     ids = reference_cluster_ids(session, character_id)
@@ -604,6 +941,8 @@ def reference_cluster_faces(
         )
         .order_by(Face.picture_id, Face.id)
     ).all()
+    if model_pack:
+        faces = comparable_faces(faces, model_pack)
     # The first usable face of each picture, as person_faces takes it.
     first = {}
     for face in faces:

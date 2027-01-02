@@ -30,7 +30,9 @@ const STUBS = {
   "v-icon": true,
   Tooltip: { props: ["text"], template: '<span class="tip" :data-text="text" />' },
   StarRatingOverlay: true,
-  RailTags: true,
+  RailTags: {
+    template: '<div><slot name="lead" /><slot name="sections" /></div>',
+  },
   LightboxDescriptionPanel: true,
   FacesPanel: true,
 };
@@ -70,11 +72,11 @@ describe("the lightbox head", () => {
     expect(edit.attributes("aria-label")).toBe("No faces: edit faces");
   });
 
-  it("one face: a 64 px portrait with its name on the edit button", () => {
+  it("one face: a 60 px portrait with its name on the edit button", () => {
     const w = mountHead(1);
     expect(crops(w)).toHaveLength(1);
     expect(w.find(".rail-face__crop").attributes("style")).toContain(
-      "width: 64px",
+      "width: 60px",
     );
     expect(w.find(".rail-face__name").exists()).toBe(false);
     expect(w.find(".rail-picture__title").classes()).toContain(
@@ -127,6 +129,17 @@ describe("the lightbox head", () => {
     const name = w.find(".rail-face-edit");
     expect(name.element.tagName).toBe("SPAN");
     expect(name.text()).toBe("Ranger");
+  });
+});
+
+describe("the grid rail's head", () => {
+  it("names a lone face beside it, to a read-only session too", () => {
+    const rail = { pinnable: false, onDark: false };
+    expect(mountHead(1, rail).find("button.rail-face-edit").text()).toBe("Ranger");
+    sessionContext.value = { scope: "READ" };
+    const guest = mountHead(1, rail);
+    expect(guest.find("button.rail-face-edit").exists()).toBe(false);
+    expect(guest.find("span.rail-face-edit").text()).toBe("Ranger");
   });
 });
 

@@ -309,7 +309,7 @@ def test_a_broken_preset_is_refused(breakage, message):
 def test_a_24gb_card_resolves_to_8_bit_with_the_text_encoder_on_the_gpu():
     result = _resolve(vram_mb=_24GB)
     assert result["profile"] == "q8"
-    assert result["preset"] == "zimage-turbo@1"
+    assert result["preset"] == presets.preset_ref(presets.get_preset("zimage-turbo"))
     assert result["vram_mb"] == 16_000
     values = result["values"]
     assert values["model.quantize"] == {"value": True, "source": "gpu"}
@@ -381,6 +381,46 @@ def test_steps_scale_with_the_picture_count_and_are_clamped():
     assert steps(picture_count=112)["value"] == 3000  # standard's cap
     assert steps(picture_count=10, effort="strong")["value"] == 1800
     assert steps(picture_count=10, effort="gentle")["value"] == 800
+
+
+def test_moss_and_krea2_steps_for_a_small_and_a_large_set():
+    """The step ranges OmniChar's comparison moved: 10 and 41 photos."""
+
+    def steps(pid, effort, count):
+        row = presets.get_preset(pid)["effort"][effort]
+        wanted = row["steps_per_picture"] * count
+        return min(max(wanted, row["min_steps"]), row["max_steps"])
+
+    moss = [steps("moss-image-base", e, n) for n in (10, 41) for e in presets.EFFORTS]
+    assert moss == [500, 1000, 1500, 1200, 2000, 2500]
+    krea = [steps("krea2-raw", e, n) for n in (10, 41) for e in presets.EFFORTS]
+    assert krea == [600, 1000, 2000, 1800, 3000, 4000]
+
+
+def test_early_saves_are_thinned_to_every_other_one():
+    def dropped(steps, **pins):
+        values = _resolve(pins={"train.steps": steps, **pins})["values"]
+        return presets.early_saves_to_drop(values, list(range(250, steps, 250)))
+
+    assert dropped(3000) == [250, 750, 1250]
+    assert dropped(2000) == [250, 750]
+    assert dropped(1500) == [250]  # 750 is half-way, so it stays
+    assert dropped(500) == []
+    # An interval or a count the owner pinned is theirs.
+    assert dropped(3000, **{"save.save_every": 250}) == []
+    assert dropped(3000, **{"save.max_step_saves_to_keep": 16}) == []
+
+
+def test_every_picture_recipe_keeps_all_its_saves_until_the_run_ends():
+    """ai-toolkit prunes its oldest saves first, so a recipe keeps enough for
+    its longest run. The motion recipe is left at the template's four."""
+    for pid in {p["id"] for p in presets.list_presets()} - {"minimax-h3-motion"}:
+        preset = presets.get_preset(pid)
+        longest = max(row["max_steps"] for row in preset["effort"].values())
+        every = preset["defaults"]["save.save_every"]
+        assert preset["defaults"]["save.max_step_saves_to_keep"] >= longest // every
+    motion = presets.get_preset("minimax-h3-motion")["defaults"]
+    assert "save.max_step_saves_to_keep" not in motion
 
 
 def test_rank_sets_alpha_and_each_value_names_its_source():

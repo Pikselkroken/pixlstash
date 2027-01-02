@@ -1,13 +1,13 @@
 <script setup>
-// Says that other computers can use PixlStash through a ComfyUI they can
-// reach, and what to do about it. ComfyUI has no password and the pack's
-// routes serve the library to whoever calls them; the link key itself only
-// works from ComfyUI's own address, so this is the exposure that is left.
-// `exposure` is the backend's: "other_computer" (ComfyUI is on another
-// computer) or "listening" (on this one, started with a network --listen).
+// Says that other computers can use PixlStash through a ComfyUI started with
+// a network --listen, and what to do about it. ComfyUI has no password and the
+// pack's routes serve the library to whoever calls them; the link key itself
+// only works from ComfyUI's own address, so this is the exposure that is left.
+// `exposure` is the backend's; "listening" is the only value it sends.
 import { VIcon } from "vuetify/components";
 
 defineProps({
+  // Kept so callers pass the backend's value as they got it.
   exposure: { type: String, required: true },
 });
 </script>
@@ -19,36 +19,19 @@ defineProps({
     >
     <div class="cx-body">
       <p class="cx-title">Other computers can use PixlStash through ComfyUI</p>
-      <template v-if="exposure === 'listening'">
-        <p class="cx-text">
-          ComfyUI was started with <code>--listen</code>, so it answers on your
-          network, and it has no password. Anyone who can open its page can
-          browse this library and save pictures into it through the PixlStash
-          nodes.
-        </p>
-        <p class="cx-text">
-          If only this computer uses ComfyUI, restart it without
-          <code>--listen</code>, or with <code>--listen 127.0.0.1</code> (in
-          ComfyUI Desktop, set the address it listens on to 127.0.0.1 in its
-          server settings). If other computers need it, allow ComfyUI's port
-          in this computer's firewall for those computers only.
-        </p>
-      </template>
-      <template v-else>
-        <p class="cx-text">
-          ComfyUI is on another computer, so it answers on your network, and it
-          has no password. Anyone who can open its page can browse this library
-          and save pictures into it through the PixlStash nodes.
-        </p>
-        <p class="cx-text">
-          Link it only on a network you trust, and on the computer ComfyUI runs
-          on, allow its port in the firewall for your own computers only.
-        </p>
-      </template>
+      <p class="cx-text">
+        ComfyUI was started with <code>--listen</code>, so it answers on your
+        network, and it has no password. Anyone who can open its page can browse
+        this library and save pictures into it through the PixlStash nodes.
+      </p>
+      <p class="cx-text">
+        Restart ComfyUI without <code>--listen</code>. In ComfyUI Desktop, set
+        the address it listens on to 127.0.0.1 in its server settings. Open
+        PixlStash from your other devices with remote access instead.
+      </p>
       <p class="cx-text">
         The key PixlStash gives ComfyUI is refused from every other address, so
-        a copy taken off ComfyUI's page does not work from another computer,
-        only through ComfyUI itself.
+        a copy taken off ComfyUI's page works only through ComfyUI itself.
       </p>
     </div>
   </div>
