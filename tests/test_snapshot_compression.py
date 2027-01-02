@@ -4,6 +4,7 @@ import errno
 import json
 import logging
 import os
+import sqlite3
 import tempfile
 import time
 import types
@@ -17,6 +18,7 @@ from pixlstash.utils.snapshot_compression import (
     RESTORE_SCRATCH_PREFIX,
     SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
     SNAPSHOT_SCRATCH_PREFIX,
+    SnapshotIncompleteError,
     compress_snapshot,
     decompress_snapshot,
     is_compressed,
@@ -87,6 +89,34 @@ def test_materialize_handles_compressed_and_plain(tmp_path):
     from_plain = tmp_path / "from_plain.sqlite"
     materialize_snapshot(str(src), str(from_plain))
     assert from_plain.read_bytes() == data
+
+
+@pytest.mark.parametrize("name", ["snap.sqlite", f"snap{COMPRESSED_SUFFIX}"])
+def test_a_snapshot_that_lost_its_end_is_refused(tmp_path, name):
+    """An empty file, or one that lost its end, was read without an error, and
+    SQLite opened what came out as an empty or a whole database."""
+    plain = tmp_path / "snap.sqlite"
+    connection = sqlite3.connect(plain)
+    connection.execute("CREATE TABLE picture (id INTEGER, note BLOB)")
+    connection.execute("INSERT INTO picture VALUES (1, ?)", (os.urandom(20000),))
+    connection.commit()
+    connection.close()
+    snapshot = tmp_path / name
+    if is_compressed(name):
+        compress_snapshot(str(plain), str(snapshot))
+    whole, out = snapshot.read_bytes(), str(tmp_path / "out.sqlite")
+
+    materialize_snapshot(str(snapshot), out)
+    accepted = []
+    for kept in (0, 1, 99, len(whole) // 2, len(whole) - 100):
+        snapshot.write_bytes(whole[:kept])
+        try:
+            materialize_snapshot(str(snapshot), out)
+        except SnapshotIncompleteError:
+            continue
+        accepted.append(kept)
+
+    assert not accepted
 
 
 def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path, caplog):

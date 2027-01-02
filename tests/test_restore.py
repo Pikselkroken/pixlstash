@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import zstandard
 from PIL import Image
 from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
@@ -7587,13 +7588,66 @@ def test_a_restore_the_database_refuses_fails_without_its_sql(server):
 def test_a_restore_that_fails_otherwise_keeps_its_text(server):
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
-        fh.write(b"not a snapshot")
+        fh.write(zstandard.compress(b"not a database" * 10))
 
     failures = _restore_failure_texts(server)
     with pytest.raises(RuntimeError):
         server.vault.restore_service.restore_resource(cp.id, "picture", 1)
 
     assert failures == ["Schema upgrade failed; aborting restore."]
+
+
+@pytest.mark.parametrize("content", [b"", b"not a snapshot"], ids=["empty", "damaged"])
+def test_a_damaged_snapshot_file_is_refused_and_says_so(server, content):
+    """An empty one unpacked without an error, and the empty database that came
+    out was upgraded and restored as a library with no pictures."""
+    _create_file(server, "still_here.jpg")
+    pic = _add_picture(server, filename="still_here.jpg")
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
+        fh.write(content)
+    base = f"/api/v1/snapshots/{cp.id}/restore"
+
+    answers = [
+        owner.get(f"{base}/preview"),
+        owner.post(base, json={}),
+        owner.post(f"{base}/picture/{pic.id}", json={}),
+    ]
+
+    assert [(r.status_code, r.json()) for r in answers] == [
+        (
+            500,
+            {
+                "detail": "This snapshot cannot be used: its file is damaged or cut short."
+            },
+        )
+    ] * 3
+    assert _get_picture(server, pic.id) is not None
+    assert not _restore_scratch(server)
+
+
+@pytest.mark.parametrize("content", [b"", b"not a snapshot"], ids=["empty", "damaged"])
+def test_comparing_with_a_damaged_old_snapshot_reports_all_as_changed(server, content):
+    """An old plain snapshot has its hashes in the file itself, so the
+    comparison opens the file. The refusal is for a restore only."""
+    pic = _add_picture(server, filename="compared.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    old_id, old_file = _register_legacy_uncompressed_snapshot(
+        server, cp, with_sidecar=False
+    )
+    with open(old_file, "wb") as fh:
+        fh.write(content)
+
+    r = _owner(server).post(
+        f"/api/v1/snapshots/{old_id}/hash-compare", json={"picture_ids": [pic.id]}
+    )
+
+    assert (r.status_code, r.json()) == (
+        200,
+        {"identical_ids": [], "changed_ids": [pic.id]},
+    )
+    assert not _restore_scratch(server)
 
 
 # ---------------------------------------------------------------------------

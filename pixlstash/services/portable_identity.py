@@ -334,6 +334,10 @@ def sanitize_snapshot_archive(path: str) -> int:
         raise PortableIdentityScrubError(
             f"Registered snapshot has unsafe SQLite sidecars: {', '.join(sidecars)}"
         )
+    if original.st_size == 0:
+        # Nothing to clean, and SQLite would make a valid snapshot of an empty
+        # library from it.
+        return 0
     parent = os.path.dirname(path)
     workdir = tempfile.mkdtemp(prefix=_SCRUB_PREFIX, dir=parent)
     os.chmod(workdir, 0o700)

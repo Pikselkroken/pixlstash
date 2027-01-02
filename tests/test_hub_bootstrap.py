@@ -2273,6 +2273,23 @@ class TestPortableIdentityScrub:
             portable.sanitize_snapshot_archive(str(archive))
         assert archive.read_bytes() == original
 
+    @pytest.mark.parametrize("name", ["empty.sqlite", "empty.sqlite.zst"])
+    def test_an_empty_archive_is_not_made_into_an_empty_library(self, tmp_path, name):
+        """The rewrite was a whole snapshot of a library with no pictures, so a
+        restore could no longer tell that the archive had been cut."""
+        from pixlstash.services import portable_identity as portable
+
+        archive = tmp_path / name
+        archive.touch()
+
+        assert portable.sanitize_snapshot_archive(str(archive)) == 0
+        assert archive.read_bytes() == b""
+
+        # Data beside it is not covered by "nothing to clean".
+        (tmp_path / f"{name}-wal").write_bytes(b"pages")
+        with pytest.raises(portable.PortableIdentityScrubError, match="sidecars"):
+            portable.sanitize_snapshot_archive(str(archive))
+
     def test_an_interrupted_scrub_resumes_instead_of_restarting(
         self, tmp_path, monkeypatch
     ):

@@ -42,6 +42,10 @@ _COMPRESSION_LEVEL = 3
 # Chunk size for streaming copy_stream (1 MiB).
 _CHUNK_SIZE = 1 << 20
 
+# https://www.sqlite.org/fileformat.html#the_database_header
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+_SQLITE_HEADER_SIZE = 100
+
 
 # Scratch subdirectory (under the vault's snapshots dir) for the full,
 # uncompressed DB written during snapshot creation and decompressed during
@@ -65,6 +69,15 @@ _SCRATCH_NAME = re.compile(
 # restore reads its copy without writing the directory for as long as its work
 # takes, and nothing bounds that: a batch restore takes any number of items.
 SNAPSHOT_SCRATCH_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+
+
+class SnapshotIncompleteError(RuntimeError):
+    """A snapshot file that is damaged or ends before the snapshot does."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This snapshot cannot be used: its file is damaged or cut short."
+        )
 
 
 def snapshot_scratch_dir(vault_root: str) -> str:
@@ -204,6 +217,31 @@ def decompress_snapshot(src_zst_path: str, dst_sqlite_path: str) -> None:
     )
 
 
+def _check_is_whole(path: str) -> None:
+    """Raise :class:`SnapshotIncompleteError` if the SQLite file at *path* is
+    shorter than its own header says.
+
+    Unpacking an archive that lost its end gives what is left of it, without an
+    error, and SQLite opens an empty file as an empty database. A file that is
+    not SQLite is left for it to refuse.
+    """
+    with open(path, "rb") as handle:
+        header = handle.read(_SQLITE_HEADER_SIZE)
+    if len(header) == _SQLITE_HEADER_SIZE:
+        if not header.startswith(_SQLITE_MAGIC):
+            return
+        if header[24:28] != header[92:96]:
+            # Written by a SQLite that does not keep the page count up to date.
+            return
+        page_size = int.from_bytes(header[16:18], "big")
+        if page_size == 1:
+            page_size = 65536
+        pages = int.from_bytes(header[28:32], "big")
+        if os.path.getsize(path) >= page_size * pages:
+            return
+    raise SnapshotIncompleteError()
+
+
 def materialize_snapshot(src_path: str, dst_sqlite_path: str) -> None:
     """Produce a usable plain ``.sqlite`` at *dst_sqlite_path* from *src_path*.
 
@@ -216,9 +254,14 @@ def materialize_snapshot(src_path: str, dst_sqlite_path: str) -> None:
         dst_sqlite_path: Destination for the plain ``.sqlite`` copy.
 
     Raises:
-        OSError / zstandard.ZstdError: On read/write/decompression failure.
+        SnapshotIncompleteError: If the file is empty, damaged or cut short.
+        OSError: On read/write failure.
     """
     if is_compressed(src_path):
-        decompress_snapshot(src_path, dst_sqlite_path)
+        try:
+            decompress_snapshot(src_path, dst_sqlite_path)
+        except zstandard.ZstdError as exc:
+            raise SnapshotIncompleteError() from exc
     else:
         shutil.copy2(src_path, dst_sqlite_path)
+    _check_is_whole(dst_sqlite_path)
