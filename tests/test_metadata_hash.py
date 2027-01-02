@@ -409,8 +409,6 @@ _HASHED_PICTURE_COLUMNS = frozenset(
         "deleted",
         "deleted_at",
         "description",
-        "description_file",
-        "description_file_mtime",
         "favourite",
         "format",
         "height",
@@ -430,8 +428,6 @@ _HASHED_PICTURE_COLUMNS = frozenset(
         "source_picture_id",
         "stack_id",
         "stack_position",
-        "tags_file",
-        "tags_file_mtime",
         "width",
     }
 )

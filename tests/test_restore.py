@@ -29,6 +29,7 @@ from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
     DeletedFileLog,
+    Detection,
     Face,
     Picture,
     PictureSet,
@@ -49,9 +50,11 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service, snapshot_service
+from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.services import snapshot_service as snapshot_service_module
 from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
@@ -104,6 +107,7 @@ def clean_db(server):
             PictureSetProjectMember,
             PictureSetMember,
             Face,
+            Detection,
             Tag,
             DeletedFileLog,
             Picture,
@@ -1293,6 +1297,73 @@ def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
         "back": (f"{old}/back.jpg", "before"),
         "still": (f"{old}/still.jpg", "before"),
     }
+
+
+@pytest.mark.parametrize("mode", ["full", "picture", "batch"])
+def test_a_restore_keeps_a_picture_turned_and_its_boxes_on_the_face(server, mode):
+    """The turn is in the file, which a restore does not write. The restored
+    row said "upright", with the upright boxes, over a file still turned."""
+    from PIL import Image
+
+    path = _create_file(server, "turned.jpg")
+    Image.new("RGB", (400, 200), color=(20, 40, 60)).save(path, format="JPEG")
+    pid = _add_picture(server, "turned.jpg", description="before").id
+
+    def _prepare(session):
+        pic = session.get(Picture, pid)
+        pic.imported_at = datetime.now(timezone.utc)
+        pic.width, pic.height, pic.orientation = 400, 200, 1
+        pic.pixel_sha = ImageUtils.calculate_hash_from_file_path(path)
+        pic.size_bytes = os.path.getsize(path)
+        pic.image_embedding, pic.perceptual_hash = b"upright", "f" * 16
+        pic.thumbnail_width, pic.thumbnail_height = 256, 128
+        session.add(Face(picture_id=pid, face_index=0, bbox=[300, 20, 380, 100]))
+        session.add(
+            Detection(picture_id=pid, bbox=[10, 20, 60, 80], label="cat", score=0.9)
+        )
+        session.commit()
+
+    def _facts(session):
+        pic = session.get(Picture, pid)
+        faces, cats = (
+            [row.bbox for row in session.exec(select(m).where(m.picture_id == pid))]
+            for m in (Face, Detection)
+        )
+        return {
+            "orientation": pic.orientation,
+            "pixel_sha": pic.pixel_sha,
+            "size_bytes": pic.size_bytes,
+            "faces": faces,
+            "detections": cats,
+            "stale": [pic.image_embedding, pic.perceptual_hash, pic.thumbnail_width],
+        }
+
+    def _turn(session):
+        assert apply_orientation(session, pid, 6, image_root=server.vault.image_root)
+        session.get(Picture, pid).description = "after"
+        session.commit()
+
+    server.vault.db.run_task(_prepare)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_turn)
+    turned = server.vault.db.run_immediate_read_task(_facts)
+    assert turned["faces"] == [[100, 300, 180, 380]] and turned["orientation"] == 6
+    with open(path, "rb") as fh:
+        turned_bytes = fh.read()
+
+    service = server.vault.restore_service
+    if mode == "full":
+        service.restore_full(cp.id)
+    elif mode == "picture":
+        service.restore_resource(cp.id, "picture", pid)
+    else:
+        service.restore_batch(cp.id, [{"type": "picture", "id": pid}])
+
+    assert _get_picture(server, pid).description == "before"
+    assert server.vault.db.run_immediate_read_task(_facts) == turned
+    assert read_orientation(path) == 6
+    with open(path, "rb") as fh:
+        assert fh.read() == turned_bytes, "a restore writes no picture file"
 
 
 def test_full_restore_is_not_refused_when_the_whole_library_moved(server):

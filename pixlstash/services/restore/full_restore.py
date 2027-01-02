@@ -531,6 +531,9 @@ class FullRestoreMixin:
                 # Session for this op, so there is no session bound to the
                 # soon-to-be-disposed engine. _swap_database holds
                 # exclusive_engine_access internally to fence out readers.
+                # Caption files may have been written since the copy was made.
+                # Nothing else can write from here on.
+                self._take_caption_times(upgraded_snapshot)
                 self._swap_database(live_db_path, upgraded_snapshot)
                 # Holds are keyed by picture id, and in the restored library an id
                 # names another picture, or none until an import takes it back.

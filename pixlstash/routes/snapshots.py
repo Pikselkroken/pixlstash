@@ -2,7 +2,7 @@
 
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from pixlstash.pixl_logging import get_logger
@@ -12,6 +12,10 @@ from pixlstash.services.restore import (
     ReusedIdError,
     SafetySnapshotFailedError,
     failure_detail,
+)
+from pixlstash.utils.service.caption_utils import (
+    sync_library_sidecars,
+    sync_picture_sidecars,
 )
 
 logger = get_logger(__name__)
@@ -416,6 +420,7 @@ def create_router(server) -> APIRouter:
     def restore_snapshot(
         snapshot_id: int,
         request: Request,
+        background_tasks: BackgroundTasks,
         dry_run: bool = Body(default=False, embed=True),
         allow_without_safety: bool = Body(default=False, embed=True),
     ):
@@ -455,6 +460,8 @@ def create_router(server) -> APIRouter:
                 exc_info=True,
             )
             raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
+        if not dry_run:
+            background_tasks.add_task(sync_library_sidecars, server)
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,
@@ -475,6 +482,7 @@ def create_router(server) -> APIRouter:
     def restore_batch(
         snapshot_id: int,
         request: Request,
+        background_tasks: BackgroundTasks,
         resources: List[dict] = Body(embed=True),
         confirm_restore_dependencies: bool = Body(default=False, embed=True),
     ):
@@ -519,6 +527,9 @@ def create_router(server) -> APIRouter:
                 exc_info=True,
             )
             raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
+        background_tasks.add_task(
+            sync_picture_sidecars, server, dict.fromkeys(report.picture_ids, ())
+        )
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,
@@ -591,6 +602,7 @@ def create_router(server) -> APIRouter:
         resource_type: str,
         resource_id: int,
         request: Request,
+        background_tasks: BackgroundTasks,
         confirm_restore_dependencies: bool = Body(default=False, embed=True),
     ):
         """Restore a single resource from a snapshot snapshot.
@@ -656,6 +668,9 @@ def create_router(server) -> APIRouter:
                 exc_info=True,
             )
             raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
+        background_tasks.add_task(
+            sync_picture_sidecars, server, dict.fromkeys(report.picture_ids, ())
+        )
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,

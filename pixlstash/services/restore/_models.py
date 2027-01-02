@@ -137,6 +137,7 @@ class RestoreReport:
             their file/content was recorded in ``deleted_file_log`` (a
             permanent deletion that restore must never resurrect).
         upserted_count: Number of rows upserted (per-resource restores only).
+        picture_ids: The pictures restored (per-resource restores only).
         errors: Non-fatal error messages accumulated during the restore.
     """
 
@@ -146,6 +147,7 @@ class RestoreReport:
     missing_files_count: int = 0
     permanently_deleted_count: int = 0
     upserted_count: int = 0
+    picture_ids: list[int] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 

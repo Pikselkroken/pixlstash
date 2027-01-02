@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 from sqlalchemy import delete
 from sqlmodel import Session, select
@@ -32,6 +32,7 @@ from pixlstash.utils.caption_file_utils import (
     writeback_target,
 )
 from pixlstash.utils.path_utils import lexically_within
+from pixlstash.utils.sql_chunking import chunked
 
 _logger = get_logger(__name__)
 
@@ -364,6 +365,21 @@ def read_in_outside_description(server, pic_id: int) -> bool:
     return server.vault.db.run_task(_read_in, pic_id, priority=DBPriority.IMMEDIATE)
 
 
+def sync_library_sidecars(server) -> None:
+    """Write the sidecars of the whole library, after a full restore.
+
+    A picture in the Scrapheap is left out, as the folder scan leaves it out.
+    """
+    from pixlstash.db_models import Picture
+
+    ids = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.id).where(Picture.deleted.is_(False))
+        ).all()
+    )
+    sync_picture_sidecars(server, dict.fromkeys(ids, ()))
+
+
 def sync_picture_sidecar(
     server, pic_id: int, *, edited_tags: Collection[str] = ()
 ) -> list[dict]:
@@ -544,3 +560,59 @@ def sync_picture_sidecar(
     except Exception as exc:
         _logger.warning("Sidecar write-back failed for picture %d: %s", pic_id, exc)
         return []
+
+
+def sync_picture_sidecars(server, edited_tags: Mapping[int, Collection[str]]) -> None:
+    """Write the sidecars of every picture a bulk change touched.
+
+    One read beside the writer leaves out the pictures whose owner syncs
+    neither kind, so with sync off, as it is by default, no writer task runs.
+    The others take one writer task each: other writes get their turn in
+    between, and one that fails does not stop the rest. With sync on, a large
+    change takes long, so it is best run after the response.
+
+    Args:
+        server: The Server instance providing vault/db access.
+        edited_tags: The tags added to or removed from each picture, by
+            picture id.
+    """
+    from pixlstash.db_models import Picture
+    from pixlstash.db_models.library_settings import LibrarySettings
+    from pixlstash.db_models.reference_folder import ReferenceFolder
+
+    def _synced_ids(session: Session) -> list[int]:
+        synced_folders = set(
+            session.exec(
+                select(ReferenceFolder.id).where(
+                    ReferenceFolder.sync_tags.is_(True)
+                    | ReferenceFolder.sync_descriptions.is_(True)
+                )
+            ).all()
+        )
+        # A managed picture has no reference folder: ``None`` is the library.
+        library = session.exec(select(LibrarySettings)).first()
+        if library is not None and (library.sync_tags or library.sync_descriptions):
+            synced_folders.add(None)
+        if not synced_folders:
+            return []
+        return [
+            pic_id
+            for chunk in chunked(list(edited_tags))
+            for pic_id, folder_id in session.exec(
+                select(Picture.id, Picture.reference_folder_id).where(
+                    Picture.id.in_(chunk)
+                )
+            ).all()
+            if folder_id in synced_folders
+        ]
+
+    try:
+        synced_ids = server.vault.db.run_immediate_read_task(_synced_ids)
+    except Exception as exc:
+        # The change itself is committed, so it is not reported as failed.
+        _logger.warning(
+            "Sidecar write-back failed for %d pictures: %s", len(edited_tags), exc
+        )
+        return
+    for pic_id in synced_ids:
+        sync_picture_sidecar(server, pic_id, edited_tags=edited_tags[pic_id])

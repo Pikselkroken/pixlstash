@@ -26,13 +26,20 @@ from sqlalchemy import (
     update as sa_update,
 )
 from sqlalchemy.engine import URL
+from sqlmodel import Session
 
 from pixlstash import schema_compat
-from pixlstash.database import _HASH_SKIP_COLS, create_configured_engine
+from pixlstash.database import (
+    _HASH_SKIP_COLS,
+    CAPTION_FILE_COLUMNS,
+    CAPTION_MARK_COLUMNS,
+    create_configured_engine,
+)
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.operation_log_service import turn_picture_row
 from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.services.scrapheap_service import (
     file_is_the_row_picture,
@@ -65,15 +72,17 @@ _LOCATION_COLUMNS = (
     "file_path",
     "reference_folder_id",
     "original_file_name",
-    "tags_file",
-    "description_file",
+    *CAPTION_MARK_COLUMNS,
 )
+
+# What turning a picture writes on its row about the file.
+_TURN_COLUMNS = ("orientation", "size_bytes")
 
 
 def _read_locations(connection) -> tuple[dict[int, dict], dict[int, dict]]:
     """Every picture's identity and location, and every reference folder, by id."""
     picture = Picture.__table__
-    columns = ("id", *PICTURE_IDENTITY_FIELDS, *_LOCATION_COLUMNS)
+    columns = ("id", *PICTURE_IDENTITY_FIELDS, *_LOCATION_COLUMNS, *_TURN_COLUMNS)
     pictures, folders = (
         {row["id"]: dict(row) for row in connection.execute(query).mappings()}
         for query in (
@@ -162,6 +171,61 @@ def _bring_folder(
         )
     folders[live["id"]] = live
     return True
+
+
+def _caption_suffix(row: dict, caption: str) -> str:
+    """What the caption file's name adds to the picture's ("" for no file).
+
+    A move keeps it.
+    """
+    stem = os.path.splitext(os.path.basename(row["file_path"] or ""))[0]
+    return os.path.basename(row[caption] or "").removeprefix(stem)
+
+
+def _with_known_captions(snap: dict, live: dict) -> dict:
+    """The live row, without the caption files the snapshot had not recorded.
+
+    A recorded file is one the restored text may replace. The snapshot has no
+    text for a file that was read in later, such as one written by hand. It
+    counts as unread again: no restore writes over it, and the next scan reads
+    it in.
+    """
+    known = dict(live)
+    for caption in CAPTION_FILE_COLUMNS:
+        if _caption_suffix(live, caption) != _caption_suffix(snap, caption):
+            known[caption] = known[f"{caption}_mtime"] = None
+    return known
+
+
+def _turn_rows(connection, turned: dict[int, dict]) -> None:
+    """Turn the copy's pictures the way their files are turned now.
+
+    Args:
+        connection: Open transaction on the scratch copy.
+        turned: The live rows of the pictures turned since the snapshot, by id.
+    """
+    with Session(connection) as session:
+        for pic_id, live in turned.items():
+            picture = session.get(Picture, pic_id)
+            turn_picture_row(session, picture, picture.orientation, live["orientation"])
+            picture.pixel_sha = live["pixel_sha"]
+            picture.size_bytes = live["size_bytes"]
+            picture.metadata_hash = None
+        session.commit()
+
+
+def _take_live(connection, snap: dict, live: dict, columns: tuple[str, ...]) -> None:
+    """Write the live row's ``columns`` over the copy's row, and into ``snap``."""
+    changed = {name: live[name] for name in columns if live[name] != snap[name]}
+    if not changed:
+        return
+    snap.update(changed)
+    if changed.keys() - _HASH_SKIP_COLS:
+        changed["metadata_hash"] = None
+    picture = Picture.__table__
+    connection.execute(
+        sa_update(picture).where(picture.c.id == snap["id"]).values(changed)
+    )
 
 
 def snapshot_engine(db_path: str):
@@ -408,7 +472,7 @@ class SchemaUpgradeMixin:
     def _follow_live_files(
         self, snapshot_path: str, *, installs_folders: bool = False
     ) -> set[int]:
-        """Give the scratch copy's pictures the place their files are in now.
+        """Tell the scratch copy what the live library knows about the files.
 
         A file moved since the snapshot (a renamed project, another folder
         layout, a move in the file manager) has its new path on the live row
@@ -425,6 +489,14 @@ class SchemaUpgradeMixin:
 
         No picture protected in the live library may come out of this in a folder
         that allows deleting originals.
+
+        A caption file written since the snapshot is no news either. With the
+        older time stamp from the snapshot, the next scan would read it as an
+        edit made outside, over the restored tags or description.
+
+        A picture turned since the snapshot stays turned: the turn is in the
+        file, which a restore does not write. The older row's boxes are turned
+        to match it.
 
         Args:
             snapshot_path: The upgraded scratch copy.
@@ -443,14 +515,14 @@ class SchemaUpgradeMixin:
         roots = self._vault.library_picture_roots()
         mounts = self._vault.reference_folder_mount_points()
         may_be_renamed = unstorable_rename_check(roots, mounts)
-        folder, picture = ReferenceFolder.__table__, Picture.__table__
+        folder = ReferenceFolder.__table__
         followed: set[int] = set()
         engine = snapshot_engine(snapshot_path)
         try:
             with engine.begin() as connection:
                 pictures, folders = _read_locations(connection)
                 same = {
-                    pid: live
+                    pid: _with_known_captions(pictures[pid], live)
                     for pid, live in live_pictures.items()
                     if pid in pictures and _is_same_picture(pictures[pid], live)
                 }
@@ -466,13 +538,14 @@ class SchemaUpgradeMixin:
                 moved_back: set[int] = set()
                 for pid, live in same.items():
                     snap = pictures[pid]
-                    # The folder can differ alone, after a full restore that left
-                    # one row of two.
-                    if live["file_path"] is None or all(
-                        live[name] == snap[name]
-                        for name in ("file_path", "reference_folder_id")
-                    ):
+                    if live["file_path"] is None:
                         continue
+                    if live["file_path"] == snap["file_path"]:
+                        _take_live(connection, snap, live, CAPTION_MARK_COLUMNS)
+                        # The folder can differ alone, after a full restore that
+                        # left one row of two.
+                        if live["reference_folder_id"] == snap["reference_folder_id"]:
+                            continue
                     path = os.path.normpath(
                         ImageUtils.resolve_picture_path(image_root, live["file_path"])
                     )
@@ -503,19 +576,7 @@ class SchemaUpgradeMixin:
                             and installs_folders
                         ):
                             continue
-                        changed = {
-                            name: live[name]
-                            for name in _LOCATION_COLUMNS
-                            if live[name] != snap[name]
-                        }
-                        snap.update(changed)
-                        if changed.keys() - _HASH_SKIP_COLS:
-                            changed["metadata_hash"] = None
-                        connection.execute(
-                            sa_update(picture)
-                            .where(picture.c.id == pid)
-                            .values(changed)
-                        )
+                        _take_live(connection, snap, live, _LOCATION_COLUMNS)
                         followed.add(pid)
                     # A file moved back needs its folder at that place. Following
                     # another picture can take the folder away from it.
@@ -540,6 +601,14 @@ class SchemaUpgradeMixin:
                     .where(folder.c.id.in_(protected - {None}))
                     .values(allow_delete_file=False)
                 )
+                turned = {
+                    pid: live
+                    for pid, live in same.items()
+                    if live["orientation"]
+                    and pictures[pid]["orientation"]
+                    and live["orientation"] != pictures[pid]["orientation"]
+                }
+                _turn_rows(connection, turned)
         finally:
             engine.dispose()
         if followed:
@@ -558,6 +627,34 @@ class SchemaUpgradeMixin:
         return _on_another_pictures_file(
             image_root, pictures, live_pictures, followed, placed
         )
+
+    def _take_caption_times(self, snapshot_path: str) -> None:
+        """Take the times of the caption files written since the copy was made.
+
+        :meth:`_follow_live_files` did the rest. This is for the writer job of a
+        full restore, where every other write waits, so it looks at no file: one
+        on a slow drive would hold them all up.
+        """
+        live_pictures, _ = self._vault.db.run_immediate_read_task(_read_locations)
+        engine = snapshot_engine(snapshot_path)
+        try:
+            with engine.begin() as connection:
+                for pid, snap in _read_locations(connection)[0].items():
+                    live = live_pictures.get(pid)
+                    if (
+                        live is None
+                        or not _is_same_picture(snap, live)
+                        or live["file_path"] != snap["file_path"]
+                    ):
+                        continue
+                    times = tuple(
+                        f"{caption}_mtime"
+                        for caption in CAPTION_FILE_COLUMNS
+                        if live[caption] == snap[caption]
+                    )
+                    _take_live(connection, snap, live, times)
+        finally:
+            engine.dispose()
 
     def _merge_readded_folders(self, snapshot_path: str) -> None:
         """Leave one reference folder per directory in a full restore's copy.

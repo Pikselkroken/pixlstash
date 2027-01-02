@@ -1987,6 +1987,48 @@ def _rotate_picture_boxes(
             session.add(row)
 
 
+def turn_picture_row(
+    session: Session, picture: Picture, current: int, orientation: int
+) -> None:
+    """Make *picture*'s row follow its file from *current* to *orientation*.
+
+    The row half of a rotate, for a file that carries *orientation* already.
+    ``pixel_sha`` and ``size_bytes`` are the caller's: they come from the file.
+    """
+    picture.orientation = orientation
+    steps = _clockwise_steps(current, orientation)
+    if steps is None:
+        logger.warning(
+            "operation_log: orientation %d -> %d on picture %s is not a rotation "
+            "(the mirroring differs), so the face and detection boxes were left "
+            "as they are",
+            current,
+            orientation,
+            picture.id,
+        )
+    else:
+        _rotate_picture_boxes(session, picture, steps, current)
+    # Text is read from the picture as displayed, so a turn is read again rather
+    # than having its word boxes transformed: sideways text reads badly anyway.
+    picture.ocr_text = None
+    picture.ocr_words = None
+    # The stored bitmap is now upside-down relative to what the file shows.
+    # NULLing the dimensions is what MissingThumbnailFinder selects on.
+    picture.thumbnail_width = None
+    picture.thumbnail_height = None
+    # Both are computed from the DECODED image, which exif_transpose has just
+    # started producing at a different rotation, so both are now describing a
+    # picture that no longer exists. Left stale they are worse than absent: the
+    # near-duplicate tiers compare a turned picture against its own pre-turn
+    # neighbours and mis-group it. NULLing re-queues them the way every other
+    # regeneration in this codebase is triggered - `ImageEmbeddingTask.fetch_work`
+    # selects on `image_embedding IS NULL`, and that one task owns the perceptual
+    # hash as well, so this is one finder and one pass rather than two.
+    picture.image_embedding = None
+    picture.perceptual_hash = None
+    session.add(picture)
+
+
 def apply_orientation(
     session: Session,
     picture_id: int,
@@ -2135,24 +2177,8 @@ def apply_orientation(
             session.add(picture)
         return False
 
-    steps = _clockwise_steps(current, int(orientation))
     write_orientation(file_path, int(orientation))
-    picture.orientation = int(orientation)
-    if steps is None:
-        logger.warning(
-            "operation_log: orientation %d -> %d on picture %s is not a rotation "
-            "(the mirroring differs), so the face and detection boxes were left "
-            "as they are",
-            current,
-            int(orientation),
-            picture_id,
-        )
-    else:
-        _rotate_picture_boxes(session, picture, steps, current)
-    # Text is read from the picture as displayed, so a turn is read again rather
-    # than having its word boxes transformed: sideways text reads badly anyway.
-    picture.ocr_text = None
-    picture.ocr_words = None
+    turn_picture_row(session, picture, current, int(orientation))
 
     # The container changed, so the tier-1 duplicate key and the on-disk size did
     # too. Re-derived here rather than snapshotted, like every other derived value
@@ -2170,21 +2196,6 @@ def apply_orientation(
             exc,
         )
         picture.pixel_sha = None
-    # The stored bitmap is now upside-down relative to what the file shows.
-    # NULLing the dimensions is what MissingThumbnailFinder selects on.
-    picture.thumbnail_width = None
-    picture.thumbnail_height = None
-    # Both are computed from the DECODED image, which exif_transpose has just
-    # started producing at a different rotation, so both are now describing a
-    # picture that no longer exists. Left stale they are worse than absent: the
-    # near-duplicate tiers compare a turned picture against its own pre-turn
-    # neighbours and mis-group it. NULLing re-queues them the way every other
-    # regeneration in this codebase is triggered - `ImageEmbeddingTask.fetch_work`
-    # selects on `image_embedding IS NULL`, and that one task owns the perceptual
-    # hash as well, so this is one finder and one pass rather than two.
-    picture.image_embedding = None
-    picture.perceptual_hash = None
-    session.add(picture)
     return True
 
 
