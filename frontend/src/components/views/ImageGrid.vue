@@ -2101,6 +2101,10 @@ async function handleAutoTag({ model } = {}) {
     await resetPicturesTags(ids, model ? { model } : {});
   } catch (err) {
     console.error("Auto-tag failed:", err);
+    noticeStore.error(
+      `Couldn't tag those pictures. ${errorMessage(err, "Please try again.")}`,
+      { key: "auto-tag-error" },
+    );
   }
 }
 
@@ -2114,6 +2118,10 @@ async function handleGenerateDescription({ model } = {}) {
     await resetPicturesDescriptions(ids, model ? { model } : {});
   } catch (err) {
     console.error("Generate description failed:", err);
+    noticeStore.error(
+      `Couldn't write descriptions for those pictures. ${errorMessage(err, "Please try again.")}`,
+      { key: "generate-description-error" },
+    );
   }
 }
 
@@ -9935,6 +9943,10 @@ async function confirmRevokePictureShares() {
     sharedPictureIds.value = next;
   } catch (e) {
     console.error("[ImageGrid] Failed to revoke picture shares", e);
+    noticeStore.error(
+      `Couldn't revoke those share links. They may still work. ${errorMessage(e, "Please try again.")}`,
+      { key: "revoke-shares-error" },
+    );
   }
 }
 

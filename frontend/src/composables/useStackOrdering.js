@@ -38,7 +38,7 @@ import {
 } from "../api/stacks";
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
-import { errorDetail } from "../utils/apiError";
+import { errorDetail, errorMessage } from "../utils/apiError";
 import { isReadOnly } from "../utils/apiClient";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
@@ -1536,7 +1536,24 @@ export function useStackOrdering(
       if (!(await foldNewStacksLocally([stack]))) refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stack from selection:", e);
+      reportStackCreateRefusal(e);
     }
+  }
+
+  /**
+   * Say why pictures were not stacked. A locked set refuses a stack that would
+   * add a picture to it, and the selection gives no sign of that beforehand.
+   *
+   * @param {*} err - the rejection.
+   * @param {number} [made] - groups already stacked before this refusal.
+   */
+  function reportStackCreateRefusal(err, made = 0) {
+    const what = made
+      ? `Stacked ${made} group${made === 1 ? "" : "s"}, then stopped.`
+      : "Couldn't stack those pictures.";
+    noticeStore.error(`${what} ${errorMessage(err, "Please try again.")}`, {
+      key: "stack-create-error",
+    });
   }
 
   async function dissolveSelectedStacks() {
@@ -1610,6 +1627,10 @@ export function useStackOrdering(
         sets
           ? `Could not ${action}: ${sets}`
           : `Could not ${action}: a locked set freezes this stack.`,
+      );
+    } else {
+      noticeStore.error(
+        `Could not ${action}: ${errorMessage(err, "Please try again.")}`,
       );
     }
     // The optimistic writes above landed for whichever stacks succeeded, and
@@ -1758,8 +1779,8 @@ export function useStackOrdering(
 
     if (!groupsToStack.length) return;
 
+    const stacks = [];
     try {
-      const stacks = [];
       for (const memberIds of groupsToStack) {
         stacks.push(await createStack(memberIds));
       }
@@ -1774,6 +1795,9 @@ export function useStackOrdering(
       if (!(await foldNewStacksLocally(stacks))) refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stacks from groups:", e);
+      reportStackCreateRefusal(e, stacks.length);
+      // The groups before the refused one are stacked on the server.
+      if (stacks.length) refetchAfterStackWrite();
     }
   }
 
