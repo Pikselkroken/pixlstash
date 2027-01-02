@@ -18,10 +18,13 @@ from starlette.requests import Request
 from pixlstash.database import DBPriority
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.set_lock_service import set_change_lock
 from pixlstash.services.smart_sets import (
     SmartFilterError,
     apply_members_in_session,
+    member_changes_in_session,
     normalise_filter,
+    reads_members,
     smart_sets_to_refresh_in_session,
 )
 
@@ -54,6 +57,11 @@ REFRESH_WINDOW_S = 2.0
 # How many times one refresh re-runs while a pass still changes something: a
 # smart set whose rule names another smart set sees that set's new members.
 MAX_PASSES = 3
+
+# How many pictures may join and how many may leave in one write. A write holds
+# up every other save until it commits, and a new filter can change most of the
+# library.
+WRITE_PORTION = 500
 
 # The rule the listing last refused and why, by library and set id, logged
 # once: a stored rule holding a value the listing has since refused fails every
@@ -99,7 +107,8 @@ def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]
                 descending=True,
                 offset=0,
                 limit=sys.maxsize,
-                metadata_fields=[],
+                # An empty list loads every column.
+                metadata_fields=["id"],
                 return_ids_only=True,
                 project_id=project_id,
             )
@@ -168,22 +177,44 @@ def _refresh_smart_sets_locked(
     # ponytail: a fixed pass count, so sets naming each other cannot loop; a
     # chain deeper than this catches up on the next library event.
     targets = list(set_ids) if set_ids is not None else None
+    up_to_date: set[int] = set()
     for _ in range(MAX_PASSES):
         rows = vault.db.run_immediate_read_task(
             smart_sets_to_refresh_in_session, targets
         )
         changed_this_pass: list[int] = []
         for set_id, query, project_ids in rows:
+            # Only members change during a refresh, and with them which pictures
+            # are in a set's projects. Any other rule matches what it matched.
+            if set_id in up_to_date and not project_ids and not reads_members(query):
+                continue
             refusal_key = (vault.library_uuid, set_id)
             try:
                 ids = rule_picture_ids(server, query, project_ids)
-                changed_this_pass += vault.db.run_task(
-                    apply_members_in_session,
-                    set_id,
-                    ids,
-                    project_ids,
-                    priority=DBPriority.IMMEDIATE,
+                # Compared in a read: a write holds up every other save, and
+                # most refreshes change nothing. The write gets only the
+                # difference, and decides that much again.
+                portions = vault.db.run_immediate_read_task(
+                    member_changes_in_session, set_id, ids, project_ids, WRITE_PORTION
                 )
+                written: set[int] = set()
+                with set_change_lock(set_id):
+                    for join, leave, as_range in portions:
+                        # A stack is written whole, also with its pictures of the
+                        # next portion.
+                        done = vault.db.run_task(
+                            apply_members_in_session,
+                            set_id,
+                            [pid for pid in join if pid not in written],
+                            [pid for pid in leave if pid not in written],
+                            ids,
+                            project_ids,
+                            as_range,
+                            priority=DBPriority.IMMEDIATE,
+                        )
+                        changed_this_pass += done
+                        written.update(done)
+                up_to_date.add(set_id)
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:
                 # Logged once for this rule: the save check's reason alone

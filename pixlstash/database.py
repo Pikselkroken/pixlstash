@@ -135,6 +135,10 @@ _HASH_SKIP_COLS: frozenset = frozenset(
 # still collapsing a realistic 64-picture task batch into a single round trip.
 _HASH_ID_CHUNK = 500
 
+# Most values of a row, and the hash takes them as they are. Exact types: a
+# subclass may need the checks below.
+_HASH_PLAIN_TYPES = frozenset({str, int, float, bool, type(None)})
+
 
 def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int, str]:
     """Return ``{picture_id: sha256_hex}`` for every requested picture that exists.
@@ -160,14 +164,26 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
     if not ids:
         return {}
 
-    pictures: dict[int, Picture] = {}
-    tags_by_pid: dict[int, list] = {}
-    faces_by_pid: dict[int, list] = {}
-    sets_by_pid: dict[int, list] = {}
-    projects_by_pid: dict[int, list] = {}
-
+    # Iterate only persisted columns - NOT ``model_fields``, which also
+    # contains SQLModel relationship fields (``tags``, ``faces``,
+    # ``project``, ...). ``getattr`` on a relationship triggers a lazy load
+    # whose ORM objects aren't JSON-serialisable; ``json.dumps(...,
+    # default=str)`` then digests Python ``repr()`` (memory addresses) and
+    # the hash becomes non-deterministic across reloads.
+    columns = [
+        attr.key
+        for attr in sa_inspect(Picture).column_attrs
+        if attr.key not in _HASH_SKIP_COLS
+    ]
+    hashes: dict[int, str] = {}
+    # One chunk is loaded and hashed at a time: its pictures are full rows.
     for start in range(0, len(ids), _HASH_ID_CHUNK):
         chunk = ids[start : start + _HASH_ID_CHUNK]
+        pictures: dict[int, Picture] = {}
+        tags_by_pid: dict[int, list] = {}
+        faces_by_pid: dict[int, list] = {}
+        sets_by_pid: dict[int, list] = {}
+        projects_by_pid: dict[int, list] = {}
         # ORM entity select (NOT a Core column select): the returned instances
         # come from the session's identity map, so ``getattr`` below sees the
         # same in-memory values ``session.get`` used to return - including the
@@ -209,65 +225,57 @@ def _compute_picture_metadata_hashes(session: Session, picture_ids) -> dict[int,
         ):
             projects_by_pid.setdefault(pid, []).append(project_id)
 
-    hashes: dict[int, str] = {}
-    for pid in ids:
-        pic = pictures.get(pid)
-        if pic is None:
-            continue
-        # Iterate only persisted columns - NOT ``model_fields``, which also
-        # contains SQLModel relationship fields (``tags``, ``faces``,
-        # ``project``, ...). ``getattr`` on a relationship triggers a lazy load
-        # whose ORM objects aren't JSON-serialisable; ``json.dumps(...,
-        # default=str)`` then digests Python ``repr()`` (memory addresses) and
-        # the hash becomes non-deterministic across reloads.
-        col_vals: dict = {}
-        for col_attr in sa_inspect(type(pic)).column_attrs:
-            col = col_attr.key
-            if col in _HASH_SKIP_COLS:
+        for pid in chunk:
+            pic = pictures.get(pid)
+            if pic is None:
                 continue
-            val = getattr(pic, col, None)
-            if isinstance(val, np.ndarray):
-                continue
-            if hasattr(val, "isoformat"):
-                val = val.isoformat()
-            col_vals[col] = val
-        # Face-derived state: the before-flush hash tracker dirties on Face
-        # mutations (a Face add / remove / character reassignment is a
-        # user-visible change), so the digest must include face state - else
-        # the recompute would round-trip to the same value and the UI's
-        # identical-state detection would lie for face-only edits.  We hash
-        # the bbox + character_id of every face, sorted so the digest is
-        # insensitive to row order.  ``features`` (the embedding BLOB) is
-        # deliberately excluded - it's a derived column the WorkPlanner
-        # regenerates and is not user-visible.
-        #
-        # LOAD-BEARING: ``str(tuple(...))`` is not cosmetic. The original
-        # per-picture implementation put SQLAlchemy ``Row`` objects in this
-        # list, and ``json.dumps(..., default=str)`` cannot serialise a Row, so
-        # it fell back to ``str(row)`` and emitted each face as a JSON *string*
-        # like ``"(0, 0, '[1, 2, 3, 4]', 5)"`` rather than a JSON array.
-        # ``Row.__str__`` is identical to ``tuple.__str__`` (verified on this
-        # repo's SQLAlchemy 2.0.51), so formatting the plain tuple reproduces
-        # the stored digests exactly. Emitting real JSON arrays here would
-        # invalidate the ``metadata_hash`` of every picture in every existing
-        # snapshot.
-        faces = [str(face) for face in sorted(faces_by_pid.get(pid, ()))]
-        # Picture-set and project membership are user-visible and reverted by a
-        # full restore, but live in their own tables (not Picture columns), so
-        # they must be folded in explicitly - otherwise a picture whose only
-        # change is being moved between sets/projects hashes identically and
-        # the restore preview / identical-state detection would wrongly report
-        # "unchanged".
-        state = {
-            "cols": col_vals,
-            "tags": sorted(tags_by_pid.get(pid, ())),
-            "faces": faces,
-            "sets": sorted(sets_by_pid.get(pid, ())),
-            "projects": sorted(projects_by_pid.get(pid, ())),
-        }
-        hashes[pid] = hashlib.sha256(
-            json.dumps(state, sort_keys=True, default=str).encode()
-        ).hexdigest()
+            col_vals: dict = {}
+            loaded = pic.__dict__  # the same values, without the call of the attribute
+            for col in columns:
+                val = loaded[col] if col in loaded else getattr(pic, col, None)
+                if type(val) not in _HASH_PLAIN_TYPES:
+                    if isinstance(val, np.ndarray):
+                        continue
+                    if hasattr(val, "isoformat"):
+                        val = val.isoformat()
+                col_vals[col] = val
+            # Face-derived state: the before-flush hash tracker dirties on Face
+            # mutations (a Face add / remove / character reassignment is a
+            # user-visible change), so the digest must include face state - else
+            # the recompute would round-trip to the same value and the UI's
+            # identical-state detection would lie for face-only edits.  We hash
+            # the bbox + character_id of every face, sorted so the digest is
+            # insensitive to row order.  ``features`` (the embedding BLOB) is
+            # deliberately excluded - it's a derived column the WorkPlanner
+            # regenerates and is not user-visible.
+            #
+            # LOAD-BEARING: ``str(tuple(...))`` is not cosmetic. The original
+            # per-picture implementation put SQLAlchemy ``Row`` objects in this
+            # list, and ``json.dumps(..., default=str)`` cannot serialise a Row, so
+            # it fell back to ``str(row)`` and emitted each face as a JSON *string*
+            # like ``"(0, 0, '[1, 2, 3, 4]', 5)"`` rather than a JSON array.
+            # ``Row.__str__`` is identical to ``tuple.__str__`` (verified on this
+            # repo's SQLAlchemy 2.0.51), so formatting the plain tuple reproduces
+            # the stored digests exactly. Emitting real JSON arrays here would
+            # invalidate the ``metadata_hash`` of every picture in every existing
+            # snapshot.
+            faces = [str(face) for face in sorted(faces_by_pid.get(pid, ()))]
+            # Picture-set and project membership are user-visible and reverted by a
+            # full restore, but live in their own tables (not Picture columns), so
+            # they must be folded in explicitly - otherwise a picture whose only
+            # change is being moved between sets/projects hashes identically and
+            # the restore preview / identical-state detection would wrongly report
+            # "unchanged".
+            state = {
+                "cols": col_vals,
+                "tags": sorted(tags_by_pid.get(pid, ())),
+                "faces": faces,
+                "sets": sorted(sets_by_pid.get(pid, ())),
+                "projects": sorted(projects_by_pid.get(pid, ())),
+            }
+            hashes[pid] = hashlib.sha256(
+                json.dumps(state, sort_keys=True, default=str).encode()
+            ).hexdigest()
     return hashes
 
 

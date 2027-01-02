@@ -10,6 +10,7 @@ transaction (restoring missing parents first when the caller confirms).
 import os
 import shutil
 from collections.abc import Collection
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from sqlmodel import Session, select
@@ -40,6 +41,7 @@ from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
     locked_set_ids,
     locked_sets_for_pictures,
+    set_change_lock,
 )
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
@@ -821,7 +823,13 @@ class ResourceRestoreMixin:
                 unshare,
             )
 
-        upserted, unshare = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
+        # The snapshot's set may be locked, and a lock waits for the set's
+        # running rule change.
+        is_set = resource_type == "picture_set"
+        with set_change_lock(resource_id) if is_set else nullcontext():
+            upserted, unshare = self._vault.db.run_task(
+                _check_deps_and_upsert, priority=0
+            )
         for share_type, ids in unshare.items():
             self._vault.revoke_share_links(share_type, ids)
         report.upserted_count = upserted

@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+from contextlib import nullcontext
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
@@ -41,6 +42,7 @@ from pixlstash.services.project_membership_service import (
 from pixlstash.services.picture_set_members import replace_members
 from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
+    set_change_lock,
 )
 from pixlstash.services.smart_sets import (
     SmartFilterError,
@@ -1938,18 +1940,21 @@ def create_router(server) -> APIRouter:
                 locked_member_ids,
             )
 
-        success, project_changed, locked_changed, locked_member_ids = (
-            server.vault.db.run_task(
-                update_set,
-                id,
-                name,
-                description,
-                set_icon,
-                set_color,
-                locked_param,
-                priority=DBPriority.IMMEDIATE,
+        # A lock waits for this set's running rule change, so the members it
+        # freezes are never half of one.
+        with set_change_lock(id) if locked_param is True else nullcontext():
+            success, project_changed, locked_changed, locked_member_ids = (
+                server.vault.db.run_task(
+                    update_set,
+                    id,
+                    name,
+                    description,
+                    set_icon,
+                    set_color,
+                    locked_param,
+                    priority=DBPriority.IMMEDIATE,
+                )
             )
-        )
         if not success:
             raise HTTPException(status_code=404, detail="Picture set not found")
         # A smart set's members follow its rule, edits, lock and projects; an
