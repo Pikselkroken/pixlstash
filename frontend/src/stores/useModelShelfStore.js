@@ -39,6 +39,7 @@ import { onSessionReset } from "../utils/apiClient";
 import { useConfirm } from "../composables/useConfirm";
 import { useNoticeStore } from "./useNoticeStore";
 import { favouritesFirst, useFavouritesStore } from "./useFavouritesStore";
+import { useFilterListsStore } from "./useFilterListsStore";
 import { useOperationStore } from "./useOperationStore";
 import { errorDetail } from "../utils/apiError";
 import {
@@ -4634,6 +4635,13 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       // A base model the server had never seen is a completion target the
       // moment it is stored, so the list it came from is now one entry short.
       if ("base_model" in changes) invalidateBaseModelCompletions();
+      // The Filter menu lists models by these names, and no event says that one
+      // changed.
+      if ("display_name" in changes) {
+        const filterLists = useFilterListsStore();
+        filterLists.markStale("models");
+        filterLists.markStale("loras");
+      }
       await fetchRows();
       notices.push({
         level: "success",
