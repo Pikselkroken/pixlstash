@@ -930,8 +930,11 @@ def test_xlsx_and_csv_of_the_same_table_plan_identically(client, server, use_def
 
     from_csv = _import(client, _csv(rows), "fmt.csv", dry_run=True).json()
     from_xlsx = _import(client, _xlsx(rows), "fmt.xlsx", dry_run=True).json()
+    # As Excel saves it in most of Europe.
+    semicolons = b"\xef\xbb\xbf" + _csv(rows).replace(b",", b";")
+    from_semicolons = _import(client, semicolons, "fmt.csv", dry_run=True).json()
 
-    assert from_xlsx == from_csv
+    assert from_xlsx == from_csv == from_semicolons
     assert from_xlsx["plan"]["filed"] == 2
 
 

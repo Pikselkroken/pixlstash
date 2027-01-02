@@ -626,8 +626,11 @@ def parse_tag_file(filename: str, data: bytes) -> list[tuple[str, str, str]]:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise TagGroupError(400, "The .csv file is not UTF-8 text") from None
+        # Excel separates with semicolons where a comma is the decimal sign.
+        header = text.lstrip().partition("\n")[0]
+        delimiter = ";" if header.count(";") > header.count(",") else ","
         try:
-            raw_rows = list(csv.reader(io.StringIO(text)))
+            raw_rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
         except csv.Error as exc:
             raise TagGroupError(400, f"Could not read the .csv file: {exc}") from None
     else:
