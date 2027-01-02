@@ -223,6 +223,36 @@ def test_smart_score_probe_is_served_by_its_partial_index(tmp_path):
         )
 
 
+_COMFYUI_PROBE = "picture.comfyui_models is null"
+
+
+def test_comfyui_reads_are_served_by_their_partial_index(tmp_path):
+    """The hubless finder's probe and the progress count both resolve through
+    ``ix_picture_comfyui_models_missing`` rather than ``ix_picture_deleted``."""
+    from pixlstash.tasks.missing_comfyui_extraction_finder import (
+        MissingComfyUIExtractionFinder,
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+        finder = MissingComfyUIExtractionFinder(vault.db, str(tmp_path))
+
+        with _StatementRecorder(vault.db._engine, _COMFYUI_PROBE) as rec:
+            vault.db.run_immediate_read_task(finder._fetch_candidates, 64)
+            # No held pictures, so the count's statement is the bare predicate.
+            vault.db.run_immediate_read_task(
+                vault._count_missing_comfyui_extraction, set()
+            )
+
+        assert len(rec.statements) == 2, rec.statements
+        for statement, parameters in zip(rec.statements, rec.parameters):
+            plan = _explain(vault, statement, parameters)
+            assert any("ix_picture_comfyui_models_missing" in line for line in plan), (
+                f"{statement}: plan was {plan}"
+            )
+            assert not any("TEMP B-TREE" in line.upper() for line in plan), plan
+
+
 def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
     """ "Which characters have an embedded face?" reads only the embedded faces.
 

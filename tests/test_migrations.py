@@ -3003,6 +3003,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_comfyui_models_missing"}
 
 # Columns whose values a data-only migration after 0156 clears, so that a
 # finder computes them again. The 0156 test leaves their values out of its row
@@ -3052,6 +3053,8 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
                 if col not in before["columns"][t]
             }
             assert added == _COLUMNS_ADDED_AFTER_0156
+            names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+            assert _DEPENDENTS_ADDED_AFTER_0156 <= names
             after = _schema_and_rows(conn, known=before)
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
@@ -3866,7 +3869,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3878,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():

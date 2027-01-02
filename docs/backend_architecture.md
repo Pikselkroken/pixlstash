@@ -5382,6 +5382,10 @@ later gains a hub is scanned then, rather than having been marked scanned with
 nothing behind it. `vault.py` re-registers the finder with the hub when there is
 one, which is where `CHECKPOINT_HASH` and `GFS_SNAPSHOT` are registered and for
 the same reason.
+That pre-B3 predicate (`comfyui_models IS NULL`) has its own partial index,
+`ix_picture_comfyui_models_missing` (migration `0181`), in the same column order
+as `0095`'s. It also serves `Vault._count_missing_comfyui_extraction`, which
+the progress report runs on that predicate with or without a hub.
 
 **The same read records how the picture was made** (#1311): the instance row in
 the hub and a `generation` row with the seed in the vault. Migration `0118`

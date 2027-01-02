@@ -762,6 +762,16 @@ class Picture(LibraryScoped, table=True):
             "id",
             sqlite_where=text("workflow_hash_version IS NULL"),
         ),
+        # The hubless MissingComfyUIExtractionFinder and
+        # Vault._count_missing_comfyui_extraction: comfyui_models IS NULL AND
+        # deleted IS 0. The count reads this column with or without a hub.
+        Index(
+            "ix_picture_comfyui_models_missing",
+            "comfyui_models",
+            "deleted",
+            "id",
+            sqlite_where=text("comfyui_models IS NULL"),
+        ),
         # MissingTextEmbeddingFinder: text_embedding IS NULL. No ``deleted``
         # term because that probe does not filter on it; trailing ``id`` keeps
         # its ORDER BY free.
