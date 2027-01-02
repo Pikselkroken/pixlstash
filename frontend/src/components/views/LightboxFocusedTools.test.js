@@ -301,7 +301,7 @@ describe("the lightbox toolbar on a narrow column", () => {
       .map((label) => label.text());
     expect(labels).toEqual([
       "Segmentation boxes",
-      "Compare the two pictures picked",
+      "Compare",
     ]);
     const button = wrapper.find(".lightbox-segmentation-btn");
     const row = panel.find(".lightbox-overflow-segmentation");
@@ -338,6 +338,22 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(document.activeElement).toBe(
       wrapper.find(".lightbox-overflow .tbo-trigger").element,
     );
+  });
+
+  // A touch screen shows no tooltip, so the row itself says why it is off.
+  it("says on the Compare row why it is off, and only while it is", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const row = wrapper.find(".lightbox-overflow-compare");
+    expect(row.find(".ctx-meta").text()).toBe("Ctrl-click another");
+    wrapper.vm.filmstripPicks = ["7", "8", "9"];
+    await flush();
+    expect(row.find(".ctx-meta").text()).toBe("Pick two");
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
+    expect(row.attributes("aria-disabled")).toBeUndefined();
+    expect(row.find(".ctx-meta").exists()).toBe(false);
+    expect(row.text()).toContain("Compare the two pictures picked");
   });
 
   it("moves between the ⋯ rows with the arrows, not between pictures", async () => {

@@ -335,7 +335,17 @@
                 activator="parent"
               />
               <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
-              <span class="ctx-label-text">Compare the two pictures picked</span>
+              <!-- The note says why it is off where no pointer can hover. The
+                   short name leaves room for it on a phone. -->
+              <template v-if="filmstripCompareReason">
+                <span class="ctx-label-text">Compare</span>
+                <span class="ctx-meta">{{
+                  FILMSTRIP_COMPARE_NOTES[filmstripCompareReason]
+                }}</span>
+              </template>
+              <span v-else class="ctx-label-text"
+                >Compare the two pictures picked</span
+              >
             </button>
           </template>
         </TbOverflowMenu>
@@ -1132,8 +1142,7 @@
               <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
               {{ filmstripMenuView.compareLabel }}
               <span v-if="filmstripMenuView.compareReason" class="ctx-meta">{{
-                FILMSTRIP_COMPARE_NOTES[filmstripMenuView.compareReason] ||
-                "Ctrl-click another"
+                FILMSTRIP_COMPARE_NOTES[filmstripMenuView.compareReason]
               }}</span>
             </button>
             <button
@@ -7009,6 +7018,7 @@ const FILMSTRIP_PICK_TWO_REASON =
   "Compare takes two pictures, or one to lay over this one";
 const FILMSTRIP_COMPARE_NOTES = {
   ...COMPARE_NOTES,
+  [FILMSTRIP_PICK_REASON]: "Ctrl-click another",
   [FILMSTRIP_PICK_TWO_REASON]: "Pick two",
 };
 
