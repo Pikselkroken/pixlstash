@@ -381,6 +381,75 @@ describe("Lightbox - the [ and ] shortcuts", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it("rotates on a bracket typed with AltGr", async () => {
+    // A German, French, Nordic, Spanish or Italian layout types [ and ] only
+    // with AltGr. Windows sends AltGr as Ctrl+Alt, so Chromium sets both flags,
+    // and marks the press with the AltGraph modifier state.
+    const wrapper = await openLightbox();
+    const altGr = { ctrlKey: true, altKey: true, modifierAltGraph: true };
+
+    const event = press("[", altGr);
+    await flush();
+    expect(event.getModifierState("AltGraph")).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
+    expect(rotateCalls()).toEqual([{ picture_ids: [7], direction: "ccw" }]);
+
+    // With the chrome hidden too, where a chord leaves it hidden.
+    wrapper.vm.chromeHidden = true;
+    await flush();
+    // AltGr by itself is no key yet: only the bracket brings the chrome back.
+    press("AltGraph", altGr);
+    await flush();
+    expect(wrapper.vm.chromeHidden).toBe(true);
+    press("]", altGr);
+    await flush();
+    expect(rotateCalls()[1]).toEqual({ picture_ids: [7], direction: "cw" });
+  });
+
+  it("rotates on a bracket typed with Option on a Mac", async () => {
+    // Option+5 is [ on a German Mac keyboard, and arrives as Alt alone.
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    try {
+      const wrapper = await openLightbox();
+      wrapper.vm.chromeHidden = true;
+      await flush();
+      // Option by itself is no key yet, and may start a shortcut of the system.
+      press("Alt", { altKey: true });
+      await flush();
+      expect(wrapper.vm.chromeHidden).toBe(true);
+
+      const event = press("[", { altKey: true });
+      await flush();
+      expect(event.defaultPrevented).toBe(true);
+      expect(rotateCalls()).toEqual([{ picture_ids: [7], direction: "ccw" }]);
+
+      // Ctrl held with it is a chord there too.
+      press("[", { ctrlKey: true, altKey: true });
+      await flush();
+      expect(rotateCalls()).toHaveLength(1);
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it("leaves Alt+[ alone elsewhere", async () => {
+    await openLightbox();
+    const event = press("[", { altKey: true });
+    await flush();
+    expect(rotateCalls()).toEqual([]);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("leaves a real Ctrl+Alt+[ chord alone", async () => {
+    // The same flags with no AltGraph state are a chord the user held, not a
+    // character the layout made.
+    await openLightbox();
+    const event = press("[", { ctrlKey: true, altKey: true });
+    await flush();
+    expect(rotateCalls()).toEqual([]);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
   it("does not fire on a format that cannot rotate", async () => {
     await openLightbox({ id: 7, format: "webp", tags: [] });
     press("[");
