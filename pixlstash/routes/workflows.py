@@ -7146,6 +7146,10 @@ def create_router(server) -> APIRouter:
             (str(t.get("node_id")), str(t.get("field"))): t
             for t in detect_lora_targets(graph)
         }
+        # A LoRA this ComfyUI does not have is reported, and the rest of the
+        # request is still written: a save stores this graph, without that LoRA
+        # having to load (`_refuse_unapplied`).
+        missing: list[run_service.Reason] = []
         for item in loras:
             target = targets.get((item.node_id, item.field))
             if target is None:
@@ -7207,7 +7211,12 @@ def create_router(server) -> APIRouter:
                         item.field,
                         exc,
                     )
-                    return [_lora_missing(adapter)]
+                    missing.append(_lora_missing(adapter))
+                    held = _slot_digests([target], adapter_digest_index(hub))
+                    if item.sha256.strip().lower() not in held.values():
+                        # The slot still loads another LoRA, which this
+                        # strength is not for.
+                        continue
             inputs = (graph.get(item.node_id) or {}).get("inputs")
             if not isinstance(inputs, dict):
                 continue
@@ -7233,7 +7242,7 @@ def create_router(server) -> APIRouter:
             if clip_strength is not None and not isinstance(inputs.get(clip), list):
                 if clip in inputs:
                     inputs[clip] = clip_strength
-        return []
+        return missing
 
     def _add_loras(
         graph: dict,

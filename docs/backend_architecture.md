@@ -4491,7 +4491,9 @@ save has to keep the answer. `_refuse_unapplied` then checks the planned graph
 holds every change asked for: the planner is a run's, which reports a model it
 could not load or a loader it could not take out and carries on, and a save
 must not tell the owner a change was kept that is not in the graph (409; 503
-when a LoRA change needs ComfyUI and it does not answer). **The default rows
+when a LoRA change needs ComfyUI and it does not answer). A new strength for
+a LoRA the loader already holds is written even when ComfyUI does not have
+that file, because a save loads nothing. **The default rows
 the saved graph speaks for are dropped** (`_superseded_defaults`): every model
 row, and the row of every LoRA the graph loads, the default had switched off,
 or a changed loader held. Left in place, an older edit of the default would
