@@ -47,7 +47,6 @@ from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.project_membership_service import (
     character_project_ids,
-    picture_fallback_project_id,
     picture_set_project_ids,
 )
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
@@ -679,15 +678,18 @@ def create_router(server) -> APIRouter:
             )
             session.flush()
 
-            for picture in session.exec(
-                select(Picture).where(Picture.project_id == pid)
+            # The picture's own memberships are gone for this project; fall
+            # back to any project it still belongs to. This is the rule of
+            # ``picture_fallback_project_id``, read for all pictures at once.
+            next_project_id = (
+                select(func.min(PictureProjectMember.project_id))
+                .where(PictureProjectMember.picture_id == Picture.id)
+                .scalar_subquery()
+            )
+            for picture, project_id in session.exec(
+                select(Picture, next_project_id).where(Picture.project_id == pid)
             ).all():
-                # The picture's own memberships are gone for this project; fall
-                # back to any project it still belongs to, mirroring the
-                # reconciliation service's repoint rule.
-                picture.project_id = picture_fallback_project_id(
-                    session, int(picture.id)
-                )
+                picture.project_id = project_id
                 session.add(picture)
 
             # Read before the commit, which expires every loaded set.
