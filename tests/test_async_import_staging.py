@@ -45,7 +45,12 @@ from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import upload_pictures_and_wait, wait_for_import_task
+from tests.utils import (
+    bearer_client,
+    mint_read_token,
+    upload_pictures_and_wait,
+    wait_for_import_task,
+)
 
 API = "/api/v1"
 
@@ -1346,6 +1351,35 @@ def test_the_tagger_also_runs_on_a_captioned_picture_when_asked(owner_server, im
     tags = _tags_for(srv, _only_picture_id(srv))
     assert {"a cat", "masterpiece"} <= tags, tags
     assert TAG_PENDING_SENTINEL in tags, "the tagger is not queued"
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_prompt_import, _one_shot_prompt_import],
+    ids=["staged", "one-shot"],
+)
+def test_a_folder_in_an_uploaded_name_is_not_stored(owner_server, importer):
+    """A folder can be named after a client, and a share link reads the name.
+
+    The caption uploaded under the same folder still belongs to the picture.
+    """
+    srv, client = owner_server
+    _read_captions(srv)
+
+    importer(client, "Other Client/captioned")
+
+    picture_id = _only_picture_id(srv)
+    link = bearer_client(
+        srv,
+        mint_read_token(
+            client, "one picture", resource_type="picture", resource_id=picture_id
+        ),
+    )
+    for reader in (client, link):
+        r = reader.get(f"{API}/pictures/{picture_id}/original_file_name")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"original_file_name": "captioned.png"}
+    assert "a cat" in _tags_for(srv, picture_id)
 
 
 def test_a_caption_on_a_reimported_duplicate_keeps_the_tagger_queued(owner_server):

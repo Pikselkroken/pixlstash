@@ -650,7 +650,11 @@ def register_routes(router, server):
                             upload.filename,
                         )
                         continue
-                    uploaded_files.append((contents, ext, upload.filename))
+                    # A script can send a name with folders. Only the file's own
+                    # name is stored, as for a zip member or a staged upload.
+                    uploaded_files.append(
+                        (contents, ext, os.path.basename(upload.filename))
+                    )
                     uploaded_file_keys.append(
                         ("", _normalise_sidecar_stem(upload.filename))
                     )
