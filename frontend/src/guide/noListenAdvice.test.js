@@ -25,10 +25,9 @@ function sources(dir) {
 
 describe("no --listen advice", () => {
   it("only the listening warning mentions --listen", () => {
-    const files = sources(SRC);
-    expect(files.some((f) => f.endsWith("guide/catalogue.js"))).toBe(true);
+    const files = sources(SRC).map((f) => relative(SRC, f).split("\\").join("/"));
+    expect(files).toContain("guide/catalogue.js");
     const offenders = files
-      .map((f) => relative(SRC, f).split("\\").join("/"))
       .filter((rel) => !ALLOWED.includes(rel))
       .filter((rel) => readFileSync(resolve(SRC, rel), "utf8").includes("--listen"));
     expect(offenders).toEqual([]);

@@ -924,8 +924,8 @@ def _retire_other_computers(server) -> None:
         if here is None:
             return False
         logger.info(
-            "Runs went to a ComfyUI on another computer; they go to %s from now on.",
-            here,
+            "Runs went to a ComfyUI on another computer; they go to one on "
+            "this computer from now on."
         )
         comfyui_connections.set_url(user, here)
         return True
