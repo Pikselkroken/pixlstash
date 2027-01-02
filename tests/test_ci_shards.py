@@ -840,8 +840,9 @@ def test_draft_prs_skip_the_heavy_gate_and_run_it_when_ready(workflow):
 
     Without ``ready_for_review`` in the trigger types, ``gh pr ready`` starts
     nothing and the gate never runs on a PR that was opened as a draft. Each
-    heavy job states the clause itself: ``backend`` and the sweep carry
-    ``!cancelled()``, which runs them even when ``warm_models`` was skipped.
+    heavy job states the clause itself: ``backend``, ``backend_windows`` and
+    the sweep carry ``!cancelled()``, which runs them even when their warm job
+    was skipped or failed.
     """
     # PyYAML reads the bare key `on` as True.
     types = workflow[True]["pull_request"]["types"]
@@ -852,7 +853,7 @@ def test_draft_prs_skip_the_heavy_gate_and_run_it_when_ready(workflow):
     expected = {
         "warm_models": f"${{{{ {_DRAFT_SKIP} }}}}",
         "warm_models_windows": f"${{{{ {_DRAFT_SKIP} }}}}",
-        "backend_windows": f"${{{{ {_DRAFT_SKIP} }}}}",
+        "backend_windows": f"${{{{ !cancelled() && {_DRAFT_SKIP} }}}}",
         "backend": f"${{{{ !cancelled() && {_DRAFT_SKIP} }}}}",
     }
     for name, condition in expected.items():

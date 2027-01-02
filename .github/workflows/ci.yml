@@ -1080,9 +1080,10 @@ jobs:
     # Same reason `backend` waits for `warm_models`: without the gate all four
     # shards start cold together and re-run the very stampede the warm job
     # exists to absorb. On the warm path this costs the shards a checkout and a
-    # cache restore they were doing anyway.
+    # cache restore they were doing anyway. `!cancelled()` follows `backend` as
+    # well: a failed warm job must not turn the four shards into skips.
     needs: warm_models_windows
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
