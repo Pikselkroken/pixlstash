@@ -24,8 +24,10 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     Project,
+    TAG_PENDING_SENTINEL,
     Tag,
     TagPrediction,
+    make_tag_sentinel,
 )
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.library_settings import LibrarySettings
@@ -2718,6 +2720,15 @@ def _plant(library, relative_path, *, filed=True):
     return picture.id
 
 
+def _use_project_and_tag(library):
+    """Give the library a layout with one folder per project and tag."""
+    session = library["session"]
+    settings = session.exec(select(LibrarySettings)).one()
+    settings.layout = "project/tag"
+    session.add(settings)
+    session.commit()
+
+
 def _settled(library):
     """Put the fixture's picture where the migration would put it.
 
@@ -2801,6 +2812,46 @@ def test_the_automatic_path_still_refuses_a_taken_destination(library):
     plan, skipped = engine.plan_moves(session, [library["picture_id"]], root)
     assert plan == []
     assert skipped == [(library["picture_id"], "destination_taken")]
+
+
+@pytest.mark.parametrize("marker", [TAG_PENDING_SENTINEL, make_tag_sentinel("wd14")])
+def test_a_picture_waiting_for_its_tags_gets_no_folder_for_that(library, marker):
+    """The pending marker is a row in the tag table, not a tag to file under."""
+    session, root = library["session"], library["root"]
+    _use_project_and_tag(library)
+    waiting = _plant(library, "0001.png")
+    half_tagged = _plant(library, "0002.png")
+    session.add_all(
+        [
+            Tag(picture_id=waiting, tag=marker),
+            Tag(picture_id=half_tagged, tag=marker),
+            Tag(picture_id=half_tagged, tag="cat"),
+            Tag(picture_id=library["picture_id"], tag=marker),
+        ]
+    )
+    session.commit()
+
+    plan, *_ = migration.plan_migration(session, root)
+    planned = {move.picture_id: move.stored_path for move in plan}
+    assert planned[waiting] == "2024 Shoots/0001.png"
+    assert planned[half_tagged] == "2024 Shoots/cat/0002.png"
+
+    _swap_project(library)
+    (moved,), _skipped = engine.plan_moves(session, [library["picture_id"]], root)
+    assert moved.stored_path == "Client · Nordvik/Mira/2026-08/0412.png"
+
+
+def test_a_picture_in_a_folder_named_after_the_marker_moves_out_of_it(library):
+    """v2.1.1 made such folders. The name stays readable with no picture waiting."""
+    session, root = library["session"], library["root"]
+    _use_project_and_tag(library)
+    picture_id = _plant(library, "2024 Shoots/__tag/0001.png")
+    session.add(Tag(picture_id=picture_id, tag="cat"))
+    session.commit()
+
+    (moved,), _skipped = engine.plan_moves(session, [picture_id], root)
+
+    assert moved.stored_path == "2024 Shoots/cat/0001.png"
 
 
 def test_the_migration_is_resumable_by_id_and_idempotent_when_rerun(library):

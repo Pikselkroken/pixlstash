@@ -1324,7 +1324,7 @@ def load_existing_entities(db) -> list[tuple[str, Optional[int], str]]:
     from pixlstash.db_models.character import Character
     from pixlstash.db_models.picture_set import PictureSet
     from pixlstash.db_models.project import Project
-    from pixlstash.db_models.tag import Tag
+    from pixlstash.db_models.tag import Tag, is_tag_sentinel
 
     def fetch(session):
         rows: list[tuple[str, Optional[int], str]] = []
@@ -1337,7 +1337,7 @@ def load_existing_entities(db) -> list[tuple[str, Optional[int], str]]:
                 if name:
                     rows.append((entity_type, entity_id, name))
         for tag in session.exec(select(Tag.tag).distinct()):
-            if tag:
+            if tag and not is_tag_sentinel(tag):
                 rows.append(("tag", None, tag))
         return rows
 

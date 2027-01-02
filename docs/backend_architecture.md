@@ -10387,6 +10387,11 @@ collapse a date tree into one folder and make two files of the same name
 collide — a curated library's structure destroyed by a rule that promised to
 preserve it.
 
+**A picture waiting for its tags has no tag.** The pending marker (`__tag`,
+`__tag:<engine>`) is a row in `tag`, and `picture_facets` leaves it out.
+`library_vocabulary` still names `__tag`: v2.1.1 filed pictures into folders of
+that name, and only a name the engine can read becomes false.
+
 #### The trigger, and why it is a flush hook
 
 `database._before_flush_layout_tracker` / `_after_flush_layout_marker` stamp
