@@ -24,8 +24,9 @@ vi.mock("../../utils/apiClient", async () => ({
   BACKEND_URL: "",
 }));
 vi.mock("../../api/session", () => ({
+  // As the server refuses a share link it no longer takes.
   getSessionContext: vi.fn(async () => {
-    throw new Error("expired");
+    throw Object.assign(new Error("expired"), { response: { status: 401 } });
   }),
 }));
 vi.mock("../views/LoginScreen.vue", () => ({
@@ -37,9 +38,9 @@ import { isAuthenticated } from "../../utils/apiClient";
 
 const scrolled = [];
 
-async function open(address, signedIn = false) {
+async function open(address, status = "invalid") {
   window.history.replaceState({}, "", address);
-  client.checkSession.mockResolvedValue({ status: signedIn ? "ok" : "invalid" });
+  client.checkSession.mockResolvedValue({ status });
   isAuthenticated.value = false;
   const app = { template: '<div data-testid="app" />' };
   const router = createRouter({
@@ -97,9 +98,15 @@ describe("the Guide without signing in", () => {
   });
 
   it("leaves the app to somebody signed in", async () => {
-    const { wrapper } = await open("/guide/build-workflows", true);
+    const { wrapper } = await open("/guide/build-workflows", "ok");
     expect(has(wrapper, "app")).toBe(true);
     expect(has(wrapper, "public-guide")).toBe(false);
+  });
+
+  it("opens when the server does not answer the session check", async () => {
+    const { wrapper } = await open("/guide/build-workflows", "unreachable");
+    expect(has(wrapper, "public-guide")).toBe(true);
+    expect(has(wrapper, "login")).toBe(false);
   });
 
   it("says a share link has expired rather than hide that behind the page", async () => {
