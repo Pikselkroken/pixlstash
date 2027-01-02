@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { filterChips } from "./filterChips";
 import { smartSetDescription, smartSetSummary } from "./smartSets";
 
 describe("smartSetSummary", () => {
@@ -20,6 +21,17 @@ describe("smartSetSummary", () => {
       smartSetSummary({ view: null, chips: [{ kind: "Tag", value: "cat" }] }),
     ).toBe("Tag cat");
     expect(smartSetSummary()).toBe("");
+  });
+
+  it("leaves out the Sharing chip, which the saved filter does not keep", () => {
+    const chips = filterChips({
+      sharedOnlyFilter: true,
+      favouriteOnlyFilter: true,
+    });
+    expect(chips.map((c) => c.key)).toEqual(["favourites", "sharing"]);
+    expect(smartSetSummary({ view: "Anna", chips })).toBe(
+      "Anna · Show favourites only",
+    );
   });
 });
 

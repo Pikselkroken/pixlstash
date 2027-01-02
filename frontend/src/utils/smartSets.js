@@ -6,14 +6,17 @@
 /**
  * What a new smart set is filled by, in the words the screen already uses:
  * the view it was saved from (a person, a set) and each active filter chip.
+ * The Sharing chip is left out: a smart set does not keep that filter, because
+ * what is shared depends on who asks (`RULE_KEYS` in `services/smart_sets.py`).
  *
  * @param {Object} options
  * @param {string|null} [options.view] - the view's name, null in All pictures.
- * @param {Array<{kind: string, value: string}>} [options.chips] - filterChips().
+ * @param {Array<{key: string, kind: string, value: string}>} [options.chips] - filterChips().
  * @returns {string} e.g. "Anna · Score 4+ · Tag portrait"; "" when empty.
  */
 export function smartSetSummary({ view = null, chips = [] } = {}) {
-  return [view, ...chips.map((c) => `${c.kind} ${c.value}`.trim())]
+  const kept = chips.filter((c) => c.key !== "sharing");
+  return [view, ...kept.map((c) => `${c.kind} ${c.value}`.trim())]
     .filter(Boolean)
     .join(" · ");
 }
