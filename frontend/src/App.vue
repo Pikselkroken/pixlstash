@@ -5,6 +5,7 @@ import {
   nextTick,
   onBeforeUnmount,
   onMounted,
+  provide,
   ref,
   watch,
 } from "vue";
@@ -935,6 +936,9 @@ const isGridView = computed(
     !isGuideView.value &&
     !buildingSet.value,
 );
+// The title bar's task list opens a run's picture in this grid only while the
+// grid is there.
+provide("grid-on-screen", isGridView);
 watch(
   () => selectionStore.selectedImageIds,
   (ids, previous) => {

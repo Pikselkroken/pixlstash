@@ -11,7 +11,7 @@
 
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
-import { h, nextTick } from "vue";
+import { h, nextTick, ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 const getWorkflowChanges = vi.fn();
@@ -32,7 +32,7 @@ vi.mock("../../api/workflows", async (original) => ({
 }));
 // Where a run's picture opens: the screen the panel is on.
 const nav = vi.hoisted(() => ({
-  route: { name: "all-pictures", query: { set: "4" } },
+  route: { name: "all-pictures", query: { set: "4" }, fullPath: "/?set=4" },
   push: null,
 }));
 vi.mock("vue-router", () => ({
@@ -52,6 +52,7 @@ import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import { abortRun } from "../../api/comfyui";
 import RunAnywayDialog from "./RunAnywayDialog.vue";
 
@@ -90,7 +91,7 @@ beforeEach(() => {
   saveWorkflowAsNew.mockReset();
   dismissFinishedRun.mockReset();
   clearFinishedRuns.mockReset();
-  nav.route = { name: "all-pictures", query: { set: "4" } };
+  nav.route = { name: "all-pictures", query: { set: "4" }, fullPath: "/?set=4" };
   nav.push = vi.fn();
 });
 
@@ -1035,11 +1036,17 @@ describe("the Finished group", () => {
   const rows = (wrapper) => wrapper.findAll('[data-testid="tm-finished-run"]');
   const within = (row, testid) => row.find(`[data-testid="${testid}"]`);
 
-  async function mountWith(list, { landed = false } = {}) {
+  async function mountWith(list, { landed = false, gridOnScreen = true } = {}) {
     const tasks = useTasksStore();
     if (landed) tasks.noteFinished([]);
     tasks.noteFinished(list);
-    const wrapper = mount(TasksPanel, { ...globalOpts, attachTo: document.body });
+    const wrapper = mount(TasksPanel, {
+      global: {
+        ...globalOpts.global,
+        provide: { "grid-on-screen": ref(gridOnScreen) },
+      },
+      attachTo: document.body,
+    });
     await flushPromises();
     return wrapper;
   }
@@ -1118,6 +1125,26 @@ describe("the Finished group", () => {
     await within(rows(wrapper)[0], "tm-finished-caret").trigger("click");
     await within(rows(wrapper)[0], "tm-finished-tile").trigger("click");
     expect(nav.push).toHaveBeenCalledWith({ query: { set: "4", overlay: "21" } });
+  });
+
+  // Tags to review and a training set being built sit over a grid route, so
+  // the route's name does not say whether the grid is there.
+  it.each([
+    ["insights", "/insights"],
+    ["models", "/models?model=7"],
+    ["all-pictures", "/?review=board"],
+    ["workflows", "/workflows?review=board"],
+    ["set", "/set/4"],
+  ])("opens it over All Pictures where %s has no grid (%s), and comes back", async (name, fullPath) => {
+    nav.route = { name, query: {}, fullPath };
+    useReviewSessionsStore().overlayOpen = fullPath.includes("review=");
+    const wrapper = await mountWith([run()], { gridOnScreen: false });
+    await within(rows(wrapper)[0], "tm-finished-caret").trigger("click");
+    await within(rows(wrapper)[0], "tm-finished-tile").trigger("click");
+    expect(nav.push).toHaveBeenCalledWith({
+      name: "all-pictures",
+      query: { overlay: "21", from: fullPath },
+    });
   });
 
   it("asks the Workflows view to open it there, which parks its place first", async () => {

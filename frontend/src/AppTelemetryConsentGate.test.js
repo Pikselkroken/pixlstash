@@ -13,7 +13,7 @@
 // It fails CLOSED - `telemetry_send_install_id` defaults false - so what was
 // lost was the prompt, not the choice. Still a bug: the owner is never asked.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 
@@ -80,6 +80,14 @@ vi.mock("./api/config", () => ({
   patchUserConfig: vi.fn(async () => ({ data: {} })),
 }));
 
+// Loaded on demand by the test that opens Tags to review, which needs neither.
+vi.mock("./components/views/ReviewSessionsOverlay.vue", () => ({
+  default: { template: "<div />" },
+}));
+vi.mock("./components/reviews/ReviewsInspector.vue", () => ({
+  default: { template: "<div />" },
+}));
+
 vi.mock("./api/telemetry", () => ({
   getInstallId: vi.fn(async () => ({ is_new_install: true })),
 }));
@@ -94,6 +102,7 @@ import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useNoticeStore } from "./stores/useNoticeStore";
+import { useReviewSessionsStore } from "./stores/useReviewSessionsStore";
 import { useOperationStore } from "./stores/useOperationStore";
 import {
   keepFullRestoreFailure,
@@ -115,12 +124,19 @@ const SideBarStub = {
   },
 };
 
+// What the title bar's task list reads to decide where a picture opens.
+const TitleBarStub = {
+  name: "TitleBar",
+  inject: ["grid-on-screen"],
+  template: "<div />",
+};
+
 /** Mount App with every child stubbed; only App.vue's own logic runs. */
 async function mountApp() {
   const wrapper = mount(App, {
     shallow: true,
     global: {
-      stubs: { SideBar: SideBarStub },
+      stubs: { SideBar: SideBarStub, TitleBar: TitleBarStub },
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
@@ -299,6 +315,33 @@ describe("the location draw", () => {
     expect(document.activeElement).toBe(row);
     wrapper.unmount();
     row.remove();
+  });
+});
+
+describe("whether the picture grid is on screen", () => {
+  afterEach(() => {
+    Object.assign(nav.route, { path: "/", name: "all-pictures" });
+  });
+
+  it("is told to the title bar for every view that can replace the grid", async () => {
+    const wrapper = await mountApp();
+    const told = () => wrapper.getComponent({ name: "TitleBar" }).vm["grid-on-screen"];
+    expect(told()).toBe(true);
+    expect(wrapper.findComponent(ImageGrid).exists()).toBe(true);
+
+    Object.assign(nav.route, { path: "/insights", name: "insights" });
+    await flushPromises();
+    expect(told()).toBe(false);
+    expect(wrapper.findComponent(ImageGrid).exists()).toBe(false);
+
+    // Tags to review sits over the grid's own route.
+    Object.assign(nav.route, { path: "/", name: "all-pictures" });
+    await flushPromises();
+    expect(told()).toBe(true);
+    useReviewSessionsStore().overlayOpen = true;
+    await flushPromises();
+    expect(told()).toBe(false);
+    wrapper.unmount();
   });
 });
 
