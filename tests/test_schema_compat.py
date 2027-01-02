@@ -171,6 +171,7 @@ def test_a_build_without_the_face_frame_time_still_opens_the_vault(vault):
     known = set(_alembic_known_revisions()) - {
         "0179_add_face_frame_ms",
         "0180_merge_reference_sets_and_face_frame_time",
+        "0181_add_picture_decode_version",
     }
     with contextlib.closing(sqlite3.connect(vault)) as conn:
         assert schema_compat.unknown_revisions(conn, known)
@@ -186,6 +187,7 @@ def test_release_2_1_2_opens_the_vault(vault):
         "0178_rescan_a1111_pictures_for_their_models",
         "0179_add_face_frame_ms",
         "0180_merge_reference_sets_and_face_frame_time",
+        "0181_add_picture_decode_version",
     }
     assert "0178_add_character_reference_cluster_set" in known
     with contextlib.closing(sqlite3.connect(vault)) as conn:

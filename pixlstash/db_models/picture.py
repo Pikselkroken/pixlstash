@@ -16,6 +16,7 @@ from sqlmodel import (
     Boolean,
     Column,
     Field,
+    Integer,
     Relationship,
     exists,
     select,
@@ -177,6 +178,11 @@ class LikenessParameter(IntEnum):
 
 
 LIKENESS_PARAMETER_SENTINEL = -1.0
+
+# The way a picture file is read into colours. 1: a CMYK file through its
+# profile, a transparent one over white, 16-bit grey scaled to 8 bits. Raise it
+# only with a migration that sets ``decode_version`` to NULL where it matters.
+DECODE_VERSION = 1
 
 # Sentinel marking "no project_id filter supplied" in Picture.find, so a real
 # project_id of None (the unassigned scope) can be told apart from absence.
@@ -421,6 +427,14 @@ class Picture(LibraryScoped, table=True):
     # face detector that has looked at this picture's faces, NULL = not yet.
     # Set on videos too, which the pass skips.
     drawn_faces_checked: Optional[int] = Field(default=None)
+    # The reading of the file (``DECODE_VERSION``) that the thumbnail and the
+    # measured columns were made with. NULL = added by a build from before the
+    # column, so ``MissingDecodeCheckFinder`` still has to look at the file. An
+    # explicit column, because SQLModel would give it the default too and a row
+    # merged from an old snapshot would then be stored as read right.
+    decode_version: Optional[int] = Field(
+        default=DECODE_VERSION, sa_column=Column("decode_version", Integer)
+    )
     deleted: bool = Field(default=False, index=True)
     # When the picture was soft-deleted to the scrapheap (UTC). Stamped on the
     # False -> True transition and cleared on restore, so it always describes the
@@ -827,6 +841,14 @@ class Picture(LibraryScoped, table=True):
             "deleted",
             "id",
             sqlite_where=text("drawn_faces_checked IS NULL"),
+        ),
+        # MissingDecodeCheckFinder: decode_version IS NULL AND deleted IS 0.
+        Index(
+            "ix_picture_decode_unchecked",
+            "decode_version",
+            "deleted",
+            "id",
+            sqlite_where=text("decode_version IS NULL"),
         ),
         # Match the grid's default date order. The trailing columns cover
         # the unscored id list and count without reading wide picture rows.
@@ -1536,14 +1558,19 @@ class Picture(LibraryScoped, table=True):
         """
         # colour_shares is left out for the same reason as the OCR columns: it is a
         # raw JSON string here, and the metadata route serves it shaped as a list.
-        # drawn_faces_checked is the drawn-face pass's own bookkeeping, and
-        # library_id the vault's (pixlstash/library_scope.py).
+        # drawn_faces_checked and decode_version are background passes' own
+        # bookkeeping, and library_id the vault's (pixlstash/library_scope.py).
         return (
             cls.scalar_fields()
             - cls.large_binary_fields()
             - cls.OCR_FIELDS
             - cls.FULL_SHA_FIELDS
-            - {"colour_shares", "drawn_faces_checked", "library_id"}
+            - {
+                "colour_shares",
+                "decode_version",
+                "drawn_faces_checked",
+                "library_id",
+            }
         )
 
     @classmethod

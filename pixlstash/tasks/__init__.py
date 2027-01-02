@@ -48,6 +48,8 @@ from .orientation_task import OrientationTask
 from .missing_orientation_finder import MissingOrientationFinder
 from .colour_shares_task import ColourSharesTask
 from .missing_colour_shares_finder import MissingColourSharesFinder
+from .decode_check_task import DecodeCheckTask
+from .missing_decode_check_finder import MissingDecodeCheckFinder
 from .dedup_scan_task import DedupScanTask
 from .dedup_scan_finder import DedupScanFinder
 from .drawn_face_task import DrawnFaceTask
@@ -103,6 +105,8 @@ __all__ = [
     "MissingOrientationFinder",
     "ColourSharesTask",
     "MissingColourSharesFinder",
+    "DecodeCheckTask",
+    "MissingDecodeCheckFinder",
     "DedupScanTask",
     "DedupScanFinder",
     "DrawnFaceTask",

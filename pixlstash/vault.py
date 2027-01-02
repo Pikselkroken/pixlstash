@@ -44,6 +44,7 @@ from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.face_model_refresh_task import _bbox_iou
 from .tasks.image_embedding_task import ImageEmbeddingTask
+from .tasks.decode_check_task import DecodeCheckTask
 from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
 from .tasks.missing_face_model_refresh_finder import MissingFaceModelRefreshFinder
@@ -3756,6 +3757,14 @@ class Vault:
                     or 0
                 )
                 label = "colours_counted"
+            elif worker_type == TaskType.DECODE_CHECK:
+                # Walks the library once after the upgrade that added it.
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    DecodeCheckTask.unchecked_filter(),
+                )
+                label = "colours_checked"
             elif worker_type == TaskType.SMART_SCORE:
                 missing = int(
                     self.db.run_immediate_read_task(

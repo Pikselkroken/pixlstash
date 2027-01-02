@@ -118,6 +118,9 @@ class WorkPlanner:
         from pixlstash.tasks.missing_colour_shares_finder import (
             MissingColourSharesFinder,
         )
+        from pixlstash.tasks.missing_decode_check_finder import (
+            MissingDecodeCheckFinder,
+        )
         from pixlstash.tasks.dedup_scan_finder import DedupScanFinder
         from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
         from pixlstash.tasks.missing_stack_cohesion_finder import (
@@ -230,6 +233,11 @@ class WorkPlanner:
             ),
             TaskType.COLOUR_SHARES: MissingColourSharesFinder(
                 database=database,
+            ),
+            TaskType.DECODE_CHECK: MissingDecodeCheckFinder(
+                database=database,
+                resolve_source=library_picture_path,
+                open_picture=open_picture,
             ),
             TaskType.DEDUP_SCAN: DedupScanFinder(
                 database=database,

@@ -34,6 +34,7 @@ class TaskType(str, Enum):
     PIXEL_SHA = "PixelShaTask"
     ORIENTATION = "OrientationTask"
     COLOUR_SHARES = "ColourSharesTask"
+    DECODE_CHECK = "DecodeCheckTask"
     DEDUP_SCAN = "DedupScanTask"
     STACK_COHESION = "StackCohesionTask"
     SNAPSHOT_IDENTITY_SCRUB = "SnapshotIdentityScrubTask"

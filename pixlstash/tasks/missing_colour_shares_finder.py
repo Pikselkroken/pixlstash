@@ -44,7 +44,7 @@ class MissingColourSharesFinder(SimpleMissingFinder):
         """
         stmt = (
             select(Picture)
-            .options(load_only(Picture.id, Picture.file_path))
+            .options(load_only(Picture.id, Picture.file_path, Picture.decode_version))
             .where(Picture.colour_shares.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.thumbnail_width.is_not(None))
