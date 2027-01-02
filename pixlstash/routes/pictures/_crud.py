@@ -1336,7 +1336,10 @@ def register_routes(router, server):
         # here raised `AttributeError` -> 500 on every call. The allowlist now
         # answers that name with the same 400 as any other non-column.
         if field in Picture.large_binary_fields():
-            return {field: base64.b64encode(getattr(pic, field)).decode("utf-8")}
+            value = getattr(pic, field)
+            if value is None:
+                return {field: None}
+            return {field: base64.b64encode(value).decode("utf-8")}
         if field == "project_id":
             # This route hands back any column by name, so it reaches the raw
             # scalar without going through the metadata payload. Same narrowing,

@@ -486,6 +486,25 @@ def test_servable_picture_fields_still_work(env):
         )
 
 
+def test_a_null_large_binary_field_reads_as_null(env):
+    """``image_embedding`` is NULL until its task has run, and reads as
+    ``null`` then, as any other NULL column does."""
+    pic_a = env["pic_a"]
+
+    def _clear_embedding(session):
+        pic = session.exec(select(Picture).where(Picture.id == pic_a)).one()
+        pic.image_embedding = None
+        session.add(pic)
+        session.commit()
+
+    env["server"].vault.db.run_task(_clear_embedding)
+    url = f"{API}/pictures/{pic_a}/image_embedding"
+    assert_real_route(env["server"].api, "GET", url)
+
+    r = env["owner"].get(url)
+    assert (r.status_code, r.json()) == (200, {"image_embedding": None}), r.text
+
+
 def test_servable_character_fields_still_work(env):
     """``name``, ``thumbnail`` and the narrowed ``project_id`` all still answer.
 
