@@ -63,6 +63,8 @@ class _Server:
                 if isinstance(answer, list):
                     # One answer per ask, the last one from then on.
                     answer = answer.pop(0) if len(answer) > 1 else answer[0]
+                if answer is None:
+                    return  # The connection closes without a word.
                 status, body = answer[:2]
                 headers = answer[2] if len(answer) > 2 else {}
                 data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -236,6 +238,7 @@ def test_a_malformed_storage_address_is_a_502(cloud):
     with pytest.raises(HTTPException) as refused:
         comfy_cloud.download("asset-1")
     assert refused.value.status_code == 502
+    assert len(cloud.asked) == 1
 
 
 def test_without_a_key_nothing_is_sent(cloud):
@@ -311,6 +314,116 @@ def test_a_run_in_a_state_not_known_here_is_still_waited_for(cloud):
     assert [image["subfolder"] for image in images] == ["asset-1"]
 
 
+# What Cloud, or the way to it, answers for a while and then no more.
+PASSING = [None, (503, {}), (429, {}), (200, b"<html>")]
+
+
+@pytest.mark.parametrize("answer", PASSING)
+def test_a_run_is_followed_through_an_outage(cloud, monkeypatch, answer):
+    """It is paid for and goes on there, so it outlasts a ComfyUI's limit."""
+    # Room for one of the two outages, so an answer in between must renew it.
+    # Each is waited for three times (0.07 s): the queue check takes the first
+    # answer of all and the first of the second outage.
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.08)
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
+        _job("running"),
+        *[answer] * 3,
+        _job("running"),
+        *[answer] * 4,
+        _job("succeeded", outputs=[_output("asset-1")]),
+    ]
+    images, _ = comfyui_service._wait_for_comfyui_outputs(
+        cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+    )
+    assert [image["subfolder"] for image in images] == ["asset-1"]
+
+
+def test_a_run_is_followed_when_cloud_refuses_every_second_question(cloud, monkeypatch):
+    """Once it has refused one, the job is asked for once a pass, not twice."""
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.05)
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
+        *[_job("running"), (429, {}, {"Retry-After": "0"})] * 6,
+        _job("succeeded", outputs=[_output("asset-1")]),
+    ]
+    images, _ = comfyui_service._wait_for_comfyui_outputs(
+        cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+    )
+    assert [image["subfolder"] for image in images] == ["asset-1"]
+
+
+@pytest.mark.parametrize(
+    "answer, asks, said",
+    [
+        # 0.01 + 0.02 + 0.04 is past the limit, so the fourth is the last.
+        ((503, {}), 4, "HTTP 503"),
+        ((401, {}), 1, "did not accept the API key"),
+    ],
+)
+def test_an_outage_without_an_end_is_given_up(cloud, monkeypatch, answer, asks, said):
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.05)
+    monkeypatch.setattr(comfyui_service, "_comfyui_prompt_queued", lambda *_a: True)
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = answer
+    with pytest.raises(RuntimeError, match=f"{said}.*no longer says") as ended:
+        comfyui_service._wait_for_comfyui_outputs(
+            cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+        )
+    assert not isinstance(ended.value, comfyui_service.ComfyUIRunStopped)
+    assert len(cloud.asked) == asks
+
+
+def test_abort_ends_the_wait_in_an_outage(live):
+    live.answers[("GET", "/api/v2/jobs/job-1")] = (503, {})
+    live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = (503, {})
+    asked = threading.Timer(0.1, comfyui_service.cancel_runs, [["job-1"]])
+    asked.start()
+    with pytest.raises(comfyui_service.ComfyUIRunStopped, match="no longer says"):
+        comfyui_service._wait_for_comfyui_outputs(
+            live.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+        )
+    asked.join()
+
+
+def test_abort_ends_the_asking_for_a_picture(live, monkeypatch):
+    """The owner stops it at the first pause: one more try, and it is stopped."""
+    live.answers[("GET", "/api/v2/jobs/job-1")] = _job(
+        "succeeded", outputs=[_output("asset-1")]
+    )
+    live.answers[("GET", "/api/v2/assets/asset-1/content")] = (503, {})
+    live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = (409, {})
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.05)
+    monkeypatch.setattr(
+        comfy_cloud,
+        "time",
+        SimpleNamespace(sleep=lambda _s: comfyui_service.cancel_runs(["job-1"])),
+    )
+    told = []
+    server = SimpleNamespace(
+        vault=SimpleNamespace(notify=lambda _event, payload: told.append(payload))
+    )
+    comfyui_service._process_comfyui_outputs(
+        server, live.origin, "job-1", None, None, None
+    )
+    assert [payload["stopped"] for payload in told] == [True]
+    assert comfyui_service.run_outcome("job-1")["stopped"]
+    assert len([a for a in live.asked if a.path.endswith("/content")]) == 2
+
+
+@pytest.mark.parametrize("asked_to_wait, pause", [("45", 45.0), ("900", 60.0)])
+def test_cloud_is_left_alone_for_as_long_as_it_asks(
+    cloud, monkeypatch, asked_to_wait, pause
+):
+    slept = []
+    monkeypatch.setattr(comfy_cloud, "time", SimpleNamespace(sleep=slept.append))
+    cloud.answers[("GET", "/api/v2/assets/asset-1/content")] = [
+        (503, {}),
+        (429, {}, {"Retry-After": asked_to_wait}),
+        (503, {}, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+        (200, PICTURE),
+    ]
+    assert comfy_cloud.download("asset-1") == PICTURE
+    assert slept == [0.01, pause, 0.04]
+
+
 @pytest.mark.parametrize("status", ["timed_out", "", None, [], {"a": 1}])
 def test_an_ending_not_known_here_is_not_waited_for_for_ever(
     cloud, monkeypatch, caplog, status
@@ -358,24 +471,34 @@ def test_a_job_cloud_no_longer_knows_ends_the_wait(live, stopped):
     assert isinstance(ended.value, comfyui_service.ComfyUIRunStopped) is stopped
 
 
+def _hurry(monkeypatch):
+    """A clock for the wait that its own pauses move."""
+    now = [0.0]
+    monkeypatch.setattr(
+        comfyui_service,
+        "time",
+        SimpleNamespace(
+            time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)
+        ),
+    )
+
+
 @pytest.mark.parametrize("answer", [(404, {}), _job("timed_out")])
 def test_a_figure_shoot_gives_up_on_a_run_cloud_has_lost(cloud, monkeypatch, answer):
-    monkeypatch.setattr(comfy_cloud, "UNKNOWN_STATE_LIMIT_S", 0.1)
-    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
-    monkeypatch.setattr(shoot, "CHECK_SECONDS", 0.05)
-    monkeypatch.setattr(shoot, "WAIT_SECONDS", 5)
+    monkeypatch.setattr(comfy_cloud, "UNKNOWN_STATE_LIMIT_S", 0.0)
+    _hurry(monkeypatch)
     cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = answer
     with pytest.raises(RuntimeError, match="no longer says"):
         shoot._run_graph(cloud.origin, GRAPH, "render")
 
 
-def test_a_figure_shoot_reads_a_run_that_ends_as_it_is_checked(cloud, monkeypatch):
-    monkeypatch.setattr(shoot, "POLL_SECONDS", 0.01)
-    monkeypatch.setattr(shoot, "CHECK_SECONDS", 0.0)
+def test_a_figure_shoot_is_followed_through_an_outage(cloud, monkeypatch):
+    _hurry(monkeypatch)
     cloud.answers[("POST", "/api/v2/jobs")] = _job("queued")
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
-        *[_job("running")] * 4,
+        _job("running"),
+        *[(503, {})] * 4,
         _job("succeeded", outputs=[_output("asset-1")]),
     ]
     png = io.BytesIO()
@@ -586,6 +709,61 @@ def test_only_an_asset_id_is_fetched(cloud, asset):
         comfy_cloud.download(asset)
     assert refused.value.status_code == 404
     assert cloud.asked == []
+
+
+def _signed(cloud, sig):
+    return (302, {}, {"Location": f"{cloud.storage.origin}/signed?sig={sig}"})
+
+
+@pytest.mark.parametrize("answer", [None, (503, {}), (429, {})])
+def test_a_picture_not_handed_over_is_asked_for_again(cloud, answer):
+    content = ("GET", "/api/v2/assets/asset-1/content")
+    # Cloud fails first, then its storage: a new address is asked for.
+    cloud.answers[content] = [answer, _signed(cloud, "old"), _signed(cloud, "1")]
+    cloud.storage.answers[("GET", "/signed?sig=old")] = answer
+    assert comfy_cloud.download("asset-1") == PICTURE
+    assert len(cloud.asked) == 3
+    assert [asked.path for asked in cloud.storage.asked] == [
+        "/signed?sig=old",
+        "/signed?sig=1",
+    ]
+
+
+@pytest.mark.parametrize("answer", [(404, {}), (403, {}), (503, {})])
+def test_a_picture_cloud_will_not_hand_over_is_given_up(cloud, monkeypatch, answer):
+    monkeypatch.setattr(comfy_cloud, "UNANSWERED_LIMIT_S", 0.05)
+    cloud.answers[("GET", "/api/v2/assets/asset-1/content")] = answer
+    entry = {"filename": "a.png", "subfolder": "asset-1", "type": "output"}
+    with pytest.raises(HTTPException, match="run itself is finished"):
+        comfyui_service._download_comfyui_image(cloud.origin, entry)
+    assert len(cloud.asked) == (4 if answer[0] == 503 else 1)
+
+    cloud.asked.clear()
+    with pytest.raises(HTTPException):
+        comfyui_service._download_comfyui_image(cloud.origin, entry, timeout_s=0)
+    assert len(cloud.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "answer, may_have_started",
+    [
+        (None, True),
+        ((502, {}), True),
+        ((200, b"<html>"), True),
+        ((402, {}), False),
+        ((429, {}), False),
+        ("unreachable", False),
+    ],
+)
+def test_a_run_cloud_did_not_confirm_may_have_started(cloud, answer, may_have_started):
+    """It is never sent again: it would be paid for twice."""
+    cloud.answers[("POST", "/api/v2/jobs")] = answer
+    if answer == "unreachable":
+        cloud.close()
+    with pytest.raises(HTTPException) as refused:
+        comfyui_service._submit_comfyui_prompt(cloud.origin, GRAPH)
+    assert ("may have started" in refused.value.detail) is may_have_started
+    assert len(cloud.asked) == (0 if answer == "unreachable" else 1)
 
 
 def test_a_picture_is_not_fetched_from_an_address_that_is_not_https(cloud, monkeypatch):

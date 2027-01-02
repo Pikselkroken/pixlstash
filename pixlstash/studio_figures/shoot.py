@@ -21,8 +21,8 @@ Not here yet from the write-up: the check that the render kept the room (and
 the redraw on the next seed), putting the real room back around the people,
 and picking the calmest reference face.
 
-The graphs are submitted straight to the owner's ComfyUI and waited on, as
-``prompt_llm`` does, so the in-between pictures (the raw render, the swap
+The graphs are submitted straight to the owner's ComfyUI and waited on as any
+run is, but not imported, so the in-between pictures (the raw render, the swap
 crops) never reach the library: only the finished picture does. The shelf
 loaders are swapped into both workflows by the route before the job starts.
 
@@ -39,7 +39,6 @@ import math
 import secrets
 import tempfile
 import threading
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,14 +52,12 @@ from pixlstash.db_models.studio import Scene, SceneTake
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.service import _import_output_images
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import comfy_cloud, studio, studio_db
+from pixlstash.services import studio, studio_db
 from pixlstash.services.comfyui_service import (
     _download_comfyui_image,
-    _extract_history_entry,
-    _extract_history_status_and_error,
-    _fetch_comfyui_history,
     _submit_comfyui_prompt,
     _upload_image_to_comfyui,
+    _wait_for_comfyui_outputs,
 )
 from pixlstash.services.edit_selection import REFERENCE_MAX_PIXELS
 from pixlstash.services.workflow_composition import aspect_crop
@@ -75,10 +72,6 @@ logger = get_logger(__name__)
 ROOM_SIDE = 2560
 # The render's long side, as the research's 1920 x 1088 canvas.
 CANVAS_LONG = 1920
-WAIT_SECONDS = 3600
-POLL_SECONDS = 2.0
-# How often Comfy Cloud is asked whether it still has the run.
-CHECK_SECONDS = 30.0
 # Finished jobs kept for the Studio to read back.
 KEEP_JOBS = 20
 
@@ -397,29 +390,14 @@ def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
     prompt_id = _submit_comfyui_prompt(comfyui_url, graph).get("prompt_id")
     if not prompt_id:
         raise RuntimeError(f"ComfyUI did not take the {what}.")
-    deadline = time.monotonic() + WAIT_SECONDS
-    check = time.monotonic() + CHECK_SECONDS
-    while time.monotonic() < deadline:
-        lost = False
-        if comfy_cloud.is_cloud(comfyui_url) and time.monotonic() >= check:
-            # Before the history, so a run that ends in between is still read.
-            lost = not comfy_cloud.going(prompt_id)
-            check = time.monotonic() + CHECK_SECONDS
-        history = _fetch_comfyui_history(comfyui_url, prompt_id)
-        status, error = _extract_history_status_and_error(history, prompt_id)
-        if error or status in {"error", "interrupted"}:
-            raise RuntimeError(f"The {what} failed in ComfyUI: {error or status}")
-        entry = _extract_history_entry(history, prompt_id)
-        if status == "success" or entry.get("outputs"):
-            for output in (entry.get("outputs") or {}).values():
-                for image in (output or {}).get("images") or []:
-                    data, _ext = _download_comfyui_image(comfyui_url, image)
-                    return Image.open(io.BytesIO(data)).convert("RGB")
-            raise RuntimeError(f"The {what} finished without a picture.")
-        if lost:
-            raise RuntimeError(comfy_cloud.LOST_RUN)
-        time.sleep(POLL_SECONDS)
-    raise RuntimeError(f"The {what} took longer than {WAIT_SECONDS // 60} minutes.")
+    try:
+        images, _ids = _wait_for_comfyui_outputs(comfyui_url, prompt_id, None)
+    except RuntimeError as exc:
+        raise RuntimeError(f"The {what} failed in ComfyUI: {exc}") from exc
+    if not images:
+        raise RuntimeError(f"The {what} finished without a picture.")
+    data, _ext = _download_comfyui_image(comfyui_url, images[0], prompt_id=prompt_id)
+    return Image.open(io.BytesIO(data)).convert("RGB")
 
 
 def _shoot(

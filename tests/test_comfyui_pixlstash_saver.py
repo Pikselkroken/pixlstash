@@ -832,7 +832,7 @@ class TestOutputProcessing:
             lambda *a, **kw: (images, pixlstash_ids),
         )
 
-        def fake_download(base_url, entry):
+        def fake_download(base_url, entry, **_kwargs):
             calls["downloads"] += 1
             return b"png-bytes", ".png"
 
@@ -1254,6 +1254,44 @@ class TestWaitingOutARun:
         )
         assert [image["filename"] for image in images] == ["out_00001_.png"]
 
+    @pytest.mark.parametrize(
+        "first, limit, asked",
+        [
+            (comfyui_service.requests.ReadTimeout("slow"), {}, 2),
+            (comfyui_service.requests.ConnectionError("reset"), {}, 2),
+            (503, {}, 2),
+            # An answer about the file itself, which asking again cannot change.
+            (404, {}, 1),
+            (503, {"timeout_s": 0}, 1),
+        ],
+    )
+    def test_a_finished_picture_is_asked_for_again_when_comfyui_is_busy(
+        self, monkeypatch, first, limit, asked
+    ):
+        """The run is done, so giving up on one bad answer throws it away."""
+        answers = [first, 200]
+
+        def get(url, **kwargs):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return SimpleNamespace(status_code=answer, content=b"png", text="")
+
+        monkeypatch.setattr(comfyui_service.requests, "get", get)
+        monkeypatch.setattr(comfyui_service.time, "sleep", lambda _s: None)
+
+        def fetch():
+            return comfyui_service._download_comfyui_image(
+                "http://comfy", {"filename": "out_00001_.png"}, **limit
+            )
+
+        if asked == 2:
+            assert fetch() == (b"png", ".png")
+        else:
+            with pytest.raises(comfyui_service.HTTPException, match=str(first)):
+                fetch()
+        assert 2 - len(answers) == asked
+
     def test_a_comfyui_that_stops_answering_ends_the_wait_after_a_queue_interval(
         self, monkeypatch
     ):
@@ -1580,7 +1618,9 @@ class TestTheEndingIsToldAndKept:
             lambda *a, **k: ([{"filename": "out.png"}], None),
         )
         monkeypatch.setattr(
-            comfyui_service, "_download_comfyui_image", lambda *a: (b"png", ".png")
+            comfyui_service,
+            "_download_comfyui_image",
+            lambda *a, **k: (b"png", ".png"),
         )
         monkeypatch.setattr(
             comfyui_service, "_import_comfyui_outputs", lambda *a, **k: ([], [7, 8])
@@ -1710,7 +1750,7 @@ class TestARunOfSeveralFaces:
         )
         files = []
 
-        def download(base_url, entry):
+        def download(base_url, entry, **_kwargs):
             files.append(entry["filename"])
             return b"png-bytes", ".png"
 

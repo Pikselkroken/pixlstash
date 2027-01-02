@@ -28833,7 +28833,7 @@ def test_a_picture_in_comfyuis_input_folder_opens_as_the_library_picture(
     }
     fetched = []
 
-    def download(base_url, entry):
+    def download(base_url, entry, timeout_s):
         fetched.append(entry)
         key = (entry["type"], entry["subfolder"], entry["filename"])
         if key not in files:

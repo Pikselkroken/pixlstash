@@ -1511,6 +1511,13 @@ def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
     )
 
 
+def _lost_cloud_run(prompt_id: str, said: str = "") -> RuntimeError:
+    """The ending of a Comfy Cloud run nothing more is heard of, after *said*,
+    Cloud's last word: stopped when the owner had asked for that."""
+    ending = ComfyUIRunStopped if comfy_cloud.stop_asked(prompt_id) else RuntimeError
+    return ending(f"{said} {comfy_cloud.LOST_RUN}".strip())
+
+
 def _wait_for_comfyui_outputs(
     base_url: str,
     prompt_id: str,
@@ -1524,7 +1531,8 @@ def _wait_for_comfyui_outputs(
     the prompt, not a cap on the run: a video, or a prompt behind others in
     the queue, takes longer than any fixed budget, so while ComfyUI still lists
     the prompt as running or pending the wait goes on. It is also how long the
-    history may go unread before ComfyUI is taken to have stopped answering.
+    history may go unread before ComfyUI is taken to have stopped answering;
+    Comfy Cloud gets as long as ``comfy_cloud.Patience`` allows.
 
     Returns the files to download and import, plus the picture ids a PixlStash
     saver node imported on its own (None when no such node ran).
@@ -1538,10 +1546,12 @@ def _wait_for_comfyui_outputs(
     answer carries every queued graph. Fine for tens of prompts; a 200-run
     batch wants one shared queue read instead of one per poller.
     """
-    if comfy_cloud.is_cloud(base_url):
+    on_cloud = comfy_cloud.is_cloud(base_url)
+    if on_cloud:
         poll_s = max(poll_s, comfy_cloud.POLL_S)
     deadline = time.time() + timeout_s
     unanswered_since = None
+    patience = comfy_cloud.Patience()
     cleared = _queue_cleared
     while True:
         # Asked BEFORE the history read, so a prompt that finishes in between
@@ -1552,23 +1562,36 @@ def _wait_for_comfyui_outputs(
             # up to *timeout_s* after the owner has moved on to the next run.
             cleared = _queue_cleared
             deadline = 0.0
-        if time.time() >= deadline:
+        # Not while the history goes unanswered: what the queue says is only
+        # used with an answered history read, and Comfy Cloud, which reads the
+        # same job for both, would refuse the second as one too many.
+        if time.time() >= deadline and unanswered_since is None:
             if _comfyui_prompt_queued(base_url, prompt_id):
                 deadline = time.time() + timeout_s
             else:
                 gone = True
         try:
             history_payload = _fetch_comfyui_history(base_url, prompt_id)
-        except HTTPException:
+        except HTTPException as exc:
             # A busy ComfyUI can drop or be slow on one answer while the run
             # goes on; only a whole *timeout_s* without one means it is gone.
             if unanswered_since is None:
                 unanswered_since = time.time()
+            if on_cloud and not comfy_cloud.stop_asked(prompt_id):
+                # Unlike the owner's own ComfyUI, one that does not answer is
+                # still running the job and billing for it.
+                pause = patience.pause(exc.__cause__)
+                if pause is not None:
+                    time.sleep(pause)
+                    continue
             if time.time() - unanswered_since >= timeout_s:
+                if on_cloud:
+                    raise _lost_cloud_run(prompt_id, exc.detail) from exc
                 raise
             time.sleep(poll_s)
             continue
         unanswered_since = None
+        patience = comfy_cloud.Patience()
         images = _extract_comfyui_output_images(
             history_payload, prompt_id, output_node_ids
         )
@@ -1593,10 +1616,8 @@ def _wait_for_comfyui_outputs(
             raise RuntimeError(error_text)
         if gone:
             if not _extract_history_entry(history_payload, prompt_id):
-                if comfy_cloud.is_cloud(base_url):
-                    if comfy_cloud.stop_asked(prompt_id):
-                        raise ComfyUIRunStopped(comfy_cloud.LOST_RUN)
-                    raise RuntimeError(comfy_cloud.LOST_RUN)
+                if on_cloud:
+                    raise _lost_cloud_run(prompt_id)
                 raise ComfyUIRunStopped(
                     "ComfyUI no longer has this run: it was taken off the "
                     "queue, or ComfyUI restarted"
@@ -1681,45 +1702,75 @@ def _emit_comfyui_completed_progress(
     )
 
 
-def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
+def _download_comfyui_image(
+    base_url: str,
+    entry: dict,
+    timeout_s: float = 30.0,
+    poll_s: float = 1.0,
+    prompt_id: str | None = None,
+) -> tuple[bytes, str]:
+    """The bytes and the extension of one file ComfyUI holds.
+
+    A dropped connection, a timeout or a 5xx is asked again for *timeout_s*, as
+    the history read is (:func:`_wait_for_comfyui_outputs`): a busy ComfyUI can
+    fail one answer, and giving up on it would throw away a finished picture.
+    Any other answer is final. Comfy Cloud is asked again for as long as
+    ``comfy_cloud.Patience`` allows, or until the owner stops the run
+    *prompt_id*. ``timeout_s=0`` asks either once.
+    """
     filename = entry.get("filename")
     subfolder = entry.get("subfolder") or ""
     file_type = entry.get("type") or "output"
     if comfy_cloud.is_cloud(base_url):
         ext = os.path.splitext(filename or "")[1].lower() or ".png"
-        return comfy_cloud.download(subfolder), ext
+        return comfy_cloud.download(subfolder, timeout_s > 0, prompt_id), ext
     params = {
         "filename": filename,
         "subfolder": subfolder,
         "type": file_type,
     }
-    try:
-        response = requests.get(
-            f"{base_url}/view",
-            params=params,
-            timeout=30,
-            allow_redirects=False,
-            proxies=NO_PROXY,
-        )
-    except requests.RequestException as exc:
-        logger.warning("ComfyUI image fetch failed: %s", exc)
-        raise HTTPException(
-            status_code=502,
-            detail="ComfyUI image fetch failed",
-        ) from exc
-    if response.status_code >= 300:
-        detail = (response.text or "").strip()
-        logger.warning(
-            "ComfyUI image fetch failed: status=%s detail=%s",
-            response.status_code,
-            detail,
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=f"ComfyUI image fetch failed: {response.status_code} {detail}",
-        )
-    ext = os.path.splitext(filename or "")[1].lower() or ".png"
-    return response.content, ext
+    failing_since = None
+    while True:
+        try:
+            response = requests.get(
+                f"{base_url}/view",
+                params=params,
+                timeout=30,
+                allow_redirects=False,
+                proxies=NO_PROXY,
+            )
+        except requests.RequestException as exc:
+            logger.warning("ComfyUI image fetch failed: %s", exc)
+            error = HTTPException(status_code=502, detail="ComfyUI image fetch failed")
+            error.__cause__ = exc
+            may_pass = isinstance(
+                exc,
+                (
+                    requests.ConnectionError,
+                    requests.Timeout,
+                    requests.exceptions.ChunkedEncodingError,
+                ),
+            )
+        else:
+            if response.status_code < 300:
+                ext = os.path.splitext(filename or "")[1].lower() or ".png"
+                return response.content, ext
+            detail = (response.text or "").strip()
+            logger.warning(
+                "ComfyUI image fetch failed: status=%s detail=%s",
+                response.status_code,
+                detail,
+            )
+            error = HTTPException(
+                status_code=502,
+                detail=f"ComfyUI image fetch failed: {response.status_code} {detail}",
+            )
+            may_pass = response.status_code >= 500
+        if failing_since is None:
+            failing_since = time.time()
+        if not may_pass or time.time() - failing_since >= timeout_s:
+            raise error
+        time.sleep(poll_s)
 
 
 def _create_edit_picture(
@@ -2611,7 +2662,9 @@ def _process_comfyui_outputs(
                 return
         entries = []
         for entry in images:
-            img_bytes, ext = _download_comfyui_image(base_url, entry)
+            img_bytes, ext = _download_comfyui_image(
+                base_url, entry, prompt_id=prompt_id
+            )
             if img_bytes:
                 entries.append((img_bytes, ext))
 
@@ -2782,7 +2835,10 @@ def _process_comfyui_outputs(
             "Failed to import ComfyUI outputs of prompt %s: %s", prompt_id, exc
         )
         # An HTTPException's str() is "502: <detail>"; the detail is the sentence.
-        emit_failure(str(getattr(exc, "detail", None) or exc))
+        emit_failure(
+            str(getattr(exc, "detail", None) or exc),
+            stopped=comfy_cloud.stop_asked(prompt_id),
+        )
     finally:
         # Every ending releases the lease: a leaked one keeps the card from
         # every other heavy tenant for the rest of the session.

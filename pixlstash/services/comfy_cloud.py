@@ -55,6 +55,12 @@ OWN_MODELS_S = 60.0
 TASK_LIMIT_S = 1800.0
 # How often a job is asked about: Cloud limits how often a caller may ask.
 POLL_S = 2.0
+# How long to go on asking after a run, or for its pictures, while Cloud does not
+# answer. The run is paid for, and it goes on there whether or not we hear of it.
+UNANSWERED_LIMIT_S = 1800.0
+# The longest pause between two such questions, also when Cloud names a longer
+# one: an Abort is only seen in between.
+MAX_PAUSE_S = 60.0
 MAX_ERROR_CHARS = 300
 # Comfy's own rate for showing dollars as credits.
 CREDITS_PER_USD = 211
@@ -89,6 +95,13 @@ LOST_RUN = (
     "Comfy Cloud no longer says how this run is going. It may still go on there "
     "and cost credits: look on the Comfy Cloud page."
 )
+MAY_HAVE_STARTED = (
+    "The run may have started there all the same: look on the Comfy Cloud page "
+    "before you run it again."
+)
+RUN_DONE_THERE = (
+    "The run itself is finished: look for its pictures on the Comfy Cloud page."
+)
 # By job: the unknown state it was last seen in and since when, and the jobs
 # the owner asked to stop. Dropped as the job ends in a state known here; one
 # that never does leaves its id until a restart.
@@ -103,11 +116,54 @@ changing = threading.Lock()
 
 
 class CloudRefused(Exception):
-    """Comfy Cloud said no, or could not be asked; the text is for the owner."""
+    """Comfy Cloud said no, or could not be asked; the text is for the owner.
 
-    def __init__(self, message: str, status: Optional[int] = None) -> None:
+    ``status`` is None when there was no answer to read one from.
+    ``retry_after`` is how many seconds Cloud asked us to wait, if it did.
+    ``final`` marks a failure that asking again cannot mend, whatever the status.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status: Optional[int] = None,
+        retry_after: Optional[float] = None,
+        final: bool = False,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
+        self.final = final
+
+
+class Patience:
+    """How long Cloud is asked again about a run that is paid for.
+
+    One per question. The pauses are added up rather than read off a clock, so
+    a computer that slept through the outage has not used the time up.
+    """
+
+    def __init__(self) -> None:
+        self._tries = 0
+        self._waited = 0.0
+
+    def pause(self, refusal: CloudRefused) -> Optional[float]:
+        """Seconds to wait before Cloud is asked again, or None to give up: the
+        refusal will not pass, or ``UNANSWERED_LIMIT_S`` is used up.
+
+        No answer, 429 and a 5xx may pass. The pause grows from ``POLL_S`` and
+        is never shorter than Cloud's own ``Retry-After``.
+        """
+        status = refusal.status
+        if refusal.final or (status is not None and status != 429 and status < 500):
+            return None
+        if self._waited >= UNANSWERED_LIMIT_S:
+            return None
+        grown = POLL_S * 2 ** min(self._tries, 4)
+        pause = min(max(grown, refusal.retry_after or 0.0), MAX_PAUSE_S)
+        self._tries += 1
+        self._waited += pause
+        return pause
 
 
 def is_cloud(url: Optional[str]) -> bool:
@@ -272,6 +328,12 @@ def _code_of(response: requests.Response) -> Optional[str]:
     return code if isinstance(code, str) else None
 
 
+def _retry_after(response: requests.Response) -> Optional[float]:
+    """The seconds of a ``Retry-After`` header; None for none, or a date."""
+    said = (response.headers.get("Retry-After") or "").strip()
+    return float(said) if re.fullmatch(r"[0-9]{1,6}", said) else None
+
+
 def _refusal(response: requests.Response, doing: str, key: str) -> CloudRefused:
     status = response.status_code
     if _code_of(response) == _PRIVATE_MODELS_DISABLED:
@@ -291,7 +353,9 @@ def _refusal(response: requests.Response, doing: str, key: str) -> CloudRefused:
         text = "Comfy Cloud is not taking more work from this account right now"
     else:
         text = f"Comfy Cloud could not {doing} (HTTP {status})"
-    return CloudRefused(f"{text}: {said}" if said else f"{text}.", status)
+    return CloudRefused(
+        f"{text}: {said}" if said else f"{text}.", status, _retry_after(response)
+    )
 
 
 def _call(
@@ -326,10 +390,12 @@ def _call(
             **kwargs,
         )
     # ValueError too: requests reads a redirect's address even when it does not
-    # follow it, and a malformed one raises that.
+    # follow it, and a malformed one raises that. It does not pass.
     except (requests.RequestException, ValueError) as exc:
         logger.warning("Comfy Cloud %s %s failed: %s", method, path, exc)
-        raise CloudRefused("Comfy Cloud did not answer.") from exc
+        raise CloudRefused(
+            "Comfy Cloud did not answer.", final=isinstance(exc, ValueError)
+        ) from exc
     if response.status_code not in ok:
         refusal = _refusal(response, doing, key)
         logger.warning(
@@ -867,8 +933,25 @@ def _with_assets(graph: dict) -> dict:
     }
 
 
+def _may_have_started(refusal: CloudRefused) -> bool:
+    """Whether Cloud may have taken a run it did not confirm: the answer is what
+    was lost, not the request. A connection that was never made took nothing."""
+    if refusal.status is not None:
+        return refusal.status >= 500
+    cause = refusal.__cause__
+    return not (
+        isinstance(cause, requests.ConnectionError)
+        and cause.args
+        and isinstance(cause.args[0], urllib3.exceptions.MaxRetryError)
+    )
+
+
 def submit(graph: dict) -> dict:
-    """Start *graph* as a job: ``{"prompt_id"}``, as ``POST /prompt`` answers."""
+    """Start *graph* as a job: ``{"prompt_id"}``, as ``POST /prompt`` answers.
+
+    Never sent twice: a job is billed, and Cloud may have taken one whose answer
+    was lost. The refusal says so instead (``MAY_HAVE_STARTED``).
+    """
     try:
         job = _json(
             _call(
@@ -880,6 +963,10 @@ def submit(graph: dict) -> dict:
             "start the run",
         )
     except CloudRefused as exc:
+        if _may_have_started(exc):
+            raise HTTPException(
+                status_code=502, detail=f"{exc} {MAY_HAVE_STARTED}"
+            ) from exc
         raise _as_http(exc) from exc
     job_id = str(job.get("id") or "")
     if not _is_id(job_id):
@@ -959,7 +1046,7 @@ def _unknown_since(job_id: str, status: str) -> float:
     return since
 
 
-def stop_asked(job_id: str) -> bool:
+def stop_asked(job_id: Optional[str]) -> bool:
     """Whether the owner asked for this job to be stopped."""
     return job_id in _stop_asked
 
@@ -1066,26 +1153,48 @@ def cancel(job_id: str) -> bool:
     return True
 
 
-def download(asset_id: str) -> bytes:
+def download(
+    asset_id: str, patient: bool = True, job_id: Optional[str] = None
+) -> bytes:
     """The bytes of one file a job made.
 
-    Cloud answers with a signed address on its storage host. That host is asked
-    without the key, over https only, and may not send us on.
+    The run is paid for, so an answer that may pass is asked for again as
+    :class:`Patience` says, or until the owner stops *job_id*. With *patient*
+    off Cloud is asked once.
     """
     if not _is_id(asset_id):
         # A file the graph names by path, which only a ComfyUI of one's own has.
         raise HTTPException(
             status_code=404, detail="Comfy Cloud has no such file to fetch."
         )
-    try:
-        response = _call(
-            "GET",
-            f"/api/v2/assets/{asset_id}/content",
-            "hand over a picture",
-            ok=(200, 302, 303, 307),
-        )
-    except CloudRefused as exc:
-        raise _as_http(exc) from exc
+    patience = Patience()
+    while True:
+        try:
+            return _content(asset_id)
+        except CloudRefused as exc:
+            if not patient:
+                raise _as_http(exc) from exc
+            pause = None if stop_asked(job_id) else patience.pause(exc)
+            if pause is None:
+                raise HTTPException(
+                    status_code=502, detail=f"{exc} {RUN_DONE_THERE}"
+                ) from exc
+        time.sleep(pause)
+
+
+def _content(asset_id: str) -> bytes:
+    """One try at a file's bytes.
+
+    Cloud answers with a signed address on its storage host, a new one each
+    time. That host is asked without the key, over https only, and may not send
+    us on.
+    """
+    response = _call(
+        "GET",
+        f"/api/v2/assets/{asset_id}/content",
+        "hand over a picture",
+        ok=(200, 302, 303, 307),
+    )
     if response.status_code == 200:
         return response.content
     signed = response.headers.get("Location") or ""
@@ -1109,8 +1218,8 @@ def download(asset_id: str) -> bytes:
             asset_id,
             type(exc).__name__,
         )
-        raise HTTPException(
-            status_code=502, detail="Comfy Cloud's storage did not answer."
+        raise CloudRefused(
+            "Comfy Cloud's storage did not answer.", final=isinstance(exc, ValueError)
         ) from None
     if stored.status_code != 200:
         logger.warning(
@@ -1118,8 +1227,9 @@ def download(asset_id: str) -> bytes:
             stored.status_code,
             asset_id,
         )
-        raise HTTPException(
-            status_code=502,
-            detail=f"Comfy Cloud's storage answered HTTP {stored.status_code}.",
+        raise CloudRefused(
+            f"Comfy Cloud's storage answered HTTP {stored.status_code}.",
+            stored.status_code,
+            _retry_after(stored),
         )
     return stored.content

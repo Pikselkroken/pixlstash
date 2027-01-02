@@ -6,10 +6,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 from PIL import Image
 
 from pixlstash.skin_detail import colour, face_parser
-from pixlstash.services import location_angles
+from pixlstash.services import comfyui_service, location_angles
 from pixlstash.studio_figures import extra, graphs, light, prompt, shoot, swap
 from tests.cmyk_vectors import (
     assert_shows_through_profile,
@@ -380,29 +381,41 @@ def test_one_shoot_runs_at_a_time(monkeypatch):
 
 
 def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):
-    monkeypatch.setattr(shoot, "POLL_SECONDS", 0)
-    histories = iter([("running", None), ("success", None)])
+    """One answer ComfyUI did not give in time is asked for again."""
+    monkeypatch.setattr(comfyui_service.time, "sleep", lambda _s: None)
     monkeypatch.setattr(
         shoot, "_submit_comfyui_prompt", lambda url, g: {"prompt_id": "p1"}
     )
-    monkeypatch.setattr(shoot, "_fetch_comfyui_history", lambda url, pid: {})
-    monkeypatch.setattr(
-        shoot, "_extract_history_status_and_error", lambda h, pid: next(histories)
-    )
-    monkeypatch.setattr(
-        shoot,
-        "_extract_history_entry",
-        lambda h, pid: {"outputs": {"save": {"images": [{"filename": "a.png"}]}}},
-    )
+    said = []
+
+    def history(_url, _prompt_id):
+        answer = said.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(comfyui_service, "_fetch_comfyui_history", history)
     png = shoot._png(Image.new("RGB", (4, 3), (1, 2, 3)))
-    monkeypatch.setattr(shoot, "_download_comfyui_image", lambda url, e: (png, ".png"))
-    assert shoot._run_graph("http://comfy.invalid", {}, "render").size == (4, 3)
     monkeypatch.setattr(
-        shoot,
-        "_extract_history_status_and_error",
-        lambda h, pid: ("error", "Out of memory"),
+        shoot, "_download_comfyui_image", lambda url, e, **_kw: (png, ".png")
     )
-    with pytest.raises(RuntimeError, match="Out of memory"):
+
+    def ended(status, outputs, *messages):
+        status = {"status_str": status, "messages": list(messages)}
+        return {"p1": {"outputs": outputs, "status": status}}
+
+    picture = {"save": {"images": [{"filename": "a.png", "type": "temp"}]}}
+    said[:] = [{}, HTTPException(status_code=502), ended("success", picture)]
+    assert shoot._run_graph("http://comfy.invalid", {}, "render").size == (4, 3)
+    assert not said
+
+    said[:] = [ended("success", {})]
+    with pytest.raises(RuntimeError, match="^The render finished without a picture"):
+        shoot._run_graph("http://comfy.invalid", {}, "render")
+
+    failed = ["execution_error", {"exception_message": "Out of memory"}]
+    said[:] = [ended("error", {}, failed)]
+    with pytest.raises(RuntimeError, match="^The render failed in.*Out of memory"):
         shoot._run_graph("http://comfy.invalid", {}, "render")
 
 
