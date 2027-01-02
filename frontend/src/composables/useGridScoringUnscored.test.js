@@ -5,6 +5,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { useFilterStore } from "../stores/useFilterStore.js";
 import { useGridScoring } from "./useGridScoring.js";
 import { applyScores } from "../api/pictures";
+import { useNoticeStore } from "../stores/useNoticeStore.js";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
@@ -119,5 +120,15 @@ describe("a rating the server refuses", () => {
     expect(await h.scoring.applyScore({ id: 2 }, 4)).toBe(false);
     expect(h.skipNextWsRefresh.value).toBe(false);
     expect(h.allGridImages.value.find((i) => i.id === 2).score).toBe(0);
+  });
+
+  // A number key rates the selection without waiting on the save, so this
+  // call is where a refusal is reported.
+  it("says so for a selection too, and leaves the next live refresh alone", async () => {
+    const h = makeHarness();
+    applyScores.mockRejectedValueOnce(new Error("refused"));
+    await h.scoring.applyScoresForSelection([1, 2], 4);
+    expect(h.skipNextWsRefresh.value).toBe(false);
+    expect(useNoticeStore().notices.map((n) => n.key)).toContain("score-set");
   });
 });
