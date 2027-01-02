@@ -2150,6 +2150,41 @@ describe("a VAE or text encoder row (#1596, #1850)", () => {
     expect(waitingOnServer.models).toEqual([]);
   });
 
+  it("keeps its automatic pick when the file that lands is of another kind", async () => {
+    // A checkpoint may carry the text encoder's file name. The encoder is still
+    // missing then, and the stand-in is all the workflow has.
+    readModelSwap.mockReset().mockImplementation(
+      replacementsByKind({
+        text_encoder: [{ id: 5, filename: "t5-xxl_fp8.safetensors", likely: true }],
+      }),
+    );
+    getWorkflowCard.mockResolvedValue(detail({ card: withSupport }));
+    preflightWorkflowRun.mockResolvedValue(
+      missing({ file: "t5/t5xxl_fp8.safetensors", folder: "text_encoders" }),
+    );
+    const { wrapper } = await mountWith([KEY], [withSupport]);
+    await settle(wrapper);
+    const standIn = ["t5-xxl_fp8.safetensors"];
+    expect(waitingOnServer.models.map((m) => m.filename)).toEqual(standIn);
+    const tasks = useTasksStore();
+    const file = "t5xxl_fp8.safetensors";
+    tasks.modelDownloads = [
+      { id: "d1", file, status: "done", slot: "checkpoint" },
+    ];
+    tasks.downloadsLanded += 1;
+    await settle(wrapper);
+    expect(waitingOnServer.models.map((m) => m.filename)).toEqual(standIn);
+
+    // The encoder itself lands: the workflow loads the file it asked for.
+    tasks.modelDownloads = [
+      ...tasks.modelDownloads,
+      { id: "d2", file, status: "done", slot: "text_encoder" },
+    ];
+    tasks.downloadsLanded += 1;
+    await settle(wrapper);
+    expect(waitingOnServer.models).toEqual([]);
+  });
+
   it("offers a model still downloading to a missing row of its kind, marked", async () => {
     // Put in before it lands; the run refuses it until then (server side).
     readModelSwap.mockReset().mockImplementation(replacementsByKind({}));

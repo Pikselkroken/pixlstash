@@ -4949,18 +4949,24 @@ watch(
 );
 // A model just downloaded may be one these rows say is missing. A row still
 // holding the tab's automatic pick for it drops the pick, so the workflow
-// loads the file it asked for rather than keeping the stand-in (#2061).
+// loads the file it asked for rather than keeping the stand-in (#2061). A
+// download filed as another kind is another file, whatever its name.
 watch(
   () => tasksStore.downloadsLanded,
   () => {
     if (!detail.value || !selectedKey.value) return;
-    const landed = new Set(
-      tasksStore.modelDownloads
-        .filter((download) => download.status === "done")
-        .map((download) => String(download.file).toLowerCase()),
+    const landed = tasksStore.modelDownloads.filter(
+      (download) => download.status === "done",
     );
     const stale = modelRows.value.filter(
-      (row) => row.fix && landed.has(fileName(row.missing).toLowerCase()),
+      (row) =>
+        row.fix &&
+        landed.some(
+          (download) =>
+            (!download.slot || download.slot === row.kind) &&
+            String(download.file).toLowerCase() ===
+              fileName(row.missing).toLowerCase(),
+        ),
     );
     if (stale.length && canEdit.value) {
       edit((set) =>
