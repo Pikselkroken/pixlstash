@@ -45,19 +45,22 @@ beforeEach(() => {
 });
 
 describe("a credential change", () => {
-  it("drops the owner's runs and readings", async () => {
+  it("drops the owner's runs, readings and snapshot warning", async () => {
     const store = useTasksStore();
     getWorkerProgress.mockResolvedValue({
       ...answer([RUN]),
       resources: { devices: [], leases: [] },
+      automatic_snapshot_failure: { at: "2026-12-10T03:00:00+00:00", reason: "Disk full" },
     });
     store.startPolling();
     await flushPromises();
     try {
       expect(store.comfyuiRuns).toEqual([RUN]);
+      expect(useNoticeStore().notices).toHaveLength(1);
       notifySessionReset("test");
       expect(store.comfyuiRuns).toEqual([]);
       expect(store.resources).toBeNull();
+      expect(useNoticeStore().notices).toEqual([]);
     } finally {
       store.stopPolling();
     }
@@ -735,6 +738,60 @@ describe("a waiting run's ComfyUI clear", () => {
       expect(notices.notices.at(-1).text).toBe(
         "Cleared 16.8 GB from ComfyUI. LoRA training 'Grandad' started.",
       );
+    } finally {
+      store.stopPolling();
+    }
+  });
+});
+
+describe("a failed automatic snapshot", () => {
+  const FAILED = { at: "2026-12-10T03:00:00+00:00", reason: "No space left on device" };
+
+  async function poll(store, failure) {
+    getWorkerProgress.mockResolvedValue({ ...answer([]), automatic_snapshot_failure: failure });
+    const asked = getWorkerProgress.mock.calls.length;
+    store.nudge();
+    await vi.waitFor(() =>
+      expect(getWorkerProgress.mock.calls.length).toBeGreaterThan(asked),
+    );
+    await flushPromises();
+  }
+
+  it("is a warning in a tab opened after it, gone once one succeeds", async () => {
+    const store = useTasksStore();
+    const notices = useNoticeStore();
+    getWorkerProgress.mockResolvedValue({ ...answer([]), automatic_snapshot_failure: FAILED });
+    store.startPolling();
+    await flushPromises();
+    try {
+      expect(notices.notices).toHaveLength(1);
+      const [card] = notices.notices;
+      expect(card.level).toBe("warning");
+      expect(card.text).toMatch(/^The automatic snapshot of .+ failed: No space left on device$/);
+      await poll(store, null);
+      expect(notices.notices).toEqual([]);
+    } finally {
+      store.stopPolling();
+    }
+  });
+
+  it("is told once in an open tab until one succeeds, however often it fails", async () => {
+    const store = useTasksStore();
+    const notices = useNoticeStore();
+    getWorkerProgress.mockResolvedValue({ ...answer([]), automatic_snapshot_failure: null });
+    store.startPolling();
+    await flushPromises();
+    try {
+      expect(notices.notices).toEqual([]);
+      await poll(store, FAILED);
+      expect(notices.notices).toHaveLength(1);
+      // Closed by the owner: the retry that fails again stays closed.
+      notices.dismiss(notices.notices[0].id);
+      await poll(store, { ...FAILED, at: "2026-12-10T03:05:00+00:00" });
+      expect(notices.notices).toEqual([]);
+      await poll(store, null);
+      await poll(store, FAILED);
+      expect(notices.notices).toHaveLength(1);
     } finally {
       store.stopPolling();
     }

@@ -29,6 +29,7 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.services import snapshot_service
 from pixlstash.services.snapshot_service import GFS_KEEP_MONTHLY, GFS_KEEP_WEEKLY
+from pixlstash.tasks.ensure_gfs_snapshot_task import EnsureGfsSnapshotTask
 from pixlstash.utils.snapshot_compression import materialize_snapshot
 from tests.utils import wipe_tables
 
@@ -1074,3 +1075,24 @@ def _add_picture_with_blobs_named(server, filename: str) -> int:
         return p.id
 
     return server.vault.db.run_task(_do)
+
+
+def test_an_automatic_snapshot_failure_is_kept_until_one_succeeds(server, monkeypatch):
+    # The app warns the owner from this record, so it must outlive the failed
+    # task, give the OS error without the file it names, and clear on success.
+    service = server.vault.snapshot_service
+
+    def _fail(src_sqlite_path, dst_zst_path):
+        raise OSError(errno.ENOSPC, "No space left on device", dst_zst_path)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(snapshot_service, "compress_snapshot", _fail)
+            with pytest.raises(OSError):
+                EnsureGfsSnapshotTask(server.vault, "DAILY").run()
+        assert service.last_automatic_failure["reason"] == "No space left on device"
+
+        EnsureGfsSnapshotTask(server.vault, "DAILY").run()
+        assert service.last_automatic_failure is None
+    finally:
+        service.last_automatic_failure = None

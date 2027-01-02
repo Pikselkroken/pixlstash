@@ -191,6 +191,10 @@ class SnapshotService:
     """Creates and manages vault-wide SQLite snapshots (snapshots).
 
     Attributes:
+        last_automatic_failure: ``{"at", "reason"}`` while the last automatic
+            snapshot (``EnsureGfsSnapshotTask``) failed, None once one
+            succeeds. Kept in memory only: after a restart the next scheduled
+            attempt records it again.
         _vault: Back-reference to the owning Vault.
     """
 
@@ -200,6 +204,7 @@ class SnapshotService:
         Args:
             vault: The owning Vault instance.
         """
+        self.last_automatic_failure: Optional[dict] = None
         self._vault = vault
         self._create_lock = threading.Lock()
 

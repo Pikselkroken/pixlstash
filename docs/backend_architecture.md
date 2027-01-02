@@ -7313,6 +7313,15 @@ its skin-detail maps after the swap: pruning passes over it, and
 `delete_snapshot` refuses it with 409. The whole schedule is gated by the
 `daily_snapshots` server-config switch (`Vault.daily_snapshots_enabled`).
 
+**A failed automatic snapshot is kept until one succeeds.**
+`EnsureGfsSnapshotTask` stores it on `SnapshotService.last_automatic_failure`
+(`{at, reason}`: when, in ISO 8601 UTC, and a short error text; an `OSError`
+gives its OS text, not the path in its message) and clears it when the next
+automatic snapshot succeeds. It is kept in memory only: after a restart the next
+scheduled attempt records it again. `GET /workers/progress` reports it to the
+owner as `automatic_snapshot_failure` (null for any other token), and the app
+shows it as a warning (integration §11.4).
+
 ### 18.3 `metadata_hash`
 
 Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. The hash is recomputed by an `after_flush` hook (`_after_flush_hash_updater` in `database.py`) on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the hook. The hook sees only ORM objects, so a write it cannot see (a Core `UPDATE` or `DELETE`, or membership rows removed with their set) sets `metadata_hash` to `NULL` instead, and `compare_hashes`, the snapshot manifest and `preview_full` compute a `NULL` hash when they read it.

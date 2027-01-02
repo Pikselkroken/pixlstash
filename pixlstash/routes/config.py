@@ -502,6 +502,14 @@ def create_router(server) -> APIRouter:
                 "the owner's."
             ),
         )
+        automatic_snapshot_failure: Optional[dict] = Field(
+            default=None,
+            description=(
+                "`{at, reason}` while the last automatic snapshot failed: "
+                "when (ISO 8601) and a short error text. Null once one "
+                "succeeds, and for any token but the owner's."
+            ),
+        )
 
     class WatchFoldersResponse(BaseModel):
         model_config = ConfigDict(extra="allow")
@@ -1375,7 +1383,9 @@ def create_router(server) -> APIRouter:
             "downloads lists the model downloads running or just ended "
             "(`POST /model-downloads`), likewise for the owner only. "
             "resources is the VRAM arbiter's snapshot, null for any token but "
-            "the owner's."
+            "the owner's. automatic_snapshot_failure is the last automatic "
+            "snapshot's failure (at, reason) until one succeeds, null for any "
+            "token but the owner's."
         ),
     )
     def get_workers_progress(request: Request):
@@ -1413,6 +1423,13 @@ def create_router(server) -> APIRouter:
             # the runs, since a lease label names a workflow.
             "resources": (
                 arbiter().snapshot()
+                if server.auth.is_unscoped_owner_request(request)
+                else None
+            ),
+            # Read on this poll so every owner tab warns within one interval,
+            # also one opened after the failure. Snapshots are the owner's.
+            "automatic_snapshot_failure": (
+                server.vault.snapshot_service.last_automatic_failure
                 if server.auth.is_unscoped_owner_request(request)
                 else None
             ),

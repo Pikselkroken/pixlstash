@@ -3202,6 +3202,16 @@ PixlStash's own tasks appear as `light` leases (one per running GPU task, `worke
 
 **PixlStash's GPU.** `GET /compute/gpus` (local owner) lists each GPU with `used_by`, the one `selected` (`auto` or a UUID), the one `resolved` (in use now) and `auto_reason` (which says no GPU is used when the loaded torch has no CUDA); `PATCH /compute/gpu {gpu}` stores the choice and answers `restart_required: true`. The desktop restarts through the runtime-switch path; a headless install is restarted by its operator.
 
+### 11.4 A failed automatic snapshot
+
+`automatic_snapshot_failure` on `GET /workers/progress` is `{at, reason}` while
+the last automatic snapshot (backend §18.2) failed: when, in ISO 8601, and a
+short error text (an OS error's own words, without the file it names). It is
+null once one succeeds, and for any token but the owner's. The app shows it as
+a warning (frontend, `useTasksStore`), so a tab opened while it stands
+and a tab open when it comes both warn within one poll. No event carries it:
+the poll the app already runs is the path.
+
 ## 12. Configuration Sync
 
 - All persistent user settings live on the `User` row (see [backend_architecture.md §6](backend_architecture.md#6-database-models)).

@@ -1,5 +1,6 @@
 """One-shot task that takes a GFS snapshot of the given tier."""
 
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
@@ -9,6 +10,25 @@ if TYPE_CHECKING:
     from pixlstash.vault import Vault
 
 logger = get_logger(__name__)
+
+# Longest failure reason kept for the owner's warning, which is one sentence
+# with room for about this much after the date.
+_FAILURE_REASON_MAX = 60
+
+
+def _short_reason(exc: Exception) -> str:
+    """The error text the owner is shown for a failed snapshot.
+
+    An ``OSError`` gives its bare OS text ("No space left on device"), not
+    its message, which also names the file.
+    """
+    if isinstance(exc, OSError) and exc.strerror:
+        reason = exc.strerror
+    else:
+        reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+    if len(reason) > _FAILURE_REASON_MAX:
+        reason = reason[: _FAILURE_REASON_MAX - 1] + "…"
+    return reason
 
 
 class EnsureGfsSnapshotTask(BaseTask):
@@ -41,6 +61,7 @@ class EnsureGfsSnapshotTask(BaseTask):
     def _run_task(self):
         try:
             cp = self._vault.snapshot_service.create_snapshot(self._kind)
+            self._vault.snapshot_service.last_automatic_failure = None
             logger.info(
                 "EnsureGfsSnapshotTask: %s snapshot id=%d created", self._kind, cp.id
             )
@@ -52,4 +73,8 @@ class EnsureGfsSnapshotTask(BaseTask):
                 exc,
                 exc_info=True,
             )
+            self._vault.snapshot_service.last_automatic_failure = {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "reason": _short_reason(exc),
+            }
             raise

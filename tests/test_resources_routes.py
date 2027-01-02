@@ -161,6 +161,20 @@ def test_a_model_download_reaches_only_the_owner(env, tokens, monkeypatch):
         assert "/home/me/models" not in r.text, name
 
 
+def test_a_failed_automatic_snapshot_reaches_only_the_owner(env, tokens, monkeypatch):
+    """The owner is warned of it; snapshots are no other token's business."""
+    failure = {"at": "2026-12-10T03:00:00+00:00", "reason": "No space left on device"}
+    monkeypatch.setattr(
+        env.server.vault.snapshot_service, "last_automatic_failure", failure
+    )
+    r = env.owner.get(f"{API}/workers/progress")
+    assert r.json()["automatic_snapshot_failure"] == failure
+    for name, headers in tokens.headers.items():
+        r = tokens.anon.get(f"{API}/workers/progress", headers=headers)
+        assert r.status_code == 200, (name, r.text)
+        assert r.json()["automatic_snapshot_failure"] is None, name
+
+
 @pytest.mark.parametrize(
     "path, template",
     [
