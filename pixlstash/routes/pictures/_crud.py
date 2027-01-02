@@ -26,6 +26,7 @@ from pixlstash.db_models import (
     Project,
     Tag,
     TAG_SOURCE_HUMAN,
+    make_description_sentinel,
 )
 from pixlstash.db_models.tag import description_caption_content
 from pixlstash.event_types import EventType
@@ -1494,6 +1495,15 @@ def register_routes(router, server):
                     value = int(value)
                 except Exception:
                     value = None
+            if (
+                key == "description"
+                and value is None
+                and pic.deleted
+                and server.vault.captions_switched_on()
+            ):
+                # Background captioning takes a Scrapheap picture only on a
+                # stored request.
+                value = make_description_sentinel(None)
             # A field that already holds its value is not written, with or
             # without a base: the change has already been made (RFC 9110
             # §13.1.1), so a lock does not refuse it and nothing is announced.

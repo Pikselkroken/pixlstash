@@ -62,7 +62,10 @@ class MissingTextEmbeddingFinder(SimpleMissingFinder, BaseDeferringFinder):
             ),
         )
         # Served by ix_picture_text_embedding_missing; the rest are filters.
-        query = query.where(Picture.text_embedding.is_(None))
+        # Not ``IS 0``, which would outrank that index.
+        query = query.where(
+            Picture.text_embedding.is_(None), Picture.deleted.is_not(True)
+        )
         # Per-row stage dependencies, in place of a barrier on the whole tag
         # and description stages: wait for THIS picture's tags and description.
         # A stage that is switched off never delivers, so it is not waited for

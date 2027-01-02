@@ -27,9 +27,12 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import make_tag_sentinel
+from pixlstash.services import scrapheap_service
 from pixlstash.tasks import missing_face_extraction_finder as face_finder_module
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
@@ -847,6 +850,118 @@ def test_a_scrapheaped_picture_leaves_the_tag_window_and_the_tag_count(tmp_path)
             vault.db.run_immediate_read_task(lambda s: TagTask.count_missing_tags(s))
             == 1
         )
+
+
+def _give_a_stale_face(session: Session, picture_id: int):
+    session.add(
+        Face(
+            picture_id=picture_id,
+            face_index=0,
+            features=np.ones(512, dtype="float32").tobytes(),
+            model_pack="an-older-pack",
+        )
+    )
+
+
+def _give_a_caption(session: Session, picture_id: int):
+    session.get(Picture, picture_id).description = "a fox"
+
+
+def _no_preparation(session: Session, picture_id: int):
+    """A new picture already lacks what the finder fills in."""
+
+
+# Model work that leaves out the Scrapheap, with what a picture needs to be
+# work for it.
+_SCRAPHEAP_BLIND_WORK = [
+    pytest.param(
+        TaskType.DESCRIPTION, MissingDescriptionFinder, _no_preparation, id="captions"
+    ),
+    pytest.param(
+        TaskType.FACE_EXTRACTION,
+        MissingFaceExtractionFinder,
+        _no_preparation,
+        id="face-detection",
+    ),
+    pytest.param(
+        TaskType.FACE_MODEL_REFRESH,
+        MissingFaceModelRefreshFinder,
+        _give_a_stale_face,
+        id="face-model-refresh",
+    ),
+    pytest.param(
+        TaskType.TEXT_EMBEDDING,
+        MissingTextEmbeddingFinder,
+        _give_a_caption,
+        id="text-embedding",
+    ),
+]
+
+
+@pytest.mark.parametrize("task_type, finder_class, make_work", _SCRAPHEAP_BLIND_WORK)
+def test_background_work_leaves_out_the_scrapheap_until_a_restore(
+    tmp_path, task_type, finder_class, make_work
+):
+    """The finder hands out the live picture only, the Tasks row counts the
+    same one, and a restore alone makes both of them see the other picture."""
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session: Session) -> list[int]:
+            pictures = [
+                Picture(file_path=name, format="png", deleted=deleted)
+                for name, deleted in (("binned.png", True), ("live.png", False))
+            ]
+            session.add_all(pictures)
+            session.flush()
+            ids = [picture.id for picture in pictures]
+            for picture_id in ids:
+                make_work(session, picture_id)
+            session.commit()
+            return ids
+
+        def remaining() -> int:
+            return vault._build_worker_progress_snapshot()[task_type.value]["remaining"]
+
+        binned, live = vault.db.run_task(seed)
+        engine = SimpleNamespace(
+            tagger_settings={"active_description_plugin": "florence2"},
+            insightface_model_pack=vault._insightface_model_pack,
+            description_batch_size=lambda: 4,
+            description_workflow=None,
+            text_embedding_workflow=None,
+        )
+        finder = finder_class(vault.db, lambda: engine)
+
+        assert finder.find_task().params["picture_ids"] == [live]
+        assert finder.find_task() is None
+        assert remaining() == 1
+
+        assert scrapheap_service.restore_pictures(vault, [binned]) == [binned]
+
+        assert finder.find_task().params["picture_ids"] == [binned]
+        assert remaining() == 2
+
+
+def test_the_scrapheap_keeps_the_image_embedding_its_views_sort_and_search_by(tmp_path):
+    """Content search, the likeness groups and the smart score of the Scrapheap
+    read the embedding, so a picture binned before it had one still gets it."""
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session: Session) -> int:
+            picture = Picture(file_path="binned.png", format="png", deleted=True)
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        binned = vault.db.run_task(seed)
+
+        def work(session: Session):
+            rows = ImageEmbeddingTask.fetch_work(session, aesthetic_disabled=True)
+            return [row.id for row in rows], ImageEmbeddingTask.count_remaining(
+                session, aesthetic_disabled=True
+            )
+
+        assert vault.db.run_immediate_read_task(work) == ([binned], 1)
 
 
 def test_undecodable_pictures_do_not_crowd_the_tag_candidate_window(tmp_path):

@@ -108,7 +108,7 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
     @staticmethod
     def stale_pack_filter(current_pack: str) -> tuple:
         """The pictures owing a refresh to *current_pack*, as WHERE terms; the
-        Tasks row counts the same ones."""
+        Tasks row counts the same ones. None is in the Scrapheap."""
         # A picture is stale if any of its faces *carries an embedding* produced by
         # a different pack (or has no recorded pack - defensive; the 0053 migration
         # backfills pre-existing rows to buffalo_l so NULL should not normally
@@ -129,7 +129,7 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             )
             .distinct()
         )
-        return (Picture.id.in_(stale_face_subq),)
+        return (Picture.id.in_(stale_face_subq), Picture.deleted.is_(False))
 
     @staticmethod
     def _fetch_stale_pack_pictures(

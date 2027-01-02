@@ -184,8 +184,9 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
     def fetch_missing_features(
         session: Session, limit: int, suppressed_ids: set[int] | None = None
     ):
-        """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*."""
-        stmt = select(Picture).where(~Picture.faces.any())
+        """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*
+        and none from the Scrapheap."""
+        stmt = select(Picture).where(~Picture.faces.any(), Picture.deleted.is_(False))
         # At the query, not in `_filter_and_claim`: a run of undecodable
         # pictures long enough to fill the window would otherwise hand back
         # a candidate list that claims nothing, forever, and the work behind

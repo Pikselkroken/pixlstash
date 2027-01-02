@@ -2663,6 +2663,11 @@ class Vault:
             )
             self.submit_task(task)
 
+    def captions_switched_on(self) -> bool:
+        """Whether a captioner is active, as one is until settings are stored."""
+        settings = self._tagger_settings
+        return settings is None or bool(settings.get("active_description_plugin"))
+
     def reset_description_interactive(
         self,
         picture_id: int,
@@ -3930,16 +3935,17 @@ class Vault:
 
     @staticmethod
     def _count_missing_descriptions(session: Session, suppressed_ids: set[int]) -> int:
-        # The same predicate MissingDescriptionFinder selects on: NULL or a
-        # ``__description::`` sentinel, never a picture frozen by a locked
-        # set, and never a held one. A reset writes the sentinel, not NULL, so
-        # counting NULL alone read "N / N" through an entire regeneration (#1162).
+        # The same predicate MissingDescriptionFinder selects on: NULL outside
+        # the Scrapheap or a ``__description::`` sentinel, never a picture frozen
+        # by a locked set, and never a held one. A reset writes the sentinel, not
+        # NULL, so counting NULL alone read "N / N" through an entire
+        # regeneration (#1162).
         stmt = (
             select(func.count())
             .select_from(Picture)
             .where(
                 or_(
-                    Picture.description.is_(None),
+                    and_(Picture.description.is_(None), Picture.deleted.is_(False)),
                     Picture.description.like(
                         DESCRIPTION_SENTINEL_LIKE_PATTERN,
                         escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
@@ -4003,7 +4009,11 @@ class Vault:
     ) -> int:
         """Mirrors ``MissingFaceExtractionFinder.fetch_missing_features``, so the
         row can reach 0."""
-        stmt = select(func.count()).select_from(Picture).where(~Picture.faces.any())
+        stmt = (
+            select(func.count())
+            .select_from(Picture)
+            .where(~Picture.faces.any(), Picture.deleted.is_(False))
+        )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
@@ -4030,12 +4040,14 @@ class Vault:
     def _count_missing_text_embeddings(
         session: Session, suppressed_ids: set[int]
     ) -> int:
-        """Leaves out held pictures, as ``MissingTextEmbeddingFinder`` does."""
+        """Leaves out held pictures and the Scrapheap, as
+        ``MissingTextEmbeddingFinder`` does."""
         stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.description.is_not(None))
             .where(Picture.text_embedding.is_(None))
+            .where(Picture.deleted.is_not(True))
         )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()

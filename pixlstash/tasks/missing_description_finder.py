@@ -206,7 +206,10 @@ class MissingDescriptionFinder(BaseTaskFinder):
             requested = and_(requested, Picture.description.not_in(skipped))
         pending = [requested]
         if active_plugin not in waiting:
-            pending.append(Picture.description.is_(None))
+            # In the Scrapheap only a stored request gets a caption.
+            pending.append(
+                and_(Picture.description.is_(None), Picture.deleted.is_(False))
+            )
         stmt = select(Picture).where(or_(*pending), not_locked)
         # A held picture (an unplugged drive) cannot be captioned until it is
         # back, so it must not fill the window ahead of ones that can.
