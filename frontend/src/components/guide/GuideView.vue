@@ -9,7 +9,7 @@
           v-if="concept"
           type="button"
           class="gv-crumb-link"
-          @click="router.push({ path: '/guide', query: route.query })"
+          @click="router.push({ path: '/guide', query: keptQuery() })"
         >
           Guide
         </button>
@@ -153,18 +153,24 @@ const shown = computed(() => {
 
 const conceptName = (id) => CONCEPT_BY_ID[id]?.name ?? id;
 
+/** The query another page keeps: the sidebar row. View and task belong to
+ * the concept they were set on, so another concept opens on its tasks. */
+function keptQuery() {
+  return { in: route.query.in };
+}
+
 function open(c) {
   if (c.id === "new") {
     router.push({ path: "/guide", query: { in: "new" } });
     return;
   }
-  router.push({ path: `/guide/${c.id}`, query: route.query });
+  router.push({ path: `/guide/${c.id}`, query: keptQuery() });
 }
 
 function openHeadline(h) {
   router.push({
     path: `/guide/${h.concept}`,
-    query: { ...route.query, task: h.task },
+    query: { ...keptQuery(), task: h.task },
   });
 }
 

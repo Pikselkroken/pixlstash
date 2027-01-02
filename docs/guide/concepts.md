@@ -364,7 +364,7 @@ Work through the Inbox, check doubtful tags and look at what the score flags.
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Inbox | sidebar *Review* › *Inbox* | `frontend/src/components/panels/SideBar.vue` | picture | an Inbox picture with K, S and X shown |
-| Tag reviews | sidebar *Review* › *New review…* | `frontend/src/components/panels/SideBar.vue` | picture | a review's ranked queue, one tag in doubt |
+| Tag reviews | sidebar *Review* › *Tags* › *New review…* | `frontend/src/components/panels/SideBar.vue` | picture | a review's ranked queue, one tag in doubt |
 | Tag health | *Review* › *Tags* › *Health* | `frontend/src/components/reviews/TagHealthBoard.vue` | picture | the Health board with a *Start review* row |
 | Smart score and anomalies | toolbar sort › *Smart Score*; Tags › Health › *Anomalies* | `frontend/src/components/panels/Toolbar.vue`, `frontend/src/components/reviews/TagHealthBoard.vue` | picture | the grid by Smart Score, the side panel's score chart |
 | Moves | sidebar *Review* › *Moves* (only while moves are pending) | `frontend/src/components/panels/SideBar.vue` | pending moves | the Moves review pairing a moved file with its picture |

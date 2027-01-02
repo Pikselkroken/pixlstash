@@ -181,3 +181,31 @@ describe("catalogue: data-guide hooks", () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe("catalogue: wording", () => {
+  it("no text ends a menu label's ellipsis with a full stop as well", () => {
+    const fourDots = [];
+    const walk = (value, where) => {
+      if (typeof value === "string") {
+        if (value.includes("….")) fourDots.push(`${where}: ${value}`);
+      } else if (value && typeof value === "object") {
+        for (const [key, child] of Object.entries(value)) walk(child, `${where}.${key}`);
+      }
+    };
+    walk({ GOALS, WORKSPACES, NEEDS, HEADLINES, CONCEPTS }, "catalogue");
+    expect(fourDots).toEqual([]);
+  });
+});
+
+describe("catalogue: rows inside a view", () => {
+  it("Tag reviews opens the Tags view before ringing New review…", () => {
+    const task = CONCEPTS.find((c) => c.id === "review-clean-up").tasks.find(
+      (t) => t.id === "tag-reviews",
+    );
+    const targets = task.steps.map((s) => s.target);
+    const opener = targets.indexOf('[data-guide="review-clean-up.tags"]');
+    const row = targets.indexOf('[data-guide="review-clean-up.tag-reviews"]');
+    expect(opener).toBe(0);
+    expect(row).toBeGreaterThan(opener);
+  });
+});
