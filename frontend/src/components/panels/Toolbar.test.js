@@ -802,3 +802,39 @@ describe("Toolbar - the Inbox's Added menu", () => {
     expect(useInboxStore().count).toBe(271);
   });
 });
+
+describe("Toolbar - the View options toggles", () => {
+  it("say whether each one is on", async () => {
+    const { useGridStore } = await import("../../stores/useGridStore");
+    const grid = useGridStore();
+    grid.compactMode = false;
+    grid.showFaceBboxes = false;
+    grid.showDetections = false;
+    grid.showProblemIcon = true;
+    grid.showSetTabs = true;
+    const wrapper = mountToolbar();
+    await wrapper.find('button[aria-label="View options"]').trigger("click");
+    const pressed = () =>
+      wrapper
+        .findAll(".gb-view-panel button[aria-pressed]")
+        .map((b) => [b.text(), b.attributes("aria-pressed")]);
+    expect(pressed()).toEqual([
+      ["Compact", "false"],
+      ["Face boxes", "false"],
+      ["Object boxes", "false"],
+      ["Problems", "true"],
+      ["Sets", "true"],
+    ]);
+
+    const faces = wrapper
+      .findAll(".gb-view-panel button")
+      .find((b) => b.text() === "Face boxes");
+    await faces.trigger("click");
+    await wrapper.find(".tbm-btn--compact").trigger("click");
+    expect(grid.showFaceBboxes).toBe(true);
+    expect(pressed().slice(0, 2)).toEqual([
+      ["Compact", "true"],
+      ["Face boxes", "true"],
+    ]);
+  });
+});
