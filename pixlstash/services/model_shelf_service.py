@@ -60,6 +60,7 @@ from pixlstash.services.workflow_hash import (
     SHA256_FIELD_RE,
     SHELF_ID_FIELD,
     WorkflowGraphError,
+    asset_reference,
     assets_from_reduction,
     digests_with_prefix,
     normalized_filename,
@@ -1607,8 +1608,8 @@ def _fixable_workflows(
     A workflow's recipes can load a name its own graph does not: a variant on
     another of its topologies ran with it. Run uses the workflow's own graph,
     so nothing there is missing, and ``PUT /workflows/{id}/model-fix`` refuses
-    it ("does not load that model"). Kept by the route's own test,
-    ``model_fix_labels`` on the base card's topology, chosen on the same
+    it ("does not load that model"). Kept by the route's own test, the slots
+    of the base card's topology (``model_fix_slots``), chosen on the same
     picture counts, so the note never names a workflow the fix then refuses.
     A manual workflow is kept: it is fixed by cloning, and the note says so.
     """
@@ -1617,7 +1618,7 @@ def _fixable_workflows(
     # Local: `hub.workflow_cards` imports this module.
     from pixlstash.hub.workflow_card_reads import (
         card_index,
-        model_fix_labels,
+        model_fix_slots,
         workflow_index,
     )
 
@@ -1627,15 +1628,20 @@ def _fixable_workflows(
         workflow.workflow_id: topology_of.get(workflow.base_card)
         for workflow in workflow_index(hub, picture_counts, cards)
     }
+    # Once per topology, not per name: each read parses all its variants' graphs.
+    topologies = {
+        base.get(workflow_id)
+        for workflow_id in set().union(*workflows.values())
+        if not workflow_id.startswith(MANUAL_PREFIX)
+    } - {None}
+    loads = {topology: model_fix_slots(hub, topology) for topology in topologies}
     return {
         name: {
             workflow_id
             for workflow_id in ids
             if workflow_id.startswith(MANUAL_PREFIX)
-            or (
-                base.get(workflow_id)
-                and model_fix_labels(hub, base[workflow_id], name, FILE_CHECKPOINT)
-            )
+            or (asset_reference(name), FILE_CHECKPOINT)
+            in loads.get(base.get(workflow_id), ())
         }
         for name, ids in workflows.items()
     }

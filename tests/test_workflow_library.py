@@ -5433,7 +5433,7 @@ def test_a_workflow_whose_own_graph_lacks_the_missing_file_is_not_named(
     )
     support = frozenset({"vae_a.safetensors", "clip_shared.safetensors"})
     monkeypatch.setattr(
-        workflow_card_reads, "model_fix_labels", lambda hub, topology, was, kind: []
+        workflow_card_reads, "model_fix_slots", lambda hub, topology: {}
     )
 
     combinations, _ = sets_of(store)
@@ -5441,6 +5441,45 @@ def test_a_workflow_whose_own_graph_lacks_the_missing_file_is_not_named(
     assert combinations[support]["missing"] == [
         {"name": "gone-base.safetensors", "workflow_ids": []}
     ]
+
+
+def test_several_missing_files_read_a_workflow_graph_once(
+    store, set_shelf, monkeypatch
+):
+    """Three missing checkpoints on one graph: each stored graph is parsed once,
+    not once per missing file, and every file still names its workflow."""
+    gone = [f"gone-{n}.safetensors" for n in (1, 2, 3)]
+    for name in gone:
+        picture_from(
+            store,
+            f"{name}.png",
+            generation_graph(name, "vae_a.safetensors", "clip_shared.safetensors"),
+        )
+    recipes = {
+        row["structural_hash"]
+        for row in store.hub.fetchall("SELECT structural_hash FROM workflow_recipe")
+    }
+    assert len(recipes) == 3
+    parsed = []
+    real = workflow_card_reads.variant_documents
+
+    def counted(hub, structural_hashes):
+        documents = real(hub, structural_hashes)
+        parsed.extend(documents)
+        return documents
+
+    monkeypatch.setattr(workflow_card_reads, "variant_documents", counted)
+
+    found = fetch_workflow_sets(store.hub, SimpleNamespace(db=store.vault))
+
+    named = {
+        entry["name"]: entry["workflow_ids"]
+        for combination in found["combinations"]
+        for entry in combination["missing"]
+    }
+    assert sorted(named) == gone
+    assert all(named.values())
+    assert sorted(parsed) == sorted(recipes)
 
 
 def test_a_set_whose_checkpoint_is_off_the_shelf_is_named_after_the_missing_file(

@@ -1412,19 +1412,18 @@ def workflow_group_parameter_names(
     }
 
 
-def model_fix_labels(
-    hub: HubDatabase, topology_hash: str, was: str, kind: str
-) -> list[str]:
-    """The slots of a topology taking a *kind* model that load *was*, in any variant.
+def model_fix_slots(
+    hub: HubDatabase, topology_hash: str
+) -> dict[tuple[str, Optional[str]], set[str]]:
+    """``{(asset, kind): {slot label}}``: what a topology loads, in any variant.
 
     Every variant and not one card's: a fix is keyed per topology, so a
-    sibling card loading *was* in a slot this card's variants do not use would
-    otherwise keep its missing file. Slots of that kind only
-    (``model_fix_kind``): the replacement is a checkpoint, a VAE or a text
-    encoder, and a slot of another kind holding a file of the same name is no
-    place for it.
+    sibling card loading a file in a slot this card's variants do not use would
+    otherwise keep its missing file. *kind* is ``model_fix_kind``'s.
+
+    It parses the graph of every variant, so a caller with several files to look
+    up in one topology reads this once.
     """
-    wanted = asset_reference(normalized_filename(was))
     hashes = [
         row["structural_hash"]
         for row in hub.fetchall(
@@ -1432,15 +1431,25 @@ def model_fix_labels(
             (topology_hash,),
         )
     ]
-    return sorted(
-        {
-            slot.label
-            for document in variant_documents(hub, hashes).values()
-            for slot in slots(document)
-            if slot.asset == wanted
-            and model_fix_kind(slot.class_type, slot.widget) == kind
-        }
-    )
+    found: dict[tuple[str, Optional[str]], set[str]] = {}
+    for document in variant_documents(hub, hashes).values():
+        for slot in slots(document):
+            kind = model_fix_kind(slot.class_type, slot.widget)
+            found.setdefault((slot.asset, kind), set()).add(slot.label)
+    return found
+
+
+def model_fix_labels(
+    hub: HubDatabase, topology_hash: str, was: str, kind: str
+) -> list[str]:
+    """The slots of a topology taking a *kind* model that load *was*, in any variant.
+
+    Slots of that kind only (``model_fix_kind``): the replacement is a
+    checkpoint, a VAE or a text encoder, and a slot of another kind holding a
+    file of the same name is no place for it.
+    """
+    wanted = asset_reference(normalized_filename(was))
+    return sorted(model_fix_slots(hub, topology_hash).get((wanted, kind), ()))
 
 
 def model_fixes(
