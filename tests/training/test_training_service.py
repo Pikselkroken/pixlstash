@@ -1741,6 +1741,9 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
     Otherwise the worker can claim a queued job and ask the arbiter for the card
     while the surviving run still holds it. It is adopted before PixlStash's own
     GPU workers start, so none of them loads a model under it.
+
+    The folder watchers run before the planner. Its finders set watches, and
+    watchdog never starts one that is set while its observer is starting.
     """
     order: list[str] = []
     suspenders: list = []
@@ -1752,15 +1755,15 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
         _disable_background_workers=False,
         _started=False,
         _task_runner=SimpleNamespace(start=lambda: order.append("tasks")),
-        _work_planner=SimpleNamespace(start=noop),
+        _work_planner=SimpleNamespace(start=lambda: order.append("planner")),
         _arbiter=SimpleNamespace(
             add_yielder=noop, add_listener=noop, set_suspender=suspenders.append
         ),
         _yield_gpu=noop,
         _on_resource_lease=noop,
         _queue_cuda_suspend=noop,
-        _ref_folder_watcher=SimpleNamespace(start=noop),
-        _model_folder_watcher=SimpleNamespace(start=noop),
+        _ref_folder_watcher=SimpleNamespace(start=lambda: order.append("pictures")),
+        _model_folder_watcher=SimpleNamespace(start=lambda: order.append("models")),
         _start_existing_folder_watches=noop,
         training_service=SimpleNamespace(
             adopt_live_runs=lambda: order.append("adopt"),
@@ -1776,7 +1779,16 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
 
     Vault.start(stand_in)
 
-    assert order == ["old picks", "adopt", "tasks", "reconcile", "start"]
+    assert order == [
+        "old picks",
+        "adopt",
+        "tasks",
+        "pictures",
+        "models",
+        "planner",
+        "reconcile",
+        "start",
+    ]
     # The arbiter can then suspend PixlStash's CUDA context for that run (#2557).
     assert suspenders == [stand_in._queue_cuda_suspend]
 

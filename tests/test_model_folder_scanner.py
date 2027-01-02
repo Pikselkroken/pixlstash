@@ -1785,14 +1785,16 @@ class TestScansThatRunByThemselves:
 class _FakeWatcher:
     def __init__(self):
         self.watched: dict[int, str] = {}
+        self.unwatched: list[tuple[int, bool]] = []
 
     def watch_folder(self, folder_id, path):
         # As the real watcher: an id already watched keeps its first path.
         if folder_id not in self.watched and os.path.isdir(path):
             self.watched[folder_id] = path
 
-    def unwatch_folder(self, folder_id):
+    def unwatch_folder(self, folder_id, keep_pending=False):
         self.watched.pop(folder_id, None)
+        self.unwatched.append((folder_id, keep_pending))
 
     def watched_ids(self):
         return set(self.watched)
@@ -1948,6 +1950,35 @@ class TestModelFolderScanFinder:
         assert task is not None and task.folder_id == own
         self._finish(task)
         assert finder.find_task() is None, "only when the watch is new"
+
+    def test_a_folder_gone_and_back_is_watched_anew_and_scanned(self, hub, tmp_path):
+        """The system ends the watch of a folder whose drive is unplugged, and
+        the watcher still counts it: a model saved there later went unseen until
+        the timer."""
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        own = register_folder(hub, drive)
+        watcher = _FakeWatcher()
+        finder = self._finder(hub, watcher)
+        self._finish(finder.find_task())
+
+        drive.rmdir()
+        finder.find_task()
+        assert watcher.watched == {}
+        # A deletion the watch reported just before it ended is still told.
+        assert watcher.unwatched == [(own, True)]
+
+        drive.mkdir()
+        task = finder.find_task()
+        assert watcher.watched == {own: str(drive)}
+        assert task is not None and task.folder_id == own
+
+        # Gone and back between two checks: only the watcher knows.
+        self._finish(task)
+        watcher.watched.clear()
+        task = finder.find_task()
+        assert watcher.watched == {own: str(drive)}
+        assert task is not None and task.folder_id == own
 
     def test_watches_follow_the_registry(self, hub, tmp_path):
         a = tmp_path / "a"

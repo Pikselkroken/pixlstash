@@ -596,6 +596,8 @@ class Vault:
             open_picture=self.open_picture,
             # The reference scan refuses a folder that leads into one of these.
             own_folders=self.own_folders,
+            # It also watches a folder whose drive was away.
+            watch_reference_folder=self.watch_reference_folder,
         )
         # A picture is held while its library folder is unreachable, judged by
         # the same folders as the purge, so a picture is held exactly when the
@@ -781,6 +783,9 @@ class Vault:
         self._ref_folder_watcher = ReferenceFolderWatcher(
             on_folder_changed=self._on_reference_folder_fs_changed,
         )
+        # Folders whose watch could not be set up. Each scan asks again, but
+        # the log says so once.
+        self._unwatchable_folders: set[int] = set()
         self._closed = False
         self._started = False
 
@@ -859,14 +864,16 @@ class Vault:
         # own GPU workers start, so none of them loads a model under it.
         self.training_service.adopt_live_runs()
         self._task_runner.start()
+        # Before the planner, whose finders set watches: watchdog never starts a
+        # watch that is set while its observer is starting.
+        self._ref_folder_watcher.start()
+        if self._model_folder_watcher is not None:
+            self._model_folder_watcher.start()
         self._work_planner.start()
         self._arbiter.add_yielder(self._yield_gpu)
         self._arbiter.add_listener(self._on_resource_lease)
         self._arbiter.set_suspender(self._queue_cuda_suspend)
-        self._ref_folder_watcher.start()
         self._start_existing_folder_watches()
-        if self._model_folder_watcher is not None:
-            self._model_folder_watcher.start()
         # Reconcile before the training worker starts: a trainer that survived a
         # restart is re-attached (or finalized, if it died) before the worker can
         # claim a queued job and ask the arbiter for the card. The yielder is
@@ -1711,7 +1718,9 @@ class Vault:
                 return None
         return None
 
-    def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
+    def watch_reference_folder(
+        self, folder_id: int, folder_path: str, renew: bool = False
+    ) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.
 
         Should be called after a new reference folder is created so that
@@ -1720,6 +1729,8 @@ class Vault:
         Args:
             folder_id: Primary key of the reference folder.
             folder_path: Stored (host) path of the folder.
+            renew: Drop the folder's present watch first, also one that still
+                runs: the folder was away, so it may be another one by now.
         """
         from pixlstash.utils.path_mapper import PathMapper
 
@@ -1730,10 +1741,19 @@ class Vault:
             return
         try:
             resolved = effective_mapper.resolve(folder_path)
+            if renew:
+                self._ref_folder_watcher.unwatch_folder(folder_id, keep_pending=True)
             self._ref_folder_watcher.watch_folder(folder_id, resolved)
+            self._unwatchable_folders.discard(folder_id)
         except Exception as exc:
-            logger.warning(
-                "Could not start FS watch for new reference folder %d (%s): %s",
+            log = (
+                logger.debug
+                if folder_id in self._unwatchable_folders
+                else logger.warning
+            )
+            self._unwatchable_folders.add(folder_id)
+            log(
+                "Could not start FS watch for reference folder %d (%s): %s",
                 folder_id,
                 folder_path,
                 exc,

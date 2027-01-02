@@ -13,6 +13,7 @@ with the old code and finishes with the new.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
@@ -30,6 +31,7 @@ class _LockedObserver:
         self.scheduled: list[tuple[int, str]] = []
         self.unscheduled: list[object] = []
         self.handlers: list = []
+        self.emitters: set = set()
         self.dispatching = threading.Event()
         self.release = threading.Event()
 
@@ -306,3 +308,92 @@ def test_the_rescan_is_told_every_file_that_changed():
     watcher._schedule_rescan(5, "/refs/b.png")
     assert called.wait(timeout=5)
     assert calls == [(5, {"/refs/a.png", "/refs/b.png"})]
+
+
+def test_a_renewed_watch_still_reports_what_the_old_one_saw(tmp_path):
+    """A folder whose drive is back gets a new watch. A picture edited just
+    before that is hashed again only if its change is still reported."""
+    calls: list = []
+    called = threading.Event()
+
+    def on_folder_changed(folder_id, paths):
+        calls.append((folder_id, paths))
+        called.set()
+
+    watcher = ReferenceFolderWatcher(
+        on_folder_changed=on_folder_changed, debounce_s=0.5
+    )
+    watcher._observer = _LockedObserver()
+    watcher.watch_folder(5, str(tmp_path))
+    watcher._schedule_rescan(5, "/refs/a.png")
+
+    watcher.unwatch_folder(5, keep_pending=True)
+    watcher.watch_folder(5, str(tmp_path))
+
+    assert len(watcher._observer.unscheduled) == 1
+    assert watcher.watched_ids() == {5}
+    assert called.wait(timeout=5), "the change went with the old watch"
+    assert calls == [(5, {"/refs/a.png"})]
+
+
+def _delete_folder(watcher, folder):
+    folder.rmdir()
+
+
+def _unmount_drive(watcher, folder):
+    """What an unmount leaves on Linux: the kernel drops the watches and says
+    only that. watchdog's own thread for the folder waits on, as if watching."""
+    from watchdog.observers import inotify_c
+
+    (emitter,) = watcher._observer.emitters
+    inotify = emitter._inotify._inotify
+    for wd in list(inotify._wd_for_path.values()):
+        inotify_c.inotify_rm_watch(inotify._inotify_fd, wd)
+
+
+@pytest.mark.parametrize(
+    "end_watch",
+    [
+        _delete_folder,
+        pytest.param(
+            _unmount_drive,
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="inotify is Linux only"
+            ),
+        ),
+    ],
+)
+def test_a_watch_the_system_ended_is_set_up_again(tmp_path, end_watch):
+    """A drive unplugged and plugged in again between two scans: nothing saw it
+    missing, and its folder was not watched again until a restart."""
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    calls: list = []
+    called = threading.Event()
+
+    def on_folder_changed(folder_id, paths):
+        calls.append((folder_id, paths))
+        called.set()
+
+    watcher = ReferenceFolderWatcher(
+        on_folder_changed=on_folder_changed, debounce_s=0.1
+    )
+    watcher.start()
+    try:
+        watcher.watch_folder(5, str(folder))
+        assert watcher.watched_ids() == {5}
+
+        end_watch(watcher, folder)
+        deadline = time.monotonic() + 5
+        while watcher.watched_ids() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert watcher.watched_ids() == set()
+
+        folder.mkdir(exist_ok=True)
+        watcher.watch_folder(5, str(folder))
+        assert watcher.watched_ids() == {5}
+        (folder / "new.png").write_bytes(b"a picture")
+        assert called.wait(timeout=5), "the folder's changes are still not seen"
+        assert calls == [(5, {str(folder / "new.png")})]
+    finally:
+        watcher.stop()

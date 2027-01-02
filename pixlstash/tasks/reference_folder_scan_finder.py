@@ -10,7 +10,7 @@ row, so its schedule lives on this finder rather than in a column.
 import os
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from sqlmodel import Session, select
 
@@ -65,6 +65,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         revoke_removed=None,
         open_picture=None,
         own_folders=None,
+        watch_folder: Callable[[int, str, bool], None] | None = None,
     ) -> None:
         """Initialize the finder.
 
@@ -82,6 +83,9 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             own_folders: Returns PixlStash's own folders (``Vault.own_folders``);
                 a reference folder that leads into or holds one is not scanned.
                 ``None`` protects only *image_root*.
+            watch_folder: ``Vault.watch_reference_folder``, asked before each
+                scan, so a folder that had no watch, or whose watch ended with
+                its drive, gets one. ``None`` leaves the watches alone.
         """
         super().__init__()
         self._db = database
@@ -103,6 +107,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         # timer threads, read from the planner's.
         self._changed_files: dict[int | None, set[str]] = {}
         self._changed_files_lock = threading.Lock()
+        self._watch_folder = watch_folder
 
     def mark_root_due(self) -> None:
         """Ask for the library root to be rescanned on the next planning cycle."""
@@ -222,8 +227,13 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
 
             # If a folder previously failed mount/access checks, reflect that
             # recovery immediately in UI while it waits for the scan task.
-            if rf.status == ReferenceFolderStatus.MOUNT_ERROR:
+            recovered = rf.status == ReferenceFolderStatus.MOUNT_ERROR
+            if recovered:
                 self._mark_pending_mount(rf.id)
+            # Watched before the scan reads it, so no change falls between. This
+            # does nothing for a folder whose watch is still running.
+            if self._watch_folder is not None:
+                self._watch_folder(rf.id, rf.folder, recovered)
 
             return ReferenceFolderScanTask(
                 database=self._db,

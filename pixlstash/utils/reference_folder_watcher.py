@@ -113,7 +113,7 @@ class ReferenceFolderWatcher:
         """Begin watching *resolved_path* for the given *folder_id*.
 
         No-ops if *resolved_path* is not a directory or if the folder is
-        already being watched.
+        already being watched. A watch the system has ended is replaced.
 
         Args:
             folder_id: Primary key of the :class:`~pixlstash.db_models.reference_folder.ReferenceFolder`.
@@ -128,7 +128,8 @@ class ReferenceFolderWatcher:
             )
             return
         with self._lock:
-            if folder_id in self._watches:
+            ended = self._watches.get(folder_id)
+            if folder_id in self._watches and not self._has_ended(ended):
                 return
             # Reserve the id so a concurrent caller cannot schedule it twice.
             self._watches[folder_id] = None
@@ -146,6 +147,8 @@ class ReferenceFolderWatcher:
         # same moment (seen as a hung library switch, `_start_existing_folder_
         # watches` waiting forever).
         try:
+            if ended is not None:
+                self._observer.unschedule(ended)
             watch = self._observer.schedule(handler, resolved_path, recursive=True)
         except Exception:
             with self._lock:
@@ -168,24 +171,48 @@ class ReferenceFolderWatcher:
         )
 
     def watched_ids(self) -> set[int | None]:
-        """The folder ids with a watch scheduled right now."""
+        """The folder ids with a watch that is running right now."""
         with self._lock:
-            return {fid for fid, watch in self._watches.items() if watch is not None}
+            return {
+                fid
+                for fid, watch in self._watches.items()
+                if watch is not None and not self._has_ended(watch)
+            }
 
-    def unwatch_folder(self, folder_id: int | None) -> None:
+    def unwatch_folder(self, folder_id: int | None, keep_pending: bool = False) -> None:
         """Stop watching the directory for *folder_id*.
 
         Args:
             folder_id: Primary key of the reference folder to stop watching.
+            keep_pending: Still report the changes seen so far. For a folder
+                that stays registered and only its watch has to go.
         """
         with self._lock:
             watch = self._watches.pop(folder_id, None)
-            timer = self._timers.pop(folder_id, None)
+            timer = None if keep_pending else self._timers.pop(folder_id, None)
             if timer:
                 timer.cancel()
         # Outside our lock, for the reason given in `watch_folder`.
         if watch:
             self._observer.unschedule(watch)
+
+    def _has_ended(self, watch) -> bool:
+        """Whether the system ended *watch*, as it does when the folder goes.
+
+        Asks watchdog's threads, not the disk. A deleted folder ends the watch's
+        own thread. A drive unmounted on Linux ends only the one that reads
+        inotify for it, and watchdog reports nothing. Neither comes back when
+        the folder does. ``None``, a watch still being set up, has not ended.
+        """
+        for emitter in self._observer.emitters.copy():
+            if emitter.watch == watch:
+                reader = getattr(emitter, "_inotify", None)
+                return any(
+                    thread.ident is not None and not thread.is_alive()
+                    for thread in (emitter, reader)
+                    if thread is not None
+                )
+        return False
 
     def _schedule_rescan(self, folder_id: int | None, path: str) -> None:
         """Debounce a rescan notification for *folder_id*, which *path* is in."""

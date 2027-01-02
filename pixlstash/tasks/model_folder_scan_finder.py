@@ -250,10 +250,19 @@ class ModelFolderScanFinder(BaseTaskFinder):
             self._watcher.unwatch_folder(gone)
             del self._watched[gone]
         self._unwatchable &= ids
+        running = self._watcher.watched_ids()
         for row in folders:
             folder_id = row["id"]
             if self._watched.get(folder_id, row["path"]) != row["path"]:
                 self._watcher.unwatch_folder(folder_id)
+                del self._watched[folder_id]
+            elif folder_id in self._watched and (
+                folder_id not in running or not os.path.isdir(row["path"])
+            ):
+                # The system ends the watch of a folder that goes (an unplugged
+                # drive), so it needs a new one once it is back, which may be
+                # before this check.
+                self._watcher.unwatch_folder(folder_id, keep_pending=True)
                 del self._watched[folder_id]
             if folder_id in self._watched or folder_id in self._unwatchable:
                 continue

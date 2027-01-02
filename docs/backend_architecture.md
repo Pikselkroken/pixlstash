@@ -7491,6 +7491,13 @@ and updates `file_path` on the existing row instead.
   run) hands them back through `on_task_complete` for the folder's next scan,
   and so does a scan for each file it could not read or whose subfolder it did
   not enter.
+  The system ends a folder's watch when its drive goes, and start-up sets none
+  on a folder it cannot reach. So the finder asks `Vault.watch_reference_folder`
+  for a watch before each scan. That does nothing while the folder's watch runs.
+  It sets a new one if there is none, if the system ended it
+  (`ReferenceFolderWatcher._has_ended` asks watchdog's threads, not the disk),
+  or if the folder was unreachable. The changes the old watch saw are still
+  reported. Both watchers start before the planner, whose finders set watches.
   A row in the scrapheap is left alone, checked at the write: Delete forever
   removes a reference-folder file only while it matches the row's `pixel_sha`,
   so a file saved over a binned one is kept.
@@ -13843,9 +13850,10 @@ hub finder registered in `vault.py`) now keeps every scanned folder
 - **When its watch comes up.** The finder sets the watches up itself, on each
   check, and a folder whose watch has just been set is due: whatever changed
   before the watch existed has no event. That is every folder at start-up (an
-  edit made while PixlStash was closed), a drive that was unplugged and is back,
-  and a folder in the second after it was added, before its watch was set
-  (registration wakes the planner so that second is short).
+  edit made while PixlStash was closed), a drive that was unplugged and is back
+  (each check replaces a watch the system has ended), and a folder in the second
+  after it was added, before its watch was set (registration wakes the planner
+  so that second is short).
 - **On a timer.** PixlStash's own roots (its downloads, InsightFace, the
   HuggingFace cache) are re-declared from their index rather than walked
   (§25.3), on this timer only. A folder whose last finished scan and last handed-out one are

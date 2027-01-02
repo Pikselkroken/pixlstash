@@ -32,6 +32,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     Project,
     ReferenceFolder,
+    ReferenceFolderStatus,
     Tag,
 )
 from pixlstash.db_models.external_move_review import ExternalMoveReview
@@ -92,6 +93,11 @@ def server():
             # detach_finders() edits the planner's structures under its own lock,
             # so this is safe against the loop thread running right now.
             srv.vault._work_planner.detach_finders(_CONFLICTING_FINDERS)
+            # The scan finder has a folder watched, and a file changed in a
+            # watched folder makes that folder due. A later test would then be
+            # handed the scan of an earlier test's folder.
+            srv.vault._ref_folder_watcher.stop()
+            srv.vault._ref_folder_watcher = None
             yield srv
 
 
@@ -2805,3 +2811,79 @@ def test_the_purge_sweep_looks_at_the_disk_before_its_write_not_in_it(
 
     assert looked_from, "no look at the path was recorded"
     assert writer not in looked_from, "the sweep looked at the disk inside its write"
+
+
+class _RecordingWatcher:
+    """Notes what the vault asks its folder watcher for."""
+
+    def __init__(self):
+        self.watched = []
+        self.unwatched = []
+
+    def watch_folder(self, folder_id, path):
+        self.watched.append((folder_id, path))
+
+    def unwatch_folder(self, folder_id, keep_pending=False):
+        # With how many watches were set by then, so a test sees the order.
+        self.unwatched.append((folder_id, len(self.watched), keep_pending))
+
+
+def test_a_reference_folder_is_watched_again_once_its_drive_is_back(
+    server, tmp_path, monkeypatch
+):
+    """The watch is asked for before every scan, which does nothing while one
+    runs. A folder that was unreachable gets a new one.
+
+    Wrong if a folder missing at start-up, or gone and back since, has no new
+    watch when it is scanned; or if a watch that could not be renewed once is
+    never asked for again.
+    """
+    folder_dir = str(tmp_path / "drive" / "photos")
+    folder_id = _make_folder(server, folder_dir)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    watcher = _RecordingWatcher()
+    monkeypatch.setattr(server.vault, "_ref_folder_watcher", watcher)
+
+    def scan_offered(status):
+        def make_due(session: Session):
+            row = session.get(ReferenceFolder, folder_id)
+            row.status = status
+            row.last_scanned = None
+            session.commit()
+
+        server.vault.db.run_task(make_due)
+        task = finder.find_task()
+        return task is not None and task.params["folder_id"] == folder_id
+
+    watch = (folder_id, folder_dir)
+    try:
+        # Back before any scan saw it missing: start-up left it without a watch.
+        assert scan_offered(ReferenceFolderStatus.ACTIVE)
+        assert (watcher.watched, watcher.unwatched) == ([watch], [])
+
+        os.rmdir(folder_dir)
+        assert not scan_offered(ReferenceFolderStatus.ACTIVE)
+        os.mkdir(folder_dir)
+        assert scan_offered(ReferenceFolderStatus.MOUNT_ERROR)
+        assert watcher.unwatched == [(folder_id, 1, True)], (
+            "the old watch goes first, and the changes it saw are still reported"
+        )
+        assert watcher.watched == [watch, watch]
+
+        with monkeypatch.context() as broken:
+
+            def unwatch_fails(folder_id, keep_pending=False):
+                raise OSError("the old watch could not be closed")
+
+            broken.setattr(watcher, "unwatch_folder", unwatch_fails)
+            assert scan_offered(ReferenceFolderStatus.MOUNT_ERROR)
+        assert watcher.watched == [watch, watch]
+        assert scan_offered(ReferenceFolderStatus.ACTIVE)
+        assert watcher.watched == [watch, watch, watch], "asked again"
+    finally:
+        # Not left due, or a later test's finder would take this folder first.
+        def settle(session: Session):
+            session.get(ReferenceFolder, folder_id).last_scanned = time.time()
+            session.commit()
+
+        server.vault.db.run_task(settle)
