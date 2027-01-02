@@ -742,6 +742,7 @@
                   :count="stackTabOf(img).count"
                   :position="stackTabOf(img).position"
                   :hue="getStackMatHue(img)"
+                  :expanded="isStackExpandedForImage(img)"
                   @activate="toggleStackExpand(img)"
                   @mouseenter.stop="prefetchStackMembers(img)"
                 />
@@ -3767,9 +3768,7 @@ async function removeFromGroup() {
     // The pictures are restored from here on: a fault in the grid's own
     // update must not report the restore as failed.
     try {
-      allGridImages.value = allGridImages.value.filter(
-        (img) => !pictureIds.includes(img.id),
-      );
+      takeOutOfGrid((img) => pictureIds.includes(img.id));
       selectedImageIds.value = [];
       clearFaceSelection();
       lastSelectedImageId.value = null;
@@ -3822,9 +3821,7 @@ async function removeFromGroup() {
       .finally(() => {
         if (pictureIds.length) {
           // Remove affected images from grid immediately
-          allGridImages.value = allGridImages.value.filter(
-            (img) => !pictureIds.includes(img.id),
-          );
+          takeOutOfGrid((img) => pictureIds.includes(img.id));
         }
         selectedImageIds.value = [];
         clearFaceSelection();
@@ -3962,9 +3959,7 @@ async function removeFromGroup() {
       }
 
       // Optimistic grid update: remove everything that left the set.
-      allGridImages.value = allGridImages.value.filter(
-        (img) => !left.has(String(img?.id)),
-      );
+      takeOutOfGrid((img) => left.has(String(img?.id)));
       if (refused) throw refused.reason;
     } catch (err) {
       console.error("Failed to remove pictures from set", err);
@@ -7575,6 +7570,8 @@ const {
   getStackMatHue,
   getStackCardColor,
   isStackExpandedForImage,
+  setGridIndices,
+  keepingCursor,
   rebuildGridImagesFromLastFetch,
   reloadStackMembers,
   rereadHeldStacks,
@@ -7618,6 +7615,8 @@ const {
     loadFoldsStacks,
     imagesLoading,
     dragSourceImageIds,
+    cursorIdx,
+    isGhosted: isGridIndexGhosted,
   },
   props,
   emit,
@@ -8056,10 +8055,10 @@ function reorderStackByScore(stackIndex) {
     }
     result.push(item);
   }
-  for (let i = 0; i < result.length; i += 1) {
-    result[i].idx = i;
-  }
-  allGridImages.value = result;
+  keepingCursor(() => {
+    setGridIndices(result);
+    allGridImages.value = result;
+  });
   invalidateVisibleThumbnailRanges();
 }
 
@@ -10357,6 +10356,21 @@ function withoutRemovedRows(rows, isRemoved, members, heldBefore) {
 }
 
 /**
+ * Take pictures out of the drawn grid. The tiles after a removed one move up,
+ * so they get their new index, and the keyboard cursor, a grid index, is moved
+ * with its picture.
+ *
+ * @param {(img: Object) => boolean} isLeaving
+ */
+function takeOutOfGrid(isLeaving) {
+  keepingCursor(() => {
+    const kept = rawRows(allGridImages.value).filter((img) => !isLeaving(img));
+    setGridIndices(kept);
+    allGridImages.value = kept;
+  }, isLeaving);
+}
+
+/**
  * Remove images by ID (for event-driven removal).
  *
  * @param {Array<string|number|Object>} imageIds
@@ -10373,9 +10387,7 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
   );
   noteImagesRemoved(dIds);
   const removeId = (img) => dIds.has(getPictureId(img?.id));
-  allGridImages.value = rawRows(allGridImages.value).filter(
-    (img) => !removeId(img),
-  );
+  takeOutOfGrid(removeId);
   const heldBefore = expandedStackMembers.value;
   const nextMembers = new Map();
   for (const [stackId, entry] of heldBefore.entries()) {

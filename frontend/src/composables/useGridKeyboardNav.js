@@ -14,6 +14,7 @@ import { FAVOURITE_KEY } from "../stores/useFavouritesStore";
 import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { bareDigit } from "../utils/shortcutKeys";
 import { focusedControlOwnsKey, hasNativeCopyContext } from "../utils/dom.js";
+import { firstTileForCursor } from "../utils/gridAccessibility.js";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
 
 /** The keys a menu moves between its rows and into and out of a submenu. */
@@ -171,13 +172,12 @@ export function useGridKeyboardNav(
    * @returns {number|null} null when there is none (leave the cursor put).
    */
   function skipGhosts(index, step) {
-    const total = allGridImages.value.length;
-    if (index == null || index < 0 || index >= total) return null;
-    const direction = step < 0 ? -1 : 1;
-    for (let i = index; i >= 0 && i < total; i += direction) {
-      if (!isGhosted(i)) return i;
-    }
-    return null;
+    return firstTileForCursor(
+      index,
+      step,
+      allGridImages.value.length,
+      isGhosted,
+    );
   }
 
   /** Drop ghosted ids from a selection about to be committed. */

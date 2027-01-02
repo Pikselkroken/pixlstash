@@ -17,6 +17,21 @@ export function pictureGridLabel(image, { video = false } = {}) {
 }
 
 /**
+ * The first tile at or after `index`, travelling in `step`, that the keyboard
+ * cursor can rest on: undo ghosts are skipped, because keys do nothing there.
+ *
+ * @returns {number|null} null when there is none.
+ */
+export function firstTileForCursor(index, step, total, isGhosted) {
+  if (index == null || index < 0 || index >= total) return null;
+  const direction = step < 0 ? -1 : 1;
+  for (let i = index; i >= 0 && i < total; i += direction) {
+    if (!isGhosted(i)) return i;
+  }
+  return null;
+}
+
+/**
  * Roving-tabindex rule for a virtualized grid: one operable rendered tile is in
  * the document tab order, while placeholders and undo ghosts remain inert.
  */

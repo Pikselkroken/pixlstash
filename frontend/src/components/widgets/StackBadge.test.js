@@ -152,8 +152,8 @@ describe("StackBadge: as a disclosure trigger", () => {
     ).toBe("true");
   });
 
-  // On the grid the press jumps or expands the tile itself; claiming to be a
-  // disclosure there would be a lie, so the attribute is absent by default.
+  // Where the press jumps or selects, claiming to be a disclosure would be a
+  // lie, so the attribute is absent by default.
   it("publishes none where the press is not a disclosure", () => {
     expect(
       mountBadge({ count: 4 })
@@ -336,6 +336,19 @@ describe("StackBadge - the picture grid's stack tab", () => {
       );
       expect(badge.classes()).not.toContain("sbadge--tab");
       expect(badge.attributes("style")).toBeUndefined();
+    }
+  });
+
+  it("says whether its stack is open and keeps its colour", () => {
+    // The tab opens and closes its stack in the grid. It wears the same label
+    // either way, so only aria-expanded tells a screen reader which.
+    for (const expanded of [false, true]) {
+      const badge = mountBadge({ count: 5, hue: 295, expanded }).get(
+        '[data-testid="stack-badge"]',
+      );
+      expect(badge.attributes("aria-expanded")).toBe(String(expanded));
+      expect(badge.classes()).toContain("sbadge--tab");
+      expect(badge.attributes("style")).toContain("--stack-hue: 295");
     }
   });
 
