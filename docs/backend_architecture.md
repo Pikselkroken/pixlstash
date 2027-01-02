@@ -16230,7 +16230,11 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   does, with `PreviewImage` outputs, so only the finished picture is imported
   (`_import_output_images`) and filed as a still take; a scene deleted
   meanwhile keeps nothing. Everything but the
-  renders runs on the CPU. The body model's packages (anny, roma, trimesh,
+  renders runs on the CPU. The face edit is told "no glasses" only when the
+  head picture it is given shows none and the person's words name none. The
+  freckles' face parser reads the picture (`face_parser.shows_glasses`); when
+  it cannot, the edit is told nothing about glasses and the shoot leaves a
+  note. The body model's packages (anny, roma, trimesh,
   warp-lang, rtmlib) are not dependencies: `POST /studio/figures/install`
   (`LOOPBACK_OWNER_ONLY`) pip-installs them, wheels only, hash-pinned,
   `--no-deps`, into a folder per pin set under the user data dir, which
