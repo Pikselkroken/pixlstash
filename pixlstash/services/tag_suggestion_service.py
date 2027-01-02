@@ -33,6 +33,7 @@ from pixlstash.services.set_lock_service import (
     locked_picture_id_subquery,
     locked_picture_ids,
 )
+from pixlstash.utils.service.anomaly_thresholds import load_tagger_labels
 from pixlstash.utils.service.filter_helpers import (
     fetch_tag_review_scope_picture_ids,
 )
@@ -48,7 +49,9 @@ from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
 from pixlstash.utils.service.tag_prediction_utils import (
+    model_knows_tag,
     recompute_anomaly_tag_uncertainty,
+    tags_scored_by_model,
 )
 
 if TYPE_CHECKING:
@@ -233,33 +236,53 @@ def get_tagger_confidences(
     if not pids or not tagset:
         return {}
 
-    def _fetch(session: Session) -> dict[tuple[int, str], float]:
-        prediction_scope = scope_id_subquery(
-            session, pids, name="_pixlstash_review_prediction_picture_ids"
-        )
-        rows = session.exec(
-            select(
-                TagPrediction.picture_id,
-                TagPrediction.tag,
-                TagPrediction.confidence,
-                TagPrediction.predicted_at,
-            ).where(
-                TagPrediction.picture_id.in_(prediction_scope),
-                TagPrediction.tag.in_(tagset),
-            )
-        ).all()
-        best: dict[tuple[int, str], tuple[float, object]] = {}
-        for pid, tag, conf, predicted_at in rows:
-            key = (pid, tag)
-            prev = best.get(key)
-            # Prefer the most recent prediction (newest model wins).
-            if prev is None or (
-                predicted_at is not None and (prev[1] is None or predicted_at > prev[1])
-            ):
-                best[key] = (conf, predicted_at)
-        return {k: v[0] for k, v in best.items()}
+    tagger_labels = load_tagger_labels(vault.get_pixlstash_tagger_meta_path())
+    return vault.db.run_immediate_read_task(
+        _latest_confidences, pids, tagset, tagger_labels
+    )
 
-    return vault.db.run_immediate_read_task(_fetch)
+
+def _latest_confidences(
+    session: Session, pids: list[int], tags: list[str], tagger_labels: frozenset[str]
+) -> dict[tuple[int, str], float]:
+    """Latest tagger confidence per ``(picture_id, tag)``.
+
+    A pair is left out when its score is only the 0.0 the tagger stores for a
+    tag it does not know.
+    """
+    if not pids:
+        return {}
+    prediction_scope = scope_id_subquery(
+        session, pids, name="_pixlstash_review_prediction_picture_ids"
+    )
+    rows = session.exec(
+        select(
+            TagPrediction.picture_id,
+            TagPrediction.tag,
+            TagPrediction.confidence,
+            TagPrediction.predicted_at,
+            TagPrediction.model_version,
+        ).where(
+            TagPrediction.picture_id.in_(prediction_scope),
+            TagPrediction.tag.in_(tags),
+        )
+    ).all()
+    best: dict[tuple[int, str], tuple[float, object, str]] = {}
+    for pid, tag, conf, predicted_at, version in rows:
+        key = (pid, tag)
+        prev = best.get(key)
+        # Prefer the most recent prediction (newest model wins).
+        if prev is None or (
+            predicted_at is not None and (prev[1] is None or predicted_at > prev[1])
+        ):
+            best[key] = (conf, predicted_at, version)
+    zero_tags = {tag for (_, tag), (conf, _, _) in best.items() if conf <= 0}
+    scored = tags_scored_by_model(session, zero_tags)
+    return {
+        (pid, tag): conf
+        for (pid, tag), (conf, _, version) in best.items()
+        if conf > 0 or model_knows_tag(version, tag, scored, tagger_labels)
+    }
 
 
 def _apply_writeback(session: Session, suggestion: TagSuggestion) -> None:
@@ -571,24 +594,6 @@ def reopen_suggestion(
     return vault.db.run_task(_reopen)
 
 
-def _confidence_map(session: Session, pids: list[int], tag: str) -> dict[int, float]:
-    """Latest tagger confidence per picture id for one tag."""
-    if not pids:
-        return {}
-    best: dict[int, tuple[float, object]] = {}
-    for pid, c, at in session.exec(
-        select(
-            TagPrediction.picture_id,
-            TagPrediction.confidence,
-            TagPrediction.predicted_at,
-        ).where(TagPrediction.picture_id.in_(pids), TagPrediction.tag == tag)
-    ).all():
-        prev = best.get(pid)
-        if prev is None or (at is not None and (prev[1] is None or at > prev[1])):
-            best[pid] = (c, at)
-    return {pid: v[0] for pid, v in best.items()}
-
-
 def _decision(
     left_conf: float | None, right_conf: float | None
 ) -> tuple[str | None, float]:
@@ -743,6 +748,8 @@ def bulk_accept(
     ``origin_client_id`` is the reviewing tab's ``X-Client-Id``.
     """
 
+    tagger_labels = load_tagger_labels(vault.get_pixlstash_tagger_meta_path())
+
     def _bulk(session: Session) -> dict:
         q = select(TagSuggestion).where(
             TagSuggestion.status == "PENDING", TagSuggestion.tag == tag
@@ -760,7 +767,12 @@ def bulk_accept(
             ids.add(r.picture_id)
             if r.twin_picture_id is not None:
                 ids.add(r.twin_picture_id)
-        conf_map = _confidence_map(session, sorted(ids), tag)
+        conf_map = {
+            pid: conf
+            for (pid, _), conf in _latest_confidences(
+                session, sorted(ids), [tag], tagger_labels
+            ).items()
+        }
         # A row whose suspect OR twin is frozen by a locked set is skipped (and
         # reported), not applied - resolving writes Tag + ledger on both. Computed
         # once for the whole batch; used by dry-run and apply alike so their

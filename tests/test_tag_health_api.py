@@ -31,7 +31,9 @@ from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.db_models.tagger_run import TaggerRun
 from pixlstash.server import Server
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.quality.anomaly_penalty import DEFAULT_TAG_PRECISION
+from pixlstash.utils.service.label_ledger import record_human_label
 from tests.utils import seed_likeness_stable, upload_pictures_and_wait
 
 API = "/api/v1"
@@ -703,6 +705,92 @@ def test_tag_health_has_model_false_for_out_of_vocabulary_tags():
         assert rows["stale_tag"]["has_model"] is False
         # No prediction at all → out of vocabulary.
         assert rows["no_pred_tag"]["has_model"] is False
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_tag_health_a_placeholder_score_is_not_the_models_opinion(
+    tmp_path, monkeypatch
+):
+    """The tagger stores 0.0 for a tag on the picture it gave no score. For a
+    trigger word it never scores, that must not read as "wrong", as a dispute
+    with the person who confirmed it, or as a tag it knows. For a tag it does
+    know, 0.0 still means it saw nothing here, even when no picture ever scored
+    high enough to be stored."""
+    temp_dir, client, server = _setup()
+    try:
+        meta_path = tmp_path / "meta.json"
+        meta_path.write_text(json.dumps({"labels": ["rare_label"]}))
+        monkeypatch.setattr(
+            server.vault, "get_pixlstash_tagger_meta_path", lambda: str(meta_path)
+        )
+        p_scored = _upload_named(client)
+        p_plain = _upload_named(client)
+        p_confirmed = _upload_named(client)
+        p_deleted = _upload_named(client)
+        tags = ("ohwx", "scored", "rare label")
+
+        def seed(session):
+            live = (p_scored, p_plain, p_confirmed)
+            for pid in live:
+                for tag in tags:
+                    session.add(Tag(picture_id=pid, tag=tag))
+            TagTask._write_predictions_from_tags(
+                session,
+                {
+                    p_scored: {"scored": 0.9},
+                    p_plain: {"other": 0.5},
+                    p_confirmed: {"other": 0.5},
+                    # A deleted picture teaches the board nothing about the tag.
+                    p_deleted: {"ohwx": 0.9},
+                },
+                {pid: set(tags) for pid in live} | {p_deleted: set()},
+                "v_new",
+            )
+            for tag in tags:
+                record_human_label(session, p_confirmed, tag, "POS")
+            session.get(Picture, p_deleted).deleted = True
+            session.commit()
+
+        def signals():
+            rows = {r["tag"]: r for r in _rebuild_and_wait(client)["rows"]}
+            keys = ("has_model", "est_wrong", "model_disputes")
+            return {tag: [rows[tag][k] for k in keys] for tag in tags}
+
+        server.vault.db.run_task(seed)
+        assert signals() == {
+            "ohwx": [False, 0, 0],
+            "scored": [True, 1, 1],
+            "rare label": [True, 2, 1],
+        }
+
+        def seed_other_tagger(session):
+            session.add(
+                TagPrediction(
+                    picture_id=p_plain,
+                    tag="ohwx man",
+                    confidence=0.5,
+                    model_version="other@v1",
+                    predicted_at=datetime.now(timezone.utc) + timedelta(hours=1),
+                )
+            )
+            row = session.exec(
+                select(TagPrediction).where(
+                    TagPrediction.picture_id == p_plain, TagPrediction.tag == "ohwx"
+                )
+            ).one()
+            row.confidence, row.model_version = 0.5, "other@v1"
+            session.commit()
+
+        # Another tagger that does know "ohwx" is now the current one. The
+        # confirmed picture still holds the first tagger's 0.0 for it, which is
+        # still no opinion, while its 0.0 for the tags it knows still is one.
+        server.vault.db.run_task(seed_other_tagger)
+        assert signals() == {
+            "ohwx": [True, 0, 0],
+            "scored": [False, 0, 1],
+            "rare label": [False, 0, 1],
+        }
     finally:
         _teardown(temp_dir, server)
 

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from datetime import datetime, timezone
 
 import numpy as np
+import pytest
 from sqlalchemy import event as sa_event
 from sqlalchemy import insert as sa_insert
 from sqlalchemy import update as sa_update
@@ -514,6 +515,43 @@ def test_bulk_accept_skips_when_tagger_contradicts_neighbour():
         # Labels untouched; the pair is left for human review.
         assert _has_tag(client, suspect, "malformed hand")
         assert not _has_tag(client, twin, "malformed hand")
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+@pytest.mark.parametrize(
+    ("tag", "confidence", "count"),
+    [
+        pytest.param("ohwx", None, 0, id="invented"),
+        pytest.param("rare label", 0.0, 1, id="known"),
+    ],
+)
+def test_a_placeholder_score_is_no_vote_on_a_card(
+    tmp_path, monkeypatch, tag, confidence, count
+):
+    """The tagger stores 0.0 for a tag it gave no score. Wrong if a card, or the
+    bulk action, reads that as "the tag is not here" for a tag it never learned."""
+    temp_dir, client, server = _setup()
+    try:
+        meta_path = tmp_path / "meta.json"
+        meta_path.write_text(json.dumps({"labels": ["rare_label"]}))
+        monkeypatch.setattr(
+            server.vault, "get_pixlstash_tagger_meta_path", lambda: str(meta_path)
+        )
+        suspect, twin, _sid = _seed_pair(client, server, tag, "remove")
+        _seed_prediction(server, suspect, tag, 0.0)
+        _seed_prediction(server, twin, tag, 0.0)
+
+        (card,) = client.get("/tag_suggestions").json()
+        assert card["tagger_confidence"] == confidence
+        assert card["twin_tagger_confidence"] == confidence
+        would_resolve = client.post(
+            "/tag_suggestions/bulk-accept",
+            json={"tag": tag, "min_combined": 0.9, "dry_run": True},
+        ).json()
+        assert would_resolve["count"] == count
     finally:
         server.close()
         temp_dir.cleanup()

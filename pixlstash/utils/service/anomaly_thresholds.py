@@ -85,6 +85,30 @@ def load_raw_label_thresholds(meta_path: str | None) -> dict[str, float]:
         return {}
 
 
+def load_tagger_labels(meta_path: str | None) -> frozenset[str]:
+    """Load every label the PixlStash tagger can score from its meta JSON.
+
+    Args:
+        meta_path: Path to the tagger meta JSON file, or None.
+
+    Returns:
+        The sanitised labels, or an empty set if the file cannot be read.
+    """
+    if not meta_path:
+        return frozenset()
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            labels = json.load(f).get("labels") or []
+        return frozenset(sanitise_tag(label) or label for label in labels)
+    except Exception:
+        logger.warning(
+            "load_tagger_labels: failed to read %r; returning no labels",
+            meta_path,
+            exc_info=True,
+        )
+        return frozenset()
+
+
 def resolve_anomaly_apply_thresholds(vault) -> dict[str, float]:
     """Return the confidence gate the scorer must apply, for every anomaly tag.
 
