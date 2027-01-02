@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import io
 import os
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -132,6 +133,17 @@ def _wait_for_import_task(client, task_id, timeout_s=30):
             return last
         time.sleep(0.1)
     raise AssertionError(f"Import task {task_id} did not finish: {last}")
+
+
+def _wait_until(condition, timeout_s=10) -> bool:
+    """Whether *condition* holds within *timeout_s*: work an import leaves to
+    run after it reports done."""
+    deadline = time.time() + timeout_s
+    while not condition():
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _one_shot_import(client, files):
@@ -1300,4 +1312,47 @@ def test_one_shot_import_leaves_no_face_watcher_behind(owner_server, monkeypatch
 
     assert status["imported_count"] == 1, status
     assert srv.vault._planner_watchers == {}
-    assert srv.vault._engine is not None
+    assert _wait_until(lambda: srv.vault._engine is not None)
+
+
+def test_an_import_is_filed_and_done_before_the_engine_is_built(
+    owner_server, monkeypatch, caplog
+):
+    """Filing the new pictures and reporting the import done need no engine,
+    so neither waits on its build, which can take minutes and can fail. A
+    build that fails is logged and leaves the import completed and filed."""
+    srv, client = owner_server
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    release = threading.Event()
+    build_failed = threading.Event()
+
+    def _slow_failing_build():
+        release.wait(10)
+        build_failed.set()
+        raise RuntimeError("test-engine-build-failed")
+
+    monkeypatch.setattr(srv.vault, "_create_engine", _slow_failing_build)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", ("test-slow-engine.png", _png_bytes((5, 55, 155)), "image/png"))
+        ],
+    )
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    try:
+        status = _wait_for_import_task(client, task_id)
+        assert (status["status"], build_failed.is_set()) == ("completed", False)
+    finally:
+        release.set()
+
+    assert _wait_until(lambda: "test-engine-build-failed" in caplog.text)
+    r = client.get(f"{API}/pictures/import/status", params={"task_id": task_id})
+    assert r.status_code == 200, r.text
+    filed = srv.vault.db.run_task(
+        lambda session: list(session.exec(select(Picture.imported_at)).all())
+    )
+    assert (r.json()["status"], [at is not None for at in filed]) == (
+        "completed",
+        [True],
+    )

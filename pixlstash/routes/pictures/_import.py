@@ -1142,13 +1142,6 @@ def register_routes(router, server):
 
                 if all_imported_ids:
                     _mark_stage("finalizing_import_context")
-                    # The workers find the new pictures themselves. A vault can
-                    # lack an engine (a library switch whose build failed keeps
-                    # the library open), and its model workers stay idle until
-                    # one is built, so an import that brought pictures in
-                    # builds it.
-                    if new_pictures:
-                        vault.ensure_ready()
 
                     def apply_import_context(
                         session,
@@ -1237,6 +1230,27 @@ def register_routes(router, server):
                 server.import_tasks[task_id]["status"] = "completed"
                 server.import_tasks[task_id]["stage"] = "completed"
                 logger.info("Import task completed: task_id=%s", task_id)
+                # The workers find the new pictures themselves. A vault can
+                # lack an engine (a library switch whose build failed keeps
+                # the library open), and its model workers stay idle until
+                # one is built, so an import that brought pictures in builds
+                # it, once they are filed and the import is done: the build
+                # can take minutes and can fail, and neither step needs it.
+                if new_pictures:
+                    try:
+                        vault.ensure_ready()
+                    except Exception:
+                        logger.exception(
+                            "Import task %s: could not build the inference "
+                            "engine; the new pictures wait for tagging, "
+                            "descriptions, faces and embeddings until one is "
+                            "built",
+                            task_id,
+                        )
+                    else:
+                        # The announcements woke the planner before there
+                        # was an engine to run its work.
+                        vault.wake()
             except Exception as exc:
                 server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                     time.time() * 1000
