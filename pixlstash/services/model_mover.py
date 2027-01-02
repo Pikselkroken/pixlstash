@@ -115,7 +115,12 @@ from typing import Callable, Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
+from pixlstash.services.model_folder_scanner import (
+    STATE_MISSING,
+    STATE_PRESENT,
+    STATE_REMOVED,
+    TAKEN_FROM_KINDS,
+)
 from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.path_utils import (
     is_junction,
@@ -143,6 +148,11 @@ _REMOVING_SUFFIX = ".pixlstash-removing"
 # The same 10 % headroom the picture import uses. A destination filled to the
 # last byte is a destination that cannot be written to again.
 _SPACE_HEADROOM = 1.1
+
+# The states of a row that outlived its file: a scan read the folder without
+# finding it, or *Keep one copy* deleted it. No scan deletes such a row, so it
+# must not keep the file's name from the next file.
+GONE_STATES = (STATE_MISSING, STATE_REMOVED)
 
 STATUS_MOVED = "moved"
 STATUS_COPIED = "copied"
@@ -568,6 +578,48 @@ def unlink_source(
             exc_info=True,
         )
     return False
+
+
+def still_listed_message(relpath: str) -> str:
+    """Why a name no file holds is refused, and what helps."""
+    return (
+        f"{relpath} is still listed in the destination folder, but the file "
+        "cannot be found there. If it is on a drive that is not connected, "
+        "connect the drive. If you just deleted it, try again in a moment, when "
+        "PixlStash has looked at the folder again."
+    )
+
+
+def is_still_listed(hub: HubDatabase, folder_id: int, relpath: str) -> bool:
+    """Whether a row keeps a name that no file holds.
+
+    A row in :data:`GONE_STATES` does not. Any other row is about a file nobody
+    could look at yet: its drive is not connected, or it was deleted after the
+    last scan, which the next one settles.
+    """
+    return (
+        hub.fetchone(
+            "SELECT 1 FROM model_file WHERE model_folder_id = ? AND relpath = ? "
+            "AND state NOT IN (?, ?)",
+            (folder_id, relpath, *GONE_STATES),
+        )
+        is not None
+    )
+
+
+def drop_gone_row(conn: sqlite3.Connection, folder_id: int, relpath: str) -> None:
+    """Free the key of a file that is gone, in the transaction that takes it.
+
+    The row can be another model's. That model keeps its own row, with its name,
+    stack, trigger words and pictures, and loses only the note of where a file
+    used to be; the scanner takes such a row over for a file it finds, too. A
+    row in any other state stays, so the caller's write still fails on it.
+    """
+    conn.execute(
+        "DELETE FROM model_file WHERE model_folder_id = ? AND relpath = ? "
+        "AND state IN (?, ?)",
+        (folder_id, relpath, *GONE_STATES),
+    )
 
 
 def discard_partial(partial: str) -> None:
@@ -1512,28 +1564,17 @@ class ModelMover:
         that follows it takes minutes. :func:`publish_no_clobber` is what makes
         it safe, by refusing at the instant of publication. These two exist to
         refuse *early*, with a message naming the file, and to catch the case the
-        filesystem cannot see at all: a hub row already holding the destination
-        key with no file behind it.
+        filesystem cannot see at all: a hub row about a file nobody could look
+        at (:func:`is_still_listed`). The row of a file that is gone does not
+        refuse; :meth:`_repoint` replaces it.
         """
         if os.path.exists(destination):
             raise MoveRefused(
                 f"{destination_relpath} already exists in the destination "
                 "folder. Nothing was moved."
             )
-        existing = self._hub.fetchone(
-            "SELECT model_id FROM model_file WHERE model_folder_id = ? AND relpath = ?",
-            (destination_folder_id, destination_relpath),
-        )
-        if existing is not None:
-            # A row with no file: stale. Repointing onto its key would violate
-            # UNIQUE(model_folder_id, relpath) at commit time, and when the row
-            # belongs to a different model it would also delete that model's
-            # only known location. Let a rescan clear it instead.
-            raise MoveRefused(
-                f"{destination_relpath} is registered to model "
-                f"{existing['model_id']} in the destination folder. Try again "
-                "once that folder's next scan has caught up."
-            )
+        if is_still_listed(self._hub, destination_folder_id, destination_relpath):
+            raise MoveRefused(still_listed_message(destination_relpath))
 
     # -- execution --------------------------------------------------------
 
@@ -1878,6 +1919,7 @@ class ModelMover:
         now = _utcnow()
         mtime = os.stat(move.destination_path).st_mtime_ns
         with self._hub.transaction() as conn:
+            drop_gone_row(conn, plan.destination_folder_id, move.destination_relpath)
             if delete_source:
                 cursor = conn.execute(
                     "UPDATE model_file SET model_folder_id = ?, relpath = ?, "

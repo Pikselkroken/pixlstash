@@ -14926,6 +14926,16 @@ anything is written:
   space check all use that path. Same-device is decided against the directory
   the file lands in, not the folder root, since a drive can be mounted at a
   subfolder.
+- **The row of a file that is gone does not hold its name.** No scan deletes a
+  `missing` or `removed` row (`GONE_STATES`), so a refusal on it would last for
+  good. A move, a folder move and an import replace it in the transaction that
+  takes its key (`drop_gone_row`), and *Add file* through the scanner's upsert.
+  The import of a run trained longer also passes over such a row when it renames
+  the shelf's older copies.
+  It may be another model's row: that model keeps its `model` row and all its
+  curation. A `present` or `unreachable` row with no file at its path is refused
+  (`is_still_listed`), because only a scan can tell a deleted file from a drive
+  that is not connected.
 
 **The skip rule.** A file is "already there", reported `skipped` and not
 moved, only when it sits **directly in the destination directory**:
@@ -15008,8 +15018,9 @@ parent with `new_name`; there is no rename route for a directory inside a folder
 - **`plan_directory_move` refuses before anything is touched:** the registered
   root (`path: ""`) and a target inside the source (by realpath) are 400; a
   locked folder on either side, a taken name, a missing destination directory,
-  another registered folder inside the source (`path_is_within`), a stale
-  `model_file` row already under the new prefix, and, for a cross-drive
+  another registered folder inside the source (`path_is_within`), a
+  `model_file` row under the new prefix whose file nobody could look for
+  (`present` or `unreachable`; §25.24), and, for a cross-drive
   move, a leftover `.pixlstash-partial` beside the target are 409; a missing source is 404; a
   cross-drive copy that will not fit is 507 (`require_space`, 10 % headroom).
   The new name goes through `refusal_for_folder_name` too. A case-only rename

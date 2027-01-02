@@ -62,12 +62,15 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial,
     discard_publication,
+    drop_gone_row,
     file_digest,
     file_signature,
+    is_still_listed,
     make_folders,
     publish_no_clobber,
     require_as_planned,
     require_space,
+    still_listed_message,
     unlink_source,
 )
 from pixlstash.services.portable_identity import _fsync_directory
@@ -330,14 +333,8 @@ class RunImporter:
                     f"{relpath} already exists in the destination folder. "
                     "Nothing was imported."
                 )
-            if self._hub.fetchone(
-                "SELECT 1 FROM model_file WHERE model_folder_id = ? AND relpath = ?",
-                (destination_folder_id, relpath),
-            ):
-                raise MoveRefused(
-                    f"{relpath} is already registered in the destination folder. "
-                    "Try again once its next scan has caught up."
-                )
+            if is_still_listed(self._hub, destination_folder_id, relpath):
+                raise MoveRefused(still_listed_message(relpath))
             targets[checkpoint.path] = (target, relpath)
         return targets
 
@@ -559,7 +556,8 @@ class RunImporter:
             # ``_resolve_targets``, so a conflict here can only mean a racing
             # writer took it, and ``DO UPDATE`` would repoint *their* row at
             # this file. Let the UNIQUE raise and let ``_import_one`` fail the
-            # file closed.
+            # file closed. Only the row of a file that is gone makes way.
+            drop_gone_row(conn, destination_folder_id, relpath)
             conn.execute(
                 "INSERT INTO model_file (model_id, model_folder_id, relpath, "
                 "state, seen_at, file_mtime) VALUES (?, ?, ?, ?, ?, ?)",

@@ -55,6 +55,7 @@ from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import _LIKE_ESCAPE, STATE_PRESENT
 from pixlstash.services.model_mover import (
+    GONE_STATES,
     PARTIAL_SUFFIX,
     STATUS_CANCELLED,
     STATUS_FAILED,
@@ -64,6 +65,7 @@ from pixlstash.services.model_mover import (
     RepointLost,
     copy_and_digest,
     discard_partial_tree,
+    drop_gone_row,
     file_digest,
     publish_copied_tree,
     refuse_junctions,
@@ -71,6 +73,7 @@ from pixlstash.services.model_mover import (
     require_space,
     resolve_subfolder,
     same_device,
+    still_listed_message,
 )
 from pixlstash.utils.library_layout import refusal_for_folder_name
 from pixlstash.utils.path_utils import path_is_within, require_regular_file
@@ -260,8 +263,9 @@ def plan_directory_move(
         MoveRefused: With the status the route answers: 400 for the registered
             root, a target inside the source, a bad name or path; 404 for a
             missing source; 409 for a locked folder, a taken name, a missing
-            destination, a registered folder inside the source or a stale row
-            at the target; 507 when a cross-drive copy would not fit.
+            destination, a registered folder inside the source or a row at the
+            target whose file nobody could look for; 507 when a cross-drive
+            copy would not fit.
     """
     source_folder = model_folder_row(hub, folder_id, "source")
     source_subpath, source_path = resolve_subfolder(source_folder["path"], subpath)
@@ -317,13 +321,11 @@ def plan_directory_move(
                 status_code=409,
             )
 
-    stale = rows_under(hub.fetchall, destination_folder_id, new_subpath)
-    if stale:
-        raise MoveRefused(
-            f"{stale[0]['relpath']} is still registered in the destination with "
-            "no folder behind it. Try again once that folder's next scan has caught up.",
-            status_code=409,
-        )
+    # The rows of files that are gone do not refuse; :func:`_repoint` replaces
+    # the ones whose names it needs.
+    for row in rows_under(hub.fetchall, destination_folder_id, new_subpath):
+        if row["state"] not in GONE_STATES:
+            raise MoveRefused(still_listed_message(row["relpath"]), status_code=409)
 
     catalogued = [
         CataloguedFile(
@@ -385,12 +387,14 @@ def _repoint(hub: HubDatabase, plan: DirectoryMovePlan) -> int:
         )
         for row in rows:
             relpath = row["relpath"]
+            new_relpath = new_prefix + relpath[len(old_prefix) :]
+            drop_gone_row(conn, plan.destination_folder_id, new_relpath)
             cursor = conn.execute(
                 "UPDATE model_file SET model_folder_id = ?, relpath = ? "
                 "WHERE model_folder_id = ? AND relpath = ?",
                 (
                     plan.destination_folder_id,
-                    new_prefix + relpath[len(old_prefix) :],
+                    new_relpath,
                     plan.source_folder_id,
                     relpath,
                 ),

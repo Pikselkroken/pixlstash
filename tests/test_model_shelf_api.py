@@ -9375,6 +9375,16 @@ _ADD_FILE_ROUTE = (
 )
 
 
+def _shelf_rows_in(shelf_env, folder_id):
+    return [
+        tuple(row)
+        for row in shelf_env.server.hub.fetchall(
+            "SELECT relpath, model_id, state FROM model_file WHERE model_folder_id = ?",
+            (folder_id,),
+        )
+    ]
+
+
 @pytest.fixture
 def loose_file(shelf_env, tmp_path):
     """A managed store to add into, and one adapter sitting outside every folder."""
@@ -9601,6 +9611,53 @@ def test_adding_the_same_name_twice_is_refused_rather_than_overwritten(
     ).stat().st_size == loose_file.source.stat().st_size, (
         "the second file was written over the first"
     )
+
+
+def test_a_file_can_be_added_again_once_its_copy_is_gone(
+    shelf_env, loose_file, tmp_path
+):
+    """A deleted copy's row stays on the shelf for good, so it must not keep the
+    name. One nobody could look for does, and the refusal says what helps."""
+
+    def add(path):
+        return shelf_env.owner.post(f"{API}/model-files", json={"path": str(path)})
+
+    def listed_as(state):
+        with shelf_env.server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model_file SET state = ? WHERE model_folder_id = ?",
+                (state, loose_file.store_id),
+            )
+
+    copy = loose_file.store / "loose.safetensors"
+    assert add(loose_file.source).status_code == 200
+    first = _shelf_rows_in(shelf_env, loose_file.store_id)
+    copy.unlink()
+    for state in ("present", "unreachable"):
+        listed_as(state)
+        r = add(loose_file.source)
+        assert r.status_code == 409, r.text
+        assert "connect the drive" in r.json()["detail"]
+        assert not copy.exists()
+
+    for state in ("missing", "removed"):
+        listed_as(state)
+        r = add(loose_file.source)
+        assert r.status_code == 200, r.text
+        assert _shelf_rows_in(shelf_env, loose_file.store_id) == first
+        copy.unlink()
+
+    # Another model under the same name takes the row; the first keeps its own.
+    listed_as("missing")
+    twin = tmp_path / "elsewhere" / "loose.safetensors"
+    twin.parent.mkdir()
+    write_adapter(twin, name="A different LoRA", pad=3)
+    r = add(twin)
+    assert r.status_code == 200, r.text
+    ((relpath, model_id, state),) = _shelf_rows_in(shelf_env, loose_file.store_id)
+    assert (relpath, state) == ("loose.safetensors", "present")
+    assert model_id != first[0][1]
+    assert _model_row(shelf_env, first[0][1]) is not None
 
 
 def test_a_source_folder_is_never_a_destination_for_a_loose_file(

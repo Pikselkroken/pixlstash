@@ -46,6 +46,7 @@ from pixlstash.services.model_dir_mover import (
 from pixlstash.services.model_mover import (
     PARTIAL_SUFFIX,
     STATUS_CANCELLED,
+    STATUS_COPIED,
     STATUS_FAILED,
     STATUS_MOVED,
     STATUS_SKIPPED,
@@ -1822,49 +1823,122 @@ def test_a_source_folder_is_never_written_into(hub, tmp_path):
         ModelMover(hub).plan([(source_id, "alice.safetensors")], output_id)
 
 
-@pytest.mark.parametrize("same_model", [False, True], ids=["other-model", "same-model"])
-def test_a_registered_destination_key_with_no_file_is_refused_at_plan_time(
-    two_folders, hub, same_model
-):
-    """A tombstone at the destination key refuses the batch before the first byte.
-
-    The `same-model` case is the one that was wrong: the check used to allow an
-    existing row whose ``model_id`` matched the file being moved, on the reading
-    that a row about the same content is harmless. ``model_file`` is keyed by
-    ``(model_folder_id, relpath)``, so it is not - ``_repoint``'s UPDATE walks
-    into ``UNIQUE`` at commit time, minutes in, instead of a clean 4xx before
-    anything is written. Widened to refuse any existing row, and pinned here in
-    both shapes because nothing else exercises this branch: deleting it left the
-    whole suite green.
-    """
-    model_id = two_folders["model_id"]
+def _row_without_a_file(hub, folder_id, relpath, state, model_id=None):
+    """A location row with no file behind it, of *model_id* or of a new model."""
     with hub.transaction() as conn:
-        if not same_model:
+        if model_id is None:
             model_id = int(
                 conn.execute(
                     "INSERT INTO model (file_kind, kind, sha256, filename, "
-                    "provenance, file_size, created_at) VALUES ('adapter', "
-                    "'lora', ?, 'alice.safetensors', 'external', 9, "
-                    "'2026-08-09T00:00:00+00:00')",
-                    ("c" * 64,),
+                    "display_name, provenance, file_size, created_at) VALUES "
+                    "('adapter', 'lora', ?, ?, 'Named by its owner', 'external', "
+                    "9, '2026-08-09T00:00:00+00:00')",
+                    (
+                        hashlib.sha256(f"gone {relpath}".encode()).hexdigest(),
+                        os.path.basename(relpath),
+                    ),
                 ).lastrowid
             )
-        # No file on disk: the row is a tombstone, so the ``os.path.exists``
-        # branch above it cannot be what refuses this.
         conn.execute(
             "INSERT INTO model_file (model_id, model_folder_id, relpath, state, "
-            "seen_at) VALUES (?, ?, 'alice.safetensors', 'missing', "
-            "'2026-08-09T00:00:00+00:00')",
-            (model_id, two_folders["destination_id"]),
+            "seen_at) VALUES (?, ?, ?, ?, '2026-08-09T00:00:00+00:00')",
+            (model_id, folder_id, relpath, state),
         )
+    return model_id
 
-    with pytest.raises(MoveRefused, match="is registered to model"):
+
+@pytest.mark.parametrize("delete_source", [True, False], ids=["move", "copy"])
+@pytest.mark.parametrize("state", ["missing", "removed"])
+@pytest.mark.parametrize("same_model", [False, True], ids=["other-model", "same-model"])
+def test_a_model_moves_onto_a_name_whose_file_is_gone(
+    two_folders, hub, same_model, state, delete_source
+):
+    """No scan ever deletes the row of a file that is gone, so refusing on it
+    refused the name for good. The row is taken over, another model's too: that
+    model keeps its own row and what its owner entered."""
+    model_id = two_folders["model_id"]
+    listed = _row_without_a_file(
+        hub,
+        two_folders["destination_id"],
+        "alice.safetensors",
+        state,
+        model_id if same_model else None,
+    )
+
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        ),
+        delete_source=delete_source,
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [
+        STATUS_MOVED if delete_source else STATUS_COPIED
+    ]
+    row = locations(hub)[(two_folders["destination_id"], "alice.safetensors")]
+    assert (row["model_id"], row["state"]) == (model_id, "present")
+    assert_no_dangling_rows(hub)
+    if not same_model:
+        kept = hub.fetchone("SELECT display_name FROM model WHERE id = ?", (listed,))
+        assert kept["display_name"] == "Named by its owner"
+
+
+@pytest.mark.parametrize("state", ["present", "unreachable"])
+def test_a_name_whose_file_nobody_could_look_for_is_refused_at_plan_time(
+    two_folders, hub, state
+):
+    """An unplugged drive says nothing about its files, so its rows keep their
+    names, and the refusal says what helps. It comes before the first byte:
+    ``_repoint`` would otherwise walk into ``UNIQUE`` after the whole copy."""
+    _row_without_a_file(
+        hub,
+        two_folders["destination_id"],
+        "alice.safetensors",
+        state,
+        two_folders["model_id"],
+    )
+
+    with pytest.raises(MoveRefused, match="connect the drive"):
         ModelMover(hub).plan(
             [(two_folders["source_id"], "alice.safetensors")],
             two_folders["destination_id"],
         )
     assert os.path.exists(two_folders["source_path"])
     assert not os.path.exists(two_folders["destination_path"])
+
+
+def test_a_move_that_fails_at_commit_time_keeps_the_row_it_would_have_replaced(
+    two_folders, hub, monkeypatch
+):
+    """The gone file's row goes in the transaction that takes its name, so a
+    move that is undone puts it back."""
+    listed = _row_without_a_file(
+        hub, two_folders["destination_id"], "alice.safetensors", "missing"
+    )
+    original_repoint = ModelMover._repoint
+
+    def forgotten_meanwhile(self, move, plan, **kwargs):
+        with hub.transaction() as conn:
+            conn.execute(
+                "DELETE FROM model_file WHERE model_folder_id = ?",
+                (two_folders["source_id"],),
+            )
+        return original_repoint(self, move, plan, **kwargs)
+
+    monkeypatch.setattr(ModelMover, "_repoint", forgotten_meanwhile)
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    row = locations(hub)[(two_folders["destination_id"], "alice.safetensors")]
+    assert (row["model_id"], row["state"]) == (listed, "missing")
 
 
 def test_a_file_already_in_the_destination_is_reported_skipped_not_dropped(
@@ -2722,6 +2796,35 @@ def test_a_taken_name_is_refused_and_nothing_is_merged(dir_tree):
         "theirs.txt"
     ]
     assert locations(dir_tree["hub"]).keys() == before.keys()
+
+
+@pytest.mark.parametrize("state", ["missing", "removed"])
+def test_a_directory_moves_onto_names_whose_files_are_gone(dir_tree, state):
+    """Only the rows whose names the move needs are replaced."""
+    hub, folder_id = dir_tree["hub"], dir_tree["destination_id"]
+    bob = os.path.join("sdxl", "bob.safetensors")
+    _row_without_a_file(hub, folder_id, dir_tree["relpath"], state)
+    listed = _row_without_a_file(hub, folder_id, bob, state)
+
+    _, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_MOVED, outcome.detail
+    rows = locations(hub)
+    assert set(rows) == {(folder_id, dir_tree["relpath"]), (folder_id, bob)}
+    moved = rows[(folder_id, dir_tree["relpath"])]
+    assert (moved["model_id"], moved["state"]) == (dir_tree["model_id"], "present")
+    assert rows[(folder_id, bob)]["model_id"] == listed
+
+
+@pytest.mark.parametrize("state", ["present", "unreachable"])
+def test_a_directory_whose_new_place_nobody_could_look_at_is_refused(dir_tree, state):
+    _row_without_a_file(
+        dir_tree["hub"], dir_tree["destination_id"], dir_tree["relpath"], state
+    )
+    with pytest.raises(MoveRefused, match="connect the drive") as refused:
+        _move_sdxl(dir_tree)
+    assert refused.value.status_code == 409
+    assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
 
 
 def test_a_directory_cannot_move_into_itself_or_below(dir_tree):

@@ -93,7 +93,12 @@ from pixlstash.services.stack_detector import set_cover
 from pixlstash.services import face_clusters, mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
-from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
+from pixlstash.services.model_mover import (
+    GONE_STATES,
+    SHELF_IO_LOCK,
+    drop_gone_row,
+    publish_no_clobber,
+)
 from pixlstash.utils.training_run_folder import read_run
 from pixlstash.training.registry import DEFAULT_TRAINER
 from pixlstash.services.managed_model_store import (
@@ -2272,7 +2277,8 @@ class Vault:
         final takes ``<stem>.safetensors`` and everything that loads that name
         gets it. After a rewind, the copies past the step it trained on from
         are renamed into the take that set them aside (``<stem>_take-1_<step>``),
-        because the new take writes the same steps again. Only the steps past
+        because the new take writes the same steps again. A copy whose file is
+        gone has nothing to rename and is passed over. Only the steps past
         that one and the new final are imported, after the stack's members, so
         the cover stays where the owner put it.
 
@@ -2294,8 +2300,9 @@ class Vault:
             locations = hub.fetchall(
                 "SELECT mf.relpath, m.id AS model_id, m.training_step "
                 "FROM model_file mf JOIN model m ON m.id = mf.model_id "
-                "WHERE mf.model_folder_id = ? AND m.training_run_id = ?",
-                (folder["id"], info["id"]),
+                "WHERE mf.model_folder_id = ? AND m.training_run_id = ? "
+                "AND mf.state NOT IN (?, ?)",
+                (folder["id"], info["id"], *GONE_STATES),
             )
             for location in locations:
                 name = os.path.basename(location["relpath"])
@@ -2329,6 +2336,7 @@ class Vault:
                     ) from exc
                 try:
                     with hub.transaction() as conn:
+                        drop_gone_row(conn, folder["id"], relpath)
                         conn.execute(
                             "UPDATE model_file SET relpath = ? "
                             "WHERE model_folder_id = ? AND relpath = ?",

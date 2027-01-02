@@ -111,10 +111,12 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial,
     file_digest,
+    is_still_listed,
     publish_no_clobber,
     require_space,
     resolve_subfolder,
     samples_relpath,
+    still_listed_message,
 )
 from pixlstash.services.model_shelf_service import (
     MAX_MODELS_PER_EDIT,
@@ -1351,17 +1353,10 @@ def create_router(server) -> APIRouter:
                     f"{relpath} already exists in {folder['path']}. Nothing was added."
                 ),
             )
-        if server.hub.fetchone(
-            "SELECT 1 FROM model_file WHERE model_folder_id = ? AND relpath = ?",
-            (folder["id"], relpath),
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"{relpath} is already registered in that folder. Try "
-                    "again once its next scan has caught up."
-                ),
-            )
+        # The row of a file that is gone does not refuse: `register_file` takes
+        # it over.
+        if is_still_listed(server.hub, folder["id"], relpath):
+            raise HTTPException(status_code=409, detail=still_listed_message(relpath))
 
         # The *same* slot a move and an import take: two writers that each found
         # one destination filename free would otherwise race for it.
