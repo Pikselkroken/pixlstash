@@ -13,6 +13,7 @@ import sqlite3
 from sqlmodel import Session, select
 from sqlalchemy import (
     bindparam as sa_bindparam,
+    select as sa_select,
     update as sa_update,
 )
 
@@ -22,7 +23,6 @@ from pixlstash.database import (
 )
 from pixlstash.db_models import (
     Character,
-    DeletedFileLog,
     Face,
     Picture,
     PictureSet,
@@ -179,14 +179,13 @@ class PreviewMixin:
             try:
                 taken_ids = self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
-                    self._compute_resource_preview(
+                    self._compute_resource_previews(
                         snap_session,
                         preview,
-                        resource_type,
-                        resource_id,
-                        vault_root,
+                        [{"type": resource_type, "id": resource_id}],
                         taken_ids,
                     )
+                    self._finalise_preview_summary(preview)
             except Exception as exc:
                 logger.error(
                     "RestoreService: preview_resource failed for snapshot %d (%s/%s): %s",
@@ -253,15 +252,9 @@ class PreviewMixin:
             try:
                 taken_ids = self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
-                    for item in resources:
-                        self._compute_resource_preview(
-                            snap_session,
-                            preview,
-                            item.get("type", ""),
-                            int(item.get("id", 0)),
-                            vault_root,
-                            taken_ids,
-                        )
+                    self._compute_resource_previews(
+                        snap_session, preview, resources, taken_ids
+                    )
             except Exception as exc:
                 logger.error(
                     "RestoreService: preview_batch failed for snapshot %d: %s",
@@ -886,13 +879,50 @@ class PreviewMixin:
                 # Hash differs but nothing visible diffed (e.g. a face edit).
                 rp.changed_fields.append("(modified)")
 
+    def _compute_resource_previews(
+        self,
+        snap_session: Session,
+        preview: RestorePreview,
+        resources: list[dict],
+        taken_ids: set[int],
+    ) -> None:
+        """Populate *preview* for each of *resources*, reading what they share once."""
+        items = [(item.get("type", ""), int(item.get("id", 0))) for item in resources]
+        roots = self._vault.library_picture_roots()
+        mounts = self._vault.reference_folder_mount_points()
+        picture_ids = [rid for rtype, rid in items if rtype == "picture"]
+        deleted_ids = self._permanently_deleted_among(
+            [
+                row
+                for chunk in chunked(picture_ids)
+                for row in snap_session.execute(
+                    sa_select(Picture.id, Picture.file_path, Picture.pixel_sha).where(
+                        Picture.id.in_(chunk)
+                    )
+                )
+            ]
+        )
+        for rtype, rid in items:
+            self._compute_resource_preview(
+                snap_session,
+                preview,
+                rtype,
+                rid,
+                roots,
+                mounts,
+                deleted_ids,
+                taken_ids,
+            )
+
     def _compute_resource_preview(
         self,
         snap_session: Session,
         preview: RestorePreview,
         resource_type: str,
         resource_id: int,
-        vault_root: str,
+        roots: tuple[str, ...],
+        mounts: tuple[str, ...],
+        deleted_ids: set[int],
         taken_ids: set[int],
     ) -> None:
         """Populate *preview* for a single resource.
@@ -908,7 +938,9 @@ class PreviewMixin:
             preview: Preview object to mutate.
             resource_type: Resource type string.
             resource_id: Primary key of the resource.
-            vault_root: Vault root for file-existence checks.
+            roots: The vault root, then the reference folders.
+            mounts: The mount points of the reference folders.
+            deleted_ids: Snapshot pictures that were permanently deleted.
             taken_ids: Pictures whose file is another's now.
         """
         from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -923,11 +955,9 @@ class PreviewMixin:
 
             if snap_pic:
                 if snap_pic.file_path:
-                    roots = (vault_root, *self._vault.reference_folder_roots())
-                    mounts = self._vault.reference_folder_mount_points()
                     try:
                         resolved = ImageUtils.resolve_picture_path(
-                            vault_root, snap_pic.file_path
+                            roots[0], snap_pic.file_path
                         )
                         file_ok = (
                             resource_id not in taken_ids
@@ -939,11 +969,7 @@ class PreviewMixin:
                     preview.warnings.append(
                         f"Picture id={resource_id} file missing on disk."
                     )
-                path_shas, pixel_shas = self._load_deleted_file_index()
-                if (
-                    snap_pic.file_path
-                    and DeletedFileLog.hash_path(snap_pic.file_path) in path_shas
-                ) or (snap_pic.pixel_sha and snap_pic.pixel_sha in pixel_shas):
+                if resource_id in deleted_ids:
                     preview.warnings.append(
                         f"Picture id={resource_id} was permanently deleted and "
                         "will not be restored."
@@ -1030,8 +1056,6 @@ class PreviewMixin:
                     dependent_counts={},
                 )
             )
-
-        self._finalise_preview_summary(preview)
 
     def _diff_picture(self, snap_pic: Picture, exists_in_live: bool) -> list[str]:
         """Return list of column names that differ between snapshot and live.

@@ -5210,6 +5210,85 @@ def test_restore_resource_refuses_permanently_deleted_picture(server):
     )
 
 
+def test_a_selection_is_checked_against_the_ledger_by_its_own_hashes(
+    server, monkeypatch
+):
+    """Restoring or previewing selected pictures reads those pictures and their
+    own deleted_file_log rows, however large the snapshot and the ledger are."""
+    ids = []
+    for i in range(12):
+        _create_file(server, f"sel_{i}.jpg")
+        pic = _add_picture(
+            server, filename=f"sel_{i}.jpg", description="old", pixel_sha=f"sel-{i}"
+        )
+        ids.append(pic.id)
+        _add_deleted_log(server, f"unrelated_{i}.jpg", pixel_sha=f"unrelated-{i}")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _change_all(session):
+        session.execute(sa_update(Picture).values(description="new"))
+        session.commit()
+
+    server.vault.db.run_task(_change_all)
+    # One is deleted by its path, another by its content under another path.
+    _add_deleted_log(server, "sel_0.jpg")
+    _add_deleted_log(server, "elsewhere.jpg", pixel_sha="sel-1")
+    selection = [{"type": "picture", "id": pid} for pid in ids[:5]]
+
+    service = server.vault.restore_service
+    hashed, ledger_rows, folder_reads = [], [], []
+    hash_path = DeletedFileLog.hash_path
+    load_ledger = service._load_deleted_file_index
+
+    def _hash_path(path):
+        hashed.append(path)
+        return hash_path(path)
+
+    def _load_ledger(*args):
+        path_shas, pixel_shas = load_ledger(*args)
+        ledger_rows.extend(path_shas)
+        return path_shas, pixel_shas
+
+    def _record(_conn, _cursor, statement, _params, _context, _many):
+        if "FROM reference_folder" in statement:
+            folder_reads.append(statement)
+
+    monkeypatch.setattr(DeletedFileLog, "hash_path", staticmethod(_hash_path))
+    monkeypatch.setattr(service, "_load_deleted_file_index", _load_ledger)
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        service.preview_batch(cp.id, selection[:1])
+        folder_reads_for_one = len(folder_reads)
+        for seen in (hashed, ledger_rows, folder_reads):
+            seen.clear()
+        preview = service.preview_batch(cp.id, selection)
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+
+    selected_paths = [f"sel_{i}.jpg" for i in range(5)]
+    assert [w for w in preview.warnings if "permanently deleted" in w] == [
+        f"Picture id={pid} was permanently deleted and will not be restored."
+        for pid in ids[:2]
+    ]
+    assert (sorted(hashed), len(ledger_rows)) == (selected_paths, 2)
+    # The folders are read once for the whole selection, however large it is.
+    assert 0 < len(folder_reads) == folder_reads_for_one, folder_reads
+
+    hashed.clear()
+    ledger_rows.clear()
+    report = service.restore_batch(cp.id, selection)
+
+    assert (
+        report.errors
+        == ["Skipped 1 permanently-deleted picture(s); they cannot be restored."] * 2
+    )
+    assert [_get_picture(server, pid).description for pid in ids] == (
+        ["new"] * 2 + ["old"] * 3 + ["new"] * 7
+    )
+    assert (sorted(hashed), len(ledger_rows)) == (selected_paths, 2)
+
+
 def test_full_restore_ratio_check_excludes_permanent_deletions(server):
     """Permanent deletions must not trip the >50%-missing mount-failure guard.
 

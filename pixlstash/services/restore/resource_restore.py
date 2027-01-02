@@ -713,7 +713,7 @@ class ResourceRestoreMixin:
                     picture_ids = []
 
                 # Filter to pictures whose files exist on disk.
-                valid_picture_ids: list[int] = []
+                present: list[tuple[int, str | None, str | None]] = []
                 for pid in picture_ids:
                     pic = snap_session.get(Picture, pid)
                     if pic is None:
@@ -737,34 +737,27 @@ class ResourceRestoreMixin:
                         except Exception:
                             report.missing_files_count += 1
                             continue
-                    valid_picture_ids.append(pid)
+                    present.append((pid, pic.file_path, pic.pixel_sha))
 
                 # Honor the permanent-deletion ledger: never resurrect a
                 # picture whose file or content hash was permanently deleted,
                 # even if its file still happens to be on disk. Filter here,
                 # before collecting rows, so the deleted pictures' parents are
                 # not pulled in either.
-                path_shas, pixel_shas = self._load_deleted_file_index()
-                if path_shas or pixel_shas:
-                    blocked = self._match_deleted_picture_ids(
-                        snap_session, path_shas, pixel_shas
+                blocked = self._permanently_deleted_among(present)
+                valid_picture_ids = [pid for pid, _, _ in present if pid not in blocked]
+                if blocked:
+                    report.permanently_deleted_count += len(blocked)
+                    report.errors.append(
+                        f"Skipped {len(blocked)} permanently-deleted "
+                        "picture(s); they cannot be restored."
                     )
-                    if blocked:
-                        kept = [pid for pid in valid_picture_ids if pid not in blocked]
-                        skipped = len(valid_picture_ids) - len(kept)
-                        if skipped:
-                            report.permanently_deleted_count += skipped
-                            report.errors.append(
-                                f"Skipped {skipped} permanently-deleted "
-                                "picture(s); they cannot be restored."
-                            )
-                            logger.info(
-                                "RestoreService: skipping %d permanently-deleted "
-                                "picture(s) during %s restore.",
-                                skipped,
-                                resource_type,
-                            )
-                        valid_picture_ids = kept
+                    logger.info(
+                        "RestoreService: skipping %d permanently-deleted "
+                        "picture(s) during %s restore.",
+                        len(blocked),
+                        resource_type,
+                    )
 
                 # Collect all rows to upsert.
                 snap_rows = self._collect_rows_for_upsert(
