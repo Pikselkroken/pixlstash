@@ -67,6 +67,7 @@
     "label": "Portrait, soft window light",
     "ended_at": "2026-10-30T06:00:00+00:00",
     "status": "completed",
+    "stopped": false,
     "message": null,
     "made": 2,
     "picture_ids": [1, 2],

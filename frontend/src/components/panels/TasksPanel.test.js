@@ -1035,11 +1035,14 @@ describe("the Finished group", () => {
   const rows = (wrapper) => wrapper.findAll('[data-testid="tm-finished-run"]');
   const within = (row, testid) => row.find(`[data-testid="${testid}"]`);
 
-  async function mountWith(list, { landed = false } = {}) {
+  async function mountWith(list, { landed = false, stubs = {} } = {}) {
     const tasks = useTasksStore();
     if (landed) tasks.noteFinished([]);
     tasks.noteFinished(list);
-    const wrapper = mount(TasksPanel, { ...globalOpts, attachTo: document.body });
+    const wrapper = mount(TasksPanel, {
+      global: { stubs: { ...globalOpts.global.stubs, ...stubs } },
+      attachTo: document.body,
+    });
     await flushPromises();
     return wrapper;
   }
@@ -1078,6 +1081,28 @@ describe("the Finished group", () => {
     await within(rows(wrapper)[0], "tm-finished-caret").trigger("click");
     expect(textOf(rows(wrapper)[0])).toContain("Failed 2h ago: KSampler: out of memory");
     expect(within(rows(wrapper)[0], "tm-finished-tile").exists()).toBe(false);
+  });
+
+  it("says a stopped run was stopped, not that it failed", async () => {
+    // The file's own icon stub draws nothing, so this one shows the icon's name.
+    const wrapper = await mountWith(
+      [
+        run({
+          status: "failed",
+          stopped: true,
+          message: "Interrupted at KSampler",
+          made: 0,
+          picture_ids: [],
+        }),
+      ],
+      { stubs: { "v-icon": { template: "<i><slot /></i>" } } },
+    );
+    const mark = rows(wrapper)[0].find(".tm-mark");
+    expect(mark.attributes("data-state")).toBe("stopped");
+    expect(mark.text()).toBe("mdi-stop-circle-outline");
+    await within(rows(wrapper)[0], "tm-finished-caret").trigger("click");
+    expect(textOf(rows(wrapper)[0])).toContain("Stopped 2h ago: Interrupted at KSampler");
+    expect(textOf(rows(wrapper)[0])).not.toContain("Failed");
   });
 
   it("opens a run with changes by itself once as it lands, and never one already listed", async () => {
