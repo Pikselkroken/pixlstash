@@ -127,6 +127,22 @@ def test_patch_updates_plugin_param():
     assert stored["plugins"]["wd14"]["params"]["threshold"] == 0.42
 
 
+def test_settings_can_be_saved_after_the_plugin_dropped_one():
+    """The settings form sends back every stored value, also one that an update
+    of the plugin removed from its settings."""
+    stored = {"plugins": {"wd14": {"params": {"dropped": 5, "threshold": 0.72}}}}
+    user = _make_user(tagger_settings=json.dumps(stored))
+    params = serialize_user_config(user)["tagger_settings"]["plugins"]["wd14"]["params"]
+    params["threshold"] = 0.42
+
+    patch = {"tagger_settings": {"plugins": {"wd14": {"params": params}}}}
+    assert apply_user_config_patch(user, patch) is True
+
+    saved = json.loads(user.tagger_settings)["plugins"]["wd14"]["params"]
+    assert saved["threshold"] == 0.42
+    assert saved["dropped"] == 5, "it stays for a return to the older plugin"
+
+
 def test_patch_sets_active_description_plugin():
     user = _make_user()
     patch = {"tagger_settings": {"active_description_plugin": "florence2"}}

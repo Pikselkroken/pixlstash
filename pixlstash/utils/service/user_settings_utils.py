@@ -834,6 +834,12 @@ def _apply_tagger_settings_patch(user, patch_value) -> bool:
                 current_params = current_plugin.setdefault("params", {})
                 for param_name, param_value in plugin_patch["params"].items():
                     if schema and param_name not in schema:
+                        if param_name in current_params:
+                            # An update of the plugin dropped it. The settings
+                            # form sends every stored value back, so refusing
+                            # this one would refuse every save. It stays stored
+                            # for a return to the older plugin.
+                            continue
                         raise ValueError(
                             f"Unknown parameter '{param_name}' for plugin '{plugin_name}'"
                         )
