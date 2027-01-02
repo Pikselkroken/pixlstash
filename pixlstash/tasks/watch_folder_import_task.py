@@ -292,6 +292,8 @@ class WatchFolderImportTask(BaseTask):
                 )
             ImageUtils.remove_thumbnail(self._db.image_root, pic.file_path)
 
+    # Held for the whole pass: it saves its pictures in one insert at its end.
+    @import_dedup_service.serialised_import()
     def _import_candidates(self):
         stack_assignments = []
         delete_paths = []

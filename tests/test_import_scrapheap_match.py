@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import io
 import os
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -41,6 +42,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.database import _compute_picture_metadata_hash
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.image_plugins import service as image_plugin_service
 from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
@@ -49,6 +51,7 @@ from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
+from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 
@@ -1279,6 +1282,71 @@ def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
     assert status["imported_count"] == 5, status
     assert batch_sizes == [2, 2, 1], batch_sizes
     assert len(_picture_ids(srv)) == 5
+
+
+# ---------------------------------------------------------------------------
+# Two imports of the same new file overlap
+# ---------------------------------------------------------------------------
+
+
+def _import_by(path, srv, client, data, folder) -> None:
+    """Import *data* once by *path*; a watch folder takes it from *folder*."""
+    if path == "comfy":
+        _import_comfyui_outputs(srv, [(data, ".png")])
+    elif path == "plugin":
+        image_plugin_service._import_output_images(srv, [(data, ".png")])
+    elif path == "watch_folder":
+        file_path = os.path.join(folder, "same.png")
+        with open(file_path, "wb") as handle:
+            handle.write(data)
+        WatchFolderImportTask(
+            srv.vault.db,
+            [{"file_path": file_path, "resolved_folder": folder}],
+            total_candidates=1,
+        ).run()
+    else:
+        run_import = _staging_import if path == "staging" else _one_shot_import
+        run_import(client, [("same.png", data)])
+
+
+@pytest.mark.parametrize(
+    "path", ["staging", "one_shot", "comfy", "plugin", "watch_folder"]
+)
+def test_overlapping_imports_of_one_new_file_add_it_once(
+    owner_server, monkeypatch, tmp_path, path
+):
+    """A second import of the file starts while the first writes it, after the
+    first found no match. The second must find the first's row, not add one."""
+    srv, client = owner_server
+    data = _png_bytes(color=(5, 150, 220))
+    writer = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, writer)
+    second: list[threading.Thread] = []
+    second_result: list[tuple[list[int], list[int]]] = []
+
+    def second_import_starts(*args, **kwargs):
+        if not second:
+            second.append(
+                threading.Thread(
+                    target=lambda: second_result.append(
+                        _import_comfyui_outputs(srv, [(data, ".png")])
+                    )
+                )
+            )
+            second[0].start()
+            # Ample time for the second import to finish if nothing holds it.
+            second[0].join(timeout=1.0)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ImageUtils, writer, staticmethod(second_import_starts))
+    _import_by(path, srv, client, data, os.path.realpath(tmp_path))
+    second[0].join(timeout=30)
+
+    ids = _picture_ids(srv)
+    assert len(ids) == 1, ids
+    assert second_result == [([], ids)]
 
 
 # ---------------------------------------------------------------------------

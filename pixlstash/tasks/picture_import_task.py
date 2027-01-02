@@ -4,6 +4,7 @@ import statistics
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -233,29 +234,38 @@ class PictureImportTask(BaseTask):
         )
 
     def _run_task(self):
-        planner = getattr(self._vault, "_work_planner", None)
-        if planner is None:
-            return self._import_staged_files()
-        owner = f"import:{self.id}"
-        self._yield_planner = planner
-        planner.hold(owner, IMPORT_YIELD_LEASE_S)
-        logger.info(
-            "import yield: holding background work (owner=%s staging_id=%s)",
-            owner,
-            self._staging_id,
-        )
-        try:
-            return self._import_staged_files()
-        finally:
-            planner.release(owner)
-            logger.info("import yield: released (owner=%s)", owner)
+        # Closed here, however the run ends, so a failed run leaves the
+        # import lock free.
+        with ExitStack() as import_lock:
+            planner = getattr(self._vault, "_work_planner", None)
+            if planner is None:
+                return self._import_staged_files(import_lock)
+            owner = f"import:{self.id}"
+            self._yield_planner = planner
+            planner.hold(owner, IMPORT_YIELD_LEASE_S)
+            logger.info(
+                "import yield: holding background work (owner=%s staging_id=%s)",
+                owner,
+                self._staging_id,
+            )
+            try:
+                return self._import_staged_files(import_lock)
+            finally:
+                planner.release(owner)
+                logger.info("import yield: released (owner=%s)", owner)
 
     def _renew_yield(self) -> None:
         """Renew this import's hold on the work planner for another lease."""
         if self._yield_planner is not None:
             self._yield_planner.hold(f"import:{self.id}", IMPORT_YIELD_LEASE_S)
 
-    def _import_staged_files(self):
+    def _import_staged_files(self, import_lock: ExitStack):
+        """Import every staged file, saving new pictures in batches.
+
+        *import_lock* holds the import lock from the lookup that finds a file
+        new until the batch holding that file is saved, and lets it go while
+        nothing waits to be saved.
+        """
         started = time.monotonic()
         # Seconds each new picture took to build, for the [IMPORT_TIMING] line.
         create_s: list[float] = []
@@ -307,6 +317,8 @@ class PictureImportTask(BaseTask):
             ):
                 imported_ids.extend(self._insert_batch(pending))
                 pending = []
+            if not pending:
+                import_lock.close()
             if self._stop_event.is_set():
                 # Count the untouched tail explicitly. The buckets have to sum
                 # to the staged total on a cancelled run too, and deriving that
@@ -372,6 +384,12 @@ class PictureImportTask(BaseTask):
                     session, [key]
                 )
 
+            if not pending and not import_lock.enter_context(
+                import_dedup_service.serialised_import(self._stop_event)
+            ):
+                # Cancelled while another import held the lock.
+                cancelled_count = len(self._staged_files[index:])
+                break
             # Submitted on the writer queue, not the immediate read path, so a
             # picture inserted by an earlier batch of this same import is
             # already visible.
@@ -451,6 +469,7 @@ class PictureImportTask(BaseTask):
 
         if pending:
             imported_ids.extend(self._insert_batch(pending))
+        import_lock.close()
 
         import_dedup_service.save_full_shas(self._db, learned)
 

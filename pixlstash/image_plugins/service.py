@@ -562,6 +562,7 @@ def _create_edit_picture(
         n += 1
 
 
+@import_dedup_service.serialised_import()
 def _import_output_images(
     server,
     output_entries: list[tuple[bytes, str]],

@@ -781,93 +781,96 @@ def register_routes(router, server):
                 def _on_file_failed(index: int, exc: Exception):
                     failed_errors[index] = _file_failure_reason(exc)
 
-                fingerprints, existing_map, scrapheaped_map, new_picture_map = (
-                    _create_picture_imports(
-                        SimpleNamespace(vault=vault),
-                        uploaded_files,
-                        dest_folder,
-                        progress_callback=_on_picture_written,
-                        on_file_failed=_on_file_failed,
-                    )
-                )
-                if len(failed_errors) == len(uploaded_files):
-                    # Nothing came in, so the import failed, and a caller that
-                    # sends one file per import is told why.
-                    reasons = "; ".join(
-                        f"{uploaded_files[index][2]}: {reason}"
-                        for index, reason in list(failed_errors.items())[:5]
-                    )
-                    raise RuntimeError(
-                        f"None of the {len(uploaded_files)} file(s) could be "
-                        f"imported: {reasons}"
-                    )
-
-                # Duplicates are instantly "processed" - credit them now so that
-                # the progress bar stays accurate even when most files are dupes.
-                # Scrapheap matches are equally instant and are counted in their
-                # OWN bucket: they are neither imported nor ordinary duplicates.
-                # Both are counted directly (one pass over fingerprints), never derived
-                # by subtracting from the total.
-                fresh_seen = set()
-                duplicate_count_initial = 0
-                for index, fingerprint in enumerate(fingerprints):
-                    if index in failed_errors:
-                        continue
-                    if fingerprint in existing_map or fingerprint in fresh_seen:
-                        duplicate_count_initial += 1
-                    elif fingerprint not in scrapheaped_map:
-                        fresh_seen.add(fingerprint)
-                scrapheaped_count_initial = sum(
-                    1 for fingerprint in fingerprints if fingerprint in scrapheaped_map
-                )
-                new_pictures = list(new_picture_map.values())
-                task["processed"] = (
-                    len(new_pictures)
-                    + duplicate_count_initial
-                    + scrapheaped_count_initial
-                    + len(failed_errors)
-                )
-                task["last_update_epoch_ms"] = int(time.time() * 1000)
-
-                _mark_stage(
-                    "deduplicated",
-                    duplicate_count_initial=duplicate_count_initial,
-                    scrapheaped_count_initial=scrapheaped_count_initial,
-                    new_count=len(new_pictures),
-                )
-
-                logger.debug(
-                    f"Importing {len(new_pictures)} new pictures out of {len(uploaded_files)} uploaded."
-                )
-
-                if new_pictures:
-                    _mark_stage("persisting_new_pictures")
-
-                    def import_task(session):
-                        # A file the library scan indexed while this import
-                        # was still writing keeps the scan's row (§10).
-                        fresh = import_dedup_service.insert_or_adopt_in_session(
-                            session, new_pictures
+                with import_dedup_service.serialised_import():
+                    fingerprints, existing_map, scrapheaped_map, new_picture_map = (
+                        _create_picture_imports(
+                            SimpleNamespace(vault=vault),
+                            uploaded_files,
+                            dest_folder,
+                            progress_callback=_on_picture_written,
+                            on_file_failed=_on_file_failed,
                         )
-                        for pic in fresh:
-                            session.add(
-                                Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id)
-                            )
-                        session.commit()
-                        for pic in fresh:
-                            session.refresh(pic)
-                        return new_pictures
+                    )
+                    if len(failed_errors) == len(uploaded_files):
+                        # Nothing came in, so the import failed, and a caller that
+                        # sends one file per import is told why.
+                        reasons = "; ".join(
+                            f"{uploaded_files[index][2]}: {reason}"
+                            for index, reason in list(failed_errors.items())[:5]
+                        )
+                        raise RuntimeError(
+                            f"None of the {len(uploaded_files)} file(s) could be "
+                            f"imported: {reasons}"
+                        )
 
-                    new_pictures = vault.db.run_task(import_task)
+                    # Duplicates are instantly "processed" - credit them now so that
+                    # the progress bar stays accurate even when most files are dupes.
+                    # Scrapheap matches are equally instant and are counted in their
+                    # OWN bucket: they are neither imported nor ordinary duplicates.
+                    # Both are counted directly (one pass over fingerprints), never derived
+                    # by subtracting from the total.
+                    fresh_seen = set()
+                    duplicate_count_initial = 0
+                    for index, fingerprint in enumerate(fingerprints):
+                        if index in failed_errors:
+                            continue
+                        if fingerprint in existing_map or fingerprint in fresh_seen:
+                            duplicate_count_initial += 1
+                        elif fingerprint not in scrapheaped_map:
+                            fresh_seen.add(fingerprint)
+                    scrapheaped_count_initial = sum(
+                        1
+                        for fingerprint in fingerprints
+                        if fingerprint in scrapheaped_map
+                    )
+                    new_pictures = list(new_picture_map.values())
+                    task["processed"] = (
+                        len(new_pictures)
+                        + duplicate_count_initial
+                        + scrapheaped_count_initial
+                        + len(failed_errors)
+                    )
+                    task["last_update_epoch_ms"] = int(time.time() * 1000)
+
+                    _mark_stage(
+                        "deduplicated",
+                        duplicate_count_initial=duplicate_count_initial,
+                        scrapheaped_count_initial=scrapheaped_count_initial,
+                        new_count=len(new_pictures),
+                    )
+
                     logger.debug(
-                        f"Queuing likeness calculation for {len(new_pictures)} new pictures."
+                        f"Importing {len(new_pictures)} new pictures out of {len(uploaded_files)} uploaded."
                     )
-                else:
-                    logger.warning(
-                        "No new pictures to import; every file already matches a "
-                        "live or scrapheaped picture."
-                    )
-                    new_pictures = []
+
+                    if new_pictures:
+                        _mark_stage("persisting_new_pictures")
+
+                        def import_task(session):
+                            # A file the library scan indexed while this import
+                            # was still writing keeps the scan's row (§10).
+                            fresh = import_dedup_service.insert_or_adopt_in_session(
+                                session, new_pictures
+                            )
+                            for pic in fresh:
+                                session.add(
+                                    Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id)
+                                )
+                            session.commit()
+                            for pic in fresh:
+                                session.refresh(pic)
+                            return new_pictures
+
+                        new_pictures = vault.db.run_task(import_task)
+                        logger.debug(
+                            f"Queuing likeness calculation for {len(new_pictures)} new pictures."
+                        )
+                    else:
+                        logger.warning(
+                            "No new pictures to import; every file already matches a "
+                            "live or scrapheaped picture."
+                        )
+                        new_pictures = []
 
                 _mark_stage("building_results")
                 results = []
