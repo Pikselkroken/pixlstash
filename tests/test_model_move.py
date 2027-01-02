@@ -381,6 +381,38 @@ def test_a_copy_whose_folder_cannot_be_flushed_leaves_the_name_free(
     assert not os.path.lexists(two_folders["destination_path"])
 
 
+def test_a_copy_that_can_neither_be_saved_nor_removed_is_named(
+    two_folders, cross_device, monkeypatch
+):
+    """The next try is refused while the copy has the name, so the failure says
+    where it is."""
+    copy, unlink = two_folders["destination_path"], os.unlink
+
+    def flush_refused(path):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+    def unlink_refused(path, **kwargs):
+        if path == copy:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", flush_refused)
+    monkeypatch.setattr(mover_module.os, "unlink", unlink_refused)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    (outcome,) = report.outcomes
+    assert outcome.status == STATUS_FAILED
+    assert os.strerror(errno.EIO) in outcome.detail
+    assert f"The copy at {copy} could not be removed." in outcome.detail
+    assert os.path.exists(two_folders["source_path"])
+
+
 def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
     two_folders, cross_device, monkeypatch
 ):
@@ -2517,6 +2549,41 @@ def test_a_directory_copy_that_cannot_be_flushed_is_dropped(
         "notes.txt",
     ]
     assert os.listdir(source / "alice_samples") == ["step_100.png"]
+    assert set(locations(dir_tree["hub"])) == {
+        (dir_tree["source_id"], dir_tree["relpath"])
+    }
+
+
+def test_a_directory_copy_that_can_neither_be_saved_nor_taken_back_is_named(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """A drive that stops taking writes refuses the flush and then the rename
+    back. The next try finds the name taken, so the answer says by what."""
+    destination_dir = dir_tree["destination_dir"]
+    copy = os.path.join(destination_dir, "sdxl")
+    flush, rename = mover_module._fsync_directory, os.rename
+
+    def flush_refused(path):
+        if path == str(destination_dir):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        flush(path)
+
+    def rename_refused(source, destination, **kwargs):
+        if source == copy:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), source)
+        rename(source, destination, **kwargs)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", flush_refused)
+    monkeypatch.setattr(mover_module.os, "rename", rename_refused)
+
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_FAILED
+    assert f"was copied to {copy}, but" in outcome.detail
+    assert os.strerror(errno.EIO) in outcome.detail
+    assert os.strerror(errno.EROFS) in outcome.detail
+    source = dir_tree["source_dir"] / "sdxl"
+    assert sorted(os.listdir(copy)) == sorted(os.listdir(source))
     assert set(locations(dir_tree["hub"])) == {
         (dir_tree["source_id"], dir_tree["relpath"])
     }

@@ -400,9 +400,12 @@ class RunImporter:
             publish_no_clobber(partial, target)
             try:
                 _fsync_directory(os.path.dirname(target))
-            except OSError:
-                discard_publication(target, published)
-                raise
+            except OSError as exc:
+                if discard_publication(target, published):
+                    raise
+                raise OSError(
+                    f"{exc}. The copy at {target} could not be removed."
+                ) from exc
         except (OSError, ValueError) as exc:
             discard_partial(partial)
             logger.error(

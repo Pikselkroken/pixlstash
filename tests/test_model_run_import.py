@@ -238,6 +238,31 @@ def test_a_copy_whose_folder_cannot_be_flushed_keeps_the_runs_file(shelf, monkey
     assert [outcome.status for outcome in report.outcomes] == [STATUS_IMPORTED]
 
 
+def test_a_copy_that_can_neither_be_saved_nor_removed_is_named(shelf, monkeypatch):
+    """The next import finds the name taken, so the failure says by what."""
+    copy = os.path.join(shelf["destination_dir"], "Clementine.safetensors")
+    unlink = os.unlink
+
+    def flush_refused(path):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+    def unlink_refused(path, **kwargs):
+        if path == copy:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(importer_module, "_fsync_directory", flush_refused)
+    monkeypatch.setattr(mover_module.os, "unlink", unlink_refused)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None]
+    )
+
+    (outcome,) = report.outcomes
+    assert outcome.status == STATUS_FAILED
+    assert os.strerror(errno.EIO) in outcome.detail
+    assert f"The copy at {copy} could not be removed." in outcome.detail
+
+
 # ===========================================================================
 # What an import produces
 # ===========================================================================

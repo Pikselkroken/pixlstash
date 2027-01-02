@@ -587,10 +587,10 @@ def discard_partial(partial: str) -> None:
         )
 
 
-def discard_publication(destination_path: str, published: os.stat_result) -> None:
+def discard_publication(destination_path: str, published: os.stat_result) -> bool:
     """Remove the copy this attempt published at *destination_path*, so a retry
-    finds the name free. Never raises, for the reason :func:`discard_partial`
-    gives.
+    finds the name free. Answers False when the copy could not be removed, and
+    never raises, for the reason :func:`discard_partial` gives.
 
     *published* is the ``os.lstat`` of the partial copy taken before
     :func:`publish_no_clobber` gave it the final name. A file at that name with
@@ -611,6 +611,8 @@ def discard_publication(destination_path: str, published: os.stat_result) -> Non
             destination_path,
             exc,
         )
+        return False
+    return True
 
 
 def discard_partial_tree(partial: str) -> None:
@@ -907,7 +909,9 @@ def publish_copied_tree(partial: str, destination_path: str) -> None:
 
     Raises:
         OSError: The rename or a flush failed. The copy is at *partial* again,
-            for the caller to discard, and *destination_path* is free.
+            for the caller to discard, and *destination_path* is free. When the
+            copy could not go back, the message says that it is still at
+            *destination_path*.
     """
 
     def unreadable(exc: OSError) -> None:
@@ -918,11 +922,19 @@ def publish_copied_tree(partial: str, destination_path: str) -> None:
     os.rename(partial, destination_path)
     try:
         _fsync_directory(os.path.dirname(destination_path))
-    except OSError:
-        # By name: a folder on the way swapped for a link to the source since
-        # the rename would hand the caller the source to discard.
-        require_as_planned(destination_path)
-        os.rename(destination_path, partial)
+    except OSError as exc:
+        try:
+            # By name: a folder on the way swapped for a link to the source
+            # since the rename would hand the caller the source to discard.
+            require_as_planned(destination_path)
+            os.rename(destination_path, partial)
+        except OSError as kept:
+            raise OSError(
+                f"The whole folder was copied to {destination_path}, but the drive "
+                f"did not confirm that the copy is saved ({exc}). The copy could "
+                f"not be taken back and is still there ({kept}). The original was "
+                "not removed."
+            ) from exc
         raise
 
 
@@ -955,7 +967,8 @@ def move_directory(source_path: str, destination_path: str) -> None:
         OSError: The copy or the removal failed, *source_path* led elsewhere
             once copied, or a copy would meet a junction in it
             (:func:`refuse_junctions`). Nothing is left under
-            *destination_path* itself when it does.
+            *destination_path* itself when it does, unless the message says
+            that the copy is still there (:func:`publish_copied_tree`).
     """
     if same_device(source_path, os.path.dirname(destination_path)):
         # A rename, exactly as the file path does it: atomic, nothing copied,
@@ -1756,9 +1769,12 @@ class ModelMover:
             publish_no_clobber(partial, move.destination_path)
             try:
                 _fsync_directory(os.path.dirname(move.destination_path))
-            except OSError:
-                discard_publication(move.destination_path, published)
-                raise
+            except OSError as exc:
+                if discard_publication(move.destination_path, published):
+                    raise
+                raise OSError(
+                    f"{exc}. The copy at {move.destination_path} could not be removed."
+                ) from exc
         except OSError:
             discard_partial(partial)
             raise
