@@ -281,6 +281,14 @@
 .grid-breadcrumb--above-bar {
   bottom: 48px;
 }
+/* In a grid up to 1100px wide a loaded pill can span the grid and cover the
+   bottom-left corner (merged-grid-action-pill.md §7, #4118). While the pill is
+   up there, the breadcrumb rises to the line notices rest on, clear of it. */
+@container selbar (max-width: 1100px) {
+  .grid-breadcrumb--pill-up {
+    bottom: var(--notice-safe-bottom);
+  }
+}
 .grid-breadcrumb-crumb {
   margin: 0;
   padding: 0;
