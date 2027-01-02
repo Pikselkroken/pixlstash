@@ -46,20 +46,11 @@ class SBertService:
         with self._load_lock:
             if self._model is not None:
                 return
-            try:
-                self._model = load_sentence_transformer(
-                    SBERT_MODEL_NAME,
-                    device=self._device,
-                    local_files_only=True,
-                    revision=SBERT_MODEL_REVISION,
-                )
-            except OSError:
-                logger.info("Downloading %s for the first time...", SBERT_MODEL_NAME)
-                self._model = load_sentence_transformer(
-                    SBERT_MODEL_NAME,
-                    device=self._device,
-                    revision=SBERT_MODEL_REVISION,
-                )
+            self._model = load_sentence_transformer(
+                SBERT_MODEL_NAME,
+                device=self._device,
+                revision=SBERT_MODEL_REVISION,
+            )
 
     def unload(self) -> None:
         """Release model memory, waiting for any in-flight load to finish."""
@@ -91,19 +82,11 @@ class SBertService:
             logger.warning(
                 "SBERT embedding failed on CUDA: %s. Falling back to CPU.", exc
             )
-            try:
-                self._model = load_sentence_transformer(
-                    SBERT_MODEL_NAME,
-                    device="cpu",
-                    local_files_only=True,
-                    revision=SBERT_MODEL_REVISION,
-                )
-            except OSError:
-                self._model = load_sentence_transformer(
-                    SBERT_MODEL_NAME,
-                    device="cpu",
-                    revision=SBERT_MODEL_REVISION,
-                )
+            self._model = load_sentence_transformer(
+                SBERT_MODEL_NAME,
+                device="cpu",
+                revision=SBERT_MODEL_REVISION,
+            )
             self._device = "cpu"
             logger.info("Falling back to CPU for SBERT embeddings.")
             raw = self._model.encode(texts, show_progress_bar=False)
