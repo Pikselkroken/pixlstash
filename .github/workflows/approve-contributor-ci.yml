@@ -48,6 +48,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ALLOWED: ${{ vars.APPROVED_CI_CONTRIBUTORS }}
+      NIGHTLY: ${{ github.event.schedule == '0 0 * * *' }}
       COUNT: ${{ github.event.schedule == '0 0 * * *' && 50 || 2 }}
     steps:
       - name: Approve CI for random PRs by approved contributors
@@ -57,6 +58,17 @@ jobs:
           if [ -z "$allowed" ]; then
             echo "::warning::APPROVED_CI_CONTRIBUTORS is empty; nothing to approve."
             exit 0
+          fi
+
+          # A queued run means every runner is busy. The hourly pass then adds
+          # nothing, so it never stacks up behind other PRs' CI. The nightly
+          # sweep runs anyway: the owner asked for fifty at midnight.
+          if [ "$NIGHTLY" != "true" ]; then
+            queued=$(gh api "repos/$REPO/actions/runs?status=queued&per_page=1" --jq '.total_count')
+            if [ "$queued" -gt 0 ]; then
+              echo "$queued run(s) already queued; approving nothing this hour."
+              exit 0
+            fi
           fi
 
           # PR number <TAB> author <TAB> head sha, approved authors only, shuffled.
