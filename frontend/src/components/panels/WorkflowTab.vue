@@ -3373,10 +3373,15 @@ watch(
  * either: an editor-format file nothing has converted yet (#1530). The server
  * converts one on the first read that needs its graph, with ComfyUI's
  * `object_info`, and stores it, so this is what is left when ComfyUI could not
- * be asked or could not run it.
+ * be asked or could not run it. A list in `graph_base_models`, empty or not, is
+ * a graph the server did read: a paid node has no settings of the usual kind,
+ * and no base model either.
  */
 const editorOnly = computed(
-  () => Boolean(card.value?.imported) && card.value?.variant_count === 0,
+  () =>
+    Boolean(card.value?.imported) &&
+    card.value?.variant_count === 0 &&
+    !Array.isArray(detail.value?.graph_base_models),
 );
 
 const runDefaults = computed(() =>

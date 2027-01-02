@@ -3301,6 +3301,14 @@ describe("an editor file ComfyUI has not converted (#1530)", () => {
     expect(textOf(wrapper)).not.toContain("Convert for PixlStash");
   });
 
+  it("says nothing of converting when the server read its graph", async () => {
+    // A paid node: converted, but with no settings and no base model to name.
+    getWorkflowCard.mockResolvedValue(detail({ card: editorFile, graph_base_models: [] }));
+    const { wrapper } = await mountWith([KEY], [card(editorFile)]);
+    expect(wrapper.find('[data-testid="wftab-editor-only"]').exists()).toBe(false);
+    expect(textOf(wrapper)).toContain("it has no defaults to start from");
+  });
+
   it("says nothing of converting a card its pictures made", async () => {
     const pictureOnly = { imported: false, variant_count: 0 };
     getWorkflowCard.mockResolvedValue(detail({ card: pictureOnly }));
