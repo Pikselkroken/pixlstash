@@ -85,6 +85,8 @@ _SEED_CLASSES = {
     "SamplerCustom",
     "RandomNoise",
 }
+# Nodes that turn noise into a picture, whether the seed is on them or not.
+_SAMPLING_CLASSES = (_SEED_CLASSES - {"RandomNoise"}) | {"SamplerCustomAdvanced"}
 # Nodes a sampler's seed is wired in from: ComfyUI's, rgthree's, Easy-Use's.
 _SEED_NODE_CLASSES = SEED_PASSTHROUGH_CLASSES | {"Seed (rgthree)", "easy seed"}
 # Input field names that hold seed values
@@ -160,6 +162,14 @@ PROMPT_REWRITE_INPUTS = {
 _SWITCH_CLASSES = frozenset({"ComfySwitchNode", "ComfySoftSwitchNode"})
 # Nodes that put a text together from others.
 _TEXT_BUILD_CLASSES = frozenset({"StringConcatenate", "StringReplace", "StringFormat"})
+# Nodes that hand one text on, shown or tidied, and the input it comes in on.
+_TEXT_HANDED_ON = {
+    "PreviewAny": "source",
+    "StringTrim": "string",
+    "RegexReplace": "string",
+    "CaseConverter": "string",
+    "JsonExtractString": "json_string",
+}
 
 # String values in widgets_values that are control tokens, not prompt text.
 _TEXT_CONTROL_VALUES = frozenset(
@@ -375,21 +385,19 @@ def _agreed_prompt(prompts: list[str | None]) -> str | None:
 def _seed_ui(node: dict) -> tuple[int, bool] | None:
     """The seed a UI-format sampler holds, and whether it adds noise with it."""
     adds_noise = _get_widget_value_ui(node, "add_noise")
-    seed = None
-    for field in _SEED_FIELDS:
-        if seed is None:
-            seed = _get_widget_value_ui(node, field)
-    if seed is None and node.get("type") in ("KSamplerAdvanced", "SamplerCustom"):
-        # noise_seed not declared in inputs[]; layout: [add_noise, noise_seed, ...]
-        wv = node.get("widgets_values") or []
-        if len(wv) >= 2:
-            adds_noise, seed = wv[0], wv[1]
-    if isinstance(seed, bool) or not isinstance(seed, int):
-        return None
-    return seed, adds_noise not in ("disable", False)
+    seeds = [_get_widget_value_ui(node, field) for field in _SEED_FIELDS]
+    wv = node.get("widgets_values") or []
+    if node.get("type") in ("KSamplerAdvanced", "SamplerCustom") and len(wv) >= 2:
+        # Not all declared in inputs[]; layout: [add_noise, noise_seed, ...]
+        adds_noise = wv[0] if adds_noise is None else adds_noise
+        seeds.append(wv[1])
+    for seed in seeds:
+        if isinstance(seed, int) and not isinstance(seed, bool):
+            return seed, adds_noise not in ("disable", False)
+    return None
 
 
-def _picture_seed(seeds: list[tuple[int, bool] | None]) -> int | None:
+def _picture_seed_ui(seeds: list[tuple[int, bool] | None]) -> int | None:
     """The seed a picture was made with, of what its samplers hold.
 
     The first sampler that adds noise: a model in two halves (Wan 2.2) runs two
@@ -412,6 +420,7 @@ def _extract_generation_info_ui(workflow: dict) -> dict:
     loras: list[str] = []
     positive_prompt: str | None = None
     seeds: list[tuple[int, bool] | None] = []
+    decoder_seeds: list[tuple[int, bool] | None] = []
 
     for graph in _iter_ui_graphs(workflow):
         node_map, link_map = _build_ui_maps(graph)
@@ -461,7 +470,10 @@ def _extract_generation_info_ui(workflow: dict) -> dict:
                             break
 
             if node_type in _SEED_CLASSES:
-                seeds.append(_seed_ui(node))
+                # Nodes are not in the order they run in here, and a decoder has
+                # a SamplerCustom of its own behind the picture's KSampler.
+                late = node_type == "SamplerCustom"
+                (decoder_seeds if late else seeds).append(_seed_ui(node))
 
     # Fallback: if no prompt was found via the conditioning chain (e.g. the text
     # lives in a top-level PrimitiveStringMultiline wired into a subgraph), scan
@@ -486,7 +498,7 @@ def _extract_generation_info_ui(workflow: dict) -> dict:
         "models": models,
         "loras": loras,
         "positive_prompt": positive_prompt,
-        "seed": _picture_seed(seeds),
+        "seed": _picture_seed_ui(seeds + decoder_seeds),
     }
 
 
@@ -527,9 +539,12 @@ def _resolve_text_api(value: Any, workflow: dict, depth: int = 0) -> str | None:
         if class_type in _SWITCH_CLASSES:
             return _switched_text(inputs, workflow, depth + 1)
         if class_type == "StringConcatenate":
+            # What a language model adds to a text is not in the file.
             halves = [
-                _resolve_text_api(inputs.get(name), workflow, depth + 1)
-                for name in ("string_a", "string_b")
+                None
+                if _is_model_text(half, workflow)
+                else _resolve_text_api(half, workflow, depth + 1)
+                for half in (inputs.get("string_a"), inputs.get("string_b"))
             ]
             if None in halves:
                 return halves[0] if halves[1] is None else halves[1]
@@ -544,7 +559,7 @@ def _resolve_text_api(value: Any, workflow: dict, depth: int = 0) -> str | None:
         words = _behind_enhancer(workflow, value)
         if words is not None:
             text = (workflow[words[0]].get("inputs") or {}).get(words[1])
-            if _text_class(text, workflow) in _TEXT_BUILD_CLASSES:
+            if _text_source(text, workflow).get("class_type") in _TEXT_BUILD_CLASSES:
                 return None
             return _resolve_text_api(text, workflow, depth + 1) or None
         if class_type == "RegexExtract":
@@ -574,11 +589,46 @@ def _resolve_text_api(value: Any, workflow: dict, depth: int = 0) -> str | None:
     return None
 
 
-def _seed_api(inputs: dict, workflow: dict) -> tuple[int, bool] | None:
-    """The seed an API-format sampler runs on, and whether it adds noise with it.
+def _readers(workflow: dict) -> dict[str, list[str]]:
+    """By node id, the nodes of an API-format graph that read its output."""
+    readers: dict[str, list[str]] = {}
+    for node_id, node in workflow.items():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        for value in inputs.values() if isinstance(inputs, dict) else ():
+            if _is_api_ref(value):
+                readers.setdefault(str(value[0]), []).append(str(node_id))
+    return readers
 
-    Its own number, or the one a seed node hands it.
+
+def _second_pass_ids(workflow: dict) -> set[str]:
+    """The nodes that only run on what a sampler made, and the noise for those.
+
+    The second half of a model in two (Wan 2.2), an upscale pass (LTX-2) and a
+    decoder that samples hold a seed the picture was not made with, and stand
+    anywhere in the graph.
     """
+    readers = _readers(workflow)
+    samplers = {
+        str(node_id)
+        for node_id, node in workflow.items()
+        if isinstance(node, dict) and node.get("class_type") in _SAMPLING_CLASSES
+    }
+    behind: set[str] = set()
+    waiting = [reader for node_id in samplers for reader in readers.get(node_id, [])]
+    while waiting:
+        node_id = waiting.pop()
+        if node_id not in behind:
+            behind.add(node_id)
+            waiting.extend(readers.get(node_id, []))
+    return behind | {
+        source
+        for source, used_by in readers.items()
+        if behind.issuperset(used_by) and source not in samplers
+    }
+
+
+def _seed_api(inputs: dict, workflow: dict) -> int | None:
+    """The seed of an API-format sampler: its own, or what a seed node hands it."""
     for field in _SEED_FIELDS:
         seed = inputs.get(field)
         if _is_api_ref(seed):
@@ -590,20 +640,32 @@ def _seed_api(inputs: dict, workflow: dict) -> tuple[int, bool] | None:
             held = node.get("inputs") or {}
             seed = held.get("seed", held.get("value"))
         if isinstance(seed, int) and not isinstance(seed, bool):
-            return seed, inputs.get("add_noise") not in ("disable", False)
+            return seed
     return None
 
 
-def _text_class(value: Any, workflow: dict) -> str | None:
-    """The class of the node a text link comes from, seen through a preview."""
+def _text_source(value: Any, workflow: dict) -> dict:
+    """The node a text comes from, before any that hand it on. ``{}`` if none."""
     for _ in range(_MAX_FOLLOW_DEPTH):
         node = workflow.get(str(value[0])) if _is_api_ref(value) else None
         if not isinstance(node, dict):
-            return None
-        if node.get("class_type") != "PreviewAny":
-            return node.get("class_type")
-        value = (node.get("inputs") or {}).get("source")
-    return None
+            break
+        if node.get("class_type") not in _TEXT_HANDED_ON:
+            return node
+        value = (node.get("inputs") or {}).get(_TEXT_HANDED_ON[node["class_type"]])
+    return {}
+
+
+def _is_model_text(value: Any, workflow: dict, depth: int = 0) -> bool:
+    """Whether a language model writes the text *value*, whatever a switch picks."""
+    node = _text_source(value, workflow)
+    if node.get("class_type") in _SWITCH_CLASSES and depth < _MAX_FOLLOW_DEPTH:
+        inputs = node.get("inputs") or {}
+        return all(
+            _is_model_text(inputs.get(side), workflow, depth + 1)
+            for side in ("on_true", "on_false")
+        )
+    return node.get("class_type") in ("TextGenerate", "TextGenerateV2")
 
 
 def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
@@ -627,7 +689,8 @@ def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
         if not on:
             picked, other = other, picked
         joined = _SWITCH_CLASSES | {"StringConcatenate"}
-        if _is_api_ref(picked) and _text_class(picked, workflow) not in joined:
+        source = _text_source(picked, workflow)
+        if source and source.get("class_type") not in joined:
             words = _resolve_text_api(other, workflow, depth)
             if words and _is_made_from(words, picked, workflow):
                 return words
@@ -918,7 +981,9 @@ def _extract_generation_info_api(workflow: dict) -> dict:
     models: list[str] = []
     loras: list[str] = []
     positive_prompt: str | None = None
-    seeds: list[tuple[int, bool] | None] = []
+    seeds: list[int] = []
+    second_pass_seeds: list[int] = []
+    second_pass = _second_pass_ids(workflow)
     dead = _dead_loader_ids(workflow)
 
     for node_id, node in workflow.items():
@@ -958,14 +1023,17 @@ def _extract_generation_info_api(workflow: dict) -> dict:
                     positive_prompt = _follow_prompt_api(str(ref[0]), workflow)
 
         if class_type in _SEED_CLASSES:
-            seeds.append(_seed_api(inputs, workflow))
+            seed = _seed_api(inputs, workflow)
+            if seed is not None:
+                late = str(node_id) in second_pass
+                (second_pass_seeds if late else seeds).append(seed)
 
     positive_prompt, prompt_assist = split_prompt_assist(positive_prompt, workflow)
     return {
         "models": models,
         "loras": loras,
         "positive_prompt": positive_prompt,
-        "seed": _picture_seed(seeds),
+        "seed": next(iter(seeds + second_pass_seeds), None),
         "prompt_assist": prompt_assist,
     }
 

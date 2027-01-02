@@ -1087,11 +1087,28 @@ _TEMPLATE_NODES = {
     "picked-line": make_node(
         "RegexExtract", string="You are one.\nYou are two.", regex_pattern="two"
     ),
+    # What a model says of the picture, tidied as the face detailers do.
+    "describe": make_node("TextGenerateV2", prompt="Describe it.", image=["10", 0]),
+    "field": make_node("JsonExtractString", json_string=["describe", 0], key="a"),
+    "lowered": make_node("CaseConverter", string=["field", 0], mode="lowercase"),
+    "trimmed": make_node("StringTrim", string=["lowered", 0], mode="Both"),
+    "reworded": make_node(
+        "RegexReplace", string=["trimmed", 0], regex_pattern="her", replace="their"
+    ),
 }
 
 
 def _switch(switch, on_true: str, on_false: str, kind="ComfySwitchNode") -> dict:
     return make_node(kind, switch=switch, on_true=[on_true, 0], on_false=[on_false, 0])
+
+
+def _styled(half: str) -> dict:
+    return make_node(
+        "StringConcatenate",
+        string_a=["style", 0],
+        string_b=[half, 0],
+        delimiter=" ",
+    )
 
 
 @pytest.mark.parametrize(
@@ -1137,6 +1154,14 @@ def _switch(switch, on_true: str, on_false: str, kind="ComfySwitchNode") -> dict
             id="instructions-alone",
         ),
         pytest.param(
+            {
+                "text": make_node("TextGenerate", prompt=["shown", 0]),
+                "shown": make_node("PreviewAny", source=["joined", 0]),
+            },
+            None,
+            id="instructions-behind-a-preview",
+        ),
+        pytest.param(
             {"text": _switch(True, "rewrite-nothing", "words")},
             None,
             id="enhancer-without-words",
@@ -1161,6 +1186,23 @@ def _switch(switch, on_true: str, on_false: str, kind="ComfySwitchNode") -> dict
             id="joined-to-a-regex-result",
         ),
         pytest.param(
+            {"text": _styled("reworded")}, "Pixel art,", id="joined-to-a-description"
+        ),
+        pytest.param(
+            {
+                "text": _styled("firm"),
+                "firm": _switch(True, "reworded", "trimmed"),
+            },
+            "Pixel art,",
+            id="joined-to-either-description",
+        ),
+        # A model on one side only is an enhancer, and the words are the text.
+        pytest.param(
+            {"text": _styled("either"), "either": _switch(True, "rewrite", "words")},
+            f"Pixel art, {_WORDS}",
+            id="joined-to-enhanced-words",
+        ),
+        pytest.param(
             {
                 "text": make_node(
                     "StringReplace",
@@ -1181,9 +1223,6 @@ def test_the_prompt_is_read_through_what_comfyui_templates_wire_it_with(nodes, p
     encoder = make_node("CLIPTextEncode", text=["text", 0], clip=["1", 1])
     graph = make_graph(extra={**_TEMPLATE_NODES, **nodes, "2": encoder})
     assert extract_generation_info(graph)["positive_prompt"] == prompt
-
-
-_SECOND_SAMPLER = advanced_sampler(add_noise="disable", noise_seed=0)
 
 
 @pytest.mark.parametrize(
@@ -1209,16 +1248,41 @@ _SECOND_SAMPLER = advanced_sampler(add_noise="disable", noise_seed=0)
             7,
             id="SamplerCustom",
         ),
-        # Wan 2.2: two samplers, and the one that adds no noise comes first.
+        # Wan 2.2: two samplers, and the one that goes on from the other's
+        # latent comes first in the file.
         pytest.param(
-            {"5": _SECOND_SAMPLER, "70": advanced_sampler(noise_seed=7)},
+            {
+                "5": advanced_sampler(
+                    add_noise="disable", noise_seed=0, latent_image=["70", 0]
+                ),
+                "70": advanced_sampler(noise_seed=7),
+            },
             7,
             id="second-sampler-first",
         ),
+        # LTX-2: an upscale pass of its own, with noise and a fixed seed.
         pytest.param(
-            {"5": advanced_sampler(add_noise="disable", noise_seed=7)},
+            {
+                "5": make_node(
+                    "SamplerCustomAdvanced", noise=["71", 0], latent_image=["72", 0]
+                ),
+                "71": make_node("RandomNoise", noise_seed=42),
+                "72": make_node("LTXVLatentUpsampler", samples=["73", 0]),
+                "73": make_node("SamplerCustomAdvanced", noise=["74", 0]),
+                "74": make_node("RandomNoise", noise_seed=7),
+            },
             7,
-            id="no-sampler-adds-noise",
+            id="upscale-noise-first",
+        ),
+        # The first sampler takes its noise from elsewhere: the second's seed.
+        pytest.param(
+            {
+                "5": advanced_sampler(noise_seed=7, latent_image=["70", 0]),
+                "70": make_node("SamplerCustomAdvanced", noise=["71", 0]),
+                "71": make_node("DisableNoise"),
+            },
+            7,
+            id="only-the-second-has-a-seed",
         ),
     ],
 )
@@ -1228,19 +1292,31 @@ def test_the_seed_is_the_one_the_picture_was_made_with(extra, seed):
     assert extract_generation_info(make_graph(extra=extra))["seed"] == seed
 
 
-@pytest.mark.parametrize("declared", [True, False], ids=["declared", "bare-array"])
+@pytest.mark.parametrize(
+    "declared",
+    [("add_noise", "noise_seed"), ("noise_seed",), ()],
+    ids=["declared", "seed-declared", "bare-array"],
+)
 def test_the_editor_view_skips_the_seed_of_a_sampler_that_adds_no_noise(declared):
     def sampler(node_id: int, add_noise: str, seed: int) -> dict:
-        node = {
+        return {
             "id": node_id,
             "type": "KSamplerAdvanced",
+            "inputs": [{"name": n, "widget": {"name": n}} for n in declared],
             "widgets_values": [add_noise, seed, "fixed", 20],
         }
-        if declared:
-            names = ("add_noise", "noise_seed")
-            node["inputs"] = [{"name": n, "widget": {"name": n}} for n in names]
-        return node
 
     nodes = [sampler(1, "disable", 0), sampler(2, "enable", 7)]
     graph = {"nodes": nodes, "links": []}
     assert extract_generation_info(graph)["seed"] == 7
+
+
+def test_the_editor_view_reads_the_picture_s_sampler_before_a_decoder_s():
+    seed = {"name": "seed", "widget": {"name": "seed"}}
+    nodes = [
+        {"id": 1, "type": "SamplerCustom", "widgets_values": [True, 3, "fixed", 1]},
+        {"id": 2, "type": "KSampler", "inputs": [seed], "widgets_values": [7]},
+    ]
+    assert extract_generation_info({"nodes": nodes, "links": []})["seed"] == 7
+    # On its own it is the picture's.
+    assert extract_generation_info({"nodes": nodes[:1], "links": []})["seed"] == 3

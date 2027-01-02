@@ -88,6 +88,7 @@ from pixlstash.utils.comfyui_utilities import (
     NEGATIVE_FIELDS,
     PROMPT_ASSIST_META,
     PROMPT_FIELDS,
+    _resolve_text_api,
     blank_picture_inputs,
     collect_seed_inputs,
     iter_model_fields_api,
@@ -309,7 +310,8 @@ def prompt_text_target(
     Except when *prompt* is a string a recipe reads from the wired node: the
     picture's recipe echoed back by an untouched Run popup (a builder's recipe
     prompt is read from its widgets), and cutting the wire would generate from
-    the builder's template instead of what it builds. ``None`` also when the
+    the builder's template instead of what it builds, or from the words without
+    the prompt enhancer that a switch turned on. ``None`` also when the
     encoder has no string or linked text field.
     """
     inputs = (graph.get(node_id) or {}).get("inputs")
@@ -334,6 +336,7 @@ def prompt_text_target(
         if isinstance(source_inputs.get(key), str) and source_inputs[key].strip()
     }
     recipe_texts.add(max(strings, key=len, default=""))
+    recipe_texts.add((_resolve_text_api(text, graph) or "").strip())
     recipe_texts.discard("")
     if prompt and prompt.strip() in recipe_texts:
         logger.info(
