@@ -150,6 +150,7 @@ def test_main_exits_nonzero_and_leaves_the_file_alone_on_a_bad_table(tmp_path):
     result = subprocess.run(
         [sys.executable, str(SCRIPT), str(path), "v1.10.0"],
         capture_output=True,
+        check=False,
         text=True,
     )
     assert result.returncode == 1

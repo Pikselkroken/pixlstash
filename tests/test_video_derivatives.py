@@ -2377,6 +2377,7 @@ def test_ffmpeg_follows_no_playlist_and_no_url(tmp_path):
         [ffmpeg_utils.ffmpeg_executable(), "-nostdin"]
         + ffmpeg_utils._input("tcp://127.0.0.1:9"),
         capture_output=True,
+        check=False,
         text=True,
     )
     assert "not on whitelist" in probe.stderr
@@ -2551,6 +2552,18 @@ def test_no_env_and_nothing_on_path_is_none(fresh_resolver, monkeypatch):
     monkeypatch.setattr(ffmpeg_utils.shutil, "which", lambda name: None)
     assert ffmpeg_utils.ffmpeg_executable() is None
     assert ffmpeg_utils.h264_encoder() is None
+
+
+def test_a_failed_encoder_listing_is_not_read(
+    fresh_resolver, tmp_path, monkeypatch, caplog
+):
+    failing = tmp_path / "ffmpeg"
+    failing.write_text("#!/bin/sh\nprintf ' V....D libx264  H.264\\n'\nexit 1\n")
+    failing.chmod(0o755)
+    monkeypatch.setenv(ffmpeg_utils.FFMPEG_ENV, str(failing))
+    with caplog.at_level(logging.WARNING):
+        assert ffmpeg_utils.h264_encoder() is None
+    assert "Could not list the encoders" in caplog.text
 
 
 def _encoders(*names) -> str:

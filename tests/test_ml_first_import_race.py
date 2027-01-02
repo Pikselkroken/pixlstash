@@ -345,6 +345,7 @@ def test_two_first_imports_at_once_both_get_whole_modules(case, tmp_path):
         cwd=REPO_ROOT,
         env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
         capture_output=True,
+        check=False,
         text=True,
         timeout=120,
     )

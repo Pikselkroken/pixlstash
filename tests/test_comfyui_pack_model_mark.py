@@ -113,6 +113,7 @@ def test_pack_mark_matches_the_shelf(tmp_path):
         [node, "driver.js", "rows.json"],
         cwd=tmp_path,
         capture_output=True,
+        check=False,
         text=True,
         timeout=60,
     )

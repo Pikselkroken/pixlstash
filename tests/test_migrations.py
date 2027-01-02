@@ -2899,6 +2899,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
             cwd=_PROJECT_ROOT,
             env={**os.environ, "PYTHONPATH": _PROJECT_ROOT},
             capture_output=True,
+            check=False,
             text=True,
         )
         assert result.returncode == 0, result.stderr

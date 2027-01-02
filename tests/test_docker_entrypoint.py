@@ -44,6 +44,7 @@ def start(tmp_path):
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
 
     return _start

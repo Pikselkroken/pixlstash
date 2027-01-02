@@ -563,8 +563,16 @@ def test_a_peer_slower_than_a_burst_is_not_closed(server):
     """A peer that reads, only slower than a burst, has sends waiting while
     its write buffer is full. It is not closed for that, and gets every event
     once it reads."""
-    live = _CaptureWS()
     burst = 32
+    burst_delivered = asyncio.Event()
+
+    class _BurstWS(_CaptureWS):
+        async def send_json(self, payload):
+            await super().send_json(payload)
+            if len(self.received) == burst:
+                burst_delivered.set()
+
+    live = _BurstWS()
 
     class _SlowWS:
         def __init__(self):
@@ -582,16 +590,12 @@ def test_a_peer_slower_than_a_burst_is_not_closed(server):
     slow = _SlowWS()
     slow_client = {"ws": slow, "filters": {}, "owner": True}
 
-    async def live_has_the_burst():
-        while len(live.received) < burst:
-            await asyncio.sleep(0)
-
     async def scenario():
         tasks = [
             asyncio.create_task(server._broadcast_ws_event(EventType.CHANGED_TAGS, [n]))
             for n in range(burst)
         ]
-        await asyncio.wait_for(live_has_the_burst(), timeout=5)
+        await asyncio.wait_for(burst_delivered.wait(), timeout=5)
         slow.reading.set()
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
 
@@ -1760,8 +1764,7 @@ def test_overlapping_broadcasts_close_an_expired_tokens_socket_once(
         async def _send_json(data, mode="text"):
             if not held.is_set():
                 held.set()
-                while not release.is_set():
-                    await asyncio.sleep(0.01)
+                await asyncio.to_thread(release.wait)
             await send_json(data, mode=mode)
 
         monkeypatch.setattr(websocket, "send_json", _send_json)

@@ -1078,7 +1078,11 @@ def test_the_gpu_is_chosen_before_anything_loads_torch():
         "assert 'torch' not in sys.modules, 'gpu_select loads torch'"
     )
     result = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     # And app.py applies it before its first import that reaches the server.
@@ -2397,6 +2401,7 @@ def test_the_driver_suspends_and_restores_a_real_context():
     done = subprocess.run(
         [sys.executable, "-c", _REAL_SUSPEND],
         capture_output=True,
+        check=False,
         text=True,
         timeout=120,
     )

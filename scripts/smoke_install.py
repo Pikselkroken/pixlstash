@@ -247,6 +247,7 @@ def assert_undeclared_detection(venv_dir: Path, env: dict[str, str]) -> None:
         ],
         env={**env, "PIXLSTASH_TELEMETRY_DEV": ""},
         capture_output=True,
+        check=False,
         text=True,
         timeout=READY_TIMEOUT_S,
     )

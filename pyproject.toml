@@ -183,5 +183,11 @@ pixlstash = [
 
 [tool.ruff]
 # The ComfyUI-PixlStash nodes staged into the wheel at build time (setup.py):
-# another project's code, linted in its own repository. Rules stay the defaults.
+# another project's code, linted in its own repository.
 extend-exclude = ["pixlstash/data/comfyui-pack"]
+
+[tool.ruff.lint]
+# The defaults, plus: blocking calls inside `async def` (ASYNC), a
+# `subprocess.run` with no explicit `check` (PLW1510), and a task created with
+# no reference kept to it (RUF006).
+extend-select = ["ASYNC", "PLW1510", "RUF006"]

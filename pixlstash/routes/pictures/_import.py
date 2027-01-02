@@ -1719,6 +1719,82 @@ def register_routes(router, server):
             )
             return True
 
+        def _write_upload(upload_file, upload_name: str, dest_path: str) -> bool:
+            """Stream one plain media upload into the staging dir.
+
+            Runs on a worker thread, as the zip unpack does: a multi-GB file
+            written on the event loop would freeze every other request. A file
+            that fails to write or is empty is removed again.
+
+            Returns:
+                True when the file was written.
+
+            Raises:
+                HTTPException: 413 when the file exceeds the size limit.
+            """
+            written = 0
+            try:
+                upload_file.seek(0)
+                with open(dest_path, "wb") as out:
+                    while True:
+                        chunk = upload_file.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > _STAGING_MAX_FILE_BYTES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=(
+                                    f"File '{upload_name}' exceeds the "
+                                    f"{_STAGING_MAX_FILE_BYTES // 1024**3} GB limit"
+                                ),
+                            )
+                        out.write(chunk)
+            except HTTPException:
+                if os.path.isfile(dest_path):
+                    try:
+                        os.remove(dest_path)
+                    except OSError as exc:
+                        logger.warning(
+                            "Staging %s: failed to clean up rejected file %s: %s",
+                            staging_id,
+                            dest_path,
+                            exc,
+                        )
+                raise
+            except Exception as exc:
+                logger.error(
+                    "Staging %s: failed to write %s to %s: %s",
+                    staging_id,
+                    upload_name,
+                    dest_path,
+                    exc,
+                )
+                if os.path.isfile(dest_path):
+                    try:
+                        os.remove(dest_path)
+                    except OSError as cleanup_exc:
+                        logger.warning(
+                            "Staging %s: failed to clean up partial file %s: %s",
+                            staging_id,
+                            dest_path,
+                            cleanup_exc,
+                        )
+                return False
+            if written == 0:
+                if os.path.isfile(dest_path):
+                    try:
+                        os.remove(dest_path)
+                    except OSError as exc:
+                        logger.warning(
+                            "Staging %s: failed to remove empty file %s: %s",
+                            staging_id,
+                            dest_path,
+                            exc,
+                        )
+                return False
+            return True
+
         for upload_index, upload in enumerate(file):
             if session["stage"] != "staging":
                 # Cancelled meanwhile (a zip's unpack noticed and removed the
@@ -1813,68 +1889,10 @@ def register_routes(router, server):
             _check_file_limit()
             dest_name = f"{uuid.uuid4()}{ext}"
             dest_path = os.path.join(staging_dir, dest_name)
-            written = 0
-            try:
-                await upload.seek(0)
-                with open(dest_path, "wb") as out:
-                    while True:
-                        chunk = await upload.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        if written > _STAGING_MAX_FILE_BYTES:
-                            raise HTTPException(
-                                status_code=413,
-                                detail=(
-                                    f"File '{upload.filename}' exceeds the "
-                                    f"{_STAGING_MAX_FILE_BYTES // 1024**3} GB limit"
-                                ),
-                            )
-                        out.write(chunk)
-            except HTTPException:
-                if os.path.isfile(dest_path):
-                    try:
-                        os.remove(dest_path)
-                    except OSError as exc:
-                        logger.warning(
-                            "Staging %s: failed to clean up rejected file %s: %s",
-                            staging_id,
-                            dest_path,
-                            exc,
-                        )
-                raise
-            except Exception as exc:
-                logger.error(
-                    "Staging %s: failed to write %s to %s: %s",
-                    staging_id,
-                    upload.filename,
-                    dest_path,
-                    exc,
-                )
+            if not await asyncio.to_thread(
+                _write_upload, upload.file, upload.filename, dest_path
+            ):
                 skipped.append(upload.filename)
-                if os.path.isfile(dest_path):
-                    try:
-                        os.remove(dest_path)
-                    except OSError as cleanup_exc:
-                        logger.warning(
-                            "Staging %s: failed to clean up partial file %s: %s",
-                            staging_id,
-                            dest_path,
-                            cleanup_exc,
-                        )
-                continue
-            if written == 0:
-                skipped.append(upload.filename)
-                if os.path.isfile(dest_path):
-                    try:
-                        os.remove(dest_path)
-                    except OSError as exc:
-                        logger.warning(
-                            "Staging %s: failed to remove empty file %s: %s",
-                            staging_id,
-                            dest_path,
-                            exc,
-                        )
                 continue
             staged_files.append(
                 {

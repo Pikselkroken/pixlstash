@@ -87,6 +87,7 @@ def _run_pytest(tmp_path, body, *, fast_exit, after_remember="pass"):
         cwd=tmp_path,
         env=_subprocess_env(fast_exit=fast_exit),
         capture_output=True,
+        check=False,
         text=True,
         timeout=300,
     )

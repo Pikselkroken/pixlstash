@@ -2999,6 +2999,7 @@ def _ml_modules_loaded_by(target: str) -> list[str]:
     proc = subprocess.run(
         [sys.executable, "-c", _ML_PROBE.format(target=target, names=_ML_MODULES)],
         capture_output=True,
+        check=False,
         text=True,
         cwd=str(REPO_ROOT),
         timeout=300,

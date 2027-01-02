@@ -2540,7 +2540,7 @@ class Server(
             return {"message": "You are authenticated!"}
 
         @self.api.get("/{full_path:path}", include_in_schema=False)
-        async def frontend_fallback(full_path: str):
+        def frontend_fallback(full_path: str):
             # This route matches every path: one under the API prefix that no
             # API route matched is an API 404, not the page.
             path = f"/{full_path}"

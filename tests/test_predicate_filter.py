@@ -864,5 +864,6 @@ def test_query_package_imports_first_in_a_fresh_interpreter():
         text=True,
         cwd=str(Path(__file__).resolve().parents[1]),
         timeout=300,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr

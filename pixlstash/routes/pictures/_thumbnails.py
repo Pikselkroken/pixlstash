@@ -25,6 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.db_models import (
     Character,
@@ -310,10 +311,12 @@ def register_routes(router, server):
 
         lock = generation_lock(thumbnail_generation_locks, id)
         async with lock:
-            if thumb_path and os.path.exists(thumb_path):
+            if thumb_path and await run_in_threadpool(os.path.exists, thumb_path):
                 # Re-check staleness inside the lock: another request may have
                 # regenerated it while this one waited.
-                if not discard_stale_thumbnail(id, source_path, thumb_path):
+                if not await run_in_threadpool(
+                    discard_stale_thumbnail, id, source_path, thumb_path
+                ):
                     elapsed_ms = (
                         datetime.now(timezone.utc) - started_at
                     ).total_seconds() * 1000.0
