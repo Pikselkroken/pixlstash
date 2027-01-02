@@ -603,6 +603,57 @@ describe("Toolbar - the Random sort (#3822)", () => {
   });
 });
 
+describe("Toolbar - the sort during a search by picture, face, person or set", () => {
+  const options = [
+    { label: "Date Created", value: "DATE" },
+    { label: "Random", value: "RANDOM" },
+    { label: "Similarity", value: "CHARACTER_LIKENESS" },
+  ];
+
+  it("says Search relevance and locks the sort, as a text search does", async () => {
+    const sortStore = useSortStore();
+    sortStore.setSortOptions(options);
+    sortStore.selectedSort = "DATE";
+    const wrapper = mountToolbar({ likenessSearchActive: true });
+
+    const menuButton = wrapper.find(".bar-split-menu");
+    expect(menuButton.find(".bar-btn-sort-type").text()).toBe(
+      "Search relevance",
+    );
+    expect(menuButton.findComponent({ name: "Tooltip" }).props("text")).toBe(
+      "Search relevance",
+    );
+
+    await menuButton.trigger("click");
+    expect(wrapper.find(".gb-sort-search-note").exists()).toBe(true);
+    expect(wrapper.find(".tbm-ghost").attributes("disabled")).toBeDefined();
+    await wrapper.find('[data-testid="sort-RANDOM"]').trigger("click");
+    expect(sortStore.selectedSort).toBe("DATE");
+
+    // The search ends: the grid is in the sort's order again.
+    await wrapper.setProps({ likenessSearchActive: false });
+    expect(menuButton.find(".bar-btn-sort-type").text()).toBe("Date Created");
+  });
+
+  it("does not name the Similarity sort's person while a search orders the grid", async () => {
+    const sortStore = useSortStore();
+    sortStore.setSortOptions(options);
+    sortStore.setSimilarityCharacterOptions([{ value: 7, text: "Ada" }]);
+    sortStore.selectedSimilarityCharacter = 7;
+    sortStore.selectedSort = "CHARACTER_LIKENESS";
+    const wrapper = mountToolbar({ likenessSearchActive: true });
+
+    const menuButton = wrapper.find(".bar-split-menu");
+    expect(menuButton.find(".bar-btn-sort-type").text()).toBe(
+      "Search relevance",
+    );
+    expect(menuButton.find(".bar-btn-sort-secondary").exists()).toBe(false);
+
+    await wrapper.setProps({ likenessSearchActive: false });
+    expect(menuButton.find(".bar-btn-sort-secondary").text()).toBe("Ada");
+  });
+});
+
 describe("Toolbar - browse only (#2160)", () => {
   // With nothing selected, the bar holds no verb that acts on pictures: Export
   // and Train LoRA live on the selection pill, Import and Review tags in the
