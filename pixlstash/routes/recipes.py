@@ -240,8 +240,9 @@ class RecipeExport(BaseModel):
 def _shares(recipe: dict, on_the_shelf: set[str]) -> list[str]:
     """Plainly what the exported file tells whoever opens it.
 
-    The LoRA line names the files, because the file itself names them and an
-    owner deciding whether to send it is owed the same list it is agreeing to.
+    The model and LoRA lines name the files, because the file itself names them
+    and an owner deciding whether to send it is owed the same list it is
+    agreeing to.
     The last line is the guard implementation plan §5.7 asks for on **both**
     exports: a model this machine no longer holds is one whose name may have
     been forgotten on purpose, and a recipe carries it in plain text.
@@ -253,6 +254,16 @@ def _shares(recipe: dict, on_the_shelf: set[str]) -> list[str]:
         shares.append("the prompt you wrote")
     if recipe.get("negative"):
         shares.append("the negative prompt")
+    # A pin names its model by file name or by checksum, never both.
+    pins = recipe.get("models") or []
+    model_names = {pin["filename"] for pin in pins if pin.get("filename")}
+    models = sorted(
+        model_names
+        | {f"SHA-256 {pin['sha256'][:12]}…" for pin in pins if pin.get("sha256")}
+    )
+    if models:
+        counted = "1 model" if len(models) == 1 else f"{len(models)} models"
+        shares.append(f"{counted} it loads: {', '.join(models)}")
     names = [
         str(lora.get("filename"))
         for lora in recipe.get("loras") or []
@@ -273,7 +284,11 @@ def _shares(recipe: dict, on_the_shelf: set[str]) -> list[str]:
     # saved with "ada" rather than "ada.safetensors" would otherwise be
     # exported in plain text with nothing said about it.
     forgotten = sorted(
-        {name for name in names if normalized_filename(name) not in on_the_shelf}
+        {
+            name
+            for name in (*model_names, *names)
+            if normalized_filename(name) not in on_the_shelf
+        }
     )
     if forgotten:
         shares.append(
@@ -545,8 +560,9 @@ def create_router(server) -> APIRouter:
         "/recipes/{recipe_id}/export",
         summary="Export a saved recipe",
         description=(
-            "This recipe as a file: the prompt, the LoRAs with their "
-            "strengths, the settings and the seed, exactly as it was saved. "
+            "This recipe as a file: the prompt, the models it pins, the LoRAs "
+            "with their strengths, the settings and the seed, exactly as it "
+            "was saved. "
             "It shares everything, and `shares` says so line by line — export "
             "the workflow instead to give away the graph and nothing else."
         ),

@@ -1213,6 +1213,21 @@ def test_a_recipe_export_leaves_this_librarys_own_bookkeeping_out(recipe_env):
     assert recipe["keep_seed"] is False
 
 
+def test_a_recipe_export_names_the_models_it_pins(recipe_env):
+    """A pin travels in the file, so the list names it, by file name or checksum."""
+    models = [
+        {"address": "core:ckpt/ckpt_name", "filename": "b.safetensors"},
+        {"address": "core:vae/vae_name", "sha256": _h("vae")},
+    ]
+    saved = _save(recipe_env.owner, WF_AB, prompt="", loras=[], models=models)
+    exported = recipe_env.owner.get(f"{API}/recipes/{saved['id']}/export").json()
+    assert exported["recipe"]["models"] == models
+    shares = exported["shares"]
+    assert f"2 models it loads: SHA-256 {_h('vae')[:12]}…, b.safetensors" in shares
+    # Only the name is judged against the shelf, which does not hold it here.
+    assert any("no longer holds" in s and s.endswith(": b.safetensors") for s in shares)
+
+
 def test_a_recipe_export_says_when_it_carries_a_name_the_shelf_cannot_vouch_for(
     recipe_env,
 ):
