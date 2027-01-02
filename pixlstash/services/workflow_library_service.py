@@ -47,29 +47,10 @@ class WorkflowActivity:
 _USED_AT = func.coalesce(Picture.created_at, Picture.imported_at)
 
 
-def _activity(session: Session, column) -> dict[str, WorkflowActivity]:
-    """Group kept pictures by one workflow hash column.
-
-    Returns:
-        ``{hash: WorkflowActivity}``, with keys whose pictures are all
-        soft-deleted absent entirely rather than present with a zero.
-    """
-    rows = session.exec(
-        select(column, func.count(Picture.id), func.max(_USED_AT))
-        .where(column.is_not(None))
-        .where(Picture.deleted.is_(False))
-        .group_by(column)
-    ).all()
-    return {
-        key: WorkflowActivity(pictures=count, last_used=last_used)
-        for key, count, last_used in rows
-    }
-
-
 def recipe_activity(
     session: Session, structural_hashes: list[str]
 ) -> dict[str, WorkflowActivity]:
-    """The same figures per recipe, for the variants under one topology.
+    """Kept pictures and last use per recipe, for the variants under one topology.
 
     Narrowed by hash rather than grouped vault-wide: the caller already knows
     which recipes it is expanding, and a topology holding 159 of them is still
@@ -100,12 +81,18 @@ def recipe_picture_counts(session: Session) -> dict[str, int]:
     because that class of omission has recurred here. Served only to owner
     routes.
     """
-    return {
-        key: activity.pictures
-        for key, activity in _activity(
-            session, Picture.workflow_structural_hash
-        ).items()
-    }
+    # Counted from the hash index, less the ids the ``deleted`` index lists. A
+    # filter on ``deleted`` itself reads every kept picture's whole row, and the
+    # Models tab runs this count once per kind of model.
+    column = Picture.workflow_structural_hash
+    binned = select(Picture.id).where(Picture.deleted.is_(True))
+    rows = session.exec(
+        select(column, func.count(Picture.id))
+        .where(column.is_not(None))
+        .where(Picture.id.not_in(binned))
+        .group_by(column)
+    ).all()
+    return {recipe: count for recipe, count in rows}
 
 
 def recipe_filed_pictures(

@@ -1,0 +1,1 @@
+- The Models tab now reads much less of the library to count the pictures each model made.

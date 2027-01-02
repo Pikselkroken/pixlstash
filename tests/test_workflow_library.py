@@ -34,7 +34,7 @@ import piexif.helper
 import pytest
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
-from sqlalchemy import text as sa_text
+from sqlalchemy import event, text as sa_text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import delete as sqlmodel_delete, select
 
@@ -2614,6 +2614,33 @@ def test_counts_exclude_soft_deleted_pictures(store):
 
     # Absent entirely, not present with a zero.
     assert kept_recipe not in store.vault.run_immediate_read_task(recipe_picture_counts)
+
+
+def test_counting_pictures_per_recipe_reads_no_picture_row(store):
+    """The Models tab runs this count once per kind of model, so it is answered
+    from the indexes alone and never opens a picture's row."""
+
+    def reads(session):
+        connection = session.connection()
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append((statement, parameters))
+
+        event.listen(connection, "before_cursor_execute", record)
+        try:
+            recipe_picture_counts(session)
+        finally:
+            event.remove(connection, "before_cursor_execute", record)
+        [(statement, parameters)] = statements
+        plan = connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
+        steps = [row[-1] for row in plan]
+        return [step for step in steps if step.startswith(("SCAN", "SEARCH"))]
+
+    steps = store.vault.run_immediate_read_task(reads)
+
+    assert steps
+    assert [step for step in steps if "COVERING INDEX" not in step] == []
 
 
 def generation(store, picture_id):
