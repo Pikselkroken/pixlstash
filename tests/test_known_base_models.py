@@ -96,6 +96,65 @@ def test_typos_are_suggested():
     assert "Illustrious XL" in suggest("ilustrious")
 
 
+def test_a_typo_of_a_declared_name_is_still_read():
+    for raw, expected in {
+        "ilustrius": "Illustrious XL",
+        "qwen_imge": "Qwen-Image",
+        "hunyuanimage_3": "HunyuanImage 3.0",
+        "hunyuan-imag-3": "HunyuanImage 3.0",  # the typo is beside the number
+        "hunyuan-image-3.0-fp8": "HunyuanImage 3.0",  # fp8 is no version
+        "sd_v3-large": "SD 3.5",
+    }.items():
+        assert identify([raw], [])[0] == expected, raw
+
+
+def test_another_version_of_a_known_base_is_not_a_typo_of_it():
+    """The strings trainers write for the releases the table does not hold."""
+    for raw in (
+        "qwen_image_2",
+        "qwen3_image",
+        "wan_video_3.0",
+        "ltx2.5",
+        "flux3_klein",
+        "hunyuan-image-2.1",  # kohya
+        "hidream_o1",  # ai-toolkit: not HiDream-I1
+        "krea_3",
+        "minimax_h4",
+    ):
+        assert identify([raw], []) == (None, None), raw
+
+
+def test_a_declared_other_version_is_not_overruled_by_the_filename():
+    names = ["hunyuan_image_2.1_style.safetensors"]
+    assert identify(["hunyuan-image-2.1"], names) == (None, None)
+    # A second declared value that does name a known base still answers.
+    assert identify(["qwen_image_2", "sdxl_base_v1-0"], [])[0] == "SDXL 1.0"
+    assert identify(["qwen_image_2", "ilustrius"], [])[0] == "Illustrious XL"
+    # A declaration near no known base leaves the filename to speak.
+    assert identify(["SomeGuysMergeV4"], ["qwen_image_style.safetensors"]) == (
+        "Qwen-Image",
+        "filename",
+    )
+
+
+def test_released_versions_of_a_known_base_fold():
+    """Names that used to be read only as near misses, or not at all."""
+    for raw, expected in {
+        "stable-diffusion-v1-4": "SD 1.5",
+        "SD 3.5 Large": "SD 3.5",
+        "Flux.2 D": "FLUX.2",
+        "Flux.2 Klein 9B-base": "FLUX.2 Klein",
+        "qwen_image-edit-v2": "Qwen-Image-Edit",  # SimpleTuner
+        "wan_2.2_14b": "Wan 2.2",  # ai-toolkit
+        "Wan Video 2.2 I2V-A14B": "Wan 2.2",  # Civitai
+        "Wan Video 2.7": "Wan 2.7",
+        "LTXV 2.3": "LTX-2.3",
+        "Illustrious-XL-v2.0": "Illustrious XL",
+        "lumina2": "Lumina-Image 2.0",
+    }.items():
+        assert fold(raw) == expected, raw
+
+
 def test_completions_seed_from_the_known_table():
     assert "SDXL 1.0" in completions()
     # Prefix matches lead, so typing narrows instead of reshuffling.
@@ -938,6 +997,8 @@ def test_a_training_run_wears_its_base_models_release_tile():
     assert training_base_tile("someone/my-sdxl-anime-lora")["mark_tab"] is None
     # A re-branded fine-tune wears its own mark, with no canonical label.
     assert training_base_tile("RunDiffusion/Juggernaut-XL")["label"] is None
+    # The number format is no version of the base.
+    assert training_base_tile("black-forest-labs/FLUX.2-dev-fp8")["label"] == "FLUX.2"
     # Even where its id names the base it was tuned from.
     assert training_base_tile("someone/juggernaut_sdxl_v9")["label"] is None
     assert training_base_tile("/home/me/models/flux1-dev.safetensors")["mark"] == [

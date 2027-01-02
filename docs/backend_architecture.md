@@ -13038,6 +13038,10 @@ start with), `declared_fuzzy` (`difflib`, cutoff 0.88) and `filename_fuzzy`
 (containment, longest alias first, never an alias under four characters
 nor one that is an ordinary word, `pony`, `sana`, `lumina`, `krea`, `chroma`,
 which count only as a whole filename token).
+A near miss of a declared name must carry the same version numbers
+(`_same_version`): `qwen_image_2` is the release after Qwen-Image, not a typo
+of it. A number format such as `fp8` is no version. A value near a known base only with other version numbers ends the
+search with no answer, because the filename would name that same wrong base.
 Quality before provenance: an exact filename beats a fuzzy declaration. A
 `closed` base is never an answer.
 
@@ -13064,7 +13068,12 @@ Quality before provenance: an exact filename beats a fuzzy declaration. A
   evidence on its next scan. Backfill v22
   (`schema._reidentify_filename_guesses`, #1959) rewrites a `filename` or
   `filename_fuzzy` answer where the row's own filename now folds exactly to
-  another label, since an equal-rank rescan could never replace it. A variant
+  another label, since an equal-rank rescan could never replace it. Backfill
+  v28 does that again, and re-reads the declared names
+  (`schema._reidentify_declared_names`): a `declared_fuzzy` answer the
+  stored name no longer gives goes back to NULL for the next scan, so does a
+  filename answer whose stored name is another version of a known base, and a
+  `civitai` label with no canonical name gets the one the table has learned. A variant
   whose family was already known keeps it (families are frozen per variant), so
   its workflow does not move; one whose family was unknown is moved by
   `reidentify_families` as for any newly identified file. The columns themselves are amended

@@ -46,10 +46,14 @@ from pixlstash.utils.adapter_header import (
     role_from_folder,
 )
 from pixlstash.utils.known_base_models import (
+    SOURCE_CIVITAI,
     SOURCE_DECLARED,
+    SOURCE_DECLARED_FUZZY,
     SOURCE_FILENAME,
     SOURCE_FILENAME_FUZZY,
+    fold,
     identify,
+    names_other_version,
 )
 
 logger = get_logger(__name__)
@@ -79,7 +83,7 @@ CURRENT_SCHEMA_VERSION = 2
 # reasoning the model-shelf tables were amended into v2 for. ``user_version`` is
 # free (nothing in PixlStash has ever written it), costs no DDL, and an older
 # build ignores it entirely.
-CURRENT_DATA_VERSION = 27
+CURRENT_DATA_VERSION = 28
 
 # `model_file.state` for a copy the last scan actually looked at, spelled out
 # rather than imported from `services.model_folder_scanner`. That module imports
@@ -2868,7 +2872,7 @@ def _reidentify_filename_guesses(conn: sqlite3.Connection) -> int:
     left alone. Written, not cleared, so an offline file keeps an answer.
     ``user`` and ``declared`` rows are never touched.
 
-    Runs once per hub at data step 22, and again at 26 for a base model that
+    Runs once per hub at data step 22, and again at 26 and 28 for names that
     joined the table (see :data:`CURRENT_DATA_VERSION`).
 
     Args:
@@ -2894,6 +2898,68 @@ def _reidentify_filename_guesses(conn: sqlite3.Connection) -> int:
     if updates:
         logger.info(
             "Hub data: re-identified %d of %d filename-identified shelf row(s).",
+            len(updates),
+            len(rows),
+        )
+    return len(updates)
+
+
+def _reidentify_declared_names(conn: sqlite3.Connection) -> int:
+    """Re-read the stored base model names the matcher now answers differently.
+
+    Three kinds of row keep an answer no scan replaces:
+
+    * ``declared_fuzzy``: a near miss was once taken across version numbers,
+      so Qwen-Image 2 stood as Qwen-Image. The stored ``base_model`` is asked
+      again. Where it says nothing now, both columns go back to NULL and the
+      next scan re-reads the header, which may name the base another way.
+    * ``filename`` and ``filename_fuzzy`` beside a stored ``base_model`` that
+      names another version: that name now overrules the filename, so both
+      columns go back to NULL too.
+    * ``civitai`` with no canonical name: the label was kept, and the table has
+      since learned some of Civitai's names.
+
+    Every other source is left alone, ``user`` above all.
+
+    Runs once per hub at data step 28 (see :data:`CURRENT_DATA_VERSION`).
+
+    Args:
+        conn: An open hub connection, inside the caller's transaction.
+
+    Returns:
+        How many rows changed.
+    """
+    rows = conn.execute(
+        "SELECT id, base_model, base_model_canonical, base_model_source FROM model "
+        "WHERE base_model_source = ? "
+        "OR (base_model_source IN (?, ?) AND base_model IS NOT NULL) "
+        "OR (base_model_source = ? AND base_model_canonical IS NULL)",
+        (
+            SOURCE_DECLARED_FUZZY,
+            SOURCE_FILENAME,
+            SOURCE_FILENAME_FUZZY,
+            SOURCE_CIVITAI,
+        ),
+    ).fetchall()
+    updates = []
+    for model_id, base_model, canonical, source in rows:
+        if source == SOURCE_CIVITAI:
+            answer = (fold(base_model), source)
+        elif source == SOURCE_DECLARED_FUZZY:
+            answer = identify([base_model], [])
+        elif names_other_version(base_model):
+            answer = (None, None)
+        else:
+            continue
+        if answer != (canonical, source):
+            updates.append((*answer, model_id))
+    conn.executemany(
+        "UPDATE model SET base_model_canonical = ?, base_model_source = ? WHERE id = ?",
+        updates,
+    )
+    if updates:
+        logger.info(
+            "Hub data: re-read the declared base model of %d of %d shelf row(s).",
             len(updates),
             len(rows),
         )
@@ -3225,6 +3291,12 @@ def _apply_migrations(conn: sqlite3.Connection, notice: UpgradeNotice) -> int:
                         "UPDATE workflow_topology_core SET specials = NULL "
                         "WHERE specials LIKE '%upscale%'"
                     )
+                if data_version < 28:
+                    # A near miss was taken across version numbers, and the
+                    # table did not know names such as `Wan Video 2.7`, whose
+                    # files were filename guesses of Wan 2.2.
+                    _reidentify_declared_names(conn)
+                    _reidentify_filename_guesses(conn)
                 if data_version < CURRENT_DATA_VERSION:
                     # No placeholder: PRAGMA takes no parameters, and the value
                     # is this module's own constant, nothing from outside.

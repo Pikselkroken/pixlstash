@@ -83,7 +83,7 @@ from __future__ import annotations
 import difflib
 import functools
 import re
-from typing import Iterable, Optional
+from typing import Iterable, Mapping, Optional
 
 from pixlstash.utils.model_utils import derive_model_name
 
@@ -126,6 +126,7 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "v1-5-pruned",
             "stable-diffusion-v1",
             "sd_v1",
+            "stable-diffusion-v1-4",
         ],
     },
     "SD 2.1": {
@@ -141,6 +142,7 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "stable-diffusion-v2-512",
             "stable-diffusion-v2-768-v",
             "sd_v2",
+            "SD 2.1 768",
         ],
     },
     "SDXL 1.0": {
@@ -156,6 +158,8 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "stable diffusion xl",
             "stabilityai/stable-diffusion-xl-base-1.0",
             "stable-diffusion-xl-v1-base",
+            "sdxl-base-0.9",
+            "stable-diffusion-xl-base-0.9",
         ],
     },
     "SD 3.5": {
@@ -169,6 +173,11 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "sd3",
             "stable diffusion 3.5",
             "stabilityai/stable-diffusion-3.5-large",
+            "sd3.5 large",
+            "sd3.5 large turbo",
+            "sd3.5 medium",
+            "stable-diffusion-3-5-large",
+            "stable-diffusion-3.5-medium",
         ],
     },
     # --- FLUX and descendants ----------------------------------------------
@@ -212,6 +221,7 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "flux 2 dev",
             "flux.2 dev",
             "black-forest-labs/FLUX.2-dev",
+            "Flux.2 D",
         ],
     },
     # The small FLUX.2s: a 4-step distilled build and an undistilled base, at
@@ -230,6 +240,10 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             # ai-toolkit's header value (`ss_base_model_version`) for Klein runs.
             "flux2_klein_4b",
             "flux2_klein_9b",
+            "Flux.2 Klein 4B-base",
+            "Flux.2 Klein 9B-base",
+            "flux2_klein_base_4b",
+            "flux2_klein_base_9b",
             "black-forest-labs/FLUX.2-klein-4B",
             "black-forest-labs/FLUX.2-klein-9B",
         ],
@@ -313,7 +327,17 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "role": "EDIT",
         "file_version": True,
         "maker": "Qwen",
-        "aliases": ["qwenimageedit", "Qwen/Qwen-Image-Edit"],
+        "aliases": [
+            "qwenimageedit",
+            "Qwen/Qwen-Image-Edit",
+            "Qwen-Image-Edit-2509",
+            "Qwen-Image-Edit-2511",
+            "Qwen-Image-Edit-Plus",
+            # SimpleTuner numbers the same three releases.
+            "qwen_image-edit-v1",
+            "qwen_image-edit-v2",
+            "qwen_image-edit-v3",
+        ],
     },
     "Wan 2.2": {
         "family": "wan",
@@ -326,6 +350,13 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "wan video",
             "wan video 14b",
             "Wan-AI/Wan2.2-T2V-A14B",
+            "Wan Video 2.2 T2V-A14B",
+            "Wan Video 2.2 I2V-A14B",
+            "Wan Video 2.2 TI2V-5B",
+            # ai-toolkit's header values (`ss_base_model_version`).
+            "wan_2.2_14b",
+            "wan22_14b_i2v",
+            "wan_2.2_5b",
         ],
     },
     "Wan 2.7": {
@@ -333,7 +364,12 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "video",
         "mark": ["Wan", "2.7"],
         "maker": "Alibaba",
-        "aliases": ["wan27", "wan2.7"],
+        "aliases": [
+            "wan27",
+            "wan2.7",
+            "Wan Video 2.7",
+            "Wan Image 2.7",
+        ],
     },
     # --- Krea ----------------------------------------------------------------
     "Krea 2 Raw": {
@@ -380,7 +416,12 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "video",
         "mark": ["LTXV", "2.3"],
         "maker": "Lightricks",
-        "aliases": ["ltx23", "ltxv2", "ltx2"],
+        "aliases": [
+            "ltx23",
+            "ltxv2",
+            "ltx2",
+            "LTXV 2.3",
+        ],
     },
     "LTXV 13B": {
         "family": "ltxv",
@@ -437,19 +478,45 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "image",
         "mark": ["ILXL"],
         "icon": "illustrious",
-        "aliases": ["illustrious", "illustriousxl", "ilxl"],
+        "aliases": [
+            "illustrious",
+            "illustriousxl",
+            "ilxl",
+            "Illustrious 0.1",
+            "Illustrious 1.0",
+            "Illustrious 1.1",
+            "Illustrious 2.0",
+            "Illustrious-XL-v0.1",
+            "Illustrious-XL-v1.0",
+            "Illustrious-XL-v1.1",
+            "Illustrious-XL-v2.0",
+        ],
     },
     "NoobAI-XL": {
         "family": "sdxl",
         "modality": "image",
         "mark": ["Noob"],
-        "aliases": ["noobai", "noobaixl"],
+        "aliases": [
+            "noobai",
+            "noobaixl",
+            "NoobAI 1.0",
+            "NoobAI 1.1",
+            "NoobAI-XL-1.0",
+            "NoobAI-XL-1.1",
+        ],
     },
     "Animagine XL": {
         "family": "sdxl",
         "modality": "image",
         "mark": ["ANIM"],
-        "aliases": ["animagine", "animaginexl"],
+        "aliases": [
+            "animagine",
+            "animaginexl",
+            "Animagine 3.1",
+            "Animagine 4.0",
+            "animagine-xl-3.1",
+            "animagine-xl-4.0",
+        ],
     },
     # --- Other open bases ------------------------------------------------------
     "AuraFlow": {
@@ -457,7 +524,13 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "image",
         "mark": ["Aura"],
         "maker": "fal",
-        "aliases": ["auraflow", "fal/AuraFlow"],
+        "aliases": [
+            "auraflow",
+            "fal/AuraFlow",
+            "AuraFlow-v0.1",
+            "AuraFlow-v0.2",
+            "AuraFlow-v0.3",
+        ],
     },
     "Sana": {
         "family": "sana",
@@ -477,7 +550,11 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "image",
         "mark": ["LUMI", "2.0"],
         "band": "Lumina",
-        "aliases": ["lumina", "luminaimage"],
+        "aliases": [
+            "lumina",
+            "luminaimage",
+            "lumina2",
+        ],
     },
     "Kolors": {
         "family": "kolors",
@@ -518,7 +595,12 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "image",
         "mark": ["IDEO", "4"],
         "maker": "Ideogram",
-        "aliases": ["ideogram4", "ideogram v4", "ideogram4.6"],
+        "aliases": [
+            "ideogram4",
+            "ideogram v4",
+            "ideogram4.6",
+            "Ideogram 4.0",
+        ],
     },
     # --- Closed / API-only -----------------------------------------------------
     # Recorded so an image can be tagged with its origin. family='closed' is the
@@ -752,6 +834,13 @@ _NOT_CONTAINED = frozenset({"pony", "sana", "lumina", "krea", "chroma"})
 _DECLARED_FUZZY_CUTOFF = 0.88
 _SUGGEST_CUTOFF = 0.8
 
+# The version numbers in a normalised key, each with an `i` or `o` in front of
+# it: that letter is all that tells `hidreamo1` from `hidreami1`. Any other
+# letter belongs to the name, where it may be the typo.
+_VERSION_MARK_RE = re.compile(r"([io])?([0-9]+)")
+# The number format a checkpoint is stored in (`flux2devfp8`) is no version.
+_PRECISION_RE = re.compile(r"(?:fp|bf|int|nf)[0-9]+")
+
 # A declared value can carry the file's own type after a slash
 # (`stable-diffusion-xl-v1-base/lora`); only the part before it names a model.
 _ARCHITECTURE_SUFFIX_RE = re.compile(
@@ -792,18 +881,61 @@ def _contained(
     return hits
 
 
-def _scored(key: str, cutoff: float) -> list[tuple[float, str]]:
+def _scored(
+    key: str, cutoff: float, aliases: Mapping[str, str] = _ALIAS_INDEX
+) -> list[tuple[float, str]]:
     """``(similarity, canonical label)`` at or above *cutoff*, closest first.
 
     One entry per label, at its closest alias. Ties keep table order, so the
     caller can see a tie rather than have ``difflib`` break it silently.
     """
     best: dict[str, float] = {}
-    for alias, canonical in _ALIAS_INDEX.items():
+    for alias, canonical in aliases.items():
         ratio = difflib.SequenceMatcher(None, key, alias).ratio()
         if ratio >= cutoff and ratio > best.get(canonical, 0.0):
             best[canonical] = ratio
     return sorted(((r, c) for c, r in best.items()), key=lambda hit: -hit[0])
+
+
+def _same_version(key: str, alias: str) -> bool:
+    """Whether every version number in *key* is one of *alias*'s.
+
+    A shorter number is the same version written short: ``sd3`` for ``sd35``,
+    and ``1.0`` is ``1``.
+    """
+    versions = _VERSION_MARK_RE.findall(alias)
+    return all(
+        any(
+            number.startswith(declared.rstrip("0") or declared)
+            and (letter == declared_letter or not letter or not declared_letter)
+            for letter, number in versions
+        )
+        for declared_letter, declared in _VERSION_MARK_RE.findall(
+            _PRECISION_RE.sub("", key)
+        )
+    )
+
+
+def _near_misses(key: str) -> tuple[list[tuple[float, str]], bool]:
+    """The bases a declared *key* may be a typo of, and if it is another version.
+
+    The list is :func:`_scored`'s, over the aliases with *key*'s version
+    numbers only: ``qwenimage2`` is the release after ``qwenimage``, not a
+    typo of it. The flag is true when such other versions are all *key* is
+    near to.
+    """
+    aliases = {a: label for a, label in _ALIAS_INDEX.items() if _local(label)}
+    same = {a: label for a, label in aliases.items() if _same_version(key, a)}
+    hits = _scored(key, _DECLARED_FUZZY_CUTOFF, same)
+    return hits, not hits and bool(_scored(key, _DECLARED_FUZZY_CUTOFF, aliases))
+
+
+def names_other_version(declared: str) -> bool:
+    """Whether *declared* is another version of a known base, not a base itself.
+
+    Such a value ends :func:`identify`'s search, whatever the filename says.
+    """
+    return _near_misses(_norm(declared))[1]
 
 
 def _stem(filename: str) -> str:
@@ -844,15 +976,21 @@ def identify(
     (``ss_base_model_version``, ``modelspec.architecture``), best first.
     *filenames* is the file's own name and any filename its metadata records
     (``ss_sd_model_name``). Tried in :data:`SOURCE_RANK` order, so an exact
-    match on a filename token beats a fuzzy match on a declared value:
+    match on a filename token beats a fuzzy match on a declared value, except
+    that a declared *other version* of a known base ends the search:
 
     1. a declared value folds exactly - ``declared``;
     2. the whole stem, or a run of whole tokens in it, folds exactly, the
        longest run winning - ``filename``;
-    3. a declared value is within edit distance of an alias -
-       ``declared_fuzzy``;
+    3. a declared value is within edit distance of an alias with the same
+       version numbers - ``declared_fuzzy``;
     4. an alias of at least :data:`_MIN_CONTAINED_ALIAS` characters occurs in a
        filename, longest alias first - ``filename_fuzzy``.
+
+    A file that declares ``hunyuan-image-2.1`` is not a HunyuanImage 3.0 file,
+    and its filename, which says ``hunyuan_image`` too, must not make it one.
+    So when a declared value is near a base only with other version numbers,
+    steps 2 to 4 are skipped and there is no answer.
 
     A ``closed`` base (Midjourney, Imagen) is never an answer: nothing is
     trained against one locally, so a filename token ``mj`` is somebody's
@@ -872,6 +1010,9 @@ def identify(
         label = fold(value)
         if _local(label):
             return label, SOURCE_DECLARED
+    near = [_near_misses(_norm(value)) for value in values]
+    if any(other for _, other in near) and not any(hits for hits, _ in near):
+        return None, None
     for stem in stems:
         # The longest run of whole tokens that names a base model, not the
         # first token: in `sdxl_illustrious_char` the specific base is the one
@@ -886,13 +1027,11 @@ def identify(
         runs = [r for r in runs if _local(fold(r))]
         if runs:
             return fold(max(runs, key=lambda r: len(_norm(r)))), SOURCE_FILENAME
-    for value in values:
-        key = _norm(value)
-        hits = [h for h in _scored(key, _DECLARED_FUZZY_CUTOFF) if _local(h[1])]
+    for hits, _ in near:
         # Two different bases equally close is not a typo of either: a
         # declared `flux` is as near `flux1` as `flux2`, and picking one would
         # be a coin toss the shelf then presents as an answer.
-        if key and hits and (len(hits) == 1 or hits[1][0] < hits[0][0]):
+        if hits and (len(hits) == 1 or hits[1][0] < hits[0][0]):
             return hits[0][1], SOURCE_DECLARED_FUZZY
     for stem in stems:
         hits = [
