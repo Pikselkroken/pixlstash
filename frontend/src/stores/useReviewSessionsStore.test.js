@@ -283,6 +283,66 @@ describe("bumpProgress bucket preservation", () => {
     });
   });
 
+  it("loads the next page when the last loaded card is skipped", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item);
+    const next = { ...item, id: 78, picture_id: 901 };
+    apiClient.get.mockResolvedValueOnce({ data: { items: [next] } });
+
+    await store.skip();
+
+    // One suspect is still pending, so the review must not read as finished.
+    expect(store.queues[1].items.map((i) => i.id)).toEqual([78]);
+  });
+
+  it("does not bring back a card skipped while the one before it was saved", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item, { pending: 3 });
+    const last = { ...item, id: 78, picture_id: 901 };
+    const next = { ...item, id: 79, picture_id: 902 };
+    store.queues = { 1: { items: [item, last], loading: false, error: null } };
+    // The server: a card is pending until its skip is saved.
+    const open = new Map([item, last, next].map((it) => [it.id, it]));
+    const saves = new Map();
+    apiClient.post.mockImplementation((url) => {
+      const id = Number(url.match(/\d+/)[0]);
+      return new Promise((r) =>
+        saves.set(id, () => {
+          open.delete(id);
+          r({ data: {} });
+        }),
+      );
+    });
+    apiClient.get.mockImplementation(async () => ({
+      data: { items: [...open.values()] },
+    }));
+
+    const skips = [store.skip(), store.skip()];
+    saves.get(item.id)();
+    await new Promise((r) => setTimeout(r));
+    saves.get(last.id)();
+    await Promise.all(skips);
+
+    expect(store.queues[1].items.map((i) => i.id)).toEqual([next.id]);
+    expect(apiClient.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a card undone while the next page is loading", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item);
+    const next = { ...item, id: 78, picture_id: 901 };
+    let answer;
+    apiClient.get.mockReturnValueOnce(new Promise((r) => (answer = r)));
+
+    const decided = store.answerBinary("yes");
+    await vi.waitFor(() => expect(apiClient.get).toHaveBeenCalled());
+    await store.undo();
+    answer({ data: { items: [next] } });
+    await decided;
+
+    expect(store.queues[1].items.map((i) => i.id)).toEqual([item.id, 78]);
+  });
+
   it("rolls a failed skip back without disturbing locked", async () => {
     const store = useReviewSessionsStore();
     seedSession(store, item, { locked: 3, skipped: 4 });
@@ -596,6 +656,18 @@ describe("skip", () => {
     expect(store.error).toBeNull();
     expect(store.undoStacks[1] || []).toHaveLength(0);
     expect(store.reopenableSkipsFor(1)).toBe(0);
+  });
+
+  it("loads the next page when the last loaded card was already gone", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item);
+    const next = { ...item, id: 78, picture_id: 901 };
+    apiClient.post.mockRejectedValueOnce({ response: { status: 404 } });
+    apiClient.get.mockResolvedValueOnce({ data: { items: [next] } });
+
+    await store.skip();
+
+    expect(store.queues[1].items.map((i) => i.id)).toEqual([78]);
   });
 
   it("rolls back on a real failure", async () => {
