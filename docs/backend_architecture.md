@@ -4795,9 +4795,30 @@ back, one the owner filled with style LoRAs is kept, and a graph that differs
 from the current version only by such rows is `unchanged`. The whole-graph
 answer names what was left out (`left_out`: loader, row, digest and
 `character_ids`). `detect_lora_targets` reads each numbered digest row as a
-slot of its own, with that row's strengths (`_lora_strengths` takes the suffix
+slot of its own, with that row's strengths (`lora_strengths` takes the suffix
 off whichever field names the slot), and the class is allowed on replay
 (`PIXLSTASH_ALLOWED_NODES`: addressed by digest, like the adapter loader).
+
+**ComfyUI's stack loaders hold rows.** `LoadLoraModel` and
+`LoadLoraTextEncoder` (ComfyUI 0.40 and later) take any number of LoRAs. The
+API graph holds the number of rows in `loras` and each row in
+`loras.0.lora_name`, `loras.0.strength` and `loras.0.enabled`. Each row is a
+slot (`LORA_FILENAME_FIELD_RE`), and `lora_row_field` names its other widgets.
+`/object_info` declares one row, as the group's `template`, and
+`find_input_spec` reads a row's file list there.
+
+- **A row that is switched off loads nothing.** `detect_lora_targets`, the
+  recipe, a picture's LoRAs and `loaded_model_widgets` leave it out, and it
+  does not keep a missing LoRA's loader in the graph. ComfyUI still checks its
+  file name, so the pre-flight and a file swap read it
+  (`iter_model_fields_api`).
+- **A person's row is taken out also when it is switched off**, because it
+  still names the person (`with_off=True`). `drop_lora_row` removes the row
+  and the later ones move up. The loader goes with its last row.
+- **An editor file lists the row widgets but not the row count**, whose value
+  comes first in `widgets_values` (`_row_widgets_ui`).
+- The model and the text encoder have a loader each, so one LoRA is normally
+  two slots in the run dialog. A picture's LoRA list names it once.
 
 **The loader for people comes off again.** ComfyUI-PixlStash puts a
 `PixlStashMultiAdapterLoader` on the canvas of a workflow opened from

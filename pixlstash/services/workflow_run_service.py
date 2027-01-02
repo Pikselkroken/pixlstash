@@ -37,9 +37,11 @@ from pixlstash.services.comfyui_recipe_service import (
     bypass_node,
     bypass_stage,
     detect_seed_targets,
+    drop_lora_row,
     find_input_spec,
     listed_options,
     live_node_ids,
+    lora_row_is_off,
     preflight_prompt,
     sanitize_prompt_graph,
     unchecked_preflight,
@@ -1384,12 +1386,14 @@ def bypass_missing_loras(
         # another node. Converting `lora_name` to an input is an ordinary
         # ComfyUI gesture, and `preflight_prompt` skips a link (it is computed
         # at run time, not a filename), so counting only strings would read a
-        # stacker's live second adapter as an empty slot and drop it.
+        # stacker's live second adapter as an empty slot and drop it. A row that
+        # is switched off is no live adapter.
         filled = [
             field
             for field, value in (inputs or {}).items()
             if LORA_FILENAME_FIELD_RE.match(str(field))
             and (is_link(value) or (isinstance(value, str) and value))
+            and not lora_row_is_off(inputs, str(field))
         ]
         missing_fields = {str(item.get("field")) for item in missing}
         if not set(filled) <= missing_fields:
@@ -2043,8 +2047,11 @@ def skip_requested_loras(
         filled = {
             field
             for field in here
-            if is_link(inputs.get(field))
-            or (isinstance(inputs.get(field), str) and inputs.get(field))
+            if (
+                is_link(inputs.get(field))
+                or (isinstance(inputs.get(field), str) and inputs.get(field))
+            )
+            and not lora_row_is_off(inputs, field)
         }
         kept = sorted(filled - set(asked))
         if kept:
@@ -2104,6 +2111,8 @@ def take_out_person_loras(
     * a **digest row** (``adapter_sha256``, ``adapter_sha256_2``, ...) is
       emptied, and on the multi-adapter loader the rows below move up with
       their strengths, as the node itself removes a row;
+    * a row of ComfyUI's **stack loaders** (``loras.0.lora_name``) is removed,
+      and the rows below it move up (:func:`drop_lora_row`);
     * a node left with **no adapter at all** is bypassed, its readers wired to
       what it read (:func:`bypass_node`). Where that cannot be done (ComfyUI
       not answering, an output nothing stands in for), the multi-adapter
@@ -2155,6 +2164,7 @@ def take_out_person_loras(
             )
         ]
         rows = all(LORA_DIGEST_FIELD_RE.match(slot_field) for slot_field in asked)
+        stacked = all("." in slot_field for slot_field in asked)
         message = None
         if fields - set(here):
             # A write: a slot this cannot find is refused, never passed over
@@ -2163,6 +2173,12 @@ def take_out_person_loras(
                 f"Node {node_id} ({class_type}) has no LoRA slot "
                 f"{', '.join(sorted(fields - set(here)))} PixlStash can empty."
             )
+        elif kept and stacked:
+            # From the last row up, since the rows after the one taken move.
+            for slot_field in sorted(
+                asked, key=lambda name: int(name.split(".")[1]), reverse=True
+            ):
+                drop_lora_row(inputs, slot_field)
         elif kept and not rows:
             message = (
                 f"Node {node_id} ({class_type}) also loads "

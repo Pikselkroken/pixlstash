@@ -17606,6 +17606,50 @@ def _stacker_graph(second="here.safetensors"):
     }
 
 
+def _stack_loader(*rows, **wired):
+    """ComfyUI's ``LoadLoraModel`` with *rows* of ``(file, strength, enabled)``."""
+    inputs = {**wired, "loras": len(rows)}
+    for index, (name, strength, enabled) in enumerate(rows):
+        inputs[f"loras.{index}.lora_name"] = name
+        inputs[f"loras.{index}.strength"] = strength
+        inputs[f"loras.{index}.enabled"] = enabled
+    return {"class_type": "LoadLoraModel", "inputs": inputs}
+
+
+def _stack_info(*files):
+    """What ComfyUI declares for it: one row, and how often the row repeats."""
+    row = {
+        "lora_name": ["COMBO", {"options": list(files)}],
+        "strength": ["FLOAT", {"default": 1.0}],
+        "enabled": ["BOOLEAN", {"default": True}],
+    }
+    return {
+        "input": {
+            "required": {
+                "model": ["MODEL", {}],
+                "loras": ["COMFY_DYNAMICGROUP_V3", {"template": {"required": row}}],
+            }
+        },
+        "output": ["MODEL"],
+    }
+
+
+@pytest.mark.parametrize("beside_is_on", [False, True])
+def test_a_missing_lora_is_bypassed_beside_a_row_that_is_switched_off(beside_is_on):
+    """A row that is off applies no LoRA, so nothing is lost with the node."""
+    info = {**STACKER_INFO, "LoadLoraModel": _stack_info("here.safetensors")}
+    graph = _stacker_graph()
+    graph["2"] = _stack_loader(
+        ("gone.safetensors", 1, True),
+        ("here.safetensors", 1, beside_is_on),
+        model=["1", 0],
+    )
+    bypassed = [gone["file"] for gone in bypass_missing_loras(graph, info)]
+    assert bypassed == ([] if beside_is_on else ["gone.safetensors"])
+    assert ("2" in graph) is beside_is_on
+    assert graph["3"]["inputs"]["model"] == (["2", 0] if beside_is_on else ["1", 0])
+
+
 def test_a_group_refused_for_any_other_reason_claims_no_bypass(runnable):
     """The ordinary case, and the one the batch rule does not reach.
 
@@ -25483,6 +25527,26 @@ def test_a_stacker_slot_whose_neighbour_is_live_is_not_skipped():
     assert "2" in graph, "the stacker was taken out anyway"
 
 
+@pytest.mark.parametrize("beside_is_on", [False, True])
+def test_a_row_is_skipped_when_the_rows_beside_it_are_switched_off(beside_is_on):
+    graph = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {}},
+        "2": _stack_loader(
+            ("a.safetensors", 1, True),
+            ("b.safetensors", 1, beside_is_on),
+            model=["1", 0],
+        ),
+        "3": {"class_type": "KSampler", "inputs": {"model": ["2", 0]}},
+    }
+    info = {**RUN_OBJECT_INFO, "LoadLoraModel": _stack_info("a.safetensors")}
+    skipped, reasons, _ = skip_requested_loras(
+        graph, [("2", "loras.0.lora_name")], json.loads(json.dumps(info))
+    )
+    assert len(skipped) == (0 if beside_is_on else 1)
+    assert [r.code for r in reasons] == (["lora_not_skippable"] * beside_is_on)
+    assert ("2" in graph) is beside_is_on
+
+
 def test_a_skip_is_not_undone_by_the_saved_recipes_loras(chained):
     """The recipe LoRA a skipped loader held does not move on to the next one.
 
@@ -25648,6 +25712,21 @@ def test_the_sdxl_encoders_own_prompt_widgets_are_blanked():
     assert exported["2"]["inputs"]["text_l"] == ""
     assert LEAKED not in json.dumps(exported)
     assert "prompts" in removed
+
+
+def test_every_row_of_a_lora_stack_is_blanked():
+    """A LoRA's name can be a person's, also in a row that is switched off."""
+    graph = {
+        **_sdxl_graph(),
+        "90": _stack_loader(
+            (f"{LEAKED}.safetensors", 0.8, True), (f"{LEAKED}_2.safetensors", 1, False)
+        ),
+    }
+    exported, removed = scrub_for_export(graph)
+    assert LEAKED not in json.dumps(exported)
+    assert exported["90"]["inputs"]["loras.0.lora_name"] == ""
+    assert exported["90"]["inputs"]["loras.1.lora_name"] == ""
+    assert "LoRA slots that are part of the look" in removed
 
 
 def test_two_samplers_reading_different_prompts_are_still_blanked():
@@ -30563,6 +30642,113 @@ def test_each_row_of_the_multi_adapter_loader_is_a_slot_with_its_own_strengths()
     }
     # Addressed by digest, like the adapter loader: it replays everywhere.
     assert pixlstash_node_refusals({"9": graph["9"]}) == []
+
+
+def _with_stack_loader(*rows):
+    """CHAIN_DOCUMENT with a ``LoadLoraModel`` in place of loader 2."""
+    graph = json.loads(json.dumps(CHAIN_DOCUMENT))
+    graph["2"] = _stack_loader(*rows, model=["1", 0])
+    graph["5"]["inputs"]["clip"] = ["1", 1]
+    return graph
+
+
+def test_a_strength_goes_to_its_own_row_of_a_lora_stack(chained):
+    """The row's own widget is called ``strength``, not ``strength_model``."""
+    info = {
+        **CHAIN_OBJECT_INFO,
+        "LoadLoraModel": _stack_info("first.safetensors", RUN_ADAPTER_FILENAME),
+    }
+    chained.monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, **_: (json.loads(json.dumps(info)), None),
+    )
+    manual = workflows_routes.store_manual_workflow(
+        chained.server.hub,
+        "Stack",
+        _with_stack_loader(
+            ("first.safetensors", 0.8, True), (RUN_ADAPTER_FILENAME, 0.4, True)
+        ),
+        "import",
+    )
+    r = _save(
+        chained,
+        manual,
+        changes={
+            "loras": [
+                {
+                    "node_id": "2",
+                    "field": "loras.1.lora_name",
+                    "sha256": RUN_ADAPTER_DIGEST,
+                    "strength_model": 0.1,
+                }
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    inputs = _versions_of(chained, manual)[-1][2]["2"]["inputs"]
+    assert (inputs["loras.0.strength"], inputs["loras.1.strength"]) == (0.8, 0.1)
+    assert "strength_model" not in inputs and "strength" not in inputs
+
+
+@pytest.mark.parametrize("person_is_on", [True, False])
+def test_a_persons_row_of_a_lora_stack_is_never_part_of_a_workflow(
+    a_persons_lora, person_is_on
+):
+    """Switched off it still names the person, so it goes too."""
+    env = a_persons_lora
+    info = {**CHAIN_OBJECT_INFO, "LoadLoraModel": _stack_info(RUN_ADAPTER_FILENAME)}
+    env.monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, **_: (json.loads(json.dumps(info)), None),
+    )
+    person = (RUN_ADAPTER_FILENAME, 0.8, person_is_on)
+    style = ("Mystery_Style.safetensors", 0.4, False)
+    r = _put_graph(env, env.manual, _with_stack_loader(person, style))
+    assert r.status_code == 200, r.text
+    (left,) = r.json()["left_out"]
+    assert (left["node_id"], left["field"], left["sha256"]) == (
+        "2",
+        "loras.0.lora_name",
+        RUN_ADAPTER_DIGEST,
+    )
+    # The style row is the owner's: it stays, as they left it.
+    kept = _with_stack_loader(style)["2"]
+    assert _versions_of(env, env.manual)[-1][2]["2"] == kept
+    for read in ("graph", "export"):
+        r = env.owner.get(f"{API}/workflows/{env.manual}/{read}")
+        assert RUN_ADAPTER_FILENAME not in r.text
+
+    # With nobody else's LoRA in it, the whole loader goes.
+    r = _put_graph(env, env.manual, _with_stack_loader(person))
+    assert r.status_code == 200, r.text
+    stored = _versions_of(env, env.manual)[-1][2]
+    assert "2" not in stored
+    assert stored["5"]["inputs"]["model"] == ["1", 0]
+
+
+def test_a_graph_with_two_rows_of_people_loses_both_and_keeps_the_rest():
+    graph = _with_stack_loader(
+        ("ada.safetensors", 0.1, True),
+        ("style.safetensors", 0.2, True),
+        ("bo.safetensors", 0.3, True),
+        ("light.safetensors", 0.4, False),
+    )
+    taken, refused = run_service.take_out_person_loras(
+        graph, [("2", "loras.0.lora_name"), ("2", "loras.2.lora_name")], None
+    )
+    assert sorted(entry["field"] for entry in taken) == [
+        "loras.0.lora_name",
+        "loras.2.lora_name",
+    ]
+    assert refused == []
+    assert (
+        graph["2"]
+        == _with_stack_loader(
+            ("style.safetensors", 0.2, True), ("light.safetensors", 0.4, False)
+        )["2"]
+    )
 
 
 # --- who fits a workflow ----------------------------------------------------

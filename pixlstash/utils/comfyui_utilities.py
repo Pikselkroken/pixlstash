@@ -16,9 +16,11 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.a1111_recipe import readable_prompt, reduce_a1111
 from pixlstash.services.comfyui_recipe_service import (
     CONTROLNET_LOADER_DIGEST,
+    LORA_FILENAME_FIELD_RE,
     PIXLSTASH_CONTROLNET_LOADER,
     PIXLSTASH_UPSCALE_MODEL_LOADER,
     UPSCALE_MODEL_LOADER_DIGEST,
+    lora_row_is_off,
     model_filename_fields,
 )
 from pixlstash.services.comfyui_ui_graph import _WIDGET_OVERRIDES, inline_subgraphs
@@ -51,6 +53,9 @@ _LORA_CLASSES = {
     "LoRALoaderModelOnly",
     "LoraLoaderGGUF",
 }
+# ComfyUI's loaders that hold a row of widgets for each LoRA (`loras.0.lora_name`),
+# one for the model and one for the text encoder.
+_LORA_STACK_CLASSES = {"LoadLoraModel", "LoadLoraTextEncoder"}
 # Nodes that have a named "positive" conditioning input connected to a sampler
 _SAMPLER_CLASSES = {
     "KSampler",
@@ -218,6 +223,47 @@ def _iter_ui_graphs(workflow: dict):
     for sg in (workflow.get("definitions") or {}).get("subgraphs") or []:
         if isinstance(sg, dict) and "nodes" in sg:
             yield sg
+
+
+def _lora_row_fields(values: dict) -> list[str]:
+    """The fields of *values* that name the file of a ``loras.0.`` style row."""
+    return [f for f in values if "." in f and LORA_FILENAME_FIELD_RE.match(f)]
+
+
+def _add_stacked_loras(loras: list[str], values: dict) -> None:
+    """Add the LoRA files that a stack loader applies to *loras*.
+
+    A row that is switched off is left out. A file is added once, because the
+    model's loader and the text encoder's normally name the same one.
+    """
+    for field in _lora_row_fields(values):
+        name = values[field]
+        if (
+            isinstance(name, str)
+            and name
+            and name not in loras
+            and not lora_row_is_off(values, field)
+        ):
+            loras.append(name)
+
+
+def _row_widgets_ui(node: dict) -> dict[str, Any]:
+    """The widgets of a stack loader in an editor graph, by name.
+
+    The number of rows is the node's first widget. ComfyUI writes its value but
+    does not list it in ``inputs``, so the named inputs start one place later.
+    """
+    names = [
+        entry.get("name")
+        for entry in node.get("inputs") or []
+        if isinstance(entry, dict) and "widget" in entry
+    ]
+    values = node.get("widgets_values")
+    rows = dict(zip(names, values[1:] if isinstance(values, list) else []))
+    for by_name in (node.get("widgets_values_named"), node.get(_WIDGET_OVERRIDES)):
+        if isinstance(by_name, dict):
+            rows.update(by_name)
+    return {name: value for name, value in rows.items() if isinstance(name, str)}
 
 
 def _get_widget_value_ui(node: dict, input_name: str) -> Any:
@@ -408,6 +454,9 @@ def _extract_generation_info_ui(workflow: dict) -> dict:
                     name = wv[0] if wv and isinstance(wv[0], str) else None
                 if isinstance(name, str) and name:
                     loras.append(name)
+
+            elif node_type in _LORA_STACK_CLASSES:
+                _add_stacked_loras(loras, _row_widgets_ui(node))
 
             elif _guider_prompt_inputs(node_type):
                 if positive_prompt is None:
@@ -757,7 +806,8 @@ def _dead_loader_ids(workflow: dict) -> set[str]:
     loaders = {
         node_id
         for node_id, node in nodes.items()
-        if node.get("class_type") in _CHECKPOINT_CLASSES | _UNET_CLASSES | _LORA_CLASSES
+        if node.get("class_type")
+        in _CHECKPOINT_CLASSES | _UNET_CLASSES | _LORA_CLASSES | _LORA_STACK_CLASSES
     }
     if not nodes.keys() - loaders:
         return set()
@@ -810,6 +860,9 @@ def _extract_generation_info_api(workflow: dict) -> dict:
             name = inputs.get("lora_name")
             if isinstance(name, str) and name:
                 loras.append(name)
+
+        elif class_type in _LORA_STACK_CLASSES:
+            _add_stacked_loras(loras, inputs)
 
         elif _guider_prompt_inputs(class_type):
             if positive_prompt is None:
@@ -1049,11 +1102,11 @@ def loaded_model_widgets(workflow: dict) -> list[tuple[str, str]]:
     are read as well (:data:`_PACK_DIGEST_WIDGETS`), under their digest widget.
 
     Muted and bypassed nodes are skipped, because they do not load anything
-    when the workflow runs, and so is a loader no node reads beside one that
-    is read: a leftover second checkpoint loader wired into nothing never
-    runs either, and a card naming it names a model the workflow does not
-    use. A graph that wires none of its loaders says nothing about which are
-    used, and every one is read.
+    when the workflow runs. So is a row of a LoRA stack that is switched off,
+    and so is a loader no node reads beside one that is read: a leftover second
+    checkpoint loader wired into nothing never runs either, and a card naming
+    it names a model the workflow does not use. A graph that wires none of its
+    loaders says nothing about which are used, and every one is read.
 
     Order is document order, which is the order a reader sees the loaders in.
     Duplicates are kept: two LoRA loaders holding one file is two slots.
@@ -1077,6 +1130,7 @@ def loaded_model_widgets(workflow: dict) -> list[tuple[str, str]]:
                 for _id, _cls, widget, value in iter_model_fields_api(
                     {node_id: node}, shelf_ids_as_text=True
                 )
+                if not lora_row_is_off(node["inputs"], widget)
             ]
             digest = _PACK_DIGEST_WIDGETS.get(node.get("class_type"))
             inputs = node.get("inputs")
@@ -1125,6 +1179,13 @@ def _loaded_model_widgets_ui(workflow: dict) -> list[tuple[str, str]]:
                 for widget in _base_model_widgets()
                 if widget not in widgets
             )
+            if class_type in _LORA_STACK_CLASSES:
+                rows = _row_widgets_ui(node)
+                named.extend(
+                    (field, rows[field])
+                    for field in _lora_row_fields(rows)
+                    if not lora_row_is_off(rows, field)
+                )
             digest = _PACK_DIGEST_WIDGETS.get(class_type)
             if digest:
                 # The digest is the pack loader's only widget, so a bare
@@ -1200,6 +1261,7 @@ def iter_model_fields_api(workflow: dict, *, shelf_ids_as_text: bool = False):
         for widget in (
             *widgets,
             *(w for w in _base_model_widgets() if w not in widgets),
+            *_lora_row_fields(inputs),
         ):
             value = inputs.get(widget)
             if shelf_ids_as_text:

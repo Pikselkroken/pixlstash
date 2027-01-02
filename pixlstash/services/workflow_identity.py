@@ -298,7 +298,8 @@ def is_lora_widget(widget: str) -> bool:
     """Whether this widget names a LoRA, so its slot takes a mark.
 
     Both spellings carry the numbered form a stacker gives its second and third
-    slot (`lora_name_2`, `lora_sha256_2`). A slot missed here is not a LoRA
+    slot (`lora_name_2`, `lora_sha256_2`), and the filename one also the row of
+    a ComfyUI stack loader (`loras.0.lora_name`). A slot missed here is not a LoRA
     slot, so it reaches the card key unconditionally and a character LoRA swap
     forks the workflow into a new card.
     """

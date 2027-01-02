@@ -51,7 +51,11 @@ from pixlstash.hub.workflow_card_writes import (
     set_model_fix,
 )
 from pixlstash.hub.workflow_group_writes import create_manual_workflow
-from pixlstash.services.workflow_card_service import _figures, _superseded_variants
+from pixlstash.services.workflow_card_service import (
+    _figures,
+    _slot_strength,
+    _superseded_variants,
+)
 from pixlstash.services.workflow_library_service import CoverCandidate
 from pixlstash.services.workflow_identity import (
     CORE_VERSION,
@@ -60,6 +64,7 @@ from pixlstash.services.workflow_identity import (
     STRUCTURAL,
     UPSCALE,
     WORKFLOW_KEY_VERSION,
+    Slot,
     core_node_labels,
     loader_swaps,
     topology_node_labels,
@@ -1658,6 +1663,45 @@ def test_a_shelf_loader_s_default_model_names_the_file_its_id_names(hub, monkeyp
     assert model.shelf_filename == workflow_card_service.SHELF_MODEL_GONE
 
 
+def test_a_switched_off_lora_has_no_say_in_the_default_recipe(hub, monkeypatch):
+    """Wrong if its row lends its strength, or puts a LoRA no picture was made with."""
+    graph = make_graph(loras=("on.safetensors",))
+    checkpoint = graph["L0"]["inputs"]["model"][0]
+    graph["L0"] = make_node(
+        "LoadLoraModel",
+        **{
+            "model": [checkpoint, 0],
+            "loras": 3,
+            "loras.0.lora_name": "on.safetensors",
+            "loras.0.strength": 0.8,
+            "loras.0.enabled": True,
+            "loras.1.lora_name": "on.safetensors",
+            "loras.1.strength": 0.9,
+            "loras.1.enabled": False,
+            "loras.2.lora_name": "off.safetensors",
+            "loras.2.strength": 1.0,
+            "loras.2.enabled": False,
+        },
+    )
+    for node in graph.values():
+        for name, value in node["inputs"].items():
+            if value == ["L0", 1]:
+                node["inputs"][name] = [checkpoint, 1]
+    runs = [record_api_graph(hub, graph, library_uuid="test-library")]
+    workflow_id, recipe = _defaults(hub, monkeypatch, runs)
+    assert [(lora.filename, lora.strength) for lora in recipe.loras] == [
+        ("on.safetensors", 0.8)
+    ]
+    # The strength *Add to default* takes when the owner gives none.
+    vault = SimpleNamespace(library_uuid="test-library")
+    assert [
+        workflow_card_service.lora_modal_strength(
+            hub, vault, workflow_id, asset_reference(name)
+        )
+        for name in ("on.safetensors", "off.safetensors")
+    ] == [0.8, None]
+
+
 def test_exactly_half_is_not_a_majority(hub, monkeypatch):
     runs = [
         _file_run(hub, loras=("x.safetensors",)),
@@ -2694,3 +2738,39 @@ def test_a_recovered_lora_the_shelf_does_not_hold_is_drawn_as_an_adapter(hub):
         ["Dev", "1"],
         None,
     )
+
+
+@pytest.mark.parametrize(
+    ("widget", "strength"),
+    [
+        ("lora_name", 0.1),
+        ("adapter_sha256", 0.1),
+        ("adapter_sha256_2", 0.2),
+        ("lora_name_3", 0.3),
+        ("loras.0.lora_name", 0.4),
+        ("loras.1.lora_name", 0.5),
+        ("loras.2.lora_name", None),
+    ],
+)
+def test_a_loras_strength_is_read_from_its_own_row(widget, strength):
+    """A later row read the first row's strength, or none."""
+    document = {
+        "7": {
+            "inputs": {
+                "strength_model": 0.1,
+                "strength_model_2": 0.2,
+                "strength_3": 0.3,
+                "loras.0.strength": 0.4,
+                "loras.1.strength": 0.5,
+            }
+        }
+    }
+    slot = Slot(
+        label="a",
+        node_id="7",
+        class_type="Loader",
+        widget=widget,
+        asset="style",
+        is_lora=True,
+    )
+    assert _slot_strength(document, slot) == strength

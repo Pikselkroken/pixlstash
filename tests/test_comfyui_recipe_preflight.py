@@ -26,6 +26,7 @@ from pixlstash.services.comfyui_recipe_service import (
     detect_model_targets,
     _object_info_inflight,
     detect_seed_targets,
+    drop_lora_row,
     fetch_object_info,
     format_prompt_rejection,
     bypass_node,
@@ -3241,6 +3242,158 @@ class TestWrappedLoaders:
             "wan/wan_2.1_vae.safetensors",
             "wan_2.1_vae.safetensors",
         }
+
+
+# ── ComfyUI's own stack loaders: a row of widgets for each LoRA ───────────────
+
+
+def _stack_loader_info(*files, output="MODEL"):
+    """How ComfyUI declares ``LoadLoraModel``: one row, and how often it repeats."""
+    row = {
+        "lora_name": ["COMBO", {"options": list(files)}],
+        "strength": ["FLOAT", {"default": 1.0}],
+        "enabled": ["BOOLEAN", {"default": True}],
+    }
+    return {
+        "input": {
+            "required": {
+                output.lower(): [output, {}],
+                "loras": [
+                    "COMFY_DYNAMICGROUP_V3",
+                    {"template": {"required": row}, "min": 1, "max": 20},
+                ],
+            }
+        },
+        "output": [output],
+    }
+
+
+def _stack_loader(*rows, class_type="LoadLoraModel", **wired):
+    """The node as ComfyUI sends it, holding *rows* of (file, strength, enabled)."""
+    inputs = {**wired, "loras": len(rows)}
+    for index, (name, strength, enabled) in enumerate(rows):
+        inputs[f"loras.{index}.lora_name"] = name
+        inputs[f"loras.{index}.strength"] = strength
+        inputs[f"loras.{index}.enabled"] = enabled
+    return {"class_type": class_type, "inputs": inputs}
+
+
+def test_each_row_of_a_stack_loader_is_a_slot_with_its_own_strength():
+    graph = {
+        "1": _stack_loader(("a.safetensors", 0.4, True), ("b.safetensors", 0.9, True)),
+        "2": _stack_loader(
+            ("a.safetensors", 0.7, True), class_type="LoadLoraTextEncoder"
+        ),
+    }
+    assert [
+        (t["node_id"], t["field"], t["value"], t["by"], t["strengths"])
+        for t in detect_lora_targets(graph)
+    ] == [
+        ("1", "loras.0.lora_name", "a.safetensors", "filename", {"model": 0.4}),
+        ("1", "loras.1.lora_name", "b.safetensors", "filename", {"model": 0.9}),
+        ("2", "loras.0.lora_name", "a.safetensors", "filename", {"model": 0.7}),
+    ]
+
+
+def test_a_row_that_is_switched_off_holds_no_lora_the_graph_uses():
+    graph = {
+        "1": _stack_loader(("a.safetensors", 0.4, False), ("b.safetensors", 0.9, True))
+    }
+    assert [t["value"] for t in detect_lora_targets(graph)] == ["b.safetensors"]
+    # Unless the caller asks what the graph names.
+    assert [t["value"] for t in detect_lora_targets(graph, with_off=True)] == [
+        "a.safetensors",
+        "b.safetensors",
+    ]
+
+
+def test_a_file_missing_from_a_row_is_found_before_the_run():
+    """The row's list of files is declared in the group's template."""
+    info = {"LoadLoraModel": _stack_loader_info("here.safetensors")}
+    graph = {
+        "1": _stack_loader(("here.safetensors", 1, True), ("gone.safetensors", 1, True))
+    }
+    result = preflight_prompt(graph, info)
+    assert [(m["field"], m["value"]) for m in result["missing_models"]] == [
+        ("loras.1.lora_name", "gone.safetensors")
+    ]
+
+
+@pytest.mark.parametrize("class_type", ["LoadLoraModel", "LoadLoraTextEncoder"])
+def test_a_row_names_a_missing_file_when_comfyui_has_no_loras(class_type):
+    """An empty LoRA folder lists nothing, which is not "cannot say"."""
+    graph = {"1": _stack_loader(("gone.safetensors", 1, True), class_type=class_type)}
+    result = preflight_prompt(graph, {class_type: _stack_loader_info()})
+    assert [m["value"] for m in result["missing_models"]] == ["gone.safetensors"]
+    assert result["unchecked_fields"] == 0
+
+
+@pytest.mark.parametrize(
+    "declared", [["COMFY_DYNAMICGROUP_V3"], ["COMFY_DYNAMICGROUP_V3", {"template": 1}]]
+)
+def test_a_group_declared_without_a_row_reports_nothing_missing(declared):
+    info = {"LoadLoraModel": {"input": {"required": {"loras": declared}}}}
+    graph = {"1": _stack_loader(("a.safetensors", 1, True))}
+    assert preflight_prompt(graph, info)["missing_models"] == []
+
+
+def test_swapping_a_file_reaches_the_rows_that_name_it():
+    graph = {
+        "1": _stack_loader(("a.safetensors", 1, True), ("b.safetensors", 0.5, True)),
+        "2": _stack_loader(
+            ("b.safetensors", 0.5, True), class_type="LoadLoraTextEncoder"
+        ),
+    }
+    swapped, unswapped = apply_filename_swap(graph, {"b.safetensors": "c.safetensors"})
+    assert (len(swapped), unswapped) == (2, [])
+    assert graph["1"]["inputs"]["loras.0.lora_name"] == "a.safetensors"
+    assert graph["1"]["inputs"]["loras.1.lora_name"] == "c.safetensors"
+    assert graph["2"]["inputs"]["loras.0.lora_name"] == "c.safetensors"
+
+
+def test_a_stack_loader_is_no_link_of_the_chain_but_is_listed_untyped():
+    """A chain is edited by moving whole loaders, and this one holds several."""
+    info = {
+        **OBJECT_INFO,
+        "LoadLoraModel": _stack_loader_info("a.safetensors", "b.safetensors"),
+        "CheckpointLoaderSimple": {
+            "input": {"required": {"ckpt_name": [["base.safetensors"], {}]}},
+            "output": ["MODEL", "CLIP", "VAE"],
+        },
+        "KSampler": {
+            "input": {"required": {"model": ["MODEL", {}]}},
+            "output": ["LATENT"],
+        },
+    }
+    graph = {
+        "1": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "base.safetensors"},
+        },
+        "2": _stack_loader(
+            ("a.safetensors", 1, True), ("b.safetensors", 1, True), model=["1", 0]
+        ),
+        "3": {"class_type": "KSampler", "inputs": {"model": ["2", 0]}},
+    }
+    assert read_lora_chain(graph, info)["loaders"] == []
+    assert [
+        loader["value"] for loader in read_lora_chain_untyped(graph, info)["loaders"]
+    ] == ["a.safetensors", "b.safetensors"]
+
+
+def test_a_removed_row_leaves_the_others_in_order():
+    node = _stack_loader(
+        ("a.safetensors", 0.1, True),
+        ("b.safetensors", 0.2, True),
+        ("c.safetensors", 0.3, False),
+        model=["4", 0],
+    )
+    node["inputs"]["loras.note"] = "not a row"
+    drop_lora_row(node["inputs"], "loras.1.lora_name")
+    rest = _stack_loader(
+        ("a.safetensors", 0.1, True), ("c.safetensors", 0.3, False), model=["4", 0]
+    )
+    assert node["inputs"] == {**rest["inputs"], "loras.note": "not a row"}
 
 
 # ── swap_to_adapter_loader: a LoRA this ComfyUI lacks, loaded by hash ─────────

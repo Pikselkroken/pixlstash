@@ -19,13 +19,17 @@ Everything here is a read. Nothing in this module writes.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Optional
 
 from sqlmodel import Session, select
 
 from pixlstash.db_models.generation import GenerationInput
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.comfyui_recipe_service import (
+    lora_row_is_off,
+    lora_strengths,
+)
 from pixlstash.services.model_shelf_service import (
     models_for_digest,
     recipe_asset_index,
@@ -44,7 +48,6 @@ logger = get_logger(__name__)
 # The LoRA strength widgets, in the order they are preferred. A stacker spells
 # its second slot `lora_name_2` and its strength `strength_2` or
 # `strength_model_2`, so the suffix is carried across from the name widget.
-_STRENGTH_FIELDS = ("strength_model", "strength")
 
 
 def describe_recipe(
@@ -146,11 +149,13 @@ def _model_slots(
         for widget, value in node.widgets:
             if value is None or not _names_a_model(widget, value):
                 continue
+            if lora_row_is_off(values, widget):
+                continue
             slots.append(
                 {
                     "name": value,
                     "widget": widget,
-                    "strength": _strength(widget, values),
+                    "strength": lora_strengths(values, widget).get("model"),
                     "quant": quant_from_filename(value),
                 }
             )
@@ -174,21 +179,6 @@ def _names_a_model(widget: str, value: str) -> bool:
     not the model list's.
     """
     return bool(SHA256_FIELD_RE.search(widget)) or value.endswith(MODEL_EXTENSIONS)
-
-
-def _strength(widget: str, values: dict[str, Any]) -> Optional[float]:
-    """The strength a LoRA slot was loaded at, or ``None``.
-
-    ``None`` for a checkpoint, which has no strength, and for a loader whose
-    strength is wired from another node rather than set on it: a number that is
-    computed at run time is not a number to print beside the file.
-    """
-    suffix = widget[len("lora_name") :] if widget.startswith("lora_name") else ""
-    for field in _STRENGTH_FIELDS:
-        value = values.get(field + suffix)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return float(value)
-    return None
 
 
 def _resolve_against_shelf(hub, slots: list[dict]) -> list[dict]:
