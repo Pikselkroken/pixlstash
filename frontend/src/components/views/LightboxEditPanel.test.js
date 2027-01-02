@@ -1517,6 +1517,7 @@ describe("the Edit tab's What and Scope", () => {
     const wrapper = await mountPanel({ paint: fakePaint() });
     expect(wrapper.get('[data-testid="edit-what"] [aria-checked=true]').text()).toBe("Change");
     expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("Whole picture");
+    expect(wrapper.get('[data-testid="edit-scope"]').text()).toBe("Scope Whole picture");
     expect(wrapper.find("button.run").exists()).toBe(true);
   });
 

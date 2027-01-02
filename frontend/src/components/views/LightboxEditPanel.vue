@@ -90,7 +90,7 @@
           <PaintToolbox :paint="paint" />
           <!-- Where the What works: the selection, or the whole picture. -->
           <p class="edit-note" data-testid="edit-scope">
-            <span class="edit-scope-label">Scope</span>
+            Scope
             <span data-testid="edit-scope-value">{{ scopeText }}</span>
           </p>
           <div
