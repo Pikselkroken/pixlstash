@@ -169,14 +169,15 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
             count per cut head that long stems share. Updated in place, so one
             dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
-        ext: The longest extension the caller will add to the stem. A
-            suffixed stem is cut short so that stem and extension stay within
-            :data:`_MAX_NAME_BYTES`: a picture whose original name is already
-            near that limit would otherwise get a ``_2`` name the folder
-            cannot hold, and the export stops there.
+        ext: The longest extension the caller will add to the stem. A stem
+            that is too long with it, or that needs a suffix, is cut short so
+            that stem and extension stay within :data:`_MAX_NAME_BYTES`. The
+            folder cannot hold a longer name, and the export stops there. An
+            original name can be longer: NTFS counts characters, not bytes.
 
     Returns:
-        A stem that is free, ``stem`` itself the first time it is asked for.
+        A stem that is free, ``stem`` itself the first time it is asked for
+        when it fits.
 
     A per-stem counter on its own is not enough, and that is the bug this
     exists for: two pictures named ``photo`` give the second ``photo_2``, which
@@ -212,7 +213,8 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
     # safe_archive_stem removes control characters.
     counter = key if head == stem else f"\0{_key(head)}"
     suffix = claimed.get(counter, 1)
-    candidate = stem
+    fits = len(f"{stem}{ext}".encode()) <= _MAX_NAME_BYTES
+    candidate = stem if fits else head
     while _key(candidate) in claimed:
         suffix += 1
         candidate = f"{head}{sep}{suffix}"

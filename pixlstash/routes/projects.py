@@ -62,6 +62,7 @@ from pixlstash.utils.service.filter_helpers import (
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.export_utils import (
     _StripGenerationDataSink,
+    _unique_export_stem,
     _WatermarkSink,
     safe_archive_stem,
 )
@@ -1100,9 +1101,15 @@ def create_router(server) -> APIRouter:
                         continue
                     if not os.path.isfile(full):
                         continue
+                    stem, ext = os.path.splitext(
+                        safe_archive_stem(att["original_filename"], "attachment")
+                    )
+                    # Cut only a name that is too long to unpack on Linux.
+                    # `_unique_name` tells equal names apart.
+                    stem = _unique_export_stem(stem, {}, ext=ext)
+                    # The cut can leave a space at the end, which Windows drops.
                     fname = _unique_name(
-                        used_attachment_names,
-                        safe_archive_stem(att["original_filename"], "attachment"),
+                        used_attachment_names, f"{stem}{ext}".rstrip(". ")
                     )
                     try:
                         zf.write(full, f"{root}/attachments/{fname}")
