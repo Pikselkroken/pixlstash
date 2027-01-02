@@ -53,7 +53,9 @@ dependencies = [
     # uvicorn[standard] installs 13.0 or newer anyway.
     "websockets>=11.0",
     "numpy>=2.4.3",
-    "pillow>=13.0.0",
+    # 13.1.0 fixes memory errors and endless loops that a crafted picture can
+    # trigger while it is opened or resized (CVE-2026-142585 and others).
+    "pillow>=13.1.0",
     # 5.1.0.95 is the first release whose FFmpeg has the fix for CVE-2026-8461
     # (a video can write outside memory) on Linux, Windows and macOS alike. Its
     # Mac wheels need macOS 15. macOS 14 (Darwin 23) has no fixed wheel, so it

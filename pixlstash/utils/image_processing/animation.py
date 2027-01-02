@@ -167,7 +167,11 @@ def _gif_frame(frame: Image.Image) -> Image.Image:
     :data:`GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's
     colours.
     """
-    paletted = frame.convert("RGB").quantize(colors=GIF_CLEAR_INDEX)
+    # Named, because Pillow 13.1 made the octree the default. That keeps only a
+    # few colours of a dark, smooth picture, which then shows bands.
+    paletted = frame.convert("RGB").quantize(
+        colors=GIF_CLEAR_INDEX, method=Image.Quantize.MEDIANCUT
+    )
     palette = paletted.getpalette() or []
     paletted.putpalette(palette + [0] * (768 - len(palette)))
     clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")

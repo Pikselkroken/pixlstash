@@ -281,8 +281,8 @@ def test_jpeg_rotate_keeps_the_exif_pillow_reads_when_piexif_cannot(tmp_path):
 
 def _exif_neither_parser_carries(damage: str) -> bytes:
     """A big-endian EXIF block piexif refuses and Pillow cannot carry through a
-    rotate: it cannot read the first, cannot write the second back, and writes
-    the third larger than an APP1 segment holds."""
+    rotate: it cannot read the first, cannot write the second back, and the
+    third already fills its APP1 segment, so the orientation no longer fits."""
     if damage == "header":
         return b"Exif\x00\x00XX*\x00\x08\x00\x00\x00"
     if damage == "pointer-out-of-range":
@@ -290,18 +290,15 @@ def _exif_neither_parser_carries(damage: str) -> bytes:
         entries = [struct.pack(">HHII", piexif.ImageIFD.ExifTag, 16, 1, 26)]
         tail = struct.pack(">Q", 2**64 - 1)
     else:
-        # A Model of type 129, then Exif and GPS pointers to one sub-IFD with a
-        # 40000-byte UserComment, which Pillow writes out once per pointer.
-        entries = [
-            struct.pack(">HHI4s", piexif.ImageIFD.Model, 129, 1, b"\x00" * 4),
-            struct.pack(">HHII", piexif.ImageIFD.ExifTag, 4, 1, 50),
-            struct.pack(">HHII", piexif.ImageIFD.GPSTag, 4, 1, 50),
-        ]
+        # An Exif IFD pointer of type 13 (IFD), which piexif does not know, to a
+        # UserComment that ends at the segment's 65533rd byte.
+        entries = [struct.pack(">HHII", piexif.ImageIFD.ExifTag, 13, 1, 26)]
+        size = 65533 - 50
         tail = (
             struct.pack(">H", 1)
-            + struct.pack(">HHII", piexif.ExifIFD.UserComment, 7, 40000, 68)
+            + struct.pack(">HHII", piexif.ExifIFD.UserComment, 7, size, 44)
             + struct.pack(">I", 0)
-            + b"A" * 40000
+            + b"A" * size
         )
     return (
         b"Exif\x00\x00MM\x00*\x00\x00\x00\x08"
