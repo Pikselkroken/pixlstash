@@ -172,6 +172,16 @@ class PictureFullMetadataResponse(BaseModel):
     tags: Optional[list] = None
     smartScore: Optional[float] = None
     metadata: Optional[dict] = None
+    camera_details: Optional[dict] = Field(
+        default=None,
+        description=(
+            "What the photo's EXIF records about the shot: `make`, `model`, "
+            "`lens`, `exposure_time` (seconds), `f_number`, `iso`, "
+            "`focal_length` (mm), `latitude` and `longitude` (signed degrees). "
+            "Only the values the file holds. Null when it holds none, and "
+            "for a share link that removes metadata."
+        ),
+    )
     frame_count: Optional[int] = Field(
         default=None,
         description=(
@@ -1217,7 +1227,7 @@ def register_routes(router, server):
         pic_dict["frame_count"] = None
         pic_dict["duration_seconds"] = None
         # A share link that removes metadata (#3143) is not handed the file's
-        # EXIF and generation text here either.
+        # EXIF, camera details and generation text here either.
         strip = request_requires_metadata_strip(request)
         file_path = pic.file_path
         try:
@@ -1231,6 +1241,9 @@ def register_routes(router, server):
                     embedded_metadata = ImageUtils.extract_embedded_metadata(
                         file_path, picture_file
                     )
+                    camera = ImageUtils.camera_details(file_path, picture_file)
+                    if camera:
+                        pic_dict["camera_details"] = camera
                 pic_dict["frame_count"] = ImageUtils.frame_count(
                     file_path, picture_file
                 )

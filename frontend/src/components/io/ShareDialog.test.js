@@ -63,6 +63,14 @@ describe("the remove-metadata box", () => {
     expect((await create(wrapper)).strip_metadata).toBe(true);
   });
 
+  it("says location and camera data go with the file only when unticked", async () => {
+    const note = /Location and camera data go with the file/;
+    const wrapper = await dialog({ resourceFormat: "jpg" });
+    expect(wrapper.text()).not.toMatch(note);
+    await stripBox(wrapper).trigger("click");
+    expect(wrapper.text()).toMatch(note);
+  });
+
   it("is offered for a JPEG that holds a second image", async () => {
     const wrapper = await dialog({ resourceFormat: "MPO" });
     expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");

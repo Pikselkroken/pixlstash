@@ -20,6 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
+from PIL.TiffImagePlugin import IFDRational, ImageFileDirectory_v2
 
 from pixlstash.db_models import Picture
 from pixlstash.server import Server
@@ -92,6 +93,56 @@ def _sideways_jpeg() -> bytes:
     return buf.getvalue()
 
 
+EXIF_IFD = 0x8769
+#: What ``_camera_jpeg`` records, as ``GET /pictures/{id}/metadata`` reads it.
+CAMERA_DETAILS = {
+    "make": "PixlCam",
+    "model": "PixlCam Z5",
+    "lens": "Example 50mm F1.8",
+    "exposure_time": 0.004,
+    "f_number": 2.8,
+    "iso": 200,
+    "focal_length": 50.0,
+    "latitude": 12.5,
+    "longitude": -45.25,
+}
+
+
+def _camera_jpeg() -> bytes:
+    """A camera photo with its maker, lens, exposure and GPS position (#4125)."""
+    exif = Image.Exif()
+    exif[0x010F] = "PixlCam"
+    exif[MODEL] = "PixlCam Z5"
+    shot = exif.get_ifd(EXIF_IFD)
+    shot[0x829A] = IFDRational(1, 250)  # ExposureTime
+    shot[0x829D] = IFDRational(28, 10)  # FNumber
+    shot[0x8827] = 200  # ISOSpeedRatings
+    shot[0x920A] = IFDRational(50, 1)  # FocalLength
+    shot[0xA434] = "Example 50mm F1.8"  # LensModel
+    gps = exif.get_ifd(GPS_IFD)
+    gps[1], gps[2] = "N", (12.0, 30.0, 0.0)
+    gps[3], gps[4] = "W", (45.0, 15.0, 0.0)
+    buf = BytesIO()
+    Image.new("RGB", (40, 20), (60, 90, 30)).save(buf, format="JPEG", exif=exif)
+    return buf.getvalue()
+
+
+def _bad_exif_jpeg() -> bytes:
+    """EXIF whose shot and position values make no sense: 1/0 s, f/0, ISO 0,
+    a latitude reference that is not N or S, a longitude off the globe."""
+    exif = Image.Exif()
+    shot = exif.get_ifd(EXIF_IFD)
+    shot[0x829A] = IFDRational(1, 0)
+    shot[0x829D] = IFDRational(0, 0)
+    shot[0x8827] = 0
+    gps = exif.get_ifd(GPS_IFD)
+    gps[1], gps[2] = "X", (12.0, 30.0, 0.0)
+    gps[3], gps[4] = "E", (400.0, 0.0, 0.0)
+    buf = BytesIO()
+    Image.new("RGB", (40, 20), (90, 30, 60)).save(buf, format="JPEG", exif=exif)
+    return buf.getvalue()
+
+
 def _upload(client, name: str, data: bytes, mime: str) -> int:
     result = upload_pictures_and_wait(client, [("file", (name, data, mime))])
     assert result["status"] == "completed", result
@@ -130,6 +181,8 @@ def env():
                 "real_exif_png": _real_exif_png(),
                 "jpeg": _sideways_jpeg(),
                 "turned_png": _turned_png(),
+                "camera_jpeg": _camera_jpeg(),
+                "bad_exif_jpeg": _bad_exif_jpeg(),
             }
             ids = {
                 "text_exif_png": _upload(
@@ -141,6 +194,12 @@ def env():
                 "jpeg": _upload(client, "side.jpg", files["jpeg"], "image/jpeg"),
                 "turned_png": _upload(
                     client, "turned.png", files["turned_png"], "image/png"
+                ),
+                "camera_jpeg": _upload(
+                    client, "camera.jpg", files["camera_jpeg"], "image/jpeg"
+                ),
+                "bad_exif_jpeg": _upload(
+                    client, "bad-exif.jpg", files["bad_exif_jpeg"], "image/jpeg"
                 ),
             }
 
@@ -158,7 +217,7 @@ def env():
 
 
 def _ext(key: str) -> str:
-    return "jpeg" if key == "jpeg" else "png"
+    return "jpeg" if key.endswith("jpeg") else "png"
 
 
 def _via_picture_route(env, key: str, **token) -> bytes:
@@ -615,3 +674,103 @@ def test_a_stripping_link_gets_no_generation_data_as_json(env, strip):
             params={"preflight": "false"},
         )
         assert (r.status_code == 403) is strip, (route, r.status_code, r.text)
+
+
+def test_the_owner_reads_a_photos_camera_exposure_and_location(env):
+    """Read from the file at request time, so no import step stores them."""
+    pid = env.ids["camera_jpeg"]
+    meta = env.client.get(f"{API_PREFIX}/pictures/{pid}/metadata").json()
+    assert meta["camera_details"] == pytest.approx(CAMERA_DETAILS)
+    # The sub-IFD pointers are byte offsets, not data, and are not listed.
+    exif = meta["metadata"]["exif"]
+    assert "ExifOffset" not in exif and "GPSInfo" not in exif, exif
+    assert exif["Model"] == "PixlCam Z5"
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_a_stripping_link_gets_no_camera_details(env, strip):
+    """A link that removes metadata is not told the camera or the place; one
+    that sends the file as stored reads what the file already carries."""
+    pid = env.ids["camera_jpeg"]
+    tok = mint_read_token(
+        env.client,
+        "camera",
+        resource_type="picture",
+        resource_id=pid,
+        strip_metadata=strip,
+    )
+    r = bearer_client(env.server, tok).get(f"{API_PREFIX}/pictures/{pid}/metadata")
+    assert r.status_code == 200, r.text
+    if strip:
+        assert r.json().get("camera_details") is None
+    else:
+        assert r.json()["camera_details"] == pytest.approx(CAMERA_DETAILS)
+
+
+@pytest.mark.parametrize("key", ["bad_exif_jpeg", "real_exif_png"])
+def test_a_photo_with_no_usable_camera_exif_has_no_camera_details(env, key):
+    """Nonsense values and a file with only a model name show nothing made up:
+    no exposure, no place, and no error."""
+    pid = env.ids[key]
+    r = env.client.get(f"{API_PREFIX}/pictures/{pid}/metadata")
+    assert r.status_code == 200, r.text
+    details = r.json().get("camera_details") or {}
+    assert not set(details) - {"model"}, details
+
+
+def test_a_tiff_with_its_shot_tags_in_ifd0_has_camera_details(tmp_path):
+    """A TIFF may keep the exposure and lens in its first IFD rather than an
+    Exif sub-IFD. Those are read as well; the sub-IFD wins where both hold one."""
+    tags = ImageFileDirectory_v2()
+    tags[0x010F] = "PixlCam"  # Make
+    tags[MODEL] = "PixlCam T1"
+    tags[0x829A] = IFDRational(1, 60)  # ExposureTime
+    tags[0x829D] = IFDRational(56, 10)  # FNumber
+    tags[0x8827] = 400  # ISOSpeedRatings
+    tags[0x920A] = IFDRational(35, 1)  # FocalLength
+    tags[0xA434] = "Example 35mm"  # LensModel
+    tiff = tmp_path / "shot.tif"
+    Image.new("RGB", (8, 8)).save(tiff, format="TIFF", tiffinfo=tags)
+
+    assert ImageUtils.camera_details(str(tiff)) == pytest.approx(
+        {
+            "make": "PixlCam",
+            "model": "PixlCam T1",
+            "lens": "Example 35mm",
+            "exposure_time": 1 / 60,
+            "f_number": 5.6,
+            "iso": 400,
+            "focal_length": 35.0,
+        }
+    )
+    # Where IFD0 and the sub-IFD disagree, the sub-IFD's value is the one read.
+    exif = Image.Exif()
+    exif[0x829A] = IFDRational(1, 30)
+    exif.get_ifd(EXIF_IFD)[0x829A] = IFDRational(1, 250)
+    both = tmp_path / "both.jpg"
+    Image.new("RGB", (8, 8)).save(both, format="JPEG", exif=exif)
+    assert ImageUtils.camera_details(str(both)) == {"exposure_time": 0.004}
+
+
+def test_a_comfyui_webp_shows_no_camera(tmp_path):
+    """ComfyUI's Save WebP keeps its graphs in Make and Model. They are not a
+    camera, so Info must not show a whole workflow in the Camera row."""
+    exif = Image.Exif()
+    exif[0x010F] = 'workflow:{"nodes": []}'  # Make
+    exif[MODEL] = 'prompt:{"1": {"class_type": "KSampler"}}'
+    webp = tmp_path / "generated.webp"
+    Image.new("RGB", (8, 8)).save(webp, format="WEBP", exif=exif)
+    assert ImageUtils.camera_details(str(webp)) == {}
+
+
+def test_unreadable_exif_gives_no_camera_details(tmp_path):
+    """An EXIF block Pillow cannot parse, or none at all, answers ``{}``."""
+    corrupt = tmp_path / "corrupt.jpg"
+    Image.new("RGB", (8, 8)).save(
+        corrupt, format="JPEG", exif=b"Exif\x00\x00II*\x00\xff\xff\xff\x7f"
+    )
+    plain = tmp_path / "plain.jpg"
+    Image.new("RGB", (8, 8)).save(plain, format="JPEG")
+    assert ImageUtils.camera_details(str(corrupt)) == {}
+    assert ImageUtils.camera_details(str(plain)) == {}
+    assert ImageUtils.camera_details(str(tmp_path / "missing.jpg")) == {}
