@@ -25,8 +25,7 @@ class LibraryGenerationCoordinator:
         self.generation = 0
         self._readers: dict[int, int] = {}
 
-    def _coherent(self) -> bool:
-        library = self.server.library_registry.active_library()
+    def _coherent(self, library) -> bool:
         vault = getattr(self.server, "vault", None)
         auth = getattr(self.server, "auth", None)
         db = getattr(vault, "db", None)
@@ -45,9 +44,9 @@ class LibraryGenerationCoordinator:
         with self._condition:
             if self.state is not SwitchState.READY:
                 return None
-            if not self._coherent():
-                return None
             library = self.server.library_registry.active_library()
+            if not self._coherent(library):
+                return None
             vault = self.server.vault
             auth = getattr(self.server, "auth", None)
             db = getattr(vault, "db", None)
@@ -77,7 +76,7 @@ class LibraryGenerationCoordinator:
             while self._readers.get(self.generation, 0):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    if self._coherent():
+                    if self._coherent(self.server.library_registry.active_library()):
                         self.state = SwitchState.READY
                     else:
                         self.state = SwitchState.UNAVAILABLE
@@ -87,7 +86,7 @@ class LibraryGenerationCoordinator:
 
     def publish_ready(self) -> None:
         with self._condition:
-            if not self._coherent():
+            if not self._coherent(self.server.library_registry.active_library()):
                 self.state = SwitchState.UNAVAILABLE
                 raise RuntimeError("Refusing READY for an incoherent library runtime")
             self.generation += 1
@@ -96,7 +95,7 @@ class LibraryGenerationCoordinator:
 
     def restore_ready(self) -> None:
         with self._condition:
-            if not self._coherent():
+            if not self._coherent(self.server.library_registry.active_library()):
                 self.state = SwitchState.UNAVAILABLE
                 raise RuntimeError("Previous library runtime is not coherent")
             self.state = SwitchState.READY
