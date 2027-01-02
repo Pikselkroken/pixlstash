@@ -26,6 +26,10 @@ from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
 from pixlstash.hub import training_runs
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
+from pixlstash.utils.service.share_copies import (
+    SHARE_COPY_MAX_AGE_SECONDS,
+    share_links_root,
+)
 from pixlstash.utils.snapshot_compression import (
     SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
     SNAPSHOT_SCRATCH_PREFIX,
@@ -246,10 +250,15 @@ class TestSwitching:
         old = tempfile.mkdtemp(prefix=SNAPSHOT_SCRATCH_PREFIX, dir=scratch)
         past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
         os.utime(old, (past, past))
+        old_batch = Path(share_links_root(second_library.path)) / ("a" * 32)
+        old_batch.mkdir(parents=True)
+        past = time.time() - SHARE_COPY_MAX_AGE_SECONDS - 60
+        os.utime(old_batch, (past, past))
         original = server.library_registry.active_library()
         try:
             server.library_switch.switch_to(second_library.uuid)
             assert not os.path.exists(old)
+            assert not old_batch.exists()
         finally:
             server.library_switch.switch_to(original.uuid)
 

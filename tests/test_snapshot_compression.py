@@ -12,6 +12,10 @@ import pytest
 import zstandard
 
 from pixlstash.server import Server
+from pixlstash.utils.service.share_copies import (
+    SHARE_COPY_MAX_AGE_SECONDS,
+    SHARE_LINKS_DIRNAME,
+)
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
     RESTORE_SCRATCH_PREFIX,
@@ -215,6 +219,14 @@ def test_server_start_sweeps_the_library_scratch(tmp_path):
     old = tempfile.mkdtemp(prefix=SNAPSHOT_SCRATCH_PREFIX, dir=scratch)
     past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
     os.utime(old, (past, past))
+    # A link made for a drag holds the data of a picture deleted forever since.
+    share_links = image_root / SHARE_LINKS_DIRNAME
+    old_batch, new_batch = share_links / ("a" * 32), share_links / ("b" * 32)
+    for batch in (old_batch, new_batch):
+        batch.mkdir(parents=True)
+        (batch / "deleted.png").write_bytes(b"picture")
+    past = time.time() - SHARE_COPY_MAX_AGE_SECONDS - 60
+    os.utime(old_batch, (past, past))
     config_path = tmp_path / "server-config.json"
     config_path.write_text(
         json.dumps({"image_root": str(image_root), "disable_background_workers": True})
@@ -222,3 +234,4 @@ def test_server_start_sweeps_the_library_scratch(tmp_path):
 
     with Server(str(config_path)):
         assert not os.path.exists(old)
+        assert os.listdir(share_links) == [new_batch.name]

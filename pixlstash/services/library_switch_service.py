@@ -62,6 +62,7 @@ from pixlstash.routes.pictures._import import _STAGING_SESSION_TTL_S
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.share_copies import sweep_share_links
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
@@ -446,6 +447,7 @@ class LibrarySwitchService:
         )
         # Before it opens, so no capture or restore here can be using its scratch.
         sweep_snapshot_scratch(resolved)
+        sweep_share_links(resolved)
 
         try:
             incoming = self._server.build_vault(resolved)

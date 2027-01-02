@@ -1,6 +1,7 @@
 """Share-ready copies (#2417): generation data stripped by default, pixels kept."""
 
 import datetime
+import errno
 import functools
 import json
 import os
@@ -29,6 +30,7 @@ from pixlstash.services.edit_copies import (
 from pixlstash.utils import open_with
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service import share_copies
 from pixlstash.utils.service.share_copies import (
     METADATA_KEPT,
     METADATA_REMOVED,
@@ -37,6 +39,7 @@ from pixlstash.utils.service.share_copies import (
     share_copies_root,
     share_links_root,
     sweep_share_copies,
+    sweep_share_links,
 )
 from pixlstash.utils.service.export_utils import ExportUtils
 from tests.cmyk_vectors import (
@@ -696,6 +699,51 @@ def test_sweep_removes_only_old_batches(library):
     assert not os.path.exists(old)
     assert os.path.isdir(new)
     assert os.path.isdir(stranger)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+@pytest.mark.parametrize("target", ["elsewhere", "library/training"])
+def test_a_share_folder_that_is_a_link_is_not_swept(tmp_path, target):
+    """Opening a library must not delete what its share folder only points at, such
+    as a training job's folder in the same library."""
+    batch = tmp_path / target / ("a" * 32)
+    batch.mkdir(parents=True)
+    past = time.time() - 13 * 3600
+    os.utime(batch, (past, past))
+    image_root = tmp_path / "library"
+    image_root.mkdir(exist_ok=True)
+    os.symlink(batch.parent, share_links_root(str(image_root)))
+
+    assert sweep_share_links(str(image_root)) == 0
+    assert batch.is_dir()
+
+
+def test_a_share_folder_that_cannot_be_read_does_not_stop_the_library(
+    tmp_path, monkeypatch, caplog
+):
+    """This runs while the app starts, so a disk error here is only logged."""
+
+    def disk_error(path):
+        raise OSError(errno.EIO, "Input/output error", path)
+
+    monkeypatch.setattr(share_copies, "real_path", disk_error)
+
+    assert sweep_share_links(str(tmp_path)) == 0
+    assert "Input/output error" in caplog.text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+def test_share_links_of_a_library_reached_through_a_link_are_swept(tmp_path):
+    """Only the share folder must be the library's own, however it was reached."""
+    image_root = tmp_path / "library"
+    batch = tmp_path / "library" / ".pixlstash-share" / ("a" * 32)
+    batch.mkdir(parents=True)
+    past = time.time() - 13 * 3600
+    os.utime(batch, (past, past))
+    os.symlink(image_root, tmp_path / "alias")
+
+    assert sweep_share_links(str(tmp_path / "alias")) == 1
+    assert not batch.exists()
 
 
 def _sweep_aged(root, batch_dir):
