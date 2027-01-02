@@ -284,6 +284,137 @@ def test_an_edit_in_pixlstash_is_written_beside_the_managed_picture(env):
     )
 
 
+def test_undo_and_redo_write_the_caption_files(env):
+    """An undo or redo changes tags and descriptions as an edit in the app
+    does, but it left the caption files with what it had just taken back."""
+    server, owner = env["server"], env["owner"]
+    root = server.vault.image_root
+    names = ("a", "b", "c")
+    for shade, name in enumerate(names):
+        _make_image(os.path.join(root, "undo", f"{name}.png"), (shade, 99, 1))
+    _set_sync(
+        server,
+        sync_tags=False,
+        sync_descriptions=False,
+        tags_suffix=None,
+        description_suffix="_caption.txt",
+    )
+    _run_root_scan(server)
+    a_id, b_id, c_id = (_picture(server, f"undo/{name}.png")[0] for name in names)
+    for pic_id in (a_id, b_id, c_id):
+        _give(server, pic_id, "square", description="before")
+    _set_sync(server, sync_tags=True, sync_descriptions=True)
+
+    def send(method, path, **kwargs):
+        resp = owner.request(method, f"{API}{path}", **kwargs)
+        assert resp.status_code == 200, resp.text
+        assert "caption_edits" not in resp.json()
+        return resp.json()
+
+    def text(name):
+        path = os.path.join(root, "undo", name)
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+
+    def tags(name):
+        return sorted(text(name).split(", "))
+
+    send(
+        "POST",
+        "/pictures/tags/bulk_add",
+        json={"picture_ids": [a_id, b_id], "tag": "circle"},
+        headers={"X-Operation-Batch-Id": "cli-caption-files"},
+    )
+    assert tags("a_tags.txt") == tags("b_tags.txt") == ["circle", "square"]
+    send("POST", "/operations/batches/cli-caption-files/undo")
+    assert tags("a_tags.txt") == tags("b_tags.txt") == ["square"]
+    send("POST", "/operations/redo")
+    assert tags("a_tags.txt") == tags("b_tags.txt") == ["circle", "square"]
+
+    send("PATCH", f"/pictures/{a_id}", json={"description": "after"})
+    assert text("a_caption.txt") == "after"
+    undone = send("POST", "/operations/undo")
+    assert text("a_caption.txt") == "before"
+    send("POST", "/operations/redo")
+    assert text("a_caption.txt") == "after"
+    send("POST", f"/operations/{undone['operations'][0]['id']}/undo")
+    assert text("a_caption.txt") == "before"
+
+    # A tags file edited outside is merged, as an edit of the tag merges it:
+    # left alone, the next scan would read the undone tag back in.
+    _write(
+        os.path.join(root, "undo", "a_tags.txt"),
+        "circle, square, outside",
+        when=time.time() + 5,
+    )
+    send("POST", "/operations/undo")
+    assert tags("a_tags.txt") == ["outside", "square"]
+    assert _picture(server, "undo/a.png")[3] == ["outside", "square"]
+
+    # Neither tags nor description changed, so no file is written.
+    send("PATCH", f"/pictures/{c_id}", json={"score": 3})
+    for suffix in ("tags", "caption"):
+        path = os.path.join(root, "undo", f"c_{suffix}.txt")
+        if os.path.exists(path):
+            os.remove(path)
+    send("POST", "/operations/undo")
+    assert text("c_tags.txt") is None and text("c_caption.txt") is None
+
+
+def test_undo_of_a_regenerate_keeps_a_description_edited_in_its_file(env):
+    """ "Regenerate description" clears the text for the captioner, so an undo
+    puts the old one back over the captioner's. A text the owner wrote in the
+    caption file since looked the same to the undo, which replaced it in the
+    library and then in the file."""
+    server, owner = env["server"], env["owner"]
+    folder = os.path.join(server.vault.image_root, "regenerate")
+    names = ("captioned", "by_hand")
+    for shade, name in enumerate(names):
+        _make_image(os.path.join(folder, f"{name}.png"), (shade, 98, 2))
+    _set_sync(
+        server,
+        sync_tags=False,
+        sync_descriptions=True,
+        description_suffix="_caption.txt",
+    )
+    _run_root_scan(server)
+    ids = {name: _picture(server, f"regenerate/{name}.png")[0] for name in names}
+
+    def both(name):
+        with open(os.path.join(folder, f"{name}_caption.txt"), encoding="utf-8") as fh:
+            in_file = fh.read().strip()
+        return _picture(server, f"regenerate/{name}.png")[1], in_file
+
+    for name, pic_id in ids.items():
+        for description in ("old", None):
+            resp = owner.patch(
+                f"{API}/pictures/{pic_id}", json={"description": description}
+            )
+            assert resp.status_code == 200, resp.text
+        assert both(name) == (None, "")
+
+        if name == "captioned":
+            _give(server, pic_id, description="by the captioner")
+        else:
+            path = os.path.join(folder, "by_hand_caption.txt")
+            _write(path, "by hand", when=time.time() + 5)
+            _run_root_scan(server)
+            assert both(name) == ("by hand", "by hand")
+
+        undone = owner.post(f"{API}/operations/undo")
+        assert undone.status_code == 200, undone.text
+        if name == "captioned":
+            assert undone.json()["skipped"] == []
+            assert both(name) == ("old", "old")
+        else:
+            assert undone.json()["skipped"] == [
+                {"kind": "description", "count": 1, "target_ids": []}
+            ]
+            assert both(name) == ("by hand", "by hand")
+
+
 def test_nothing_is_written_beside_a_stored_path_that_leaves_the_library(env, tmp_path):
     """A managed picture's stored path is the database's word. One that leaves
     the library gets no sidecar written beside it."""

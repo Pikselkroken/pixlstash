@@ -18,13 +18,14 @@ See :mod:`pixlstash.services.operation_log_service` for the semantics.
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from pixlstash.db_models.operation import VALID_STATUSES
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
 from pixlstash.services.operation_log_service import OperationLogError
+from pixlstash.utils.service.caption_utils import sync_picture_sidecars
 
 logger = get_logger(__name__)
 
@@ -70,14 +71,16 @@ class OperationPicturesResponse(BaseModel):
 
 
 class UndoSkippedPart(BaseModel):
-    """One kind of part an undo or redo had nothing left to write to."""
+    """One kind of part an undo or redo did not write back."""
 
     # ``picture`` (deleted for good), ``face`` (no longer exists), or ``set``,
-    # ``project``, ``person`` or ``pending`` (the target was deleted since).
+    # ``project``, ``person`` or ``pending`` (the target was deleted since), or
+    # ``description`` (written since, so the later text is kept).
     kind: str
     # How many pictures or faces of this kind were skipped.
     count: int
-    # The deleted sets, projects or people they named; empty for the first two.
+    # The deleted sets, projects or people they named; empty for a picture, a
+    # face and a description.
     target_ids: list[int] = []
 
 
@@ -94,10 +97,10 @@ class UndoResultResponse(BaseModel):
     # OUT of it. Both are empty for a pure metadata undo.
     scrapheaped_picture_ids: list[int] = []
     restored_picture_ids: list[int] = []
-    # One entry per kind of part with nothing left to write to: a set,
-    # project or person deleted since, or a picture deleted for good. The
-    # restore applies the rest. ``nothing_applied`` is true when that left no
-    # picture changed.
+    # One entry per kind of part not written back: a set, project or person
+    # deleted since, a picture deleted for good, or a description written
+    # since. The restore applies the rest. ``nothing_applied`` is true when
+    # that left no picture changed.
     skipped: list[UndoSkippedPart] = []
     nothing_applied: bool = False
 
@@ -124,6 +127,13 @@ def create_router(server) -> APIRouter:
         # Read at request time, on the request's own task, and passed explicitly
         # from here on (§15 threading caveat).
         return getattr(request.state, "origin_client_id", None)
+
+    def _with_caption_files(result: dict, background_tasks: BackgroundTasks) -> dict:
+        """Queue the caption files the restore left out of date."""
+        caption_edits = result.pop("caption_edits")
+        if caption_edits:
+            background_tasks.add_task(sync_picture_sidecars, server, caption_edits)
+        return result
 
     @router.get(
         "/operations",
@@ -231,15 +241,20 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def undo_operation(request: Request, payload: UndoRequest | None = None):
+    def undo_operation(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        payload: UndoRequest | None = None,
+    ):
         try:
-            return operation_log_service.undo(
+            result = operation_log_service.undo(
                 server.vault,
                 operation_id=(payload.operation_id if payload else None),
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _with_caption_files(result, background_tasks)
 
     # Registered before /operations/{operation_id}/undo: "batches" would
     # otherwise be matched against the int id template and 422.
@@ -256,15 +271,16 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def undo_batch(request: Request, batch_id: str):
+    def undo_batch(request: Request, background_tasks: BackgroundTasks, batch_id: str):
         try:
-            return operation_log_service.undo_batch(
+            result = operation_log_service.undo_batch(
                 server.vault,
                 batch_id,
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _with_caption_files(result, background_tasks)
 
     @router.post(
         "/operations/{operation_id}/undo",
@@ -276,15 +292,18 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def undo_specific_operation(request: Request, operation_id: int):
+    def undo_specific_operation(
+        request: Request, background_tasks: BackgroundTasks, operation_id: int
+    ):
         try:
-            return operation_log_service.undo(
+            result = operation_log_service.undo(
                 server.vault,
                 operation_id=operation_id,
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _with_caption_files(result, background_tasks)
 
     @router.post(
         "/operations/redo",
@@ -299,14 +318,19 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def redo_operation(request: Request, payload: RedoRequest | None = None):
+    def redo_operation(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        payload: RedoRequest | None = None,
+    ):
         try:
-            return operation_log_service.redo(
+            result = operation_log_service.redo(
                 server.vault,
                 origin_client_id=_origin(request),
                 operation_id=(payload.operation_id if payload else None),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _with_caption_files(result, background_tasks)
 
     return router

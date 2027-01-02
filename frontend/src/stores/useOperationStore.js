@@ -307,17 +307,19 @@ const SKIPPED_KINDS = [
   "project",
   "person",
   "pending",
+  "description",
 ];
 
 /**
  * Say what an undo or redo could not put back, from the server's results.
  *
  * Each result lists, per kind of part, how many pictures or faces had nothing
- * left to write to and the deleted sets, projects or people they named
- * (`skipped`). The server applied the rest. The counts of every result are
- * added up per kind, and the deleted targets joined, before the note is
- * worded, so two steps that each skipped one picture read as two. When every
- * result says that left nothing to change, the note says so first.
+ * left to write to and the deleted sets, projects or people they named, and how
+ * many pictures kept a description written since (`skipped`). The server
+ * applied the rest. The counts of every result are added up per kind, and the
+ * deleted targets joined, before the note is worded, so two steps that each
+ * skipped one picture read as two. When every result says that left nothing to
+ * change, the note says so first.
  *
  * @param {Array<Object|null>} results - the undo or redo responses of one step.
  * @returns {string} the note, or "" when nothing was skipped.
@@ -357,6 +359,9 @@ export function skippedNote(results) {
       }
       if (kind === "pending") {
         return `${pictures(n)} ${was(n)} not left waiting for ${where}`;
+      }
+      if (kind === "description") {
+        return `${pictures(n)} kept a newer description`;
       }
       return `${pictures(n)} ${was(n)} not put back in ${where}`;
     },

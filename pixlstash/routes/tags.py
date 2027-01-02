@@ -17,6 +17,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.caption_utils import (
     serialize_tag_objects,
     sync_picture_sidecar,
+    sync_picture_sidecars,
 )
 from pixlstash.utils.service.label_ledger import (
     NEG,
@@ -231,20 +232,6 @@ class RestoreClearedTagsResponse(BaseModel):
 
 def _sync_sidecar(server, pic_id: int, edited_tags: list[str]) -> list[dict]:
     return sync_picture_sidecar(server, pic_id, edited_tags=edited_tags)
-
-
-def _sync_sidecars(server, picture_ids: list[int], tag: str) -> None:
-    """Write the sidecar of each picture a bulk add or remove changed; log, never raise."""
-    for pid in picture_ids:
-        try:
-            _sync_sidecar(server, pid, [tag])
-        except Exception as exc:
-            logger.error(
-                "Sidecar sync after a bulk change of '%s' failed for picture %s: %s",
-                tag,
-                pid,
-                exc,
-            )
 
 
 def create_router(server) -> APIRouter:
@@ -635,9 +622,9 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            # One writer task per picture: after the response, so a large
-            # removal does not outlast the client's timeout after it committed.
-            background_tasks.add_task(_sync_sidecars, server, touched, tag)
+            background_tasks.add_task(
+                sync_picture_sidecars, server, {pid: [tag] for pid in touched}
+            )
         return {
             "status": "success",
             "count": len(touched),
@@ -722,7 +709,9 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            background_tasks.add_task(_sync_sidecars, server, touched, tag)
+            background_tasks.add_task(
+                sync_picture_sidecars, server, {pid: [tag] for pid in touched}
+            )
         return {
             "status": "success",
             "count": len(touched),

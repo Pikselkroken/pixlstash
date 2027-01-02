@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 from sqlalchemy import delete
 from sqlmodel import Session, select
@@ -544,3 +544,18 @@ def sync_picture_sidecar(
     except Exception as exc:
         _logger.warning("Sidecar write-back failed for picture %d: %s", pic_id, exc)
         return []
+
+
+def sync_picture_sidecars(server, edited_tags: Mapping[int, Collection[str]]) -> None:
+    """Write the sidecars of every picture a bulk change touched.
+
+    One writer task per picture, so a route runs it after its response: a large
+    change does not outlast the client's timeout after it committed.
+
+    Args:
+        server: The Server instance providing vault/db access.
+        edited_tags: The tags added to or removed from each picture, by picture
+            id; empty for a picture whose description alone changed.
+    """
+    for pic_id, tags in edited_tags.items():
+        sync_picture_sidecar(server, pic_id, edited_tags=tags)

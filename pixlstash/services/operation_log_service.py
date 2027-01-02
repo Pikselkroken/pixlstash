@@ -75,6 +75,8 @@ from pixlstash.db_models import (
     Project,
     Tag,
     TagPrediction,
+    description_caption_content,
+    is_description_sentinel,
     is_tag_sentinel,
 )
 from pixlstash.db_models.operation import (
@@ -100,6 +102,7 @@ from pixlstash.services.set_lock_service import (
 from pixlstash.services.smart_sets import record_hand_edit
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.stacking import normalize_stack_positions
+from pixlstash.utils.caption_file_utils import read_caption_text, recorded_sidecar
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ROTATE_CW,
@@ -1319,7 +1322,7 @@ def run_recorded_metadata_task(
 # ---------------------------------------------------------------------------
 
 
-def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
+def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> set[str]:
     """Make the picture's tag rows match the recorded tag names.
 
     Args:
@@ -1330,6 +1333,9 @@ def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
             ``None`` when the operation recorded none. A row put back takes its
             source from it; without it the row has no source, as every row written
             back by an operation recorded before the facet existed.
+
+    Returns:
+        The tags added or removed, sentinels excluded.
     """
     wanted = {str(tag) for tag in tags or []}
     existing = {
@@ -1342,6 +1348,7 @@ def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
     for tag in sorted(wanted - set(existing)):
         source = sources.get(tag) if isinstance(sources, dict) else None
         session.add(Tag(picture_id=picture_id, tag=tag, source=source))
+    return {tag for tag in wanted ^ set(existing) if not is_tag_sentinel(tag)}
 
 
 def _apply_tag_sources(session: Session, picture_id: int, sources) -> bool:
@@ -1462,11 +1469,12 @@ def _alive_ids(session: Session, model, ids: set[int]) -> set[int]:
 def _note_skip(
     skipped: Optional[dict], kind: str, item_id: int, target_id=None
 ) -> None:
-    """Count one part of a restore that had nothing left to write to.
+    """Count one part of a restore that was not written back.
 
-    ``skipped`` maps a kind (``picture``, ``face``, ``set``, ``project``,
-    ``person``, ``pending``) to the items skipped (pictures or faces) and the
-    deleted targets they named, for :func:`_skipped_summary`.
+    ``skipped`` maps a kind to the items skipped (pictures or faces) and the
+    deleted targets they named, for :func:`_skipped_summary`. ``picture``,
+    ``face``, ``set``, ``project``, ``person`` and ``pending`` had nothing left
+    to write to; a ``description`` was written since.
     """
     if skipped is None:
         return
@@ -1489,7 +1497,15 @@ def _skipped_summary(skipped: dict) -> list[dict]:
             "count": len(skipped[kind]["items"]),
             "target_ids": sorted(skipped[kind]["targets"]),
         }
-        for kind in ("picture", "face", "set", "project", "person", "pending")
+        for kind in (
+            "picture",
+            "face",
+            "set",
+            "project",
+            "person",
+            "pending",
+            "description",
+        )
         if kind in skipped
     ]
 
@@ -2298,6 +2314,7 @@ def apply_state_in_session(
     applied: Optional[list] = None,
     skipped: Optional[dict] = None,
     changed: Optional[set[int]] = None,
+    caption_edits: Optional[dict[int, set[str]]] = None,
 ) -> list[int]:
     """Write a recorded metadata state back onto its pictures.
 
@@ -2346,6 +2363,9 @@ def apply_state_in_session(
             skips, does not count; a tag, prediction, stack, file or Scrapheap
             write always does. The caller reads it to tell an undo that changed
             nothing, without reading the pictures' state again.
+        caption_edits: Optional collector of the pictures whose caption files
+            are now out of date, each with the tags this restore added or
+            removed (none when only the description changed).
 
     Returns:
         The picture ids actually written.
@@ -2444,6 +2464,10 @@ def apply_state_in_session(
             for facet, value in (facets or {}).items():
                 if facet == FACET_DESCRIPTION:
                     wrote |= picture.description != value
+                    if caption_edits is not None and description_caption_content(
+                        picture.description
+                    ) != description_caption_content(value):
+                        caption_edits.setdefault(picture_id, set())
                     picture.description = value
                     session.add(picture)
                 elif facet == FACET_SCORE:
@@ -2492,12 +2516,14 @@ def apply_state_in_session(
                     session.add(picture)
                 elif facet == FACET_TAGS:
                     if value is not None:
-                        _apply_tags(
+                        edited = _apply_tags(
                             session,
                             picture_id,
                             value,
                             (facets or {}).get(FACET_TAG_SOURCES),
                         )
+                        if caption_edits is not None and edited:
+                            caption_edits.setdefault(picture_id, set()).update(edited)
                         wrote = True
                 elif facet == FACET_TAG_SOURCES:
                     if isinstance(value, dict):
@@ -2867,14 +2893,22 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
 
 
 def _keep_later_memberships(
-    session: Session, state: dict[str, dict], replaced: dict[str, dict]
+    session: Session,
+    state: dict[str, dict],
+    replaced: dict[str, dict],
+    *,
+    to_before: bool,
+    skipped: dict,
+    image_root: Optional[str] = None,
 ) -> dict[str, dict]:
-    """Return *state* with the tags, sets and projects added or removed since.
+    """Return *state* with what was added, removed or written since.
 
-    These facets are recorded as whole lists, but a tagger run, a caption-file
-    sync or a picture joining a stack changes them without an operation.
-    Writing the recorded list back would drop what those added, so a restore
-    reverses only the difference between the two recorded sides.
+    Tags, sets and projects are recorded as whole lists, but a tagger run, a
+    caption-file sync or a picture joining a stack changes them without an
+    operation. Writing the recorded list back would drop what those added, so a
+    restore reverses only the difference between the two recorded sides. A
+    description or main project is one value, so it is written back or left out
+    (:func:`_keep_later_values`).
 
     The pending-tagging sentinel is not put back once the picture has tags
     written since: it has been tagged, or waits under a newer sentinel.
@@ -2883,9 +2917,12 @@ def _keep_later_memberships(
         session: Pre-opened DB session.
         state: The recorded side being restored.
         replaced: The same operations' other side, which the restore takes away.
+        to_before: ``True`` for an undo, ``False`` for a redo.
+        skipped: Collector of the descriptions left as they are.
+        image_root: The library's folder, where a managed picture's files are.
 
     Returns:
-        A copy of *state*. A list recorded on one side only is left as it is.
+        A copy of *state*. A facet recorded on one side only is left as it is.
     """
     kept = {picture_id: dict(facets or {}) for picture_id, facets in state.items()}
     for facet, owner, item in (
@@ -2923,6 +2960,14 @@ def _keep_later_memberships(
             result = (current - (left - wanted)) | added
             facets[facet] = sorted(result)
     _keep_later_tag_sources(session, kept, replaced)
+    _keep_later_values(
+        session,
+        kept,
+        replaced,
+        to_before=to_before,
+        skipped=skipped,
+        image_root=image_root,
+    )
     _settle_main_projects(session, state, kept)
     return kept
 
@@ -2970,6 +3015,137 @@ def _keep_later_tag_sources(
             else:
                 sources.pop(tag, None)
         kept[picture_id][FACET_TAG_SOURCES] = sources
+
+
+def _caption_file_holds(
+    image_root: Optional[str],
+    file_path: Optional[str],
+    description_file: Optional[str],
+    text: str,
+) -> bool:
+    """Whether the picture's recorded description file holds *text*.
+
+    ``True`` as well for a file that cannot be read, because *text* may have
+    come from it.
+    """
+    image_path = ImageUtils.resolve_picture_path(image_root, file_path)
+    if image_path is None:
+        return False
+    if not os.path.isabs(file_path):
+        # The form the root scan and the write-back record a sidecar under.
+        image_path = os.path.normpath(image_path)
+    recorded = recorded_sidecar(image_path, description_file)
+    if recorded is None:
+        return False
+    raw = read_caption_text(recorded, os.path.dirname(recorded))
+    return raw is None or raw.strip() == text
+
+
+def _keep_later_values(
+    session: Session,
+    kept: dict[str, dict],
+    replaced: dict[str, dict],
+    *,
+    to_before: bool,
+    skipped: dict,
+    image_root: Optional[str] = None,
+) -> None:
+    """Take out of *kept* each description and main project written since.
+
+    A caption file, the captioner and an edit of a set's projects write these
+    without an operation. Both are one value, so the later one is kept whole.
+
+    Clearing a description to NULL, or marking it as pending, asks the captioner
+    for a text. What it wrote is then the result of the operation, so an undo
+    puts the old description back over it, unless the picture's caption file
+    holds that text: it may be the owner's own, and the undo would replace it in
+    the file too. The captioner leaves an empty description alone.
+
+    A main project the picture got because it left the operation's own is only
+    the fallback, so the recorded one is still written.
+
+    Args:
+        session: Pre-opened DB session.
+        kept: The state that will be written; changed in place.
+        replaced: The same operations' other side, which the restore takes away.
+        to_before: ``True`` for an undo, ``False`` for a redo.
+        skipped: Collector of the descriptions left as they are.
+        image_root: The library's folder, where a managed picture's files are.
+    """
+    recorded_on_both = [
+        int(picture_id)
+        for picture_id, facets in kept.items()
+        if {FACET_DESCRIPTION, FACET_PROJECT_ID}
+        & facets.keys()
+        & (replaced.get(picture_id) or {}).keys()
+    ]
+    if not recorded_on_both:
+        return
+    scope = scope_id_subquery(
+        session, recorded_on_both, name="_pixlstash_restored_value_ids"
+    )
+    main_since: dict[int, int] = {}
+    for picture_id, description, main, file_path, description_file in session.exec(
+        select(
+            Picture.id,
+            Picture.description,
+            Picture.project_id,
+            Picture.file_path,
+            Picture.description_file,
+        ).where(Picture.id.in_(scope))
+    ).all():
+        facets, left = kept[str(picture_id)], replaced[str(picture_id)]
+        if FACET_DESCRIPTION in facets and FACET_DESCRIPTION in left:
+            text = description_caption_content(description)
+            wanted = description_caption_content(facets[FACET_DESCRIPTION])
+            old = left[FACET_DESCRIPTION]
+            asked_the_captioner = to_before and (
+                old is None or is_description_sentinel(old)
+            )
+            if (
+                text
+                and text not in (wanted, description_caption_content(old))
+                and not (
+                    wanted
+                    and asked_the_captioner
+                    and not _caption_file_holds(
+                        image_root, file_path, description_file, text
+                    )
+                )
+            ):
+                logger.info(
+                    "operation_log: the description of picture %d was written "
+                    "since; it is kept",
+                    picture_id,
+                )
+                del facets[FACET_DESCRIPTION]
+                _note_skip(skipped, "description", picture_id)
+        if FACET_PROJECT_ID in facets and FACET_PROJECT_ID in left:
+            if main is not None and main not in (
+                facets[FACET_PROJECT_ID],
+                left[FACET_PROJECT_ID],
+            ):
+                main_since[picture_id] = main
+    if not main_since:
+        return
+    projects: dict[int, set[int]] = {picture_id: set() for picture_id in main_since}
+    scope = scope_id_subquery(
+        session, main_since, name="_pixlstash_later_main_project_ids"
+    )
+    for picture_id, project_id in session.exec(
+        select(PictureProjectMember.picture_id, PictureProjectMember.project_id).where(
+            PictureProjectMember.picture_id.in_(scope)
+        )
+    ).all():
+        projects[picture_id].add(project_id)
+    for picture_id, main in main_since.items():
+        facets = kept[str(picture_id)]
+        remaining = facets.get(FACET_PROJECTS)
+        if remaining is None:
+            remaining = projects[picture_id]
+        left_main = replaced[str(picture_id)][FACET_PROJECT_ID]
+        if left_main in projects[picture_id] and main in remaining:
+            del facets[FACET_PROJECT_ID]
 
 
 def _settle_main_projects(
@@ -3047,9 +3223,11 @@ def _restore(
         restoration moves into and out of the scrapheap, so the caller can
         announce them as ``removed`` / ``restored`` instead of ``updated`` -
         plus the ``stack_siblings`` and ``restacked`` ids :func:`_emit`
-        announces, plus ``skipped`` (one sentence per kind of part that had
-        nothing left to write to, from :func:`_skipped_summary`) and
-        ``nothing_applied`` (something was skipped and no picture changed).
+        announces, plus ``skipped`` (one entry per kind of part that was not
+        written back, from :func:`_skipped_summary`),
+        ``nothing_applied`` (something was skipped and no picture changed) and
+        ``caption_edits`` (``{picture_id: tags added or removed}`` for the
+        pictures whose caption files are now out of date).
 
     ``nothing_applied`` comes from what the appliers report they changed
     (``changed`` on :func:`apply_state_in_session`), so it reads no picture
@@ -3069,6 +3247,7 @@ def _restore(
     )
     skipped: dict = {}
     changed: set[int] = set()
+    caption_edits: dict[int, set[str]] = {}
     touched: set[int] = set()
     facets: set[str] = set()
     scrapheaped: set[int] = set()
@@ -3094,6 +3273,9 @@ def _restore(
             session,
             state,
             _loads(operation.after_state if to_before else operation.before_state, {}),
+            to_before=to_before,
+            skipped=skipped,
+            image_root=image_root,
         )
         touched.update(
             apply_state_in_session(
@@ -3107,6 +3289,7 @@ def _restore(
                 applied=applied,
                 skipped=skipped,
                 changed=changed,
+                caption_edits=caption_edits,
             )
         )
         for picture_id, picture_facets in state.items():
@@ -3132,6 +3315,7 @@ def _restore(
         "restacked": sorted(restacked) if FACET_STACK in facets else [],
         "skipped": _skipped_summary(skipped),
         "nothing_applied": bool(skipped and only_picture_states and not changed),
+        "caption_edits": caption_edits,
     }
     return sorted(touched), facets, lifecycle
 
@@ -3726,6 +3910,9 @@ def _finish(
         # whether that left nothing to change, for the undo receipt.
         "skipped": list((lifecycle or {}).get("skipped") or []),
         "nothing_applied": bool((lifecycle or {}).get("nothing_applied")),
+        # For the route, which writes the caption files after the response and
+        # takes this out of it.
+        "caption_edits": (lifecycle or {}).get("caption_edits") or {},
     }
 
 

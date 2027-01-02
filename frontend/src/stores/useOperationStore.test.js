@@ -798,6 +798,18 @@ describe("useOperationStore - undo and redo", () => {
         "1 picture was not put back in a deleted project. " +
         "1 face was not put back on a deleted person",
     });
+
+    undoLastOperation.mockResolvedValue({
+      operations: [op({ id: 10 })],
+      skipped: [{ kind: "description", count: 2, target_ids: [] }],
+      nothing_applied: true,
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+    expect(store.receipt).toMatchObject({
+      mode: "undone",
+      skipped: "Nothing changed: 2 pictures kept a newer description",
+    });
   });
 
   it("undoes one whole bulk action by batch id", async () => {

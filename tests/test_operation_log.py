@@ -84,6 +84,9 @@ _CONFLICTING_FINDERS = (
     # detach_finders() marks a removed finder exhausted so its dependents are
     # not blocked for ever.
     TaskType.SMART_SCORE,
+    # DescriptionTask captions any picture without a description, which is the
+    # state an undone first description leaves and the redo tests start from.
+    TaskType.DESCRIPTION,
 )
 
 
@@ -3849,6 +3852,134 @@ def test_undo_leaves_no_main_project_the_picture_has_left(client, server):
 
         assert client.post(f"{API}/operations/undo").status_code == 200
         assert server.vault.db.run_task(read, picture_id) == undone, mode
+
+
+def _describe(client, picture_id, **fields):
+    """Edit the picture's fields in the app, as one operation."""
+    resp = client.patch(f"{API}/pictures/{picture_id}", json=fields)
+    assert resp.status_code == 200, resp.text
+
+
+def _describe_unrecorded(server, picture_id, text):
+    """Write a description as the caption-file scan and the captioner do."""
+
+    def _write(session):
+        session.get(Picture, picture_id).description = text
+        session.commit()
+
+    server.vault.db.run_task(_write)
+
+
+def _description_and_score(server, picture_id):
+    def _read(session):
+        picture = session.get(Picture, picture_id)
+        return picture.description, picture.score
+
+    return server.vault.db.run_task(_read)
+
+
+KEPT_DESCRIPTION = [{"kind": "description", "count": 1, "target_ids": []}]
+
+
+def test_undo_and_redo_keep_a_description_written_since(client, server):
+    """A caption file changes the description without an operation. An undo or
+    redo of an earlier edit wrote its recorded text over the newer one."""
+    picture_id = _upload(client)
+    _describe(client, picture_id, description="first")
+    _describe(client, picture_id, description="second", score=4)
+    _describe_unrecorded(server, picture_id, "from the caption file")
+
+    # The score of the same edit still goes back, so something was applied.
+    undone = client.post(f"{API}/operations/undo").json()
+    assert _description_and_score(server, picture_id) == ("from the caption file", None)
+    assert undone["skipped"] == KEPT_DESCRIPTION
+    assert undone["nothing_applied"] is False
+
+    # The older edit changed the description only, so nothing is left to undo.
+    undone = client.post(f"{API}/operations/undo").json()
+    assert _description_and_score(server, picture_id) == ("from the caption file", None)
+    assert undone["skipped"] == KEPT_DESCRIPTION
+    assert undone["nothing_applied"] is True
+
+    _describe_unrecorded(server, picture_id, "from the caption file again")
+    for _ in range(2):
+        redone = client.post(f"{API}/operations/redo")
+        assert redone.status_code == 200, redone.text
+    assert _description_and_score(server, picture_id) == (
+        "from the caption file again",
+        4,
+    )
+    assert redone.json()["skipped"] == KEPT_DESCRIPTION
+
+
+def test_undo_and_redo_restore_a_description_nothing_wrote_since(client, server):
+    """The ordinary case, and one where only the space around the text differs,
+    which a caption file does not keep."""
+    picture_id = _upload(client)
+    _describe(client, picture_id, description="first")
+    _describe(client, picture_id, description="second ")
+    _describe_unrecorded(server, picture_id, "second")
+
+    undone = client.post(f"{API}/operations/undo").json()
+    assert _description_and_score(server, picture_id)[0] == "first"
+    assert undone["skipped"] == []
+    redone = client.post(f"{API}/operations/redo").json()
+    assert _description_and_score(server, picture_id)[0] == "second "
+    assert redone["skipped"] == []
+
+
+def test_undo_of_a_cleared_description_puts_it_back_over_a_caption_only(client, server):
+    """Clearing a description to NULL asks the captioner for a new one, so its
+    text is the result of the clear and the undo gives the old text back. The
+    captioner leaves an empty description alone, so text there came later."""
+    asked, emptied = _upload(client), _upload(client)
+    for picture_id, cleared, since in (
+        (asked, None, "by the captioner"),
+        (emptied, "", "from the caption file"),
+    ):
+        _describe(client, picture_id, description="mine")
+        _describe(client, picture_id, description=cleared)
+        _describe_unrecorded(server, picture_id, since)
+
+    for _ in range(2):
+        undone = client.post(f"{API}/operations/undo").json()
+        assert undone["skipped"] == KEPT_DESCRIPTION
+    assert _description_and_score(server, emptied)[0] == "from the caption file"
+
+    undone = client.post(f"{API}/operations/undo").json()
+    assert undone["skipped"] == []
+    assert _description_and_score(server, asked)[0] == "mine"
+
+
+def test_undo_keeps_a_main_project_set_since(client, server):
+    """Editing a set's projects changes the main project of its pictures
+    without an operation. An undo of an earlier add wrote the recorded main
+    project over it, although the picture stays in the newer one."""
+    picture_id = _upload(client)
+    first, second, third = (
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("main-first", "main-second", "main-third")
+    )
+    set_id = client.post(f"{API}/picture_sets", json={"name": "main-moves"}).json()[
+        "picture_set"
+    ]["id"]
+    resp = client.post(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert resp.status_code == 200, resp.text
+    for project_id in (first, second):
+        resp = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        )
+        assert resp.status_code == 200, resp.text
+    resp = client.patch(f"{API}/picture_sets/{set_id}", json={"project_ids": [third]})
+    assert resp.status_code == 200, resp.text
+    everything = [first, second, third]
+    assert _picture_memberships(server, picture_id) == (third, everything, [set_id])
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _picture_memberships(server, picture_id) == (third, [first, third], [set_id])
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _picture_memberships(server, picture_id) == (third, everything, [set_id])
 
 
 # ---------------------------------------------------------------------------
