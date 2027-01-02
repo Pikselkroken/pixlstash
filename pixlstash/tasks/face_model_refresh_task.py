@@ -51,10 +51,12 @@ from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
+from pixlstash.utils.accelerator import is_device_error
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.utils.sql_chunking import chunked
+from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
@@ -450,6 +452,11 @@ class FaceModelRefreshTask(BaseTask):
                     self._insightface_app, images, det_thresh=self._det_thresh
                 )
             except Exception as exc:
+                if is_vram_oom(exc) or is_device_error(exc):
+                    # Fail the task, so the runner retries a full card and the
+                    # finder pauses after a failing one. Ending normally would
+                    # offer the same pictures again at once.
+                    raise
                 # A whole-chunk detection failure must not silently drop the
                 # pictures in it as "no faces" (that would wipe their rows). Log
                 # and remove them from the result so they stay stale and are

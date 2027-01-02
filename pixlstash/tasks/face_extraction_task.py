@@ -21,7 +21,11 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE
-from pixlstash.utils.accelerator import CUDA, onnx_execution_providers
+from pixlstash.utils.accelerator import (
+    CUDA,
+    is_device_error,
+    onnx_execution_providers,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -591,13 +595,15 @@ class FaceExtractionTask(BaseTask):
                 for idx, res in zip(safe_indices, batch_results):
                     results[idx] = res
             except Exception as exc:
-                if is_vram_oom(exc):
+                if is_vram_oom(exc) or is_device_error(exc):
                     # Never "no faces". Inside FaceExtractionTask this result
                     # becomes a sentinel row per picture, and sentinels are
                     # never re-scanned - so a full card (another process
-                    # holding VRAM) would silently and permanently mark every
-                    # picture in the batch as faceless. The runner retries an
-                    # OOM; let it.
+                    # holding VRAM) or a failing one would silently and
+                    # permanently mark every picture in the batch as faceless.
+                    # The runner retries an OOM and the finder pauses after a
+                    # device failure; let them. No single picture causes one:
+                    # both models get the same input size for every picture.
                     raise
                 if len(safe_images) > 1:
                     # One image the detector cannot read must not cost the
