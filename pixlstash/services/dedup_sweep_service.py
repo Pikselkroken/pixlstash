@@ -714,7 +714,7 @@ def _load_stack_siblings(
                 Picture.smart_score,
                 Picture.created_at,
                 Picture.size_bytes,
-            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_(False))
+            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_not(True))
         ).all()
         for row in rows:
             picture_id = int(row[0])

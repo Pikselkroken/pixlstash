@@ -2516,6 +2516,22 @@ def test_a_scrapheaped_member_is_not_part_of_the_stacks_depth(server):
 # ── the lazy half: one stack's members, paged ────────────────────────────────
 
 
+def test_exact_members_and_stack_facts_are_read_by_their_key(server, key_list_plan):
+    """The exact tier's member read searches ``ix_picture_pixel_sha`` and the
+    stack facts read ``ix_picture_stack_id``, not every kept picture."""
+    ids = _seed(server, [{"pixel_sha": sha} for sha in ("aaa", "aaa", "bbb", "bbb")])
+    engine = server.vault.db._engine
+
+    with key_list_plan(engine, "picture.pixel_sha IN", "ix_picture_pixel_sha"):
+        groups = _run(server, tiers.find_exact_groups_in_session, None)
+    stack_ids = [_stack(server, ids[:2]), _stack(server, ids[2:])]
+    with key_list_plan(engine, "picture.stack_id IN", "ix_picture_stack_id"):
+        facts = _run(server, tiers.load_stack_facts, stack_ids)
+
+    assert len(groups) == 2
+    assert sorted(facts) == sorted(stack_ids)
+
+
 def test_stack_members_pages_in_canonical_order(server):
     ids = _seed(server, [{"pixel_sha": f"m{index}"} for index in range(5)])
     stack_id = _stack(server, ids, thumbnails={ids[0]: (640, 480)})

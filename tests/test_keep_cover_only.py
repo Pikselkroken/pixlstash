@@ -507,6 +507,21 @@ def test_preview_buckets_are_disjoint_and_sum_to_the_total():
         _teardown(temp_dir, server)
 
 
+def test_the_preview_reads_its_stacks_by_stack_id(key_list_plan):
+    """Resolving the selection and loading its members search
+    ``ix_picture_stack_id`` rather than walking every kept picture."""
+    temp_dir, client, server = _env()
+    try:
+        stack_ids = [_make_stack(server, [{}, {}])[0] for _ in range(2)]
+        with key_list_plan(
+            server.vault.db._engine, "picture.stack_id IN", "ix_picture_stack_id"
+        ):
+            body = client.post(PREVIEW_URL, json={"stack_ids": stack_ids}).json()
+        assert body["stacks_eligible"] == 2
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_preview_and_mutation_agree_on_the_same_selection():
     """The dialog's figures are the ones the button acts on."""
     temp_dir, client, server = _env()

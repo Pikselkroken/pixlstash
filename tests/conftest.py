@@ -17,6 +17,7 @@ import threading
 import traceback
 import warnings
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -25,6 +26,7 @@ import pytest
 from _pytest.config.exceptions import UsageError
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 import pixlstash.startup_checks as startup_checks
 from pixlstash.hub.db import HubDatabase
 from pixlstash.server import Server, _log_install_detection_once
@@ -493,6 +495,42 @@ def patch_runtime(monkeypatch):
         monkeypatch.setattr(startup_checks, "_ort_mod", ort_mod)
 
     return apply
+
+
+@pytest.fixture
+def key_list_plan():
+    """Check how SQLite plans the ``picture`` reads a block runs by a key list.
+
+    ``with key_list_plan(engine, marker, index):`` explains each statement whose
+    SQL contains *marker*, on the connection about to run it, so a temporary
+    scope table is still there. On leaving, one such statement must have run,
+    and every plan must search *index* and none may search an index by
+    ``deleted`` alone. Without table statistics SQLite can plan a key list
+    beside ``deleted IS 0`` as a walk of ``ix_picture_deleted``. Yields the
+    plans.
+    """
+
+    @contextmanager
+    def check(engine, marker: str, index: str):
+        plans: list[str] = []
+
+        def explain(_conn, cursor, statement, parameters, _context, executemany):
+            if marker in statement and not executemany:
+                rows = cursor.connection.execute(
+                    f"EXPLAIN QUERY PLAN {statement}", parameters
+                ).fetchall()
+                plans.append(" | ".join(str(row[-1]) for row in rows))
+
+        event.listen(engine, "before_cursor_execute", explain)
+        try:
+            yield plans
+        finally:
+            event.remove(engine, "before_cursor_execute", explain)
+        assert plans, f"no statement containing {marker!r} ran"
+        for plan in plans:
+            assert index in plan and "(deleted=?)" not in plan, plan
+
+    return check
 
 
 @pytest.fixture(autouse=True, scope="session")

@@ -328,7 +328,7 @@ def _in_scope_stack_mates(
         )
     )
     if not include_deleted:
-        member_query = member_query.where(Picture.deleted.is_(False))
+        member_query = member_query.where(Picture.deleted.is_not(True))
     if member_filter is not None:
         member_query = member_query.where(member_filter)
     members = set(session.exec(member_query).all())

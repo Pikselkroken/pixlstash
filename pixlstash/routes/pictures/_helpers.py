@@ -504,7 +504,7 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
             select(Picture.stack_id, func.count(Picture.id))
             .where(
                 Picture.stack_id.in_(stack_scope),
-                Picture.deleted.is_(False),
+                Picture.deleted.is_not(True),
             )
             .group_by(Picture.stack_id)
         )
@@ -572,7 +572,7 @@ def _narrow_stack_fields(server, request: Request, pics: list[dict]) -> None:
             select(Picture.stack_id, Picture.id)
             .where(
                 Picture.stack_id.in_(row_stacks),
-                Picture.deleted.is_(False),
+                Picture.deleted.is_not(True),
                 scope_clause,
             )
             .order_by(
