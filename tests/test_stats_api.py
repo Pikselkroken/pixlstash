@@ -59,7 +59,7 @@ def test_stats_basic_counts():
         _upload_picture(client, "Bad2.png")
 
         # Tag one picture only.
-        resp = client.post(f"/pictures/{pic_id1}/tags", json={"tag": "solo_tag"})
+        resp = client.post(f"/pictures/{pic_id1}/tags", json={"tag": "solotag"})
         assert resp.status_code == 200
 
         clear_stats_cache()
@@ -73,7 +73,7 @@ def test_stats_basic_counts():
         assert data["total_tags"] == 1
         assert isinstance(data["avg_tags_per_image"], float)
         assert isinstance(data["top_tags"], list)
-        assert any(t["tag"] == "solo_tag" for t in data["top_tags"])
+        assert any(t["tag"] == "solotag" for t in data["top_tags"])
         # By default these expensive sections are empty.
         assert data["top_cooccurrences"] == []
         assert data["confidence_histogram"] == []
@@ -143,10 +143,10 @@ def test_stats_tag_filter_reduces_total():
         pic_id1 = _upload_picture(client, "Bad1.png")
         _upload_picture(client, "Bad2.png")
 
-        client.post(f"/pictures/{pic_id1}/tags", json={"tag": "rare_filter_tag"})
+        client.post(f"/pictures/{pic_id1}/tags", json={"tag": "rarefiltertag"})
 
         clear_stats_cache()
-        resp = client.get("/pictures/stats?tag=rare_filter_tag")
+        resp = client.get("/pictures/stats?tag=rarefiltertag")
         assert resp.status_code == 200
         data = resp.json()
         assert data["total"] == 1
@@ -282,8 +282,8 @@ def test_stats_include_cooc():
     clear_stats_cache()
     try:
         pic_id = _upload_picture(client, "Bad1.png")
-        client.post(f"/pictures/{pic_id}/tags", json={"tag": "cooc_a"})
-        client.post(f"/pictures/{pic_id}/tags", json={"tag": "cooc_b"})
+        client.post(f"/pictures/{pic_id}/tags", json={"tag": "cooca"})
+        client.post(f"/pictures/{pic_id}/tags", json={"tag": "coocb"})
 
         clear_stats_cache()
         resp = client.get("/pictures/stats?include=cooc")
@@ -294,7 +294,7 @@ def test_stats_include_cooc():
         assert isinstance(cooc, list)
         assert len(cooc) > 0
         pair = cooc[0]
-        assert set(pair["tags"]) == {"cooc_a", "cooc_b"}
+        assert set(pair["tags"]) == {"cooca", "coocb"}
         assert pair["count"] == 1
     finally:
         server.close()
@@ -308,7 +308,7 @@ def test_stats_include_conf():
     clear_stats_cache()
     try:
         pic_id = _upload_picture(client, "Bad1.png")
-        client.post(f"/pictures/{pic_id}/tags", json={"tag": "conf_tag"})
+        client.post(f"/pictures/{pic_id}/tags", json={"tag": "conftag"})
 
         clear_stats_cache()
         resp = client.get("/pictures/stats?include=conf")
@@ -317,7 +317,7 @@ def test_stats_include_conf():
 
         assert isinstance(data["confidence_histogram"], list)
         assert isinstance(data["regular_tags"], list)
-        assert "conf_tag" in data["regular_tags"]
+        assert "conftag" in data["regular_tags"]
     finally:
         server.close()
         temp_dir.cleanup()
@@ -403,11 +403,11 @@ def test_stats_scrapheap_view_reads_deleted_only():
         live = _upload_picture(client, "Bad1.png")
         gone = _upload_picture(client, "Bad2.png")
         assert (
-            client.post(f"/pictures/{live}/tags", json={"tag": "live_tag"}).status_code
+            client.post(f"/pictures/{live}/tags", json={"tag": "livetag"}).status_code
             == 200
         )
         assert (
-            client.post(f"/pictures/{gone}/tags", json={"tag": "gone_tag"}).status_code
+            client.post(f"/pictures/{gone}/tags", json={"tag": "gonetag"}).status_code
             == 200
         )
         assert client.delete(f"/pictures/{gone}").status_code == 200
@@ -418,14 +418,14 @@ def test_stats_scrapheap_view_reads_deleted_only():
             assert response.status_code == 200, (params, response.text)
             data = response.json()
             assert data["total"] == 1, params
-            assert [t["tag"] for t in data["top_tags"]] == ["gone_tag"], params
+            assert [t["tag"] for t in data["top_tags"]] == ["gonetag"], params
 
         clear_stats_cache()
         response = client.get("/pictures/stats")
         assert response.status_code == 200, response.text
         data = response.json()
         assert data["total"] == 1
-        assert [t["tag"] for t in data["top_tags"]] == ["live_tag"]
+        assert [t["tag"] for t in data["top_tags"]] == ["livetag"]
     finally:
         server.close()
         temp_dir.cleanup()

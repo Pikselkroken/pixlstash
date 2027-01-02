@@ -2,9 +2,8 @@ import { bulkAddTag, bulkFetchTags, bulkRemoveTag } from "../api/tags";
 import { newOperationBatchId } from "../utils/apiClient";
 import { errorDetail } from "../utils/apiError";
 import { LOCKED_SKIP_NOTICE_KEY, lockedSkipSentence } from "../utils/dedup";
+import { normaliseTag } from "../utils/tags";
 import { useNoticeStore } from "../stores/useNoticeStore";
-
-const fold = (name) => String(name || "").trim().toLowerCase();
 
 /**
  * The lightbox's Q and R (#3898): put a key's tags on one picture, or take
@@ -31,9 +30,11 @@ export function useTagShortcuts({ onApplied = () => {} } = {}) {
     const rows = await bulkFetchTags([pictureId]);
     if (!rows?.[0]) throw new Error("The picture is not in the library.");
     const names = (rows[0].tags || []).map((t) => (typeof t === "string" ? t : t?.tag));
-    // Every spelling of each: tags are case-sensitive on the server, and a
-    // "Hair" left beside a removed "hair" would still read as tagged.
-    const storedOf = (tag) => names.filter((name) => fold(name) === fold(tag));
+    // Every spelling of each, in the form the server stores a tag: a key set
+    // to "long_hair" put "long hair" there, and an older "Hair" left beside a
+    // removed "hair" would still read as tagged.
+    const storedOf = (tag) =>
+      names.filter((name) => normaliseTag(name) === normaliseTag(tag));
     const missing = tags.filter((tag) => !storedOf(tag).length);
     const remove = !missing.length;
     if (remove && addOnly) return;

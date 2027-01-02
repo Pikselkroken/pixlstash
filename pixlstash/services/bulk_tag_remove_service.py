@@ -23,10 +23,12 @@ from pixlstash.db_models import (
     TAG_SOURCE_HUMAN,
     Picture,
     Tag,
+    is_tag_sentinel,
 )
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.service.label_ledger import (
     NEG,
     POS,
@@ -41,6 +43,7 @@ from pixlstash.utils.service.tag_prediction_utils import (
     PENALISED_TAG_SET,
     recompute_anomaly_tag_uncertainty,
 )
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -124,12 +127,30 @@ def remove_tag_in_session(
     return touched, sorted(locked)
 
 
+def _spellings(session: Session, model, scope, tag: str) -> set[str]:
+    """*tag* and each spelling of it that *model*'s rows hold for the scoped pictures."""
+    wanted = normalise_tag(tag)
+    return {tag} | {
+        stored
+        for stored in session.exec(
+            select(model.tag).where(model.picture_id.in_(scope)).distinct()
+        ).all()
+        if not is_tag_sentinel(stored) and normalise_tag(stored) == wanted
+    }
+
+
 def pictures_lacking(
     session: Session, picture_ids: Iterable[int], tag: str
 ) -> list[int]:
-    """The ids among *picture_ids* of pictures that exist and lack *tag*, locked ones included."""
+    """The ids among *picture_ids* of pictures that exist and lack *tag*, locked ones included.
+
+    A picture has the tag when it holds any spelling that normalises to the same
+    tag, such as "UPPERx" stored before typed tags were normalised.
+    """
     scope = scope_id_subquery(session, picture_ids, name="_pixlstash_bulk_tag_ids")
-    carrying = select(Tag.picture_id).where(Tag.picture_id.in_(scope), Tag.tag == tag)
+    carrying = select(Tag.picture_id).where(
+        Tag.picture_id.in_(scope), Tag.tag.in_(_spellings(session, Tag, scope, tag))
+    )
     return sorted(
         int(pid)
         for pid in session.exec(
@@ -203,7 +224,10 @@ def add_tag_in_session(
         else:
             labelled = session.exec(
                 select(TagPrediction.picture_id).where(
-                    TagPrediction.picture_id.in_(scope), TagPrediction.tag == tag
+                    TagPrediction.picture_id.in_(scope),
+                    TagPrediction.tag.in_(
+                        _spellings(session, TagPrediction, scope, tag)
+                    ),
                 )
             ).all()
         record_human_labels(session, [(pid, tag) for pid in labelled], POS)
@@ -219,19 +243,60 @@ def summarise_tags(session: Session, picture_ids: Iterable[int]) -> list[dict]:
     """Count how many of *picture_ids* carry each tag. Read only.
 
     Returns:
-        ``[{"tag", "count", "locked"}]``, most common first. ``locked`` is how
+        ``[{"tag", "count", "locked", "any_spelling", "any_spelling_locked"}]``,
+        one entry per stored spelling, most common first. ``locked`` is how
         many of those pictures a locked set freezes, so a removal can say how
-        many it will leave alone before it runs.
+        many it will leave alone before it runs. The ``any_spelling`` pair
+        counts the pictures that carry the tag in any spelling that normalises
+        to the same tag, each picture once.
     """
     ids = list(picture_ids)
     counts = _count_tags(session, ids)
     if not counts:
         return []
-    locked = Counter(_count_tags(session, locked_picture_ids(session, ids)))
-    return [
-        {"tag": tag, "count": count, "locked": locked[tag]}
-        for tag, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
-    ]
+    locked_ids = locked_picture_ids(session, ids)
+    locked = Counter(_count_tags(session, locked_ids))
+    merged = _pictures_by_shared_tag(session, ids, counts)
+    summary = []
+    for tag, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        carrying = merged.get(normalise_tag(tag))
+        summary.append(
+            {
+                "tag": tag,
+                "count": count,
+                "locked": locked[tag],
+                "any_spelling": count if carrying is None else len(carrying),
+                "any_spelling_locked": (
+                    locked[tag] if carrying is None else len(carrying & locked_ids)
+                ),
+            }
+        )
+    return summary
+
+
+def _pictures_by_shared_tag(
+    session: Session, picture_ids: list[int], tags: Iterable[str]
+) -> dict[str, set[int]]:
+    """``{normal form: pictures carrying it}``, for tags stored in several spellings.
+
+    A tag with one spelling is left out: its own count is already the answer.
+    """
+    spellings: dict[str, list[str]] = {}
+    for tag in tags:
+        spellings.setdefault(normalise_tag(tag), []).append(tag)
+    shared = [tag for group in spellings.values() if len(group) > 1 for tag in group]
+    merged: dict[str, set[int]] = {}
+    if not shared:
+        return merged
+    scope = scope_id_subquery(session, picture_ids, name="_pixlstash_tag_summary_ids")
+    for chunk in chunked(shared):
+        for picture_id, tag in session.exec(
+            select(Tag.picture_id, Tag.tag).where(
+                Tag.picture_id.in_(scope), Tag.tag.in_(list(chunk))
+            )
+        ).all():
+            merged.setdefault(normalise_tag(tag), set()).add(int(picture_id))
+    return merged
 
 
 def _count_tags(session: Session, picture_ids: Iterable[int]) -> dict[str, int]:

@@ -698,7 +698,11 @@ import { useContextMenuAt } from "../../composables/useContextMenuAt";
 import { useConfirm } from "../../composables/useConfirm";
 import { errorDetail } from "../../utils/apiError";
 import { hasNativeCopyContext, isTypingTarget } from "../../utils/dom.js";
-import { formatSentinelTag, isSentinelTag } from "../../utils/tags.js";
+import {
+  formatSentinelTag,
+  isSentinelTag,
+  normaliseTag,
+} from "../../utils/tags.js";
 import { chipText, colourKey, NEUTRAL_KEYS } from "../../utils/tagColour.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { bareLetter } from "../../utils/shortcutKeys.js";
@@ -832,19 +836,21 @@ const isAnomaly = (name) => anomalies.value.has(fold(name));
 const isBoxed = (name) => props.boxedTags.has(fold(name));
 
 // The reader's hidden tags, while their filter is on. A tag added here stays
-// in sight until the selection changes, or it would vanish as it is typed.
+// in sight until the selection changes, or it would vanish as it is typed. Both
+// are compared in the form the server stores a tag, as it compares them itself.
 const keptInSight = ref(new Set());
 const hiddenTagKeys = computed(() =>
   userPrefsStore.applyTagFilter
-    ? new Set((userPrefsStore.hiddenTags || []).map(fold).filter(Boolean))
+    ? new Set((userPrefsStore.hiddenTags || []).map(normaliseTag).filter(Boolean))
     : new Set(),
 );
 const isHidden = (name) =>
-  hiddenTagKeys.value.has(fold(name)) && !keptInSight.value.has(fold(name));
+  hiddenTagKeys.value.has(normaliseTag(name)) &&
+  !keptInSight.value.has(normaliseTag(name));
 
 function keepInSight(names) {
   const next = new Set(keptInSight.value);
-  for (const name of names) next.add(fold(name));
+  for (const name of names) next.add(normaliseTag(name));
   keptInSight.value = next;
 }
 
@@ -1383,7 +1389,8 @@ function keyTagsOfSelection() {
   const names = selectedApplied()
     .map((t) => t.name)
     .filter((name) => !isSentinelTag(name));
-  return names.filter((name, i) => names.findIndex((n) => fold(n) === fold(name)) === i);
+  const forms = names.map(normaliseTag);
+  return names.filter((_, i) => forms.indexOf(forms[i]) === i);
 }
 
 /**
@@ -1395,9 +1402,9 @@ async function giveSelectionToKey(index) {
   const next = keyTagsOfSelection();
   const held = userPrefsStore.tagShortcuts[index];
   const key = index ? "R" : "Q";
-  const sameTags = (a, b) => a.map(fold).sort().join("\n") === b.map(fold).sort().join("\n");
+  const forms = (tags) => [...new Set(tags.map(normaliseTag))].sort().join("\n");
   const quoted = (tags) => tags.map((t) => `“${t}”`).join(", ");
-  if (held.length && !sameTags(held, next)) {
+  if (held.length && forms(held) !== forms(next)) {
     askingKey = true;
     let replace;
     try {
@@ -1562,7 +1569,8 @@ const highlighted = ref(null);
 const dismissedFor = ref(null);
 const listId = `rail-tag-suggestions-${(listSerial.n += 1)}`;
 
-const query = computed(() => draft.value.trim().toLowerCase());
+// In the form the server stores a tag, so "long_h" completes to "long hair".
+const query = computed(() => normaliseTag(draft.value));
 
 // Per library: a switch reloads the page, and the next library has its own
 // key. With no library known (a share or read-only session) nothing is kept.
@@ -1605,30 +1613,30 @@ function rememberTags(tags) {
  */
 const suggestions = computed(() => {
   const coverage = new Map(
-    applied.value.map((t) => [t.name.toLowerCase(), t.count]),
+    applied.value.map((t) => [normaliseTag(t.name), t.count]),
   );
   const total = totalWithTagData.value;
-  const wanted = (item) =>
-    coverage.get(String(item?.tag || "").toLowerCase()) !== total;
+  const wanted = (item) => coverage.get(normaliseTag(item?.tag)) !== total;
   let items;
   if (query.value) {
     items = library.value
       .filter(
         (item) =>
-          String(item?.tag || "").toLowerCase().startsWith(query.value) &&
-          wanted(item),
+          normaliseTag(item?.tag).startsWith(query.value) && wanted(item),
       )
       .sort((a, b) => (b.count || 0) - (a.count || 0));
   } else {
     // A tag no picture has any more is gone from the library list. The
-    // spelling added is looked up first, then any case of it.
+    // spelling added is looked up first, then any the server stores the same.
     const byTag = new Map(library.value.map((item) => [item?.tag, item]));
-    const byFold = new Map(
-      [...library.value].reverse().map((item) => [fold(item?.tag), item]),
+    const byForm = new Map(
+      [...library.value]
+        .reverse()
+        .map((item) => [normaliseTag(item?.tag), item]),
     );
     const seen = new Set();
     items = recentTags.value
-      .map((tag) => byTag.get(tag) ?? byFold.get(fold(tag)))
+      .map((tag) => byTag.get(tag) ?? byForm.get(normaliseTag(tag)))
       .filter((item) => {
         if (!item || seen.has(item.tag) || !wanted(item)) return false;
         seen.add(item.tag);
@@ -1638,7 +1646,7 @@ const suggestions = computed(() => {
   return items
     .slice(0, SUGGESTIONS)
     .map((item) => {
-      const on = coverage.get(item.tag.toLowerCase());
+      const on = coverage.get(normaliseTag(item.tag));
       return {
         tag: item.tag,
         note: on ? `${on}/${total}` : (item.count || 0).toLocaleString(),
@@ -1920,7 +1928,7 @@ const { toggle: switchTag } = useTagShortcuts({
   onApplied(change) {
     emit("tags-applied", change);
     const known = change.tags.every((tag) =>
-      library.value.some((row) => fold(row.tag) === fold(tag)),
+      library.value.some((row) => normaliseTag(row.tag) === normaliseTag(tag)),
     );
     if (!known) void fetchLibrary({ force: true });
     // Another picture may be open by now; its tags did not change.

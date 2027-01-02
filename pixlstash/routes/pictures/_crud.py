@@ -25,6 +25,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     Project,
     Tag,
+    is_tag_sentinel,
     TAG_SOURCE_HUMAN,
 )
 from pixlstash.db_models.tag import description_caption_content
@@ -38,6 +39,7 @@ from pixlstash.services.set_lock_service import (
     locked_picture_ids,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.stacking import move_to_stack_front, normalize_stack_positions
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.orientation_task import store_first_orientation
@@ -1475,13 +1477,23 @@ def register_routes(router, server):
                     )
                 if not value:
                     continue
-                # A tag named twice is stored once, as adding one that is
-                # already there keeps it once.
+                # Each tag in the normal form a typed tag has (see
+                # normalise_tag), so spellings that read the same become one
+                # tag. A value that is empty once normalised is dropped. The
+                # pending-retag sentinel is bookkeeping and keeps its spelling.
+                raw_values = [
+                    tag if isinstance(tag, str) else str(tag)
+                    for tag in value
+                    if tag is not None
+                ]
                 tag_values = list(
                     dict.fromkeys(
-                        tag if isinstance(tag, str) else str(tag)
-                        for tag in value
-                        if tag is not None
+                        tag
+                        for tag in (
+                            raw if is_tag_sentinel(raw) else normalise_tag(raw)
+                            for raw in raw_values
+                        )
+                        if tag
                     )
                 )
                 if tag_values:
@@ -1568,14 +1580,19 @@ def register_routes(router, server):
                         session, [picture_id], context="replace picture tags"
                     ):
                         session.exec(delete(Tag).where(Tag.picture_id == picture_id))
-                        # A tag the list keeps keeps its source; a new one is
-                        # the person's.
+                        # A tag the list keeps keeps its source, also when it
+                        # was stored in an older spelling. A new one is the
+                        # person's.
+                        kept_sources = {
+                            tag if is_tag_sentinel(tag) else normalise_tag(tag): source
+                            for tag, source in old_sources.items()
+                        }
                         session.add_all(
                             [
                                 Tag(
                                     picture_id=picture_id,
                                     tag=t,
-                                    source=old_sources.get(t, TAG_SOURCE_HUMAN),
+                                    source=kept_sources.get(t, TAG_SOURCE_HUMAN),
                                 )
                                 for t in new_tags
                             ]

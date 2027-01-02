@@ -15,8 +15,10 @@ from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.routes import taggers as taggers_routes
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
+from pixlstash.tagger_plugins.joycaption import _parse_tags
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 from pixlstash.tagger_plugins.wd14 import WD14Service
@@ -218,6 +220,13 @@ def test_joycaption_schema_has_required_parameters(manager):
 def test_joycaption_is_not_loaded_before_init(manager):
     plugin = manager.get_plugin("joycaption")
     assert plugin.is_loaded() is False
+
+
+def test_a_tag_joycaption_writes_is_the_tag_typed_by_hand():
+    """Its tags are free text, so one can hold a form no tag list would."""
+    tags = [r.tag for r in _parse_tags("cafe\u0301, caf\u00e9, Long_Hair, long  hair")]
+    assert tags == ["caf\u00e9", "long hair"]
+    assert tags == [normalise_tag(t) for t in tags]
 
 
 def test_joycaption_needs_download_until_every_weight_shard_is_cached(

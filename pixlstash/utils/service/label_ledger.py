@@ -26,6 +26,7 @@ from pixlstash.db_models.tag import (
     DEFAULT_TAG_MERGES,
 )
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 
 if TYPE_CHECKING:
@@ -207,18 +208,17 @@ def record_human_label_if_relevant(
     """Record a human label only when the tag is in the tagger's label space.
 
     For generic tag edits (the picture tag panel) where the tag may be arbitrary
-    content. Records when *tag* is an anomaly label or already has a prediction row;
-    otherwise no-ops so the prediction store isn't polluted with content tags.
+    content. Records when *tag* is an anomaly label or already has a prediction row, in
+    any spelling with the same normal form; otherwise no-ops so the prediction store
+    isn't polluted with content tags.
     """
     if is_anomaly_label(tag):
         return record_human_label(session, picture_id, tag, state)
-    existing = session.exec(
-        select(TagPrediction.id).where(
-            TagPrediction.picture_id == picture_id,
-            TagPrediction.tag == tag,
-        )
-    ).first()
-    if existing is not None:
+    wanted = normalise_tag(tag)
+    predicted = session.exec(
+        select(TagPrediction.tag).where(TagPrediction.picture_id == picture_id)
+    ).all()
+    if any(normalise_tag(stored) == wanted for stored in predicted):
         return record_human_label(session, picture_id, tag, state)
     return None
 

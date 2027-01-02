@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   getTagLabel,
   getTagId,
+  normaliseTag,
   TagItem,
   getTagList,
   dedupeTagList,
@@ -26,6 +27,53 @@ describe('getTagLabel', () => {
     expect(getTagLabel(42)).toBe('')
   })
 })
+
+// The same cases as the server's tests/test_default_tag_groups.py.
+describe('normaliseTag', () => {
+  it.each([
+    ['long_hair', 'long hair'],
+    ['  Long   Hair ', 'long hair'],
+    ['UPPERx', 'upperx'],
+    ['cafe\u0301', 'caf\u00e9'],
+    ['a\u200bb', 'ab'],
+    ['\ufeffred\u00ad', 'red'],
+    ['\uff32\uff45\uff44', 'red'],
+    ['\uff41\u3000\uff42', 'a b'],
+    ['\uff76\uff9e', '\u30ac'],
+    ['\uffa1\uffc2', '\u3131\u314f'],
+    ['x\uffe3', 'x\u00af'],
+    ['a\x1cb', 'a b'],
+  ])('stores %j as %j', (typed, stored) => {
+    expect(normaliseTag(typed)).toBe(stored);
+  });
+
+  it('keeps what only looks different under NFKC', () => {
+    for (const tag of ['x\u00b2', '\u2460', '\u00bd', '\ufb01', '\u2173']) {
+      expect(normaliseTag(tag)).toBe(tag);
+    }
+  });
+
+  it('keeps joiners, variation selectors and flag tags', () => {
+    for (const tag of [
+      '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
+      '\u{1f468}\u200d\u{1f469}',
+      '\u2764\ufe0f',
+      '\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}',
+    ]) {
+      expect(normaliseTag(tag)).toBe(tag);
+    }
+  });
+
+  it('leaves a pending-retag marker alone', () => {
+    expect(normaliseTag('__tag')).toBe('__tag');
+    expect(normaliseTag('__tag:wd14')).toBe('__tag:wd14');
+  });
+
+  it('gives an empty tag for nothing to store', () => {
+    expect(normaliseTag(' _ \u200b')).toBe('');
+    expect(normaliseTag(null)).toBe('');
+  });
+});
 
 describe('getTagId', () => {
   it('returns id from a tag object', () => {

@@ -6,6 +6,7 @@ Reads the committed JSON only; no Server, so it runs in well under a second.
 
 import importlib.util
 import json
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -411,6 +412,68 @@ def test_every_tag_is_stored_in_normal_form():
     for name, tags in _groups().items():
         for tag in tags:
             assert normalise_tag(tag) == tag, f"{name!r} holds {tag!r}"
+
+
+@pytest.mark.parametrize(
+    "typed, stored",
+    [
+        ("café", "café"),  # NFD becomes NFC
+        ("café", "café"),
+        ("  spaced    inner   ", "spaced inner"),
+        ("no break", "no break"),  # NBSP is whitespace
+        ("zero​width", "zerowidth"),
+        ("﻿bom", "bom"),
+        ("soft­hyphen", "softhyphen"),
+        ("‏right‮left⁦iso⁩", "rightleftiso"),
+        ("e​́", "é"),  # the strip runs before NFC
+        ("UPPERx", "upperx"),
+        ("long_hair", "long hair"),
+        ("​", ""),
+        # Fullwidth and halfwidth forms take their usual width (RFC 8265).
+        ("\uff32\uff45\uff44", "red"),
+        ("\uff41\u3000\uff42", "a b"),  # the ideographic space too
+        ("\uff76\uff9e", "\u30ac"),  # halfwidth KA and sound mark compose
+    ],
+)
+def test_a_tag_is_normalised_to_the_form_it_reads_as(typed, stored):
+    assert normalise_tag(typed) == stored
+
+
+# NFKC would rewrite each of these into text that reads differently.
+@pytest.mark.parametrize("typed", ["x\u00b2", "\u2460", "\u00bd", "\ufb01", "\u2173"])
+def test_compatibility_characters_other_than_width_are_kept(typed):
+    assert normalise_tag(typed) == typed
+
+
+def test_the_width_fold_covers_every_fullwidth_and_halfwidth_form():
+    """The fold scans only U+3000 and U+FF00-U+FFEF, so check that Unicode
+    holds no ``<wide>`` or ``<narrow>`` form anywhere else."""
+    for code in range(0x110000):
+        kind, *parts = unicodedata.decomposition(chr(code)).split() or [""]
+        if kind in ("<wide>", "<narrow>"):
+            usual = "".join(chr(int(part, 16)) for part in parts)
+            assert normalise_tag(chr(code)) == normalise_tag(usual), hex(code)
+
+
+@pytest.mark.parametrize(
+    "emoji",
+    [
+        "\U0001f468‍\U0001f469‍\U0001f467",  # ZWJ family
+        "\U0001f1f8\U0001f1ea",  # regional-indicator flag
+        "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f",
+        "❤️",  # VS16 emoji presentation
+        "1️⃣",  # keycap
+        "م‌ی",  # ZWNJ in Persian
+    ],
+)
+def test_joiners_selectors_and_flag_tags_survive(emoji):
+    assert normalise_tag(emoji) == emoji
+
+
+@pytest.mark.parametrize("typed", ["café", "e​́", "  A_b​  C ", "❤️"])
+def test_normalising_twice_changes_nothing(typed):
+    once = normalise_tag(typed)
+    assert normalise_tag(once) == once
 
 
 def test_anomaly_holds_every_known_anomaly_tag():

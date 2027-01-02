@@ -23,6 +23,7 @@ a user's library drops them.
 """
 
 import re
+import unicodedata
 from functools import lru_cache
 from typing import Optional
 
@@ -275,9 +276,63 @@ TAGGER_DEFECT_TAGS: frozenset[str] = frozenset(
 )
 
 
+# The invisible characters a tag drops: Unicode's Default_Ignorable_Code_Point
+# set (UAX #44, DerivedCoreProperties.txt), such as the zero-width space, the
+# byte order mark, the soft hyphen and the bidi marks, embeddings and isolates.
+# A tag that holds one looks the same as a tag without it, but does not match it.
+# Kept on purpose, because removing them changes what a tag shows: the joiners
+# ZWNJ and ZWJ (U+200C, U+200D; UAX #31 section 2.3, and emoji ZWJ sequences in
+# UTS #51), the variation selectors (U+180B-180F, U+FE00-FE0F, U+E0100-E01EF;
+# VS16 asks for emoji presentation), and the tag characters U+E0020-E007F that
+# spell subdivision flags (UTS #51).
+_IGNORABLE_TAG_CHARS = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u200b\u200e\u200f"
+    "\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufff8"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e001f"
+    "\U000e0080-\U000e00ff\U000e01f0-\U000e0fff]"
+)
+
+
+def _width_fold_table() -> dict[int, str]:
+    """Map each fullwidth and halfwidth form to the character it is a width of.
+
+    This is the width mapping of the PRECIS username profiles (RFC 8265 section
+    3.3.1): a character whose decomposition is tagged ``<wide>`` or ``<narrow>``
+    becomes that decomposition, so "ｒｅｄ" is "red" and a halfwidth katakana is
+    the usual katakana. Unicode keeps these forms in U+3000 and U+FF00-U+FFEF.
+    """
+    table: dict[int, str] = {}
+    for code in (0x3000, *range(0xFF00, 0xFFF0)):
+        tag, *parts = unicodedata.decomposition(chr(code)).split() or [""]
+        if tag in ("<wide>", "<narrow>"):
+            table[code] = "".join(chr(int(part, 16)) for part in parts)
+    return table
+
+
+_WIDTH_FOLD = _width_fold_table()
+
+
 def normalise_tag(name: str) -> str:
-    """A tag as PixlStash stores it: underscores as spaces, lower case, trimmed."""
-    return " ".join(str(name or "").replace("_", " ").lower().split())
+    """A tag as PixlStash stores it, so two tags that read the same are one tag.
+
+    Invisible characters are dropped (see ``_IGNORABLE_TAG_CHARS``), fullwidth
+    and halfwidth forms become their usual width (see ``_width_fold_table``),
+    underscores become spaces, the text is lower case, and runs of whitespace
+    become one space with none at the ends. Last, the text is put in Unicode
+    Normalization Form C (UAX #15), so a precomposed and a decomposed "café" are
+    the same string. NFC with the width mapping, not NFKC: NFKC also rewrites
+    characters that look different from what it maps them to, such as a
+    superscript digit, a circled number or a fraction, so the tag would no
+    longer read as it was typed. NFC runs last because dropping an invisible
+    character can leave a base letter next to a combining mark, and a halfwidth
+    sound mark maps to a combining one.
+
+    This is the same form the taggers and sidecar imports give a tag, so a tag a
+    person types matches the tag a model wrote.
+    """
+    text = _IGNORABLE_TAG_CHARS.sub("", str(name or "")).translate(_WIDTH_FOLD)
+    text = " ".join(text.replace("_", " ").lower().split())
+    return unicodedata.normalize("NFC", text)
 
 
 @lru_cache(maxsize=1)

@@ -74,7 +74,7 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
-from pixlstash.db_models.tag import Tag, TAG_SOURCE_HUMAN
+from pixlstash.db_models.tag import Tag, TAG_SOURCE_HUMAN, is_tag_sentinel
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_settings_service import (
     caption_read_plan,
@@ -88,6 +88,7 @@ from pixlstash.services.set_lock_service import (
     drop_locked_set_ids,
     locked_picture_ids,
 )
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.service.label_ledger import POS, record_human_labels
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -1343,7 +1344,9 @@ def _link_pictures(
     linked_ids = [pic.id for pic in pictures if pic.id is not None]
     existing_projects: set[tuple[int, int]] = set()
     existing_sets: set[tuple[int, int]] = set()
-    existing_tags: set[tuple[int, str]] = set()
+    # The spellings a picture already holds of each tag, by the tag's normal
+    # form: a tag stored before folder tags were normalised keeps its spelling.
+    stored_spellings: dict[tuple[int, str], set[str]] = {}
     for chunk in chunked(linked_ids):
         batch = list(chunk)
         existing_projects.update(
@@ -1360,10 +1363,11 @@ def _link_pictures(
                 select(PictureSetMember).where(PictureSetMember.picture_id.in_(batch))
             ).all()
         )
-        existing_tags.update(
-            (row.picture_id, row.tag)
-            for row in session.exec(select(Tag).where(Tag.picture_id.in_(batch))).all()
-        )
+        for row in session.exec(select(Tag).where(Tag.picture_id.in_(batch))).all():
+            if not is_tag_sentinel(row.tag):
+                stored_spellings.setdefault(
+                    (row.picture_id, normalise_tag(row.tag)), set()
+                ).add(row.tag)
 
     tag_created: set[str] = set()
 
@@ -1380,7 +1384,13 @@ def _link_pictures(
         set_id = get_set(set_a, project_id) if set_a else None
         tag_names = []
         for tag_a in tag_as:
-            tag_name = os.path.basename(tag_a.relative_path) or tag_a.relative_path
+            # A folder name is typed by a person, so it gets the normal form a
+            # typed tag gets: a macOS NFD "Café" is the same tag as an NFC one.
+            tag_name = normalise_tag(
+                os.path.basename(tag_a.relative_path) or tag_a.relative_path
+            )
+            if not tag_name:
+                continue
             tag_names.append(tag_name)
             if tag_name not in tag_created:
                 tag_created.add(tag_name)
@@ -1405,14 +1415,17 @@ def _link_pictures(
     # `model_tags | human_POS - human_NEG`. The general upsert, not
     # `record_human_label_if_relevant`: a folder tag is usually outside the
     # tagger's anomaly vocabulary, which is exactly the case that variant
-    # declines to record.
+    # declines to record. The label goes on the spelling the picture holds: the
+    # tagger compares exact text, so a POS on any other spelling would add a
+    # second tag, and would bring the tag back after its removal.
     record_human_labels(
         session,
         (
-            (pic.id, tag_name)
+            (pic.id, spelling)
             for folder_relpath, (_, _, _, tag_names) in resolved.items()
             for tag_name in tag_names
             for pic in by_folder[folder_relpath]
+            for spelling in stored_spellings.get((pic.id, tag_name), (tag_name,))
         ),
         POS,
     )
@@ -1440,9 +1453,9 @@ def _link_pictures(
             for tag_name in tag_names:
                 # The ledger entry for this pair was written by the batched
                 # pass above; this is only the Tag row itself.
-                if (pic.id, tag_name) in existing_tags:
+                if (pic.id, tag_name) in stored_spellings:
                     continue
-                existing_tags.add((pic.id, tag_name))
+                stored_spellings[(pic.id, tag_name)] = {tag_name}
                 session.add(
                     Tag(picture_id=pic.id, tag=tag_name, source=TAG_SOURCE_HUMAN)
                 )

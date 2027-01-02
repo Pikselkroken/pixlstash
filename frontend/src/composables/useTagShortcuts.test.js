@@ -71,6 +71,28 @@ describe("useTagShortcuts", () => {
     expect(batches[1]).toBe(batches[0]);
   });
 
+  it("takes off the form the server stored the key's tag in", async () => {
+    // The server stores "long_hair" as "long hair".
+    bulkAddTag.mockImplementationOnce(async ([id]) => {
+      tagsOf[id] = [...tagsOf[id], "long hair"];
+      return answer(id);
+    });
+    const { toggle } = useTagShortcuts();
+    await toggle(1, "long_hair");
+    expect(tagsOf[1]).toEqual(["bird", "long hair"]);
+    await toggle(1, "long_hair");
+    expect(tagsOf[1]).toEqual(["bird"]);
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(bulkRemoveTag.mock.calls.map((c) => c[1])).toEqual(["long hair"]);
+  });
+
+  it("leaves a pending-retag marker alone", async () => {
+    tagsOf[1] = ["__tag", "bird"];
+    await useTagShortcuts().toggle(1, "tag");
+    expect(bulkRemoveTag).not.toHaveBeenCalled();
+    expect(tagsOf[1]).toEqual(["__tag", "bird", "tag"]);
+  });
+
   it("ends where it began on two quick presses", async () => {
     const { toggle } = useTagShortcuts();
     await Promise.all([toggle(1, "portfolio"), toggle(1, "portfolio")]);
