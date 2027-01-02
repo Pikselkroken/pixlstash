@@ -20,6 +20,10 @@ const stores = vi.hoisted(() => ({
   fetchLocked: vi.fn(),
   invalidateScopeCounts: vi.fn(),
   refreshCounts: vi.fn(),
+  refreshFilterCounts: vi.fn(),
+}));
+vi.mock("./useFilterCounts", () => ({
+  refreshFilterCounts: stores.refreshFilterCounts,
 }));
 vi.mock("../stores/useEntityListsStore", () => ({
   useEntityListsStore: () => ({ invalidate: stores.invalidate }),
@@ -89,6 +93,10 @@ describe("useSidebarRefresh", () => {
     // The mounted sidebar refetches the shared lists itself; a second
     // invalidation here would read each list twice.
     expect(stores.invalidate).not.toHaveBeenCalled();
+
+    // The filter strip's "of N" follows the same change as the sidebar's
+    // counts, not only the next opening of the Filters menu.
+    expect(stores.refreshFilterCounts).toHaveBeenCalledTimes(1);
 
     // Delivered directly, so nothing is owed to a later instance.
     const remounted = { refreshSidebar: vi.fn() };
