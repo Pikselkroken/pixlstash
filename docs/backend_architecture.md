@@ -4882,7 +4882,9 @@ opens with the file's subgraphs.
   value the node could not write costs the layout and never the value, and a
   layout of another graph is never used.
 - **Nothing a workflow may not hold stays in it** (`_layout_to_keep`), by
-  value, since an editor document names its widgets by position. A person's
+  value, since `widgets_values` names no widget. A current ComfyUI writes the
+  values a second time by name (`widgets_values_named`) and opens the document
+  with those, so both copies are read and blanked. A person's
   LoRA by digest is blanked wherever the document holds it, every person's
   and not only those the graph loads (a bypassed node is in the document and
   in no graph), and the entry a PixlStash loader records beside a pick
@@ -4891,8 +4893,10 @@ opens with the file's subgraphs.
   place is remembered between opens. A person's LoRA named by file has no
   empty value, so a document naming one in any node, or whose graph loaded
   one in an ordinary loader, is not kept at all. A credential the graph holds
-  is blanked on the node that holds it; one on a node the graph does not run
-  is not in the graph to be found and stays, as it does in a stored graph.
+  is blanked on the node that holds it. One on a node the graph does not run
+  is found where the document names its value; where it does not, the value
+  stays, as it does in a stored graph. A layout kept before both copies were
+  blanked is cleaned by those names each time it is opened.
 - **Never an error.** `editor` is refused with the save where it is not an
   editor document, is past the stored-workflow size, or nests past
   `MAX_LAYOUT_DEPTH` (it is handed back in a response). Past that the graph

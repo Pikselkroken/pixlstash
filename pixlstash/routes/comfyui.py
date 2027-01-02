@@ -1288,6 +1288,11 @@ def people_loras_in(hub, vault, graph: dict) -> list[dict]:
     return found
 
 
+# Where an editor document holds a node's widget values: by position, and, from
+# a current ComfyUI, the same values by name, which are the ones it opens with.
+EDITOR_WIDGET_VALUES = ("widgets_values", "widgets_values_named")
+
+
 def without_peoples_picks(
     editor: dict, people: set[str], *, filenames: set[str] | None = None
 ) -> dict:
@@ -1308,7 +1313,7 @@ def without_peoples_picks(
         return editor
 
     def clean(value, key=None):
-        if key == "widgets_values" and filenames:
+        if key in EDITOR_WIDGET_VALUES and filenames:
             widgets = value.values() if isinstance(value, dict) else value
             if isinstance(widgets, (list, tuple)) or isinstance(value, dict):
                 if any(

@@ -31144,12 +31144,21 @@ def test_a_layout_never_holds_what_a_workflow_may_not(a_persons_lora):
         "mode": 4,
         "widgets_values": [f"people/{RUN_ADAPTER_FILENAME.upper()}", 1, 1],
     }
-    r = _put_graph(env, env.manual, picked, editor=_editor(nodes=[named]))
-    assert r.status_code == 200 and r.json()["unchanged"] is True, r.text
-    assert _opened(env, env.manual, all_stages="true")["editor"] is None
-    r = _put_graph(env, env.manual, picked, editor=_editor(nodes=[loader]))
-    assert r.status_code == 200, r.text
-    assert _opened(env, env.manual, all_stages="true")["editor"] is not None
+    # A current ComfyUI opens a file with the copy it keeps by name.
+    only_by_name = {
+        "id": 13,
+        "type": "LoraLoader",
+        "mode": 4,
+        "widgets_values": ["style.safetensors", 1, 1],
+        "widgets_values_named": {"lora_name": f"people/{RUN_ADAPTER_FILENAME}"},
+    }
+    for names_it in (named, only_by_name):
+        r = _put_graph(env, env.manual, picked, editor=_editor(nodes=[names_it]))
+        assert r.status_code == 200 and r.json()["unchanged"] is True, r.text
+        assert _opened(env, env.manual, all_stages="true")["editor"] is None
+        r = _put_graph(env, env.manual, picked, editor=_editor(nodes=[loader]))
+        assert r.status_code == 200, r.text
+        assert _opened(env, env.manual, all_stages="true")["editor"] is not None
 
     # The person's LoRA back in an ordinary loader: no layout is kept.
     r = _put_graph(
@@ -31207,6 +31216,87 @@ def test_a_layout_holds_no_credential_the_graph_holds(saving):
         assert opened["editor"]["nodes"][1]["widgets_values"] == [""]
         assert opened["editor"]["nodes"][2]["widgets_values"] == ["default"]
         assert "example-key" not in json.dumps(opened)
+
+
+def test_a_layout_holds_no_credential_in_its_named_copy(saving):
+    """A current ComfyUI writes a node's widget values twice, by position and
+    by name (``widgets_values_named``), and opens the file with the second.
+
+    Wrong if a key is in the layout Open answers, on a node that runs, on a
+    bypassed one, on a subgraph's instance, or in a layout kept before; or if
+    another setting is blanked with it.
+    """
+    graph = json.loads(json.dumps(CHAIN_DOCUMENT))
+    graph["8"] = {"class_type": "HostedCaption", "inputs": {"api_key": "example-key"}}
+    graph["20:8"] = {
+        "class_type": "HostedCaption",
+        "inputs": {"api_key": "example-inner"},
+    }
+    runs = {
+        "id": 8,
+        "type": "HostedCaption",
+        "widgets_values": ["example-key", 3, "a cat"],
+        "widgets_values_named": {"api_key": "example-key", "n": 3, "text": "a cat"},
+    }
+    # Not in the graph, so only its own names say which value is the key.
+    bypassed = {
+        "id": 9,
+        "type": "HostedCaption",
+        "mode": 4,
+        "widgets_values": ["example-bypassed", 4, "a dog"],
+        "widgets_values_named": {
+            "api_key": "example-bypassed",
+            "n": 4,
+            "text": "a dog",
+        },
+    }
+    # Named by what the instance calls it, which need not say "key".
+    instance = {
+        "id": 20,
+        "type": "a-subgraph",
+        "widgets_values": ["example-inner"],
+        "widgets_values_named": {"caption account": "example-inner"},
+    }
+    inner = {"id": "a-subgraph", "nodes": [{"id": 8, "type": "HostedCaption"}]}
+    editor = _editor(
+        nodes=[runs, bypassed, instance], definitions={"subgraphs": [inner]}
+    )
+
+    def cleaned(opened):
+        by_id = {node["id"]: node for node in opened["editor"]["nodes"]}
+        assert by_id[8]["widgets_values"] == ["", 3, "a cat"]
+        assert by_id[8]["widgets_values_named"] == {
+            "api_key": "",
+            "n": 3,
+            "text": "a cat",
+        }
+        assert by_id[9]["widgets_values"] == ["", 4, "a dog"]
+        assert by_id[9]["widgets_values_named"] == {
+            "api_key": "",
+            "n": 4,
+            "text": "a dog",
+        }
+        return by_id
+
+    r = _put_graph(saving, saving.manual, graph, editor=json.loads(json.dumps(editor)))
+    assert r.status_code == 200 and r.json()["version"] == 2, r.text
+    opened = _opened(saving, saving.manual, all_stages="true")
+    by_id = cleaned(opened)
+    assert by_id[20]["widgets_values_named"] == {"caption account": ""}
+    for key in ("example-key", "example-bypassed", "example-inner"):
+        assert key not in json.dumps(opened), key
+
+    # A layout kept before both copies were cleaned.
+    with saving.server.hub.transaction() as conn:
+        workflow_versions.write_layout(
+            conn,
+            saving.manual,
+            _editor(nodes=[runs, bypassed]),
+            run_service.graph_structure(opened["workflow"]),
+        )
+    opened = _opened(saving, saving.manual, all_stages="true")
+    cleaned(opened)
+    assert "example-" not in json.dumps(opened["editor"])
 
 
 def test_open_says_where_the_people_loader_goes(a_persons_lora):
@@ -31361,7 +31451,8 @@ def test_an_export_from_comfyui_goes_without_a_persons_lora(a_persons_lora):
 
 
 @pytest.mark.parametrize("by_file", [False, True])
-def test_export_checks_people_picks_on_bypassed_nodes(a_persons_lora, by_file):
+@pytest.mark.parametrize("copy", ["widgets_values", "widgets_values_named"])
+def test_export_checks_people_picks_on_bypassed_nodes(a_persons_lora, by_file, copy):
     env = a_persons_lora
     graph = _without_five()
     graph.pop("2", None)
@@ -31369,12 +31460,10 @@ def test_export_checks_people_picks_on_bypassed_nodes(a_persons_lora, by_file):
         "id": 9,
         "type": "LoraLoader" if by_file else "PixlStashMultiAdapterLoader",
         "mode": 4,
-        "widgets_values": [
-            f"people/{RUN_ADAPTER_FILENAME.upper()}" if by_file else RUN_ADAPTER_DIGEST,
-            1,
-            1,
-        ],
     }
+    pick = f"people/{RUN_ADAPTER_FILENAME.upper()}" if by_file else RUN_ADAPTER_DIGEST
+    # ComfyUI writes the values by position and, newer, by name too.
+    picked[copy] = [pick, 1, 1] if copy == "widgets_values" else {"lora": pick}
     before = env.server.hub.fetchall("SELECT workflow_id FROM workflow_document")
     r = env.owner.post(
         f"{API}/comfyui/workflows/convert",

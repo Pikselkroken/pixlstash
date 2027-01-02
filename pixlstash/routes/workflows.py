@@ -295,6 +295,7 @@ from pixlstash.services.workflow_declared_parameters import seed_declared_parame
 from pixlstash.services.workflow_events import announce_changed_workflows
 from pixlstash.routes.workflow_operations import Operation
 from pixlstash.routes.comfyui import (
+    EDITOR_WIDGET_VALUES,
     MAX_RUNS_PER_REQUEST,
     _comfyui_url,
     _load_embedded_api_prompt,
@@ -11054,6 +11055,9 @@ def create_router(server) -> APIRouter:
                 run_service.graph_structure(own_nodes or graph),
             }
             kept = workflow_versions.layout_for(hub, workflow_id, structures)
+            if kept is not None:
+                # One kept before the named copy was read still holds its keys.
+                _blank_credentials(kept, {})
             if kept is not None or not workflow_id.startswith(MANUAL_PREFIX):
                 return kept
             return _imported_layout(hub, workflow_id, structures)
@@ -15573,15 +15577,49 @@ def create_router(server) -> APIRouter:
                 holders.extend(subgraphs)
 
     def _widget_strings(node: dict):
-        """The strings among an editor node's widget values, list or object."""
-        values = node.get("widgets_values")
-        if isinstance(values, dict):
-            values = list(values.values())
-        return (
-            [v for v in values if isinstance(v, str)]
-            if isinstance(values, list)
-            else []
-        )
+        """The strings among an editor node's widget values, in either copy."""
+        found = []
+        for key in EDITOR_WIDGET_VALUES:
+            values = node.get(key)
+            if isinstance(values, dict):
+                values = list(values.values())
+            if isinstance(values, list):
+                found += [value for value in values if isinstance(value, str)]
+        return found
+
+    def _blank_credentials(editor: dict, secrets: dict[str, set[str]]) -> None:
+        """Blank the credentials in *editor*'s widget values, in place.
+
+        *secrets* is the values to blank by node id. A value the node itself
+        keeps under a credential's name is blanked with them, which finds a key
+        on a node the graph does not run too.
+        """
+        for node in _layout_nodes(editor):
+            held = set(secrets.get(str(node.get("id")), ()))
+            for key in EDITOR_WIDGET_VALUES:
+                values = node.get(key)
+                if isinstance(values, dict):
+                    held |= {
+                        value
+                        for name, value in values.items()
+                        if isinstance(value, str)
+                        and value
+                        and SECRET_FIELD_RE.search(name)
+                    }
+            if not held:
+                continue
+            for key in EDITOR_WIDGET_VALUES:
+                values = node.get(key)
+                if isinstance(values, list):
+                    node[key] = [
+                        "" if isinstance(value, str) and value in held else value
+                        for value in values
+                    ]
+                elif isinstance(values, dict):
+                    node[key] = {
+                        name: "" if isinstance(value, str) and value in held else value
+                        for name, value in values.items()
+                    }
 
     def _layout_to_keep(
         workflow_id: str,
@@ -15593,7 +15631,9 @@ def create_router(server) -> APIRouter:
         ``None`` (logged) when *editor* may not be kept.
 
         **Nothing a workflow may not hold stays in it** (rule 4 of #1846), by
-        value, since an editor document names its widgets by position only:
+        value, since ``widgets_values`` names no widget. A current ComfyUI
+        writes the values a second time by name (``widgets_values_named``) and
+        opens the document with those, so what goes, goes from both:
 
         * a person's LoRA by digest is blanked wherever the document holds
           it, and the names the PixlStash loaders record beside a pick
@@ -15608,8 +15648,9 @@ def create_router(server) -> APIRouter:
           holds the value as a promoted widget.
 
         ponytail: a credential on a node the graph does not run (bypassed) is
-        not in the graph to be found, and stays, as it does in a stored graph;
-        name the editor's widgets from ``object_info`` if that has to close.
+        found only where the document names its value. In one that does not it
+        stays, as it does in a stored graph; name the editor's widgets from
+        ``object_info`` if that has to close.
         """
         hub = _hub()
         ordinary = [
@@ -15652,18 +15693,7 @@ def create_router(server) -> APIRouter:
                     node.get("id"),
                 )
                 return None
-            held = secrets.get(str(node.get("id")))
-            values = node.get("widgets_values")
-            if held and isinstance(values, list):
-                node["widgets_values"] = [
-                    "" if isinstance(value, str) and value in held else value
-                    for value in values
-                ]
-            elif held and isinstance(values, dict):
-                node["widgets_values"] = {
-                    key: "" if isinstance(value, str) and value in held else value
-                    for key, value in values.items()
-                }
+        _blank_credentials(editor, secrets)
         return without_peoples_picks(editor, people), run_service.graph_structure(
             graph, SWAPPED_CLASSES
         )
