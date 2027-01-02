@@ -539,7 +539,7 @@ codecs.register_error("pixlstash-misfit", _decode_misfit)
 
 
 def _misread_caption(
-    path: str, folder: str, pattern: bytes
+    path: str, folder: str, pattern: bytes, *, resolved: bool = False
 ) -> tuple[str, list[tuple[str, str]]] | None:
     """Caption file *path* as an older build read it, and what it got wrong.
 
@@ -552,13 +552,14 @@ def _misread_caption(
         folder: The folder it is in, as for `read_caption_text`.
         pattern: What one piece of the caption is. It must end at ASCII bytes
             only, so that it never splits a character.
+        resolved: *folder* is already resolved.
 
     Returns:
         ``(text, pieces)``, *pieces* being ``(as misread, as written)`` for
         each damaged piece in file order, or ``None`` when the file could not
         be read.
     """
-    raw = _read_caption_bytes(path, folder)
+    raw = _read_caption_bytes(path, folder, resolved=resolved)
     if raw is None:
         return None
     raw = raw.removeprefix(codecs.BOM_UTF8)
@@ -573,13 +574,13 @@ def _misread_caption(
 
 
 def restore_misread_tags(
-    tags: list[str], path: str, folder: str
+    tags: list[str], path: str, folder: str, *, resolved: bool = False
 ) -> tuple[list[str], bool] | None:
     """*tags* with the characters an earlier read of tags file *path* lost.
 
     Only a tag holding U+FFFD that the file accounts for is changed, so tags
     added or removed since stay that way. Two tags the read turned into one
-    both come back.
+    both come back. *resolved*: *folder* is already resolved.
 
     Returns:
         ``(tags, edited)``, *edited* telling whether *tags* were changed since
@@ -587,7 +588,7 @@ def restore_misread_tags(
     """
     if not any(REPLACEMENT_CHARACTER in tag for tag in tags):
         return None
-    misread = _misread_caption(path, folder, rb"[^,\r\n]+")
+    misread = _misread_caption(path, folder, rb"[^,\r\n]+", resolved=resolved)
     if misread is None:
         return None
     text, pieces = misread
@@ -607,13 +608,14 @@ def restore_misread_tags(
 
 
 def restore_misread_description(
-    description: str, path: str, folder: str
+    description: str, path: str, folder: str, *, resolved: bool = False
 ) -> tuple[str, bool] | None:
     """*description* with the characters an earlier read of *path* lost.
 
     Works word by word, so an edit made since stays. A damaged word that
     stands for several different words of the file is left as it is, unless
-    the damaged words are still exactly the file's, in its order.
+    the damaged words are still exactly the file's, in its order. *resolved*:
+    *folder* is already resolved.
 
     Returns:
         ``(description, edited)`` as `restore_misread_tags` does.
@@ -621,7 +623,7 @@ def restore_misread_description(
     if REPLACEMENT_CHARACTER not in description:
         return None
     word = r"(?:[0-9A-Za-z]|[^\x00-\x7f])+"
-    misread = _misread_caption(path, folder, word.encode())
+    misread = _misread_caption(path, folder, word.encode(), resolved=resolved)
     if misread is None:
         return None
     text, pieces = misread
@@ -750,7 +752,9 @@ def attach_sidecars(
     return tags
 
 
-def write_sidecar(path: str, content: str, folder: str) -> float | None:
+def write_sidecar(
+    path: str, content: str, folder: str, *, resolved: bool = False
+) -> float | None:
     """Write *content* to *path* atomically (temp file + rename).
 
     Returns the modification time of the written file as a Unix timestamp, or
@@ -768,10 +772,16 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
 
     *folder* is the folder the caption is in, as for `read_caption_text`: the
     compare read does not follow a link out of it, and a file it does not read
-    is written over.
+    is written over. *resolved*: *folder* is already resolved, and nothing is
+    written when the caption's own folder leads outside it by now.
     """
+    if resolved and not is_within(real_path(os.path.dirname(path)), folder):
+        logger.warning(
+            "Not writing caption file %s: it leads outside the folder %s", path, folder
+        )
+        return None
     try:
-        with open_within(path, real_path(folder)) as fh:
+        with open_within(path, _bound(folder, resolved)) as fh:
             raw = fh.read()
         if _decode_caption(raw, path) == content:
             return get_sidecar_mtime(path)
@@ -865,7 +875,10 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
 
 
 def detect_folder_suffixes(
-    folder: str, sample_limit: int = 200, skip_dirs: Collection[str] = ()
+    folder: str,
+    sample_limit: int = 200,
+    skip_dirs: Collection[str] = (),
+    bound: str | None = None,
 ) -> dict:
     """Infer the sidecar naming convention already in use inside *folder*.
 
@@ -874,7 +887,8 @@ def detect_folder_suffixes(
     content), and returns the most common suffix observed for each type.
     Hidden entries and the absolute directories in *skip_dirs* (subtrees the
     caller's own scan does not index) are not walked: a convention found in
-    one of those is not this folder's.
+    one of those is not this folder's. *bound* is where *folder* leads, from a
+    caller that resolved it already: a sidecar outside it is not read.
 
     Returns a dict ``{"tags_suffix", "description_suffix", "found_tags",
     "found_descriptions"}``; the suffix values are ``None`` when that type was
@@ -910,7 +924,7 @@ def detect_folder_suffixes(
         suffix = _suffix_for_sidecar(sidecar, image_stems)
         if suffix is None:
             continue
-        kind = classify_sidecar(sidecar, folder)
+        kind = classify_sidecar(sidecar, bound or folder, resolved=bound is not None)
         if kind == SIDECAR_TYPE_TAGS:
             tag_suffixes[suffix] += 1
         elif kind == SIDECAR_TYPE_DESCRIPTION:

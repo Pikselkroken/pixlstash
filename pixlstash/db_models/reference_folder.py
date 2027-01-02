@@ -110,4 +110,5 @@ def parse_mount_points(value: Optional[str]) -> set[str]:
     if not isinstance(parsed, list):
         logger.warning("Ignoring mount_points %r: not a list", value)
         return set()
-    return {path for path in parsed if isinstance(path, str) and path}
+    # A path with a NUL names nothing, and looking it up raises.
+    return {p for p in parsed if isinstance(p, str) and p and "\x00" not in p}

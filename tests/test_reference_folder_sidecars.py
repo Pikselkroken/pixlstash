@@ -1256,8 +1256,8 @@ def test_an_edit_committed_while_a_scan_restores_captions_is_kept(
     )
 
     def edit_after(restore, edit):
-        def wrapper(*args):
-            result = restore(*args)
+        def wrapper(*args, **kwargs):
+            result = restore(*args, **kwargs)
             server.vault.db.run_task(edit)
             return result
 
@@ -2523,8 +2523,8 @@ def test_a_scan_that_read_a_picture_before_another_scan_keeps_a_later_tag_edit(
         server, folder_id, folder_dir, ("cat", "cat, black"), None
     )
 
-    def read_then_scan_and_tag(path, folder):
-        raw = read_caption_text(path, folder)
+    def read_then_scan_and_tag(path, folder, **kwargs):
+        raw = read_caption_text(path, folder, **kwargs)
         monkeypatch.setattr(
             "pixlstash.tasks.reference_folder_scan_task.read_caption_text",
             read_caption_text,
@@ -2558,8 +2558,8 @@ def test_a_tag_edit_committed_while_a_scan_reads_its_tags_file_is_kept(
         session.add(Tag(picture_id=pic_id, tag="tabby"))
         session.commit()
 
-    def read_then_tag(path, folder):
-        raw = read_caption_text(path, folder)
+    def read_then_tag(path, folder, **kwargs):
+        raw = read_caption_text(path, folder, **kwargs)
         server.vault.db.run_task(add_tag)
         return raw
 
@@ -2958,7 +2958,9 @@ def test_move_carries_a_read_only_picture_on_one_drive(server, tmp_path):
     assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
 
 
-def test_move_carries_a_symlinked_picture_to_another_filesystem(server, tmp_path):
+def test_move_carries_a_symlinked_picture_to_another_filesystem(
+    server, tmp_path, monkeypatch
+):
     """A symlinked picture moves to a folder on another filesystem as a link;
     ``/dev/shm`` stands in for a second drive."""
     if (
@@ -2966,6 +2968,9 @@ def test_move_carries_a_symlinked_picture_to_another_filesystem(server, tmp_path
         or os.stat("/dev/shm").st_dev == os.stat(tmp_path).st_dev
     ):
         pytest.skip("needs /dev/shm on a filesystem apart from tmp_path")
+    # The second drive it stands in for is not under /dev, where no reference
+    # folder may be.
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
     client = _login_client(server)
     other_drive = tempfile.mkdtemp(dir="/dev/shm")
     try:

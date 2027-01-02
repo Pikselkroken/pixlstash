@@ -107,7 +107,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import cache
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from sqlalchemy import and_, delete, or_, update
 from sqlmodel import Session, select
@@ -146,8 +146,15 @@ from pixlstash.utils.media_files import (
 from pixlstash.utils.path_utils import (
     NO_SUCH_FILE_ERRNOS,
     LibraryRootsUnavailable,
+    is_within,
+    lexically_within,
     may_be_file,
     path_is_within,
+    plain_path,
+)
+from pixlstash.utils.reference_folder_validator import (
+    leads_elsewhere,
+    reference_link_refusal,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -1784,6 +1791,19 @@ class ScrapheapDeleteConfirmations:
             )
 
 
+def _is_stored_below(file_path: str, folder: str) -> bool:
+    """Whether *file_path* is spelled below *folder*, with no link followed.
+
+    Not :func:`lexically_within`, which also takes *folder* in its resolved
+    form: for a folder that is a link now, that is the place it leads to.
+    """
+    stored, below = (
+        os.path.normcase(os.path.normpath(plain_path(path)))
+        for path in (file_path, folder)
+    )
+    return is_within(stored, below)
+
+
 def file_location_is_unreachable(
     file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
 ) -> bool:
@@ -1810,7 +1830,11 @@ def file_location_is_unreachable(
     it look non-empty, so neither is told apart by listing. A file under a
     mount point the reference-folder scan recorded, and that is not mounted
     now, is therefore unreachable too. Mounts below the image root are not
-    recorded.
+    recorded. A reference folder that was replaced by a link and is refused is
+    listed with them, as the link it is now: a file stored below that path is
+    unreachable, whether or not the link leads to a mount point. A file stored
+    at any other path is judged as if the refused folder did not exist, also
+    when the link leads to the folder holding it.
 
     Args:
         file_path: Absolute path the file should be at.
@@ -1819,19 +1843,25 @@ def file_location_is_unreachable(
         mount_points: :meth:`Vault.reference_folder_mount_points`.
     """
     target = os.path.realpath(file_path)
+    # A recorded mount point is listed resolved, so a link is a refused folder.
+    refused = {mount for mount in mount_points if leads_elsewhere(mount)}
     away = next(
         (
             mount
             for mount in mount_points
-            if path_is_within(target, mount)
-            and not os.path.ismount(os.path.realpath(mount))
+            if (
+                _is_stored_below(file_path, mount)
+                if mount in refused
+                else path_is_within(target, mount) and not os.path.ismount(mount)
+            )
         ),
         None,
     )
     if away is not None:
         logger.debug(
-            "%s is under %s, which was a mount point and is not mounted now; "
-            "treating the file as unreachable, not deleted",
+            "%s is under %s, which was a mount point and is not mounted now, or "
+            "was a reference folder and is a link now; treating the file as "
+            "unreachable, not deleted",
             file_path,
             away,
         )
@@ -1843,7 +1873,11 @@ def file_location_is_unreachable(
             logger.warning("%s; the file counts as unreachable, not deleted", exc)
             return True
     location = next(
-        (root for root in roots if path_is_within(target, root)),
+        (
+            root
+            for root in roots
+            if root not in refused and path_is_within(target, root)
+        ),
         os.path.dirname(target),
     )
     try:
@@ -1909,6 +1943,10 @@ def unstorable_rename_check(
                 raise exc
 
         for mount in mount_points:
+            if leads_elsewhere(mount):
+                # A refused folder is listed as the link it is now, and other
+                # folders are judged as if it did not exist.
+                continue
             if library_folder(mount) == top and not os.path.ismount(
                 os.path.realpath(mount)
             ):
@@ -2012,6 +2050,7 @@ def remove_picture_files(
     reference_roots: tuple[str, ...] = (),
     mount_points: tuple[str, ...] = (),
     keep: Optional[Callable[[str], bool]] = None,
+    data_folders: Iterable[str] = (),
     other_spellings: Optional[dict[str, list[str]]] = None,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
@@ -2022,7 +2061,11 @@ def remove_picture_files(
     (#776): a wrong absolute path written by an import or a bug cannot reach
     a delete. Skipping is the safe direction, because an undeleted file is
     reported as unconfirmed and the ledger is corrected so restore can still
-    resurrect the row.
+    resurrect the row. The path is judged as it is spelled, like a served one:
+    a reference folder that was replaced by a link into the library leaves its
+    pictures' paths naming library files, which are not theirs to delete. A
+    sub-folder replaced that way passes that check, so the folder a reference
+    file is really in is judged too (:func:`reference_link_refusal`).
 
     Args:
         image_root: The vault's image root. Relative paths resolve under it.
@@ -2037,6 +2080,7 @@ def remove_picture_files(
             under an unplugged drive is not reported as removed.
         keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
             it answers ``True`` for is a picture and stays.
+        data_folders: :meth:`Vault.data_folders`.
         other_spellings: :attr:`ScrapheapPurgePlan.other_spellings`. A file one
             of these names belongs to a remaining picture and stays.
 
@@ -2060,9 +2104,7 @@ def remove_picture_files(
             # `..` after a symlinked component means one file to the lexical
             # check and another to the kernel.
             file_path = os.path.normpath(file_path)
-        if file_path and not any(
-            path_is_within(file_path, root) for root in allowed_roots if root
-        ):
+        if file_path and not lexically_within(file_path, allowed_roots):
             logger.error(
                 "Delete-forever: refusing to remove the file for picture "
                 "id=%s because its stored path %s resolves to %s, which is "
@@ -2088,9 +2130,25 @@ def remove_picture_files(
             continue
         # Asked once, so the check and the removal below act on one answer.
         on_disk = bool(file_path) and os.path.isfile(file_path)
+        if on_disk and not lexically_within(file_path, (image_root,)):
+            # The folder, not the file: a link in place of the file is removed
+            # itself, and its target stays.
+            refusal = reference_link_refusal(
+                os.path.dirname(file_path), data_folders, reference_roots
+            )
+            if refusal:
+                logger.error(
+                    "Delete-forever: keeping the file for picture id=%s at %s: %s. "
+                    "The row is purged and the ledger records the file as kept.",
+                    pic_id,
+                    file_path,
+                    refusal,
+                )
+                _unconfirmed(rel_path)
+                continue
         if (
             on_disk
-            and not path_is_within(file_path, image_root)
+            and not lexically_within(file_path, (image_root,))
             and not file_is_the_row_picture(file_path, pixel_sha)
         ):
             logger.error(
@@ -2282,6 +2340,7 @@ def remove_picture_files_and_reconcile_ledger(
     try:
         reference_roots = vault.reference_folder_roots()
         mount_points = vault.reference_folder_mount_points()
+        data_folders = vault.data_folders()
     except LibraryRootsUnavailable as exc:
         # Empty is the safe answer *here*, and only here: the roots are an
         # allowlist of places this unattended os.remove may follow a stored
@@ -2298,7 +2357,7 @@ def remove_picture_files_and_reconcile_ledger(
             vault.image_root,
             exc,
         )
-        reference_roots = mount_points = ()
+        reference_roots = mount_points = data_folders = ()
     # A file at a render's name may be a picture the owner renamed there, and
     # stays.
     try:
@@ -2323,6 +2382,7 @@ def remove_picture_files_and_reconcile_ledger(
         reference_roots,
         mount_points,
         lambda stored: pictures is None or stored.casefold() in pictures,
+        data_folders,
         other_spellings=other_spellings,
     )
     if unconfirmed:

@@ -3116,19 +3116,19 @@ and on the reads named in the list below:
   discards the base when a component is absolute and must not be used there.
 - **The scrapheap purge delete** (`remove_picture_files`) is the one unattended
   `os.remove` that follows `Picture.file_path` wherever it points, so it checks
-  the resolved path against `image_root` **plus the configured reference-folder
+  the path as it is spelled (`lexically_within`, as the serve does) against
+  `image_root` **plus the configured reference-folder
   roots** (`Vault.reference_folder_roots()`, host-side and path-mapped forms).
-  That list is read from stored rows, so it drops any row that fails
-  `validate_reference_root` (the filesystem root, `/home`, `/Users`, a system
-  directory) before a consumer sees it: a restored archive can carry such a row,
-  and the add-time check never ran on it. It also drops a row whose resolved
-  path lies inside, or holds, one of `Vault.own_folders()` (every library's
-  folder, the per-user config and data folders, the desktop app's folder; not
-  the folder of a custom `--server-config`, which is often the parent of the
-  owner's photos) via `OwnFolders.refusal` (#4495),
-  checked in both the stored and the path-mapped form: a reference folder swapped for a link into the
-  hub or config folder after it was added is then no root to serve, share or
-  delete from, and the reference scan marks it `mount_error` rather than
+  That list is read from stored rows, so it drops any row that
+  `Vault.reference_root_refusal` refuses before a consumer sees it: a restored
+  archive can carry such a row, and the add-time check never ran on it. Refused
+  are the filesystem root, `/home`, `/Users`, a system directory, a folder
+  replaced by a link (below), and a row whose resolved path lies inside, or
+  holds, one of `Vault.own_folders()` (every library's folder, the per-user
+  config and data folders, the desktop app's folder; not the folder of a custom
+  `--server-config`, which is often the parent of the owner's photos) via
+  `OwnFolders.refusal` (#4495). Both the stored and the path-mapped form are
+  checked, and the reference scan marks such a folder `mount_error` rather than
   indexing it. `validate_reference_folder_path` itself
   is unchanged, because browsing has to walk the root.
   Containing against `image_root` alone would strand every reference-folder
@@ -3269,13 +3269,55 @@ and on the reads named in the list below:
   read must not start. Only the allowlists
   (scrapheap delete, restore containment, serving, thumbnails) read the
   validated list. The FS watches are started only for validated rows.
+- **A reference folder replaced by a link after it was added is not used
+  (#4495).** Every way of adding one stores the resolved path, so a stored path
+  that leads elsewhere now was replaced by a link since, or was stored by an
+  older version under a link's own name. Anyone who can write beside the folder
+  can do that. `validate_reference_root(path, data_folders)` refuses such a path
+  when its real place is inside, is, or contains one of `Vault.data_folders`:
+  `Vault.own_folders()`, which no reference folder may overlap, link or not, plus
+  the folder of `server-config.json`. A link to an ordinary place, a mapped drive
+  and a junction still work, and so does a folder the owner registered at its own
+  real path beside a custom `--server-config`.
+  `Vault.reference_root_refusal(folder)` is the one answer for a stored
+  row, in its host-side and path-mapped forms. Asked each time by the validated
+  roots (and so by serving, share links, thumbnails, exports and the scrapheap
+  delete), the scan finder and task, the FS watch, the caption files, and the
+  folder routes that move, read or write files. While the hub's library list
+  cannot be read, no folder can be judged: those routes answer 503, as in
+  serving, and the scan does not start, or stops, without marking the folder. Do
+  not check a stored row with `validate_reference_root` alone.
+  **Judge the place that is then used.** The folder can be replaced between the
+  check and the use, so a caller resolves it once, passes that `place` to the
+  check and stays inside it. The scan resolves the folder at its start, reads and
+  writes caption files inside that place only, and gives up when the folder leads
+  elsewhere before the walk's finds are recorded, before the captions, or before
+  the removals. It asks as well before it restores or forgets a picture in the
+  Scrapheap. A scan that gives up still reports what it had committed, so
+  that it is announced, and records the caption files it had written. The
+  metadata export and import also stay in the place they judged. Serving judges
+  the folder by the resolved path it opens (`reference_link_refusal`,
+  `Vault._target_in_library`), and delete-forever by the folder the file is
+  really in, which also covers a linked sub-folder.
+  A reader that takes a path and opens it by name later (thumbnails, crops)
+  keeps a short window, and so do a delete and the writing of a caption file. A
+  bind mount leaves no link to see:
+  that includes a Docker volume whose host folder was replaced before the
+  container started.
+  **Its pictures keep their rows**, as on an unplugged drive: the scan marks the
+  folder `mount_error`, also when the link appears while it runs.
+  `Vault.reference_folder_mount_points()` also gives the refused folder as the
+  link it is now, so every reader of that list takes its missing files as
+  unreachable, whether or not the link leads to a mount point. Only files
+  stored below that path are meant. A picture stored anywhere else, also in the
+  place the link leads to, is judged as if the refused folder did not exist.
 - **A drive mounted below a reference folder is recorded, not inferred (#3046).**
   Once unplugged it leaves an ordinary-looking subfolder, possibly holding a
   guard file, so listing cannot tell it from a folder whose files were deleted.
   The reference-folder scan records every mount point it sees at or below the
   folder (`os.path.ismount`, `"."` for the folder itself) in
   `reference_folder.mount_points`, a JSON list that is only ever added to.
-  `Vault.reference_folder_mount_points()` gives them as absolute paths, and
+  `Vault.reference_folder_mount_points()` gives them as resolved absolute paths, and
   `file_location_is_unreachable` treats a file under one that is not mounted
   now as unreachable. The purge, the start-up cleanup, delete-forever and the
   restores (and their preview) pass it; the scan itself skips such a mount

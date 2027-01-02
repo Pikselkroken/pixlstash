@@ -2805,3 +2805,42 @@ def test_the_purge_sweep_looks_at_the_disk_before_its_write_not_in_it(
 
     assert looked_from, "no look at the path was recorded"
     assert writer not in looked_from, "the sweep looked at the disk inside its write"
+
+
+def test_the_vaults_own_scan_refuses_a_folder_replaced_by_a_link(server, tmp_path):
+    """The finder and task the vault builds ask the vault about every folder
+    (#4495; the rule itself is tested in tests/test_path_containment.py). Here
+    the link leads to a folder beside the server's settings, one that only the
+    vault knows as PixlStash's own. Positive control: before the swap the finder
+    hands the folder out."""
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    folder_dir = tmp_path / "refs"
+    folder_id = _make_folder(server, str(folder_dir))
+
+    def next_scan_of_the_folder():
+        def make_due(session: Session):
+            folder = session.get(ReferenceFolder, folder_id)
+            folder.status = "pending_mount"
+            folder.last_scanned = None
+            session.commit()
+
+        server.vault.db.run_task(make_due)
+        task = finder.find_task()
+        if task is not None and task.params["folder_id"] == folder_id:
+            return task
+        return None
+
+    queued = next_scan_of_the_folder()
+    assert queued is not None
+
+    own = os.path.join(os.path.dirname(server.vault._server_config_path), "own")
+    os.mkdir(own)
+    folder_dir.rmdir()
+    os.symlink(own, folder_dir)
+    try:
+        assert queued._run_task()["status"] == "mount_error"
+        assert next_scan_of_the_folder() is None
+    finally:
+        os.unlink(folder_dir)
+        os.rmdir(own)
+    assert _pictures(server, str(folder_dir)) == []

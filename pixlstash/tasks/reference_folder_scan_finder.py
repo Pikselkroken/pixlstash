@@ -22,9 +22,9 @@ from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.reference_folder_validator import (
-    own_folder_refusal,
+    OwnFolders,
+    stored_root_refusal,
     validate_reference_folder_accessible,
-    validate_reference_root,
 )
 
 logger = get_logger(__name__)
@@ -64,7 +64,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         image_root=None,
         revoke_removed=None,
         open_picture=None,
-        own_folders=None,
+        root_refusal=None,
     ) -> None:
         """Initialize the finder.
 
@@ -79,19 +79,25 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             revoke_removed: Handed to each task; see ``ReferenceFolderScanTask``.
             open_picture: Handed to each reference folder's task; see
                 ``ReferenceFolderScanTask``.
-            own_folders: Returns PixlStash's own folders (``Vault.own_folders``);
-                a reference folder that leads into or holds one is not scanned.
-                ``None`` protects only *image_root*.
+            root_refusal: ``Vault.reference_root_refusal``, asked for every
+                reference folder before it is scanned, and handed to its task.
+                Without a vault, only this library's own folder and the system
+                folders are protected.
         """
         super().__init__()
         self._db = database
         self._revoke_removed = revoke_removed
         self._open_picture = open_picture
         self._path_mapper = path_mapper
-        self._image_root = os.path.abspath(image_root) if image_root else None
-        self._own_folders = own_folders or (
-            lambda: [self._image_root] if self._image_root else []
+        self._root_refusal = root_refusal or (
+            lambda folder, place=None: stored_root_refusal(
+                path_mapper.resolve(folder),
+                OwnFolders([database.image_root]),
+                lambda: [database.image_root],
+                place,
+            )
         )
+        self._image_root = os.path.abspath(image_root) if image_root else None
         # None means "due now": the first scan after boot follows whatever the
         # owner renamed while the app was closed.
         self._root_last_scanned: float | None = None
@@ -178,21 +184,12 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             # 1. Resolve host→container mapping.
             resolved = self._path_mapper.resolve(rf.folder)
 
-            # 2. Apply blocklist to the resolved path (defence in depth).
-            blocklist_error = validate_reference_root(resolved)
-            if blocklist_error:
-                logger.warning(
-                    "Reference folder %s (resolved: %s) blocked after path-map: %s",
-                    rf.folder,
-                    resolved,
-                    blocklist_error,
-                )
-                self._mark_mount_error(rf.id)
-                continue
-
-            # A folder swapped for a link into PixlStash's own files is refused.
+            # 2. Refuse a folder that may not be a reference root, or that
+            # overlaps PixlStash's own folders, by a link that replaced it since
+            # it was added or without one. Its pictures keep their records, as
+            # on an unplugged drive.
             try:
-                own_error = own_folder_refusal(resolved, self._own_folders())
+                refusal = self._root_refusal(rf.folder)
             except LibraryRootsUnavailable as exc:
                 logger.warning(
                     "Not scanning reference folder %s: PixlStash's own folders "
@@ -201,12 +198,12 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                     exc,
                 )
                 continue
-            if own_error:
+            if refusal:
                 logger.warning(
-                    "Reference folder %s (resolved: %s) refused: %s",
+                    "Reference folder %s (resolved: %s) is not scanned: %s",
                     rf.folder,
                     resolved,
-                    own_error,
+                    refusal,
                 )
                 self._mark_mount_error(rf.id)
                 continue
@@ -229,6 +226,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                 database=self._db,
                 revoke_removed=self._revoke_removed,
                 open_picture=self._open_picture,
+                root_refusal=self._root_refusal,
                 folder_id=rf.id,
                 folder_path=rf.folder,
                 resolved_path=resolved,

@@ -1634,6 +1634,36 @@ def test_restore_files_a_picture_only_where_a_folder_covers_it(
         assert _get_picture(server, pids[1]).file_path == str(place / "b.jpg")
 
 
+def test_restore_does_not_record_a_replaced_folder_as_a_mount_point(server, tmp_path):
+    """A reference folder replaced by a link into the library is refused, and its
+    missing pictures count as out of reach. That is no mount point: recorded as
+    one, it would keep the pictures deleted from the folder once it is back.
+    Positive control: the drive that was recorded in it stays recorded."""
+    place = tmp_path / "refs"
+    place.mkdir()
+
+    def _add(session):
+        folder = ReferenceFolder(
+            folder=str(place), status="active", mount_points=json.dumps(["drive"])
+        )
+        session.add(folder)
+        session.commit()
+        return folder.id
+
+    folder_id = server.vault.db.run_task(_add)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    place.rename(tmp_path / "aside")
+    place.symlink_to(server.vault.image_root, target_is_directory=True)
+    assert str(place) in server.vault.reference_folder_mount_points()
+
+    server.vault.restore_service.restore_full(cp.id)
+
+    recorded = server.vault.db.run_immediate_read_task(
+        lambda s: s.get(ReferenceFolder, folder_id).mount_points
+    )
+    assert recorded == json.dumps(["drive"])
+
+
 @pytest.mark.parametrize("protected", ["snapshot", "live"])
 @pytest.mark.parametrize(
     ("mode", "removed", "added"),

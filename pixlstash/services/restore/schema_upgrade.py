@@ -585,7 +585,6 @@ class SchemaUpgradeMixin:
             folder.c.mount_points,
             folder.c.allow_delete_file,
         )
-        mounts = set(self._vault.reference_folder_mount_points())
         live_rows = self._vault.db.run_immediate_read_task(
             lambda session: session.execute(query).all()
         )
@@ -604,11 +603,13 @@ class SchemaUpgradeMixin:
                     for row in (*live_rows, *copy_rows)
                     if not row.allow_delete_file
                 }
-                mounts.update(
-                    os.path.join(path, mount)
-                    for folder_id, path in rows
-                    for mount in recorded[folder_id]
-                )
+                # As recorded, not the vault's list: that one also names a folder
+                # replaced by a link, which was never a mount point.
+                mounts = {
+                    real_path(os.path.join(row.folder, mount))
+                    for row in (*live_rows, *copy_rows)
+                    for mount in parse_mount_points(row.mount_points)
+                }
                 gone: set[int] = set()
                 for (live_id, path), (snap_id, other) in product(
                     rows & live, rows - live
@@ -631,7 +632,6 @@ class SchemaUpgradeMixin:
                         sa_delete(folder).where(folder.c.id == dropped_id)
                     )
                     gone.add(dropped_id)
-                mounts = {real_path(mount) for mount in mounts}
                 for folder_id, path in rows:
                     if folder_id in gone:
                         continue

@@ -120,6 +120,7 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_folder_accessible,
     validate_reference_folder_conflicts,
     resolve_and_validate_folder_path,
+    validate_reference_root,
 )
 
 logger = get_logger(__name__)
@@ -697,9 +698,16 @@ def register_reference_folder(
     # writes - `validate_reference_folder_conflicts` resolves both sides now,
     # but a row stored under an alias would still read back wrong everywhere
     # else.
+    #
+    # A durable record holds the path its read resolved, so one that leads
+    # elsewhere by now was replaced by a link since: a commit can be resumed
+    # days later. Without a record, the folder was picked just now.
+    refusal = validate_reference_root(
+        root_path, server.vault.data_folders if task_id else None
+    )
     root_path, error = resolve_and_validate_folder_path(root_path)
-    if error:
-        raise CommitError(error)
+    if error or refusal:
+        raise CommitError(error or refusal)
     # The rule the "add a reference folder" route also applies: no overlap with
     # another registered library or a watch folder, neither of which the
     # conflict check below knows about (#1223). Before the DB task, because it

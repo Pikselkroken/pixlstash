@@ -6,7 +6,7 @@ import os
 import socket
 import sys
 from functools import cache
-from typing import TYPE_CHECKING, BinaryIO, Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, BinaryIO, Callable, Iterable, Iterator, Mapping
 
 from sqlmodel import select
 
@@ -198,6 +198,9 @@ def _folders_above(path: str) -> Iterator[tuple[str, tuple[object, ...]]]:
 
 def _folder_keys(folder: str) -> tuple[object, ...]:
     """What a folder above a target is matched on: its spelling, then its number."""
+    if "\x00" in folder:
+        # `realpath` raises on it. No folder has such a name, so it matches none.
+        return (folder,)
     spelling = canonical_path(folder)
     number = _file_number(spelling)
     return (spelling,) if number is None else (spelling, number)
@@ -335,7 +338,53 @@ def whole_disk_refusal(
     return None
 
 
-def validate_reference_root(path: str) -> str | None:
+def leads_elsewhere(folder: str, place: str | None = None) -> bool:
+    """Whether *folder*, or a folder above it, is a link to another place.
+
+    Every way of adding a reference folder stores the resolved path, so a stored
+    one that leads elsewhere was replaced by a link since, or was stored by an
+    older version under a link's own name.
+
+    Args:
+        folder: The stored path.
+        place: Where *folder* leads, from a caller that resolved it already.
+            ``None`` resolves it now.
+    """
+    spelled = os.path.normcase(plain_path(os.path.normpath(folder)))
+    if place is not None:
+        led = os.path.normcase(plain_path(os.path.normpath(place)))
+        # Only other capitals: the same folder on a Mac's drive, another one
+        # where case counts. The spelling cannot tell, so look at the folder.
+        if led == spelled or led.casefold() != spelled.casefold():
+            return led != spelled
+    return canonical_path(folder) != spelled
+
+
+def replaced_root_refusal(
+    folder: str, place: str, data_folders: Iterable[str]
+) -> str | None:
+    """Why the stored reference *folder* may not be used at *place*, or ``None``.
+
+    Judges the place a caller resolved and goes on to use. Looking at *folder*
+    a second time would judge another place when the folder is replaced by a
+    link in between.
+
+    Args:
+        folder: The reference folder as stored.
+        place: Where it led when the caller resolved it.
+        data_folders: PixlStash's own folders (``Vault.data_folders``).
+    """
+    if not leads_elsewhere(folder, place):
+        return None
+    refusal = own_folder_refusal(place, data_folders)
+    return f"The path is a link to {place}. {refusal}" if refusal else None
+
+
+def validate_reference_root(
+    path: str,
+    data_folders: Callable[[], Iterable[str]] | None = None,
+    place: str | None = None,
+) -> str | None:
     """Validate *path* as a reference folder: a directory, never the whole disk.
 
     ``validate_reference_folder_path`` is also the check for browsing, where the
@@ -345,15 +394,59 @@ def validate_reference_root(path: str) -> str | None:
     chose: the filesystem root or ``/home`` (``/Users``, ``C:\\Users``) would make
     the whole disk or every account's files the library's. This is the check
     every path that *becomes* a reference root goes through, and the one a
-    stored row is checked against before it is used.
+    stored row is checked against before it is used
+    (``Vault.reference_root_refusal``).
+
+    A stored row is also refused when it now leads to a folder PixlStash keeps
+    its own files in, or to one that contains such a folder: whoever can write
+    beside a reference folder could otherwise replace it with a link and have
+    the library, the settings or the hub read as reference pictures. A folder
+    that leads nowhere else is judged by :func:`stored_root_refusal`.
+
+    Args:
+        path: The candidate, or the stored path.
+        data_folders: For a stored row, ``Vault.data_folders``. Called only when
+            *path* leads elsewhere, because it reads the hub.
+        place: Where *path* leads, from a caller that resolved it and goes on to
+            use that place. ``None`` resolves it now.
 
     Returns:
         An error message, or ``None`` when *path* may be a reference folder.
     """
     error = validate_reference_folder_path(path)
+    if error is None and place is not None:
+        error = validate_reference_folder_path(place)
     if error:
         return error
-    return whole_disk_refusal(os.path.realpath(os.path.normpath(path)))
+    real = os.path.realpath(os.path.normpath(path)) if place is None else place
+    error = whole_disk_refusal(real)
+    if error or data_folders is None or not leads_elsewhere(path, real):
+        return error
+    return replaced_root_refusal(path, real, data_folders())
+
+
+def stored_root_refusal(
+    folder: str,
+    own_folders: "OwnFolders",
+    data_folders: Callable[[], Iterable[str]],
+    place: str | None = None,
+) -> str | None:
+    """Why a stored reference folder may not be used now, or ``None``.
+
+    A folder that overlaps one of *own_folders* is refused, link or not. A
+    folder that leads to another place is also refused when that place overlaps
+    one of *data_folders*, which adds the folder of ``server-config.json``: with
+    a custom one, reference folders are often registered beside it.
+
+    Args:
+        folder: The reference folder, as it is looked up on this disk.
+        own_folders: ``Vault.own_folders``, looked up once by the caller.
+        data_folders: ``Vault.data_folders``, read only for a link.
+        place: See :func:`validate_reference_root`.
+    """
+    return validate_reference_root(folder, data_folders, place) or own_folders.refusal(
+        folder if place is None else place
+    )
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
@@ -388,7 +481,9 @@ def reference_link_refusal(
     followed. One whose target lies inside a folder PixlStash keeps its own
     files in, or inside a system folder, is refused: anyone who can write to the
     reference folder could otherwise expose that file as a reference picture, to
-    a share link scoped to it among others.
+    a share link scoped to it among others. The same holds for a reference
+    folder that is itself a link into such a folder by now: it is judged by the
+    place *path* really goes through (:func:`replaced_root_refusal`).
 
     Args:
         path: An absolute path to a file in a reference folder.
@@ -401,10 +496,14 @@ def reference_link_refusal(
     Returns:
         The reason, or ``None`` when the file may be read.
     """
-    allowed = list(reference_folders)
-    held = folder_holding(path, [*allowed, *data_folders], known)
-    if held is not None and held[0] not in allowed:
-        return f"it leads into a folder of PixlStash's own ({held[0]})"
+    allowed, own = list(reference_folders), list(data_folders)
+    held = folder_holding(path, [*allowed, *own], known)
+    if held is not None:
+        if held[0] not in allowed:
+            return f"it leads into a folder of PixlStash's own ({held[0]})"
+        refusal = replaced_root_refusal(*held, own)
+        if refusal is not None:
+            return refusal
     return validate_reference_folder_path(path)
 
 
