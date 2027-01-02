@@ -31,6 +31,7 @@ from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.db_models.tagger_run import TaggerRun
 from pixlstash.server import Server
+from pixlstash.services import tag_health_service
 from pixlstash.utils.quality.anomaly_penalty import DEFAULT_TAG_PRECISION
 from tests.utils import seed_likeness_stable, upload_pictures_and_wait
 
@@ -1753,7 +1754,7 @@ def test_tag_health_stale_true_after_reviewed_suggestion():
         _teardown(temp_dir, server)
 
 
-def test_tag_health_rebuild_clears_staleness():
+def test_tag_health_rebuild_clears_staleness(monkeypatch):
     temp_dir, client, server = _setup()
     try:
         pid = _upload_named(client)
@@ -1781,6 +1782,26 @@ def test_tag_health_rebuild_clears_staleness():
         body2 = _rebuild_and_wait(client)
         assert body2["stale"] is False
         assert body2["computed_at"] != body["computed_at"]
+
+        # A rebuild that ends while the board is being read: the old rows must
+        # not come back as the finished board, or the app stops asking.
+        db = server.vault.db
+        read = db.run_immediate_read_task
+        state = tag_health_service._state(server.vault)
+        state["building"] = True
+
+        def read_then_finish(*args, **kwargs):
+            result = read(*args, **kwargs)
+            if state["building"]:
+                monkeypatch.setattr(db, "run_immediate_read_task", read)
+                tag_health_service._run_rebuild_guarded(server.vault)
+            return result
+
+        monkeypatch.setattr(db, "run_immediate_read_task", read_then_finish)
+        during = tag_health_service.list_tag_health(server.vault)
+        assert state["building"] is False
+        assert during["computed_at"] == body2["computed_at"]
+        assert during["building"] is True
     finally:
         _teardown(temp_dir, server)
 

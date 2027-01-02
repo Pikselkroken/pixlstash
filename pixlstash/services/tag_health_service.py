@@ -731,11 +731,13 @@ def list_tag_health(vault: "Vault") -> dict:
     def _fetch(session: Session) -> list[TagHealth]:
         return list(session.exec(select(TagHealth).order_by(TagHealth.tag)).all())
 
+    # Before the rows: a rebuild that ends in between then still reads as building,
+    # so the caller asks again instead of keeping the old rows as the new ones.
+    status = get_status(vault)
     rows = vault.db.run_immediate_read_task(_fetch)
     computed_at = max(
         (r.computed_at for r in rows if r.computed_at is not None), default=None
     )
-    status = get_status(vault)
     return {
         "rows": [
             {
