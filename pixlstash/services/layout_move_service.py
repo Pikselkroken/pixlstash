@@ -60,6 +60,7 @@ from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
+from pixlstash.utils.media_files import in_library_data_folder, library_data_folders
 from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import (
     may_be_file,
@@ -1164,6 +1165,11 @@ def _prepare_move(
         # Same answer as #1024 gave for the rotate sink: decline the picture and
         # change nothing about it.
         return None, "source_is_symlink"
+    if root.reference_folder_id is None and in_library_data_folder(source, root.path):
+        # A project's uploaded file or a training run's sample, which an older
+        # version also listed as a picture. The project and the run find it by
+        # its path, so moving it would take it from them.
+        return None, "library_data_file"
     destination_path = os.path.join(
         root.path, *destination.split("/"), os.path.basename(source)
     )
@@ -1604,6 +1610,16 @@ def rename_entity_folders(
                     source = _entry_matching(parent, old_folder)
                     if source is None or not os.path.isdir(source):
                         continue
+                    if root.reference_folder_id is None and _holds_library_data(
+                        source, root.path
+                    ):
+                        logger.warning(
+                            "Layout rename: %s also holds project files or "
+                            "training runs, which PixlStash finds by that "
+                            "folder name, so it keeps its old name.",
+                            source,
+                        )
+                        continue
                     destination = os.path.join(parent, new_folder)
                     # "Is the destination taken" is the same match question, not
                     # ``os.path.exists``: an entry that IS the source (a rename
@@ -1832,6 +1848,15 @@ def _is_same_directory(left: str, right: str) -> bool:
             exc,
         )
         return False
+
+
+def _holds_library_data(directory: str, root_path: str) -> bool:
+    """Whether *directory* is, or holds, a folder PixlStash keeps its data in."""
+    same: dict = {}
+    return any(
+        folder == directory or _tail_under(folder, directory, same) is not None
+        for folder in library_data_folders(root_path)
+    )
 
 
 def _pictures_under(session: Session, root: LayoutRoot, directory: str) -> list:

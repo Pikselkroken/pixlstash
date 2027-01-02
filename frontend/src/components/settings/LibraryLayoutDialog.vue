@@ -434,6 +434,7 @@ const REFUSAL_LABELS = {
   destination_taken: "would land on a name that is taken",
   source_file_missing: "are not on disk where the library records them",
   source_is_symlink: "are links rather than files",
+  library_data_file: "belong to a project’s files or a training run",
   path_outside_root: "are outside the library folder",
   destination_outside_root: "would land outside the library folder",
 };

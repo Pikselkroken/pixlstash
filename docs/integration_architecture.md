@@ -4431,6 +4431,7 @@ where the layout would put it, or is in a folder of the owner's own, comes back
 in `skipped` as `{"picture_id": int, "reason": str}` and is **left exactly where
 it is**. Reasons the client may see: `already_matches`, `no_layout`,
 `destination_taken`, `source_file_missing`, `source_is_symlink`,
+`library_data_file` (a project's uploaded file or a training run's sample),
 `path_outside_root`, `destination_outside_root`.
 
 The whole request is recorded as **one** `pictures.layout.move` operation, so

@@ -1147,6 +1147,30 @@ def test_a_row_spelled_unlike_its_folder_follows_the_rename(
     assert os.path.isfile(picture.description_file)
 
 
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [("projects", "projects/3/attachments"), ("Training", f"training/{'0a' * 16}")],
+)
+def test_a_rename_keeps_a_folder_that_holds_project_files_or_training_runs(
+    library, name, data
+):
+    """The project shares the folder PixlStash keeps its own data in."""
+    session, root = library["session"], library["root"]
+    os.makedirs(os.path.join(root, *data.split("/")))
+
+    renamed = engine.rename_entity_folders(
+        session,
+        Facet.PROJECT,
+        name,
+        "Archive",
+        entity_id=library["project_id"],
+        image_root=root,
+    )
+
+    assert renamed == 0
+    assert os.path.isdir(os.path.join(root, *data.split("/")))
+
+
 def test_a_rename_leaves_rows_of_a_second_folder_spelled_alike(library):
     """On a case-sensitive filesystem the two spellings are two folders."""
     session, root = library["session"], library["root"]
@@ -2750,6 +2774,24 @@ def test_the_migration_plans_a_flat_library_and_leaves_the_unfilable(library):
     # unfilable one stays put, so exactly one move is planned.
     assert [move.picture_id for move in plan] == [filed]
     assert plan[0].stored_path == "2024 Shoots/Mira/0001.png"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["projects/3/attachments/plan.png", f"training/{'0a' * 16}/samples/1.png"],
+)
+def test_the_migration_leaves_project_files_and_training_runs_in_place(library, stored):
+    """An older version listed these as pictures, but their project or run
+    finds them by path."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    data = _plant(library, stored)
+    own = _plant(library, "projects/plan.png")
+
+    plan, skipped, _examined, _last = migration.plan_migration(session, root)
+
+    assert skipped == [(data, "library_data_file")]
+    assert [move.picture_id for move in plan] == [own]
 
 
 def test_a_collision_is_suffixed_and_never_overwrites_the_file_already_there(library):

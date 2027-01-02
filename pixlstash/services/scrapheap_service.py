@@ -2085,6 +2085,10 @@ def remove_picture_files(
                 file_path,
             )
             _unconfirmed(rel_path)
+            # A file beside it may be the project's too, so only the cache goes.
+            ImageUtils.remove_thumbnail(image_root, rel_path, keep, sibling=False)
+            if pic_id is not None:
+                ImageUtils.remove_video_copy(image_root, pic_id)
             continue
         # Asked once, so the check and the removal below act on one answer.
         on_disk = bool(file_path) and os.path.isfile(file_path)

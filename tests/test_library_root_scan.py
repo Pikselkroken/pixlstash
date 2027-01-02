@@ -810,9 +810,17 @@ def test_project_uploads_and_training_runs_are_never_the_owners_pictures(server)
         )
         for path in (upload, sample)
     ]
+    thumbnail = ImageUtils.get_thumbnail_path(root, os.path.relpath(upload, root))
+    _make_image(thumbnail, (70, 4, 4))
+    beside = _make_image(
+        os.path.join(root, "projects/3/attachments/u_thumb.webp"), (70, 5, 5)
+    )
     purge_scrapheap_pictures(server.vault, stale, include_protected=False)
     assert found() == owned
     assert os.path.isfile(upload) and os.path.isfile(sample)
+    # The row's own thumbnail goes with it. A file beside the upload may be one.
+    assert not os.path.exists(thumbnail)
+    assert os.path.isfile(beside)
 
 
 def test_a_picture_on_another_windows_drive_is_not_a_library_data_file(monkeypatch):

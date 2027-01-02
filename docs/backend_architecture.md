@@ -10521,6 +10521,11 @@ can say `Summer`. `_pictures_under` lists the rows before the rename and asks
 the filesystem whether the two spellings are one folder. On a case-sensitive
 filesystem they are two, and the other folder's rows stay as they are.
 
+**A folder that also holds PixlStash's own data keeps its name.** A project
+called *Training* or *Projects* can share `training/` or `projects/` with the
+training runs and the project files, and both are found by that path.
+`_holds_library_data` declines the rename and logs it.
+
 The renames and the `file_path` rewrites that describe them commit **together**,
 inside `rename_entity_folders` itself, and the directories are renamed back if
 that commit fails. A half-applied rename would leave every picture under the
@@ -10625,7 +10630,9 @@ folder are told apart by the suffix rule below rather than refused.
 
 Everything that touches a file is §24.4's: the same `_prepare_move` refusals, the
 same `apply_moves`, the same `picture_move` journal, the same `FACET_LOCATION`
-undo. What a whole-library move needs and a one-picture move does not is four
+undo. One of those refusals is `library_data_file`: an older version listed
+project files and training samples as pictures, and those files must stay in the
+folder their project or run reads. What a whole-library move needs and a one-picture move does not is four
 things.
 
 **Preview before consent.** `GET .../migration` plans the library and moves
