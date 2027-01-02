@@ -36,6 +36,10 @@ import {
   setWorkflowSetsHidden,
 } from "../api/modelShelf";
 import { onSessionReset } from "../utils/apiClient";
+import {
+  TRASH_UNAVAILABLE,
+  confirmPermanentDelete,
+} from "../composables/confirmPermanentDelete";
 import { useConfirm } from "../composables/useConfirm";
 import { useNoticeStore } from "./useNoticeStore";
 import { favouritesFirst, useFavouritesStore } from "./useFavouritesStore";
@@ -553,6 +557,24 @@ export function lookupReceipt(body) {
 }
 
 /**
+ * The refusals of a delete or a merge, with the models the trash did not take
+ * apart: those are offered a permanent delete, and the receipt has the rest.
+ */
+function splitTrashRefusals(refused) {
+  const trashed = (item) => item?.reason === TRASH_UNAVAILABLE;
+  return {
+    noTrash: (refused || []).filter(trashed).map((item) => item.id),
+    others: (refused || []).filter((item) => !trashed(item)),
+  };
+}
+
+/** Whether a refused model lost a file all the same. */
+const someWent = (refused) =>
+  (refused || []).some((item) =>
+    ["partly_deleted", "deleted_for_good"].includes(item?.reason),
+  );
+
+/**
  * Say what a merge removed, where it put it, and what it left alone.
  *
  * The one sentence that has to be there is what SURVIVED: a reader who has just
@@ -619,13 +641,13 @@ export function mergeReceipt(
       `${modelCount(n)} ${n === 1 ? "has a copy" : "have copies"} on a drive that is not plugged in.`,
   );
   note(
-    "trash_unavailable",
-    (n) =>
-      `This server cannot reach a ${trash}, so ${modelCount(n)} ${n === 1 ? "was" : "were"} kept.`,
-  );
-  note(
     "partly_deleted",
     (n) => `${modelCount(n)} lost some spare copies before the removal failed.`,
+  );
+  note(
+    "deleted_for_good",
+    (n) =>
+      `Windows deleted a spare copy of ${modelCount(n)} for good instead of moving it to the ${trash}.`,
   );
   note(
     "escapes_its_folder",
@@ -641,6 +663,7 @@ export function mergeReceipt(
     notes.push(`${modelCount(rest)} was left alone; the server said why.`);
   }
   if (!gone) {
+    if (someWent(refused)) return notes.join(" ");
     return notes.length
       ? `Nothing was removed. ${notes.join(" ")}`
       : "There was nothing to merge.";
@@ -711,14 +734,14 @@ export function deleteReceipt(
       `${modelCount(n)} ${n === 1 ? "has a copy" : "have copies"} on a drive that is not plugged in.`,
   );
   note(
-    "trash_unavailable",
-    (n) =>
-      `There is no ${trash} this server can reach, so ${modelCount(n)} ${n === 1 ? "was" : "were"} kept. Hold Shift to delete permanently.`,
-  );
-  note(
     "partly_deleted",
     (n) =>
       `${modelCount(n)} lost some of ${n === 1 ? "its" : "their"} copies before the delete failed, and ${n === 1 ? "was" : "were"} kept on the shelf so you can see what is left.`,
+  );
+  note(
+    "deleted_for_good",
+    (n) =>
+      `Windows deleted a file of ${modelCount(n)} for good instead of moving it to the ${trash}. The shelf still lists ${n === 1 ? "the model" : "the models"}, so you can see what was lost.`,
   );
   note(
     "escapes_its_folder",
@@ -740,6 +763,7 @@ export function deleteReceipt(
   }
 
   if (!gone) {
+    if (someWent(refused)) return notes.join(" ");
     return notes.length
       ? `Nothing was deleted. ${notes.join(" ")}`
       : "Nothing to delete.";
@@ -4748,6 +4772,9 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
    * from the press's own Shift, and `ids` from the list the prompt counted, so
    * the reader can never agree to one number and have another one deleted.
    *
+   * What the trash did not take is offered again as a permanent delete, after
+   * the receipt of the rest.
+   *
    * @param {Object} [options]
    * @param {boolean} [options.permanent=false] - Shift+Delete: unlink rather
    *   than trash.
@@ -4760,39 +4787,11 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     const notices = useNoticeStore();
     const targets = ids?.length ? ids : selectedModelIds.value;
     if (!targets.length) return false;
+    let body;
     try {
-      const body = await deleteModels(targets, { permanent });
+      body = await deleteModels(targets, { permanent });
       clearSelection();
       await fetchRows();
-      const gone = body?.deleted?.length ?? 0;
-      const text = deleteReceipt(
-        gone,
-        body?.refused ?? [],
-        Boolean(body?.permanent),
-        // The server's word for its own trash, because the server is the
-        // machine the files were on. `trashName()` is the browser's guess and
-        // stands in only for an older backend.
-        body?.trash_name || trashName(),
-        body?.files_removed ?? 0,
-      );
-      const token = body?.undo_token;
-      if (!token) {
-        notices.push({ level: gone ? "success" : "info", text });
-        return true;
-      }
-      // A trash delete: Undo takes the files back out of the trash, and Redo
-      // deletes what came back, which kept its ids.
-      let restored = [];
-      useOperationStore().showLocalReceipt({
-        summary: text,
-        icon: "mdi-trash-can-outline",
-        undo: async () => {
-          restored = await undoDelete(token);
-          return restored.length > 0;
-        },
-        redo: () => deleteSelected({ ids: restored }),
-      });
-      return true;
     } catch (err) {
       notices.push({
         level: "error",
@@ -4800,6 +4799,58 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       });
       return false;
     }
+    const gone = body?.deleted?.length ?? 0;
+    const { noTrash, others } = splitTrashRefusals(body?.refused);
+    // The server's word for its own trash, because the server is the machine
+    // the files were on. `trashName()` is the browser's guess and stands in
+    // only for an older backend.
+    const trash = body?.trash_name || trashName();
+    if (gone || others.length || !noTrash.length) {
+      const text = deleteReceipt(
+        gone,
+        others,
+        Boolean(body?.permanent),
+        trash,
+        body?.files_removed ?? 0,
+      );
+      const token = body?.undo_token;
+      if (!token) {
+        notices.push({ level: gone ? "success" : "info", text });
+      } else {
+        // A trash delete: Undo takes the files back out of the trash, and Redo
+        // deletes what came back, which kept its ids.
+        let restored = [];
+        useOperationStore().showLocalReceipt({
+          summary: text,
+          icon: "mdi-trash-can-outline",
+          undo: async () => {
+            restored = await undoDelete(token);
+            return restored.length > 0;
+          },
+          redo: () => deleteSelected({ ids: restored }),
+        });
+      }
+    }
+    if (
+      noTrash.length &&
+      (await confirmPermanentDelete({
+        what: namedOrCounted(noTrash),
+        count: noTrash.length,
+        label:
+          noTrash.length === 1 ? "model and its file" : "models and their files",
+        trash,
+      }))
+    ) {
+      return deleteSelected({ permanent: true, ids: noTrash });
+    }
+    return true;
+  }
+
+  /** `"Workhorse"` for one model on the shelf, else `3 models`. */
+  function namedOrCounted(ids) {
+    const row =
+      ids.length === 1 && rows.value.find((candidate) => candidate.id === ids[0]);
+    return row ? `"${modelName(row).text}"` : modelCount(ids.length);
   }
 
   /**
@@ -4855,21 +4906,10 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
   async function mergeCopies(keep, { permanent = false } = {}) {
     const notices = useNoticeStore();
     if (!keep?.length) return false;
+    let body;
     try {
-      const body = await mergeModelCopies(keep, { permanent });
+      body = await mergeModelCopies(keep, { permanent });
       await fetchRows();
-      const gone = body?.merged?.length ?? 0;
-      notices.push({
-        level: gone ? "success" : "info",
-        text: mergeReceipt(
-          gone,
-          body?.refused ?? [],
-          Boolean(body?.permanent),
-          body?.trash_name || trashName(),
-          body?.files_removed ?? 0,
-        ),
-      });
-      return true;
     } catch (err) {
       notices.push({
         level: "error",
@@ -4877,6 +4917,37 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       });
       return false;
     }
+    const gone = body?.merged?.length ?? 0;
+    const { noTrash, others } = splitTrashRefusals(body?.refused);
+    const trash = body?.trash_name || trashName();
+    if (gone || others.length || !noTrash.length) {
+      notices.push({
+        level: gone ? "success" : "info",
+        text: mergeReceipt(
+          gone,
+          others,
+          Boolean(body?.permanent),
+          trash,
+          body?.files_removed ?? 0,
+        ),
+      });
+    }
+    const again = keep.filter((copy) => noTrash.includes(copy.model_id));
+    if (
+      again.length &&
+      (await confirmPermanentDelete({
+        what: `the spare copies of ${namedOrCounted(noTrash)}`,
+        count: again.length,
+        many: true,
+        label:
+          again.length === 1 ? "model's spare copies" : "models' spare copies",
+        stays: "The copy you chose to keep stays.",
+        trash,
+      }))
+    ) {
+      return mergeCopies(again, { permanent: true });
+    }
+    return true;
   }
 
   /**

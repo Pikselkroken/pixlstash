@@ -3347,6 +3347,26 @@ def test_tests_close_the_server_not_only_its_vault():
 
 
 # ---------------------------------------------------------------------------
+# Guardrail: everything sent to the trash goes through utils/trash.py
+# ---------------------------------------------------------------------------
+
+
+def test_only_the_trash_helper_uses_the_send2trash_package():
+    """The package deletes for good on a Windows drive without a Recycle Bin."""
+    allowed = {
+        "pixlstash/utils/trash.py",
+        "pixlstash/utils/trash_restore.py",  # reads where the package puts things
+    }
+    imports = re.compile(r"^\s*(from|import)\s+send2trash\b", re.MULTILINE)
+    users = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (REPO_ROOT / "pixlstash").rglob("*.py")
+        if imports.search(path.read_text(encoding="utf-8"))
+    }
+    assert users == allowed, "import send2trash from pixlstash.utils.trash instead"
+
+
+# ---------------------------------------------------------------------------
 # Guardrail: every runtime dependency is installed in every Docker image
 # ---------------------------------------------------------------------------
 

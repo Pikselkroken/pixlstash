@@ -2053,23 +2053,27 @@ async function confirmDelete() {
   // A selection made without the cursor (Ctrl+A, the rail) still leaves it on
   // a deleted card, so it lands beside them rather than on the first row.
   if (!cursorId.value) cursorId.value = `card:${cards[0].id}`;
-  const { refused } = await store.deleteSelected();
+  const { refused, kept, reason } = await store.deleteSelected();
   // The focused row may have just gone, even in a partial delete, which drops
   // focus to <body>, where the next key reaches nothing.
   focusCursorRow();
   if (refused) {
     notices.push({
       level: "error",
-      text:
+      text: [
         refused === cards.length
           ? "None of those workflows could be deleted."
-          : `${cards.length - refused} of ${cards.length} workflows were deleted; the rest could not be.`,
+          : `${refused} of ${cards.length} workflows could not be deleted.`,
+        reason,
+      ]
+        .filter(Boolean)
+        .join(" "),
     });
     return;
   }
-  announcement.value = one
-    ? "Workflow deleted"
-    : `${cards.length} workflows deleted`;
+  const gone = cards.length - kept;
+  if (!gone) return;
+  announcement.value = gone === 1 ? "Workflow deleted" : `${gone} workflows deleted`;
 }
 
 // ── The card menu ─────────────────────────────────────────────────────────

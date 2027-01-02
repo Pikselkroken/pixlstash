@@ -22,11 +22,11 @@ from pathlib import Path
 from typing import Optional
 
 import requests
-from send2trash import send2trash
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfyui_link_service
 from pixlstash.services.comfyui_service import comfyui_folder_paths
+from pixlstash.utils.trash import send2trash
 
 logger = get_logger(__name__)
 
@@ -278,7 +278,8 @@ def install(comfyui_url: Optional[str]) -> dict:
                 _discard_partial(partial)
                 raise PackInstallRefused(
                     f"Could not move the older copy at {folder} to the trash "
-                    f"({exc}). Remove it yourself, then install again."
+                    f"({exc}). If it is still there, remove it yourself. "
+                    "Then install again."
                 ) from exc
             replaced.append(str(folder))
     try:

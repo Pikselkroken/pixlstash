@@ -1699,7 +1699,7 @@ async function askAndDelete(permanent) {
       inSets,
     warning: permanent
       ? ""
-      : `A very large file may be too big for the ${trash} and be deleted outright.`,
+      : `The ${trash} may not take a very large file. PixlStash then asks whether to delete it permanently.`,
     // Not for the trash: that delete has an Undo.
     loss: permanent
       ? {

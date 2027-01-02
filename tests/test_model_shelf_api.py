@@ -36,6 +36,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -89,6 +90,8 @@ from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import JUNCTION_TAG
+from pixlstash.utils.system_utils import TRASH_NAME
+from pixlstash.utils.trash import TRASH_REFUSED, DeletedForGood
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services.run_importer import RunImporter
 from pixlstash.services import workflow_set_verdicts as verdicts
@@ -6263,8 +6266,10 @@ def run_trash(monkeypatch, tmp_path):
     return bin_dir
 
 
-def _trash_run(env, folders, name):
-    return env.owner.delete(f"{API}/model-folders/{folders.source_id}/runs/{name}")
+def _trash_run(env, folders, name, **params):
+    return env.owner.delete(
+        f"{API}/model-folders/{folders.source_id}/runs/{name}", params=params
+    )
 
 
 def test_clearing_a_run_moves_its_folder_to_the_trash(
@@ -6279,6 +6284,37 @@ def test_clearing_a_run_moves_its_folder_to_the_trash(
         f"{API}/model-folders/{import_folders.source_id}/runs"
     ).json()["runs"]
     assert listed == []
+
+
+def test_clearing_a_run_says_when_windows_deleted_it_for_good(
+    shelf_env, import_folders, monkeypatch
+):
+    monkeypatch.setattr(model_imports_routes, "send2trash", _delete_for_good)
+    r = _trash_run(shelf_env, import_folders, "Clementine")
+    assert r.status_code == 500, r.text
+    assert r.json()["detail"] == (
+        f"Could not move 'Clementine' to the {TRASH_NAME}: "
+        "Windows deleted it for good instead"
+    )
+
+
+def test_a_run_the_trash_refuses_is_kept_until_deleted_for_good(
+    shelf_env, import_folders, monkeypatch
+):
+    monkeypatch.setattr(model_imports_routes, "send2trash", _no_trash)
+    r = _trash_run(shelf_env, import_folders, "Clementine")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {
+        "code": "trash_unavailable",
+        "message": f"{TRASH_REFUSED}, so 'Clementine' was left where it is.",
+    }
+    assert (import_folders.run_dir / "Clementine.safetensors").exists()
+
+    r = _trash_run(shelf_env, import_folders, "Clementine", permanent=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["permanent"] is True
+    assert not import_folders.run_dir.exists()
+    assert import_folders.output_root.is_dir()
 
 
 def test_clearing_refuses_what_is_not_a_run(shelf_env, import_folders, run_trash):
@@ -6303,6 +6339,9 @@ def test_clearing_refuses_what_is_not_a_run(shelf_env, import_folders, run_trash
     assert _trash_run(shelf_env, import_folders, "missing").status_code == 404
     assert _trash_run(shelf_env, import_folders, "escapes").status_code == 400
     assert _trash_run(shelf_env, import_folders, "alias").status_code == 409
+    for name in ("notes", "escapes", "alias"):
+        r = _trash_run(shelf_env, import_folders, name, permanent=True)
+        assert r.status_code in (400, 404, 409), f"{name} was deleted for good"
     assert import_folders.run_dir.exists()
     assert _trash_run(shelf_env, import_folders, "a%5Cb").status_code == 400
     assert (not_a_run / "todo.txt").exists()
@@ -10288,6 +10327,20 @@ def fake_trash(monkeypatch, tmp_path):
     return bin_dir
 
 
+def _no_trash(path):
+    """A drive no trash takes anything from."""
+    raise TrashPermissionError(path)
+
+
+def _delete_for_good(path):
+    """Windows deleting what it was asked to recycle."""
+    if os.path.isdir(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+    raise DeletedForGood(None, "Windows deleted it for good instead", path)
+
+
 def _delete(shelf_env, ids, **body):
     return shelf_env.owner.post(f"{API}/model-files/delete", json={"ids": ids, **body})
 
@@ -10696,6 +10749,21 @@ def test_a_failed_unlink_keeps_the_rows_that_still_name_the_file(
     )
 
 
+def test_a_file_windows_deleted_for_good_is_not_a_delete_that_did_nothing(
+    shelf_env, real_files, monkeypatch
+):
+    alice = shelf_env.model_ids["alice.safetensors"]
+    monkeypatch.setattr(model_files_routes, "send2trash", _delete_for_good)
+
+    r = _delete(shelf_env, [alice])
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"] == []
+    assert r.json()["files_removed"] == 0, "counted as moved to the Recycle Bin"
+    assert r.json()["refused"] == [{"id": alice, "reason": "deleted_for_good"}]
+    # The rows stay, so the shelf still names what was lost.
+    assert _model_row(shelf_env, alice)["display_name"] == "Alice"
+
+
 def test_a_relpath_that_escapes_its_folder_is_refused_not_unlinked(
     shelf_env, real_files, fake_trash, tmp_path
 ):
@@ -10792,7 +10860,7 @@ def test_a_symlinked_model_loses_the_link_and_not_the_file_it_points_at(
 def test_a_copy_that_fails_after_another_one_went_says_so(
     shelf_env, real_files, monkeypatch, tmp_path
 ):
-    """The one refusal that has already destroyed something.
+    """A refusal that has already destroyed something.
 
     Reporting `delete_failed` here would tell the reader nothing happened while
     one of the model's copies was in fact gone, which is the worst sentence this
@@ -11741,6 +11809,24 @@ def test_merge_keeps_the_rows_when_this_machine_has_no_trash(
     assert _states(shelf_env.server, two_copies.model_id) == {
         1: "present",
         2: "present",
+    }
+
+
+def test_a_copy_windows_deleted_for_good_is_not_listed_as_present(
+    shelf_env, two_copies, monkeypatch
+):
+    monkeypatch.setattr(model_files_routes, "send2trash", _delete_for_good)
+
+    r = _merge(shelf_env, two_copies.model_id, 1, "alice.safetensors")
+    assert r.status_code == 200, r.text
+    assert r.json()["merged"] == []
+    assert r.json()["files_removed"] == 0, "counted as moved to the Recycle Bin"
+    assert r.json()["refused"] == [
+        {"id": two_copies.model_id, "reason": "deleted_for_good"}
+    ]
+    assert _states(shelf_env.server, two_copies.model_id) == {
+        1: "present",
+        2: "removed",
     }
 
 
@@ -13106,6 +13192,36 @@ def test_a_stale_fingerprint_is_a_409_and_removes_nothing(
     missing = shelf_env.owner.post(_REMOVE, json={"path": "old"})
     assert missing.status_code == 400, missing.text
     assert (old_folder / "old").is_dir(), "a removal without a fingerprint went ahead"
+
+
+def test_a_folder_the_trash_refuses_is_kept_and_says_so_in_a_code(
+    shelf_env, old_folder, monkeypatch
+):
+    monkeypatch.setattr(model_files_routes, "send2trash", _no_trash)
+    r = shelf_env.owner.post(
+        _REMOVE,
+        json={"path": "old", "expect": _plan_removal(shelf_env)["fingerprint"]},
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {
+        "code": "trash_unavailable",
+        "message": f"{TRASH_REFUSED}, so nothing was removed.",
+    }
+    assert (old_folder / "old" / "lost.safetensors").exists()
+
+
+def test_a_folder_windows_deleted_for_good_is_said_to_be_gone(
+    shelf_env, old_folder, monkeypatch
+):
+    monkeypatch.setattr(model_files_routes, "send2trash", _delete_for_good)
+    r = shelf_env.owner.post(
+        _REMOVE,
+        json={"path": "old", "expect": _plan_removal(shelf_env)["fingerprint"]},
+    )
+    assert r.status_code == 500, r.text
+    assert r.json()["detail"] == (
+        f"Could not move 'old' to the {TRASH_NAME}: Windows deleted it for good instead"
+    )
 
 
 @pytest.mark.parametrize(

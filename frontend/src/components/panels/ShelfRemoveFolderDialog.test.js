@@ -13,6 +13,7 @@ vi.mock("../../api/modelFolders", async (importOriginal) => ({
 }));
 
 import ShelfRemoveFolderDialog from "./ShelfRemoveFolderDialog.vue";
+import { startFolderRemove } from "../../composables/useModelFolderRemove";
 import { useModelFoldersStore } from "../../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 
@@ -44,6 +45,18 @@ const BREAKS = {
   workflows: [{ id: "manual:w", name: "Portraits", models: ["lost.safetensors"] }],
 };
 const DONE = { files_removed: 2, removed_models: [7], permanent: false, trash_name: "Trash" };
+
+const NO_TRASH = {
+  response: {
+    status: 409,
+    data: {
+      detail: {
+        code: "trash_unavailable",
+        message: "This drive has no Trash PixlStash can use, so nothing was removed.",
+      },
+    },
+  },
+};
 
 const AppDialogStub = {
   props: ["open"],
@@ -225,6 +238,54 @@ describe("ShelfRemoveFolderDialog", () => {
     await flushPromises();
     expect(removals().map(([, body]) => body.expect)).toEqual(["fp-1", "fp-2"]);
     expect(wrapper.emitted("close")).toBeTruthy();
+  });
+
+  it.each([
+    ["something uses its models", BREAKS],
+    ["nothing uses its models", NO_BREAKS],
+  ])("offers the permanent delete, name typed, where no trash takes it and %s", async (_, breaks) => {
+    removeModelFolderDir.mockImplementation(async (id, { permanent }) => {
+      if (permanent) return DONE;
+      throw NO_TRASH;
+    });
+    mountDialog(plan({ breaks }));
+    if (breaks === BREAKS) await nameField().setValue("old");
+    await confirmButton().trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("close")).toBeFalsy();
+    expect(wrapper.find('[role="alert"]').text()).toBe(
+      "This drive has no Trash PixlStash can use, so nothing was removed. You can delete it permanently instead.",
+    );
+    expect(wrapper.text()).toContain("Deleted permanently");
+    expect(wrapper.text()).not.toContain("Goes to the");
+    // The name typed for the trash does not agree to this.
+    expect(nameField().element.value).toBe("");
+    expect(confirmButton().text()).toBe("Permanently delete");
+    expect(confirmButton().attributes("disabled")).toBeDefined();
+
+    await nameField().setValue("old");
+    await confirmButton().trigger("click");
+    await flushPromises();
+    expect(removals().map(([, body]) => body.permanent)).toEqual([false, true]);
+    expect(wrapper.emitted("close")).toBeTruthy();
+  });
+
+  it("asks before an empty folder no trash takes is deleted for good", async () => {
+    const empty = plan({ file_count: 0, bytes: 0, files: [], models: [], copies: [] });
+    removeModelFolderDir.mockImplementation(async (id, { dryRun, permanent }) => {
+      if (dryRun) return empty;
+      if (permanent) return DONE;
+      throw NO_TRASH;
+    });
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
+    await startFolderRemove(SOURCE);
+    expect(ask.mock.calls[0][0]).toContain("the empty folder “old”");
+    expect(removals().map(([, body]) => body.permanent)).toEqual([false]);
+
+    ask.mockReturnValueOnce(true);
+    await startFolderRemove(SOURCE);
+    expect(removals().map(([, body]) => body.permanent)).toEqual([false, false, true]);
+    ask.mockRestore();
   });
 
   it("cannot be dismissed while the removal is running", async () => {

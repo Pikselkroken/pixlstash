@@ -47,10 +47,8 @@ import sys
 import tempfile
 from typing import Optional
 
-import send2trash as send2trash_package
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from send2trash import send2trash
 
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -59,6 +57,7 @@ from pixlstash.routes import comfyui as comfyui_routes
 from pixlstash.routes.model_folders import register_model_folder
 from pixlstash.services import e2e_workflow_seed, workflow_inbox
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
+from pixlstash.utils.trash import send2trash
 
 logger = get_logger(__name__)
 
@@ -261,9 +260,9 @@ def isolate_e2e_data(path: str) -> None:
         # A folder per file, so two files of one name both keep theirs.
         shutil.move(os.fspath(target), tempfile.mkdtemp(dir=trash))
 
-    # Every module that already bound the real one, not a list of them, and
-    # the package itself, so a module imported later binds the fake too.
-    send2trash_package.send2trash = fake_trash
+    # Every module that already bound the real one, not a list of them.
+    # `utils/trash.py` is among them, so a module imported later binds the
+    # fake too.
     for name, module in list(sys.modules.items()):
         if name.startswith("pixlstash") and (
             getattr(module, "send2trash", None) is send2trash

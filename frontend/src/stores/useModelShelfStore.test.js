@@ -2443,6 +2443,68 @@ describe("deleting from disk", () => {
     );
   });
 
+  it("offers what the trash did not take for a permanent delete", async () => {
+    const store = useModelShelfStore();
+    store.rows = [adapter({ id: 1 }), adapter({ id: 2 })];
+    store.toggleSelected(1);
+    store.toggleSelected(2);
+    listAdapters.mockResolvedValue([]);
+    const receipts = [];
+    const ask = vi.spyOn(window, "confirm").mockImplementation(() => {
+      receipts.push(useNoticeStore().notices.at(-1).text);
+      return true;
+    });
+    deleteModels.mockReset();
+    deleteModels
+      .mockResolvedValueOnce({
+        deleted: [1],
+        files_removed: 1,
+        permanent: false,
+        trash_name: "Recycle Bin",
+        refused: [{ id: 2, reason: "trash_unavailable" }],
+      })
+      .mockResolvedValueOnce({
+        deleted: [2],
+        files_removed: 1,
+        permanent: true,
+        refused: [],
+      });
+
+    expect(await store.deleteSelected()).toBe(true);
+    // What did go is said before the question, and only the rest is asked about.
+    expect(receipts).toEqual(["Moved 1 model to the Recycle Bin."]);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][0]).toContain("too big for it");
+    expect(deleteModels.mock.calls).toEqual([
+      [[1, 2], { permanent: false }],
+      [[2], { permanent: true }],
+    ]);
+    expect(useNoticeStore().notices.at(-1).text).toContain("Permanently deleted");
+    ask.mockRestore();
+  });
+
+  it("deletes nothing for good when that offer is declined", async () => {
+    const store = useModelShelfStore();
+    store.rows = [adapter({ id: 1 })];
+    store.toggleSelected(1);
+    listAdapters.mockResolvedValue([]);
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    deleteModels.mockReset();
+    deleteModels.mockResolvedValue({
+      deleted: [],
+      files_removed: 0,
+      permanent: false,
+      refused: [{ id: 1, reason: "trash_unavailable" }],
+    });
+
+    await store.deleteSelected();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(deleteModels).toHaveBeenCalledTimes(1);
+    // The question already said the file is still there.
+    expect(useNoticeStore().notices).toEqual([]);
+    ask.mockRestore();
+  });
+
   it("offers Undo for a trash delete, and Redo deletes what came back", async () => {
     const store = useModelShelfStore();
     const operations = useOperationStore();
@@ -2523,7 +2585,7 @@ describe("deleteReceipt", () => {
   });
 
   it("says plainly when a model lost copies before the delete failed", () => {
-    // The one refusal that has already destroyed something.
+    // A refusal that has already destroyed something.
     const text = deleteReceipt(
       0,
       [{ id: 1, reason: "partly_deleted" }],
@@ -2532,6 +2594,17 @@ describe("deleteReceipt", () => {
       1,
     );
     expect(text).toContain("lost some of its copies");
+    expect(text).not.toContain("Nothing was deleted");
+  });
+
+  it("says a file is gone when Windows deleted it for good", () => {
+    const refused = [{ id: 1, reason: "deleted_for_good" }];
+    expect(deleteReceipt(0, refused, false, "Recycle Bin", 0)).toBe(
+      "Windows deleted a file of 1 model for good instead of moving it to the Recycle Bin. The shelf still lists the model, so you can see what was lost.",
+    );
+    expect(mergeReceipt(0, refused, false, "Recycle Bin", 0)).toBe(
+      "Windows deleted a spare copy of 1 model for good instead of moving it to the Recycle Bin.",
+    );
   });
 
   it("keeps the refusals apart, because they are acted on differently", () => {
@@ -2551,18 +2624,6 @@ describe("deleteReceipt", () => {
     expect(text).toContain("Moved 1 model to the Trash.");
     expect(text).toContain("not plugged in");
     expect(text).toContain("PixlStash keeps for itself");
-  });
-
-  it("says how to get past a machine with no trash", () => {
-    const text = deleteReceipt(
-      0,
-      [{ id: 1, reason: "trash_unavailable" }],
-      false,
-      "Trash",
-      0,
-    );
-    expect(text).toContain("no Trash this server can reach");
-    expect(text).toContain("Shift");
   });
 
   it("names a failure it does not recognise rather than dropping it", () => {
@@ -2722,6 +2783,48 @@ describe("mergeCopies", () => {
       ]),
     ).toBe(false);
     expect(useNoticeStore().notices.at(-1).level).toBe("error");
+  });
+
+  it("offers spare copies the trash did not take for a permanent delete", async () => {
+    for (const list of [listAdapters, listCheckpoints, listEngines]) {
+      list.mockResolvedValue({ models: [] });
+    }
+    listUnclassified.mockResolvedValue({ models: [] });
+    listSupport.mockResolvedValue({ models: [] });
+    const ask = vi.spyOn(window, "confirm");
+    const refused = {
+      merged: [7],
+      files_removed: 1,
+      permanent: false,
+      trash_name: "Trash",
+      refused: [{ id: 8, reason: "trash_unavailable" }],
+    };
+    const store = useModelShelfStore();
+    const keep = [
+      { model_id: 7, folder_id: 2, relpath: "b.safetensors" },
+      { model_id: 8, folder_id: 2, relpath: "c.safetensors" },
+    ];
+
+    mergeModelCopies.mockReset();
+    mergeModelCopies.mockResolvedValue(refused);
+    ask.mockReturnValueOnce(false);
+    await store.mergeCopies(keep);
+    expect(ask.mock.calls[0][0]).toContain("The copy you chose to keep stays.");
+    expect(mergeModelCopies).toHaveBeenCalledTimes(1);
+
+    mergeModelCopies.mockResolvedValueOnce(refused).mockResolvedValueOnce({
+      merged: [8],
+      files_removed: 1,
+      permanent: true,
+      refused: [],
+    });
+    ask.mockReturnValueOnce(true);
+    await store.mergeCopies(keep);
+    // The keeper the reader chose goes along, or the wrong copy could go.
+    expect(mergeModelCopies).toHaveBeenLastCalledWith([keep[1]], {
+      permanent: true,
+    });
+    ask.mockRestore();
   });
 
   it("makes no call with nothing to merge", async () => {

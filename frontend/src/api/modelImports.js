@@ -78,19 +78,23 @@ export async function importRun({
 }
 
 /**
- * Move one run's folder to the OS trash, which is the undo.
+ * Move one run's folder to the OS trash, which is the undo, or delete it for
+ * good with `permanent`.
  *
  * Refused (409) while a training job may still write into it, or while a move
- * or an import holds the shelf's job slot, so a batch is sequential.
+ * or an import holds the shelf's job slot, so a batch is sequential. Refused as
+ * `trash_unavailable` when the trash does not take it: nothing is gone.
  *
  * @param {number} folderId - the registered output root.
  * @param {string} runName - a run inside it, by name.
+ * @param {{permanent?: boolean}} [options]
  * @returns {Promise<Object>} `{ run_name, trash_name }`.
  */
-export async function trashRun(folderId, runName) {
+export async function trashRun(folderId, runName, { permanent = false } = {}) {
   return unwrap(
     apiClient.delete(
       `/model-folders/${folderId}/runs/${encodeURIComponent(runName)}`,
+      { params: { permanent } },
     ),
   );
 }

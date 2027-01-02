@@ -1997,6 +1997,26 @@ describe("the verbs the bar fires", () => {
     ask.mockRestore();
   });
 
+  it("a delete the server will not do is reported with its reason", async () => {
+    const wrapper = await grid();
+    const store = useWorkflowsStore();
+    store.cards = [card("a", { imported: true, manual: true })];
+    store.selectRange(["a"]);
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const detail = "ComfyUI is saving that workflow, so it was kept.";
+    deleteWorkflow.mockRejectedValueOnce({
+      response: { status: 409, data: { detail } },
+    });
+
+    await bar(wrapper).vm.$emit("delete");
+    await flush();
+    const { useNoticeStore } = await import("../../stores/useNoticeStore");
+    expect(useNoticeStore().notices.at(-1).text).toBe(
+      `None of those workflows could be deleted. ${detail}`,
+    );
+    ask.mockRestore();
+  });
+
   it("the Delete key asks the same question, and only of a manual workflow", async () => {
     const wrapper = await grid();
     const store = useWorkflowsStore();

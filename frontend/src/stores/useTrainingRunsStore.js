@@ -9,6 +9,10 @@ import {
   getTrainingJob,
   listTrainingJobs,
 } from "../api/training";
+import {
+  confirmPermanentDelete,
+  trashRefused,
+} from "../composables/confirmPermanentDelete";
 import { onSessionReset } from "../utils/apiClient";
 import { errorDetail } from "../utils/apiError";
 import { isBusyJob } from "../utils/trainingRuns.js";
@@ -421,6 +425,8 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
    *
    * Sequential because the trash takes the shelf's one job slot, as an import
    * does. Each run is caught on its own, so the receipt names what was left.
+   * Runs the trash did not take are offered for a permanent delete, once for
+   * all of them.
    *
    * @param {Array<Object>} list - cards, as `deletable` holds them.
    */
@@ -428,15 +434,20 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
     const sourceId = source.value?.id ?? null;
     const cleared = [];
     const failed = [];
-    for (const card of list) {
+    const noTrash = [];
+    const clear = async (card, permanent) => {
       try {
         if (card.run) {
           if (sourceId == null) throw new Error("no training folder is set");
-          await trashRun(sourceId, card.run.name);
+          await trashRun(sourceId, card.run.name, { permanent });
         }
       } catch (err) {
-        failed.push(`${card.name} (${errorDetail(err) || err.message || "refused"})`);
-        continue;
+        if (trashRefused(err) && !permanent) noTrash.push(card);
+        else
+          failed.push(
+            `${card.name} (${errorDetail(err) || err.message || "refused"})`,
+          );
+        return;
       }
       if (card.job) {
         try {
@@ -446,25 +457,41 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
           // what is left is a job record that names nothing.
           if (!card.run) {
             failed.push(`${card.name} (${errorDetail(err) || "refused"})`);
-            continue;
+            return;
           }
           console.warn(
-            `Trashed run "${card.run.name}" but could not delete its training job ${card.job.id}:`,
+            `Cleared run "${card.run.name}" but could not delete its training job ${card.job.id}:`,
             err,
           );
         }
       }
       cleared.push(card.name);
+    };
+    for (const card of list) await clear(card, false);
+    if (noTrash.length) {
+      const one = noTrash.length === 1;
+      const agreed = await confirmPermanentDelete({
+        what: one ? `"${noTrash[0].name}"` : `${noTrash.length} training runs`,
+        count: noTrash.length,
+        label: one
+          ? "training run, with its checkpoints and previews"
+          : "training runs, with their checkpoints and previews",
+        stays: "Checkpoints already imported stay on the shelf.",
+      });
+      if (agreed) for (const card of noTrash) await clear(card, true);
     }
     const ok = cleared.length
       ? `Cleared ${cleared.length} ${cleared.length === 1 ? "run" : "runs"}`
       : "Cleared nothing";
-    useNoticeStore().push({
-      level: failed.length ? "warning" : "success",
-      text: failed.length
-        ? `${ok}. Could not clear ${failed.join(", ")}.`
-        : `${ok}.`,
-    });
+    // Nothing to say when every run was offered and kept: the reader chose it.
+    if (cleared.length || failed.length) {
+      useNoticeStore().push({
+        level: failed.length ? "warning" : "success",
+        text: failed.length
+          ? `${ok}. Could not clear ${failed.join(", ")}.`
+          : `${ok}.`,
+      });
+    }
     await reload();
   }
 

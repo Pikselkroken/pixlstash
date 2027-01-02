@@ -44,12 +44,12 @@ wire" is not the argument (recorded against that route on 2026-08-11).
 from __future__ import annotations
 
 import os
+import shutil
 from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
-from send2trash import TrashPermissionError, send2trash
 
 from pixlstash.hub.training_runs import busy_runs
 from pixlstash.pixl_logging import get_logger
@@ -66,6 +66,11 @@ from pixlstash.utils.training_run_folder import (
 from pixlstash.utils.known_base_models import training_base_tile
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.system_utils import TRASH_NAME
+from pixlstash.utils.trash import (
+    TrashPermissionError,
+    send2trash,
+    trash_refused_detail,
+)
 
 logger = get_logger(__name__)
 
@@ -255,6 +260,9 @@ class TrashRunResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     run_name: str
+    permanent: bool = Field(
+        default=False, description="Whether it was deleted for good, as asked."
+    )
     trash_name: str = Field(
         default=TRASH_NAME,
         description="What this machine calls its trash, for the receipt.",
@@ -474,12 +482,22 @@ def create_router(server) -> APIRouter:
             "Checkpoints already imported are shelf copies of their own and stay. "
             "Refused while a training job may still write into the folder "
             "(409), for a name that is not a run in that folder (400 or 404), "
-            "for a symbolic link (409), and on a drive with no trash (409)."
+            "for a symbolic link (409), and when the trash cannot take it (409, "
+            "`detail.code` `trash_unavailable`). `permanent=true` deletes the "
+            "folder instead, and nothing brings it back."
         ),
         tags=["model_shelf"],
         response_model=TrashRunResponse,
     )
-    def trash_run(folder_id: int, run_name: str, request: Request):
+    def trash_run(
+        folder_id: int,
+        run_name: str,
+        request: Request,
+        permanent: bool = Query(
+            default=False,
+            description="Delete the folder for good instead of trashing it.",
+        ),
+    ):
         server.auth.ensure_secure_when_required(request)
         folder = _source_folder(folder_id)
         # One name, joined and contained, as the import takes it.
@@ -564,38 +582,42 @@ def create_router(server) -> APIRouter:
                 ),
             )
         try:
-            send2trash(run_dir)
+            if permanent:
+                shutil.rmtree(run_dir)
+            else:
+                send2trash(run_dir)
         except TrashPermissionError as exc:
             logger.error("Could not move %s to the %s: %s", run_dir, TRASH_NAME, exc)
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    f"This drive has no {TRASH_NAME} PixlStash can use, so "
-                    f"{run_name!r} was left where it is."
-                ),
+                detail=trash_refused_detail(f"so {run_name!r} was left where it is."),
             ) from exc
         except OSError as exc:
             logger.error(
-                "Moving run %s (folder id=%s) to the %s failed: %s",
+                "Removing run %s (folder id=%s, permanent=%s) failed: %s",
                 run_dir,
                 folder_id,
-                TRASH_NAME,
+                permanent,
                 exc,
                 exc_info=True,
             )
+            what = (
+                f"delete all of {run_name!r}"
+                if permanent
+                else f"move {run_name!r} to the {TRASH_NAME}"
+            )
             raise HTTPException(
-                status_code=500,
-                detail=f"Could not remove {run_name!r}: {exc.strerror or exc}",
+                status_code=500, detail=f"Could not {what}: {exc.strerror or exc}"
             ) from exc
         finally:
             SHELF_IO_LOCK.release()
         logger.info(
-            "Moved training run %s (folder id=%s) to the %s.",
+            "Training run %s (folder id=%s) %s.",
             run_dir,
             folder_id,
-            TRASH_NAME,
+            "deleted for good" if permanent else f"moved to the {TRASH_NAME}",
         )
-        return TrashRunResponse(run_name=run_name)
+        return TrashRunResponse(run_name=run_name, permanent=permanent)
 
     @router.get(
         "/model-folders/{folder_id}/runs/{run_name}/samples/{filename}",

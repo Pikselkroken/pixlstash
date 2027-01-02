@@ -381,6 +381,47 @@ describe("deleteSelected", () => {
     // The pill counts what is still there, not the deleted card.
     expect(store.selectedKeys).toEqual(["the-stack"]);
   });
+
+  it("offers what the trash did not take for a permanent delete, once", async () => {
+    const store = useWorkflowsStore();
+    await store.fetchCards();
+    const ask = vi.spyOn(window, "confirm");
+    deleteWorkflow.mockReset();
+    deleteWorkflow.mockImplementation(async (id, { permanent = false } = {}) => {
+      if (permanent || id === "few-but-loved") return { deleted: id };
+      throw {
+        response: {
+          status: 409,
+          data: { detail: { code: "trash_unavailable", message: "No trash." } },
+        },
+      };
+    });
+    const permanentDeletes = () =>
+      deleteWorkflow.mock.calls.filter(([, o]) => o?.permanent).map(([id]) => id);
+
+    store.selectRange(["few-but-loved", "workhorse", "the-stack"]);
+    ask.mockReturnValueOnce(false);
+    expect(await store.deleteSelected()).toMatchObject({
+      done: 1,
+      refused: 0,
+      kept: 2,
+    });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][0]).toContain("2 workflows");
+    expect(permanentDeletes()).toEqual([]);
+    // What was kept stays selected: the reader may want something else done.
+    expect(store.selectedKeys).toEqual(["workhorse", "the-stack"]);
+
+    ask.mockReturnValueOnce(true);
+    expect(await store.deleteSelected()).toMatchObject({
+      done: 2,
+      refused: 0,
+      kept: 0,
+    });
+    expect(permanentDeletes()).toEqual(["workhorse", "the-stack"]);
+    expect(store.selectedKeys).toEqual([]);
+    ask.mockRestore();
+  });
 });
 
 describe("the Checkpoint filter", () => {

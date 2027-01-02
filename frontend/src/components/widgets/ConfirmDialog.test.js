@@ -77,6 +77,31 @@ describe("ConfirmDialog", () => {
     wrapper.unmount();
   });
 
+  it("starts on Cancel and ignores Enter where the request says so", async () => {
+    const wrapper = mount(ConfirmDialog, { attachTo: document.body });
+    const pending = useConfirm().confirm({
+      message: "Delete for good?",
+      cancelLabel: "Keep it",
+      danger: true,
+      enterConfirms: false,
+    });
+    const answered = vi.fn();
+    pending.then(answered);
+    await settle();
+    const [cancel, confirm] = wrapper.findAll("button").slice(-2);
+    expect(document.activeElement).toBe(cancel.element);
+    expect(confirm.find("kbd").exists()).toBe(false);
+
+    await wrapper.find(".confirm-dialog__message").trigger("keydown", {
+      key: "Enter",
+    });
+    await settle();
+    expect(answered).not.toHaveBeenCalled();
+    await confirm.trigger("click");
+    await expect(pending).resolves.toBe(true);
+    wrapper.unmount();
+  });
+
   it("Escape cancels and returns focus to the invoking control", async () => {
     const trigger = document.createElement("button");
     document.body.append(trigger);

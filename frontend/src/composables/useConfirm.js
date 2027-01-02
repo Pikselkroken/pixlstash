@@ -36,6 +36,9 @@ function normalizeOptions(options) {
     confirmLabel: o.confirmLabel ?? "Confirm",
     cancelLabel: o.cancelLabel ?? "Cancel",
     danger: Boolean(o.danger),
+    // False when Enter must not say yes: Cancel holds the focus instead, and
+    // only a press on the confirm button itself confirms.
+    enterConfirms: o.enterConfirms ?? true,
     // When set, the host shows a "Don't show this again" checkbox and calls
     // this once if the user confirms with it ticked.
     onDontShowAgain:
@@ -52,8 +55,8 @@ export function useConfirm() {
   /**
    * Ask the user to confirm. Resolves true (confirmed) / false (cancelled).
    * @param {string|Object} options - message string, or { title, message,
-   *   warning, loss, confirmLabel, cancelLabel, danger, onDontShowAgain,
-   *   dontShowAgainLabel }.
+   *   warning, loss, confirmLabel, cancelLabel, danger, enterConfirms,
+   *   onDontShowAgain, dontShowAgainLabel }.
    * @returns {Promise<boolean>}
    */
   function confirm(options) {

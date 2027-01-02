@@ -1705,7 +1705,9 @@ describe("deleting runs", () => {
     expect(wrapper.find("[data-testid='tr-pill-delete']").exists()).toBe(true);
     await item.trigger("click");
     await settle(wrapper);
-    expect(trashRun).toHaveBeenCalledWith(1, "Clementine");
+    expect(trashRun).toHaveBeenCalledWith(1, "Clementine", {
+      permanent: false,
+    });
   });
 
   it("removes the job a run was trained with, after its folder", async () => {
@@ -1727,7 +1729,9 @@ describe("deleting runs", () => {
     await tick(wrapper, "Clementine");
     await del(wrapper);
     await settle(wrapper);
-    expect(trashRun).toHaveBeenCalledWith(1, "Clementine_abcd1234");
+    expect(trashRun).toHaveBeenCalledWith(1, "Clementine_abcd1234", {
+      permanent: false,
+    });
     expect(deleteTrainingJob).toHaveBeenCalledWith(7);
     expect(order).toEqual(["trash", "job"]);
   });
@@ -1745,7 +1749,7 @@ describe("deleting runs", () => {
       },
     ]);
     trashRun.mockRejectedValue({
-      response: { status: 409, data: { detail: "No trash on that drive" } },
+      response: { status: 409, data: { detail: "An import is using it" } },
     });
     const wrapper = await openWith([run("Clementine_abcd1234")]);
     await tick(wrapper, "Clementine");
@@ -1754,7 +1758,55 @@ describe("deleting runs", () => {
     expect(deleteTrainingJob).not.toHaveBeenCalled();
     const notice = useNoticeStore().notices.at(-1);
     expect(notice.level).toBe("warning");
-    expect(notice.text).toContain("No trash on that drive");
+    expect(notice.text).toContain("An import is using it");
+  });
+
+  it("offers runs the trash did not take for a permanent delete, once", async () => {
+    const job = (id, name) => ({
+      id,
+      uuid: `abcd123${id}ef`,
+      name,
+      status: "completed",
+      completed_at: "2026-10-26T09:00:00+00:00",
+      run_name: `${name}_abcd123${id}`,
+    });
+    listTrainingJobs.mockResolvedValue([job(7, "Clementine"), job(8, "Olive")]);
+    trashRun.mockImplementation(async (folder, name, { permanent }) => {
+      if (permanent) return;
+      throw {
+        response: {
+          status: 409,
+          data: { detail: { code: "trash_unavailable", message: "No trash." } },
+        },
+      };
+    });
+    const ask = confirmSpy();
+    const wrapper = await openWith([
+      run("Clementine_abcd1237"),
+      run("Olive_abcd1238"),
+    ]);
+    await tick(wrapper, "Clementine");
+    await tick(wrapper, "Olive");
+
+    // Kept: the delete was agreed to, the permanent one was not.
+    ask.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    await del(wrapper);
+    await settle(wrapper);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask.mock.calls[1][0]).toContain("2 training runs");
+    expect(trashRun.mock.calls.some(([, , o]) => o.permanent)).toBe(false);
+    expect(deleteTrainingJob).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices).toEqual([]);
+
+    trashRun.mockClear();
+    ask.mockReturnValue(true);
+    await del(wrapper);
+    await settle(wrapper);
+    expect(
+      trashRun.mock.calls.filter(([, , o]) => o.permanent).map(([, name]) => name),
+    ).toEqual(["Clementine_abcd1237", "Olive_abcd1238"]);
+    expect(deleteTrainingJob.mock.calls.map(([id]) => id)).toEqual([7, 8]);
+    expect(useNoticeStore().notices.at(-1).text).toBe("Cleared 2 runs.");
   });
 
   it("deletes only the record of a run that never made a folder", async () => {
