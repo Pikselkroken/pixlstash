@@ -434,10 +434,19 @@ class TestTagShortcuts:
         url = f"{API}/users/me/config"
         response = client.patch(
             url,
-            json={"tag_shortcuts": [[" cat ", "", "Dog", "dog", "cat"], ["bird"]]},
+            json={
+                "tag_shortcuts": [
+                    [" cat ", "", "Dog", "dog", "cat"],
+                    # The frontend's fold keeps these apart; so does the server.
+                    ["Straße", "STRASSE"],
+                ]
+            },
         )
         assert response.status_code == 200, response.text
-        assert client.get(url).json()["tag_shortcuts"] == [["cat", "Dog"], ["bird"]]
+        assert client.get(url).json()["tag_shortcuts"] == [
+            ["cat", "Dog"],
+            ["Straße", "STRASSE"],
+        ]
         client.patch(url, json={"tag_shortcuts": [[], []]})
 
     def test_a_key_with_one_tag_is_stored_in_the_shape_older_builds_read(self, server):

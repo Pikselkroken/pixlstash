@@ -73,6 +73,8 @@ def validate(tags) -> list[list[str]]:
         if not isinstance(key, list) or not all(isinstance(tag, str) for tag in key):
             raise ValueError("A key in tag_shortcuts must be a tag or a list of tags")
         kept = []
+        # lower(), not casefold(): the same fold as the frontend's toLowerCase.
+        seen = set()
         for tag in (tag.strip() for tag in key):
             if len(tag) > MAX_TAG_LENGTH:
                 raise ValueError(
@@ -80,12 +82,14 @@ def validate(tags) -> list[list[str]]:
                 )
             if is_tag_sentinel(tag):
                 raise ValueError("tag_shortcuts cannot hold an internal marker tag")
-            if tag and tag.casefold() not in {k.casefold() for k in kept}:
+            if tag and tag.lower() not in seen:
+                seen.add(tag.lower())
                 kept.append(tag)
-        if len(kept) > MAX_TAGS_PER_KEY:
-            raise ValueError(
-                f"A key in tag_shortcuts can hold at most {MAX_TAGS_PER_KEY} tags"
-            )
+                # Checked as it grows, so a huge list is refused early.
+                if len(kept) > MAX_TAGS_PER_KEY:
+                    raise ValueError(
+                        f"A key in tag_shortcuts can hold at most {MAX_TAGS_PER_KEY} tags"
+                    )
         keys.append(kept)
     return keys
 
