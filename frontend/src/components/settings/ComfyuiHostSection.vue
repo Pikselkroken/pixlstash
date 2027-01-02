@@ -25,6 +25,10 @@ import ComfyuiLinkDialog from "./ComfyuiLinkDialog.vue";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsUpstream from "./SettingsUpstream.vue";
 import { errorMessage } from "../../utils/apiError";
+import {
+  COMFYUI_HOST_HINT,
+  splitComfyuiAddress,
+} from "../../utils/comfyuiAddress";
 import { useComfyCloudStore } from "../../stores/useComfyCloudStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 
@@ -163,13 +167,21 @@ function useAnotherAddress() {
 
 async function connectAddress() {
   formError.value = "";
-  // Typed with or without brackets; wrapped once below.
-  const h = host.value.trim().replace(/^\[(.*)\]$/, "$1");
-  const p = Number(String(port.value).trim());
-  if (!h) {
+  if (!host.value.trim()) {
     formError.value = "Enter the host ComfyUI runs on.";
     return;
   }
+  const typed = splitComfyuiAddress(host.value);
+  if (!typed) {
+    formError.value = COMFYUI_HOST_HINT;
+    return;
+  }
+  // A pasted address fills the other two fields, so they show what is tried.
+  const h = typed.host;
+  host.value = h;
+  if (typed.scheme) scheme.value = typed.scheme;
+  if (typed.port) port.value = typed.port;
+  const p = Number(String(port.value).trim());
   if (!Number.isInteger(p) || p < 1 || p > 65535) {
     formError.value = "Port must be between 1 and 65535.";
     return;

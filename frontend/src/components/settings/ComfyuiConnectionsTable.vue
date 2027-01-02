@@ -27,6 +27,10 @@ import { patchUserConfig } from "../../api/config";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { errorMessage } from "../../utils/apiError";
+import {
+  COMFYUI_HOST_HINT,
+  splitComfyuiAddress,
+} from "../../utils/comfyuiAddress";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { formatUserDay } from "../../utils/utils";
 import { withRef } from "../../utils/withRef.js";
@@ -260,12 +264,21 @@ async function saveName(row) {
 async function saveAddress(row) {
   if (saving.value) return;
   editError.value = "";
-  const h = host.value.trim().replace(/^\[(.*)\]$/, "$1");
-  const p = Number(String(port.value).trim());
-  if (!h) {
+  if (!host.value.trim()) {
     editError.value = "Enter the host ComfyUI runs on.";
     return;
   }
+  const typed = splitComfyuiAddress(host.value);
+  if (!typed) {
+    editError.value = COMFYUI_HOST_HINT;
+    return;
+  }
+  // A pasted address fills the other two fields, so they show what is tried.
+  const h = typed.host;
+  host.value = h;
+  if (typed.scheme) scheme.value = typed.scheme;
+  if (typed.port) port.value = typed.port;
+  const p = Number(String(port.value).trim());
   if (!Number.isInteger(p) || p < 1 || p > 65535) {
     editError.value = "Port must be between 1 and 65535.";
     return;

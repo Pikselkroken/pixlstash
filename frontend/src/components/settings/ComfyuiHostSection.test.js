@@ -230,6 +230,34 @@ describe("connecting ComfyUI", () => {
     expect(config.patchUserConfig).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["http://192.0.2.20", "http://192.0.2.20:8188/"],
+    ["127.0.0.1:8189", "http://127.0.0.1:8189/"],
+    ["http://127.0.0.1:80/", "http://127.0.0.1:80/"],
+    ["http://127.0.0.1:8189/#open-graph-id", "http://127.0.0.1:8189/"],
+    ["HTTPS://comfy.example.com:8443/", "https://comfy.example.com:8443/"],
+    ["http://[2001:db8::7]:8189", "http://[2001:db8::7]:8189/"],
+    ["2001:db8::7", "http://[2001:db8::7]:8188/"],
+  ])("takes %s in the Host box", async (typed, probed) => {
+    probeAnswers({ [probed]: probed });
+    const wrapper = await mountPane();
+    await fillAddress(wrapper, { host: typed, port: "8188" });
+    expect(config.patchUserConfig).toHaveBeenCalledWith({ comfyui_url: probed });
+  });
+
+  it("asks for a host when the box holds something else", async () => {
+    probeAnswers({});
+    const wrapper = await mountPane();
+    const before = comfyui.probeComfyui.mock.calls.length;
+    for (const host of ["https://comfy.example.com/comfyui", "my pc"]) {
+      await fillAddress(wrapper, { host, port: "8188" });
+      expect(byTestId(wrapper, "comfyui-address-error").text()).toContain(
+        "Enter a host",
+      );
+    }
+    expect(comfyui.probeComfyui.mock.calls.length).toBe(before);
+  });
+
   it("round-trips https: probed and saved as https", async () => {
     probeAnswers({ "https://comfy.example.com:443/": "https://comfy.example.com/" });
     const wrapper = await mountPane();

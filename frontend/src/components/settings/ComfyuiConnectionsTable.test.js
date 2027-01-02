@@ -343,6 +343,22 @@ describe("rename and edit address, in place", () => {
     wrapper.unmount();
   });
 
+  it("takes a whole address in the host box and fills the port from it", async () => {
+    comfyui.probeComfyui.mockResolvedValue({ reachable: false, detail: "No answer" });
+    const wrapper = mountTable();
+    await menuItem(wrapper, "box", "edit-address").trigger("click");
+    const host = byTestId(wrapper, "comfyui-edit-host").find("input");
+    await host.setValue("https://192.0.2.21:8443");
+    await byTestId(wrapper, "comfyui-edit-save").trigger("click");
+    await flushPromises();
+    expect(comfyui.probeComfyui).toHaveBeenCalledWith("https://192.0.2.21:8443/");
+    expect(host.element.value).toBe("192.0.2.21");
+    expect(byTestId(wrapper, "comfyui-edit-port").find("input").element.value).toBe(
+      "8443",
+    );
+    wrapper.unmount();
+  });
+
   it("an unlinked row moves with no Link dialog", async () => {
     const moved = "http://192.0.2.21:8188/";
     comfyui.probeComfyui.mockResolvedValue({ reachable: true, url: moved });

@@ -1,0 +1,1 @@
+- Fixed: the ComfyUI host box in Settings now takes a whole address, such as `http://127.0.0.1:8188`. It used to answer "Invalid IPv6 URL".
