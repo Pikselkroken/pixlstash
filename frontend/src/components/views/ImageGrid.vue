@@ -4863,79 +4863,6 @@ async function runKeepCoverOnly() {
 // next one, so two in flight over the same picture lose a turn between them.
 let rotateQueue = Promise.resolve();
 
-/**
- * Re-read these cards' thumbnail URLs from the server.
- *
- * The card's `?v=` token is the server's, and it moves when the bitmap does -
- * but only if the client actually asks for it again. This is the AWAITED way to
- * ask, for a named set of cards, which is what a rotate needs: it has to settle
- * before the receipt narrates the turn.
- *
- * `fetchThumbnailsBatch` now also applies the server's URL over its own
- * `?v=<imported_at>` pre-fill, so `refreshGridImage`'s trailing batch would
- * eventually repair these tiles too - but it fires that batch un-awaited, and
- * "eventually" is not something a caller can sequence against.
- *
- * Taking the server's URL verbatim - never stamping a buster here - is what
- * keeps the token a server contract rather than a mirror of one. Its shape
- * (`?v=<W>x<H>` plus an `o<orientation>` suffix once a picture has been turned)
- * is deliberately not parsed here for the same reason.
- *
- * @param {Array<number|string>} pictureIds
- * @returns {Promise<void>}
- */
-async function refreshThumbnailUrls(pictureIds) {
-  const ids = [
-    ...new Set(
-      (Array.isArray(pictureIds) ? pictureIds : [])
-        .map((id) => getPictureId(id))
-        .filter((id) => id !== null),
-    ),
-  ];
-  if (!ids.length) return;
-  let thumbData;
-  try {
-    thumbData = await getThumbnails(ids);
-  } catch (e) {
-    console.error(
-      `refreshThumbnailUrls: could not re-read the thumbnails of pictures ` +
-        `[${ids.join(", ")}]; their tiles keep the bitmap they last painted`,
-      e,
-    );
-    return;
-  }
-  const next = allGridImages.value.slice();
-  let changed = false;
-  for (let i = 0; i < next.length; i++) {
-    const img = next[i];
-    if (!img || img.id == null) continue;
-    const record = thumbData?.[getPictureId(img.id)];
-    const url = record?.thumbnail;
-    if (!url) continue;
-    const absolute = appendShareToken(
-      url.startsWith("http") ? url : `${props.backendUrl}${url}`,
-    );
-    if (absolute === img.thumbnail) continue;
-    // The server's answer is taken VERBATIM, null included. A rotate NULLs the
-    // stored dimensions to re-queue the bitmap, and those are the dimensions of
-    // the bitmap that is now sideways: keeping them (the old `|| img.…`
-    // fallback) held the tile in its pre-rotate shape until the regeneration
-    // sweep landed, and then it jumped. Absent, `displayedAspectRatio` falls
-    // through to the raw dimensions and turns them by the orientation, which is
-    // the shape the regenerated bitmap will have.
-    const width = Number(record.thumbnail_width);
-    const height = Number(record.thumbnail_height);
-    next[i] = {
-      ...img,
-      thumbnail: absolute,
-      thumbnail_width: width > 0 ? width : null,
-      thumbnail_height: height > 0 ? height : null,
-    };
-    changed = true;
-  }
-  if (changed) allGridImages.value = next;
-}
-
 // Pictures whose rotate is in flight, and which way they are turning. Drives the
 // tile's in-flight overlay; the icon names the DIRECTION rather than showing a
 // generic spinner, because the gesture is unconfirmed and instant-looking and
@@ -10005,11 +9932,6 @@ defineExpose({
   refreshStackFacets,
   // The set tabs' reconcile, for the same reason: `set_ids` is a listing value.
   refreshSetIds,
-  // Same shape, different value: a card's thumbnail URL comes from the batch
-  // thumbnail endpoint and is absent from /metadata, so refreshGridImage alone
-  // cannot repair a tile whose FILE changed (an in-place rotate, or an undo of
-  // one arriving over the socket).
-  refreshThumbnailUrls,
   // A bytes change (an in-place rotate, or an undo/redo of one over the socket)
   // moves the tile's shape and its bitmap from two different reads. This lands
   // them as one visual change; nothing that reacts to `pixels` should be doing

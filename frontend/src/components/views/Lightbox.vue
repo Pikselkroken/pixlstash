@@ -5359,10 +5359,11 @@ watch(open, (value) => {
   revealInFilmstrip();
 });
 
-// Picture id -> the batch read's thumbnail URL, for filmstrip items that came
-// without one (stack members read here, rows the grid has not drawn); null
-// while the read is out. The read's `?v=` moves when a thumbnail is rebuilt,
-// which a plain URL the browser keeps for an hour would not show.
+// Picture id -> the batch read's answer (thumbnail URL, penalised tags), for
+// filmstrip items that came without a thumbnail (stack members read here, rows
+// the grid has not drawn); null while the read is out. The read's `?v=` moves
+// when a thumbnail is rebuilt, which a plain URL the browser keeps for an hour
+// would not show.
 const filmstripThumbs = ref(new Map());
 
 // A picture whose thumbnail was rebuilt while this Lightbox stays open (the
@@ -5404,10 +5405,14 @@ const filmstripCanvasData = computed(() => {
       : false;
 
     // Pre-compute all display fields for LightboxFilmstrip
+    const drawn = item.thumbnail
+      ? item
+      : filmstripThumbs.value.get(String(item.id));
+    const penalisedTags = Array.isArray(drawn?.penalised_tags)
+      ? drawn.penalised_tags
+      : [];
     const thumbSrc = (() => {
-      const thumbnail = String(
-        item.thumbnail || filmstripThumbs.value.get(String(item.id)) || "",
-      );
+      const thumbnail = String(drawn?.thumbnail || "");
       if (!thumbnail) return "";
       if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
       if (thumbnail.startsWith("/")) {
@@ -5445,16 +5450,10 @@ const filmstripCanvasData = computed(() => {
         return count <= 1 ? "" : `Stack of ${count} images`;
       })(),
       problemBadgeVisible:
-        showProblemIcon.value &&
-        !!thumbSrc &&
-        Array.isArray(item?.penalised_tags) &&
-        item.penalised_tags.length > 0,
-      problemTitle: (() => {
-        const tags = Array.isArray(item?.penalised_tags)
-          ? item.penalised_tags
-          : [];
-        return tags.length ? `Penalised tags: ${tags.join(", ")}` : "";
-      })(),
+        showProblemIcon.value && !!thumbSrc && penalisedTags.length > 0,
+      problemTitle: penalisedTags.length
+        ? `Penalised tags: ${penalisedTags.join(", ")}`
+        : "",
       stackIconStyle: stackTint ? { color: stackTint } : {},
       stackTileStyle,
       onStackMat: isStackExpanded && stackHue !== null,
@@ -5497,7 +5496,9 @@ watch(
         for (const id of ids) {
           thumbs.set(
             id,
-            answer[id]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`,
+            answer[id]?.thumbnail
+              ? answer[id]
+              : { thumbnail: `/pictures/thumbnails/${id}.webp` },
           );
         }
       });

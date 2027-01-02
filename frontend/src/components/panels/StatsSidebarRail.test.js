@@ -460,6 +460,29 @@ describe("the view's stats", () => {
   });
 });
 
+describe("a reopened live stream", () => {
+  it("reads the open rail's stats and its one picture again", async () => {
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    getPictureStats.mockClear();
+    getPictureMetadata.mockClear();
+    useWsStore().wsResync = { key: 1 };
+    await flush();
+    expect(getPictureStats).toHaveBeenCalledTimes(1);
+    expect(getPictureMetadata.mock.calls.map(([id]) => id)).toEqual([7]);
+  });
+
+  it("reads nothing for a shut rail without a picture", async () => {
+    useSidebarStore().statsOpen = false;
+    mountRail();
+    await flush();
+    useWsStore().wsResync = { key: 1 };
+    await flush();
+    expect(getPictureStats).not.toHaveBeenCalled();
+    expect(getPictureMetadata).not.toHaveBeenCalled();
+  });
+});
+
 describe("a refresh's section read", () => {
   const coocSection = () =>
     useSectionCollapse("cooccurrences", { scope: "rail" });

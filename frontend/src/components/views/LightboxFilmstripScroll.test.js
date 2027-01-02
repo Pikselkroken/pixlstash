@@ -513,6 +513,44 @@ describe("Lightbox filmstrip thumbnails", () => {
     );
   });
 
+  it("shows the problem badge on a picture the grid has not drawn", async () => {
+    apiClient.post.mockImplementation(async (url, body) => ({
+      data: Object.fromEntries(
+        body.ids.map((id) => [
+          id,
+          {
+            thumbnail: `/pictures/thumbnails/${id}.webp?v=r1`,
+            penalised_tags: id === "2" ? ["blurry"] : [],
+          },
+        ]),
+      ),
+    }));
+    const wrapper = await openLightboxOn(1, [
+      {
+        id: 1,
+        tags: [],
+        thumbnail: "/pictures/thumbnails/1.webp?v=g1",
+        penalised_tags: ["watermark"],
+      },
+      // As the grid keeps a row it has not drawn.
+      { id: 2, tags: [], thumbnail: null, penalised_tags: [] },
+      { id: 3, tags: [], thumbnail: null, penalised_tags: [] },
+    ]);
+    await flush();
+    const badges = () =>
+      strip(wrapper)
+        .props("items")
+        .map((item) => (item.problemBadgeVisible ? item.problemTitle : null));
+    expect(badges()).toEqual([
+      "Penalised tags: watermark",
+      "Penalised tags: blurry",
+      null,
+    ]);
+
+    await wrapper.setProps({ showProblemIcon: false });
+    expect(badges()).toEqual([null, null, null]);
+  });
+
   it("reads a thumb again when the grid says it was rebuilt, without a close", async () => {
     version = "r1";
     apiClient.post.mockImplementation(thumbsAnswer);
