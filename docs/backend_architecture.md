@@ -10416,7 +10416,19 @@ the file through the unfiled folder on its way to the right one.
 `LayoutMoveFinder` → `LayoutMoveTask` plans the whole batch, **logs the count
 before executing it**, moves, and records one `pictures.layout.move` operation
 so the batch is one Ctrl+Z. Per picture the order is: claim the destination,
-drop the source name, carry the thumbnail and sidecars, write the row.
+drop the source name, carry the thumbnail and sidecars, write the row. The XMP
+files other photo programs keep beside a picture are sidecars here too
+(`xmp_sidecars` in `caption_file_utils.py`, also used by the reference-folder
+move). They go last, when every picture of the batch has its new name, because
+`photo.xmp` stays where it could be about two files. No row names them, so the
+operation records which ones travelled (`FACET_XMP_FILES`, added by
+`add_xmp_files`).
+
+A caption file no row names travels the same way, under the same rules and in
+the same facet. The scan of the library folder records `tags_file` and
+`description_file` only while caption sync is on, and it is off by default. The
+move does not record them either, so turning sync on later still reads them as
+new files.
 
 - **The claim is `publish_no_clobber`** — the model shelf's single-syscall
   primitive — so a name that appeared since the plan was made is refused rather
@@ -10462,6 +10474,8 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   cannot see.
 
 Undo is `FACET_LOCATION` on the operation log, applied by `restore_location`.
+An undo or a redo takes the XMP files in `FACET_XMP_FILES` with the picture and
+leaves any other where it is.
 Like the orientation facet it is **absolute, not a delta** — the recorded value
 is a path, so applying it twice is a no-op and a file something else has since
 moved converges instead of drifting — and it makes every one of the refusals

@@ -44,8 +44,10 @@ from pixlstash.services.operation_log_service import (
     apply_state_in_session,
     capture_state_in_session,
     record_operation_in_session,
+    redo_in_session,
     undo_in_session,
 )
+from pixlstash.utils.caption_file_utils import xmp_sidecars
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
@@ -911,6 +913,226 @@ def test_undo_puts_the_file_back(library):
     )
     picture = session.get(Picture, library["picture_id"])
     assert picture.file_path == "2024 Shoots/Mira/2026-08/0412.png"
+
+
+XMP_FILES = ["0412.png.xmp", "0412.xmp"]
+
+
+def _write_xmp_files(folder):
+    for name in XMP_FILES:
+        with open(os.path.join(folder, name), "w") as handle:
+            handle.write(name)
+
+
+def _move_the_picture(library, how="match", also=()):
+    """Move the fixture's picture to where its new project puts it, and with the
+    task the *also* pictures too. Returns the id of the recorded operation."""
+    from pixlstash.tasks.layout_move_task import LayoutMoveTask
+
+    session = library["session"]
+    vault = _StubVault(session, library["root"])
+    picture = session.get(Picture, library["picture_id"])
+    if how == "match":
+        # Only a picture that is still in its old project too gets the offer.
+        session.add(
+            PictureProjectMember(
+                picture_id=picture.id, project_id=library["other_project_id"]
+            )
+        )
+        picture.project_id = library["other_project_id"]
+        session.commit()
+        return engine.move_to_match(vault, [picture.id])[2]
+    _swap_project(library)
+    if how == "migration":
+        return migration.run_migration_pass(vault)["operation_id"]
+    return LayoutMoveTask(vault, [picture, *also])._run_task()["operation"]
+
+
+@pytest.mark.parametrize(
+    "how, raw_file_in",
+    [
+        ("match", None),
+        ("task", None),
+        ("migration", None),
+        ("match", "2024 Shoots"),
+        ("match", "Client · Nordvik"),
+    ],
+)
+def test_a_move_its_undo_and_its_redo_carry_the_xmp_files(library, how, raw_file_in):
+    """``0412.xmp`` may be about the raw file of that name, so it stays when one
+    is in either folder. ``0412.png.xmp`` can only be about the picture."""
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    _write_xmp_files(old)
+    if raw_file_in:
+        folder = os.path.join(root, raw_file_in, "Mira", "2026-08")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "0412.cr2"), "w"):
+            pass
+    carried = XMP_FILES[:1] if raw_file_in else XMP_FILES
+
+    def folder_and_xmp_files():
+        picture = session.get(Picture, library["picture_id"])
+        # The stored path has forward slashes, also on Windows.
+        folder = os.path.normpath(
+            os.path.dirname(os.path.join(root, picture.file_path))
+        )
+        return folder, sorted(n for n in os.listdir(folder) if n.endswith(".xmp"))
+
+    operation_id = _move_the_picture(library, how)
+    new, xmp_files = folder_and_xmp_files()
+    assert (new != old, xmp_files) == (True, carried)
+
+    undo_in_session(session, operation_id, image_root=root)
+    assert folder_and_xmp_files() == (old, XMP_FILES)
+    for name in XMP_FILES:
+        with open(os.path.join(old, name)) as handle:
+            assert handle.read() == name
+
+    redo_in_session(session, image_root=root)
+    assert folder_and_xmp_files() == (new, carried)
+
+
+@pytest.mark.parametrize(
+    "written", ["before the move", "after the move", "where its own would go"]
+)
+def test_undo_leaves_the_xmp_files_the_move_did_not_bring(library, written):
+    """They stay in the new folder, also when the move journal is long gone."""
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
+    os.makedirs(new)
+    if written == "where its own would go":
+        _write_xmp_files(old)
+    if written != "after the move":
+        _write_xmp_files(new)
+    operation_id = _move_the_picture(library)
+    if written == "after the move":
+        _write_xmp_files(new)
+    for name in os.listdir(old):
+        os.remove(os.path.join(old, name))
+    for row in session.exec(select(PictureMove)).all():
+        session.delete(row)
+    session.commit()
+
+    undo_in_session(session, operation_id, image_root=root)
+
+    assert os.listdir(old) == ["0412.png"]
+    assert sorted(os.listdir(new)) == XMP_FILES
+
+
+def test_redo_leaves_the_xmp_files_the_move_did_not_bring(library):
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
+    undo_in_session(session, _move_the_picture(library), image_root=root)
+    _write_xmp_files(old)
+
+    redo_in_session(session, image_root=root)
+
+    assert os.listdir(new) == ["0412.png"]
+    assert sorted(os.listdir(old)) == XMP_FILES
+
+
+@pytest.mark.parametrize("how", ["match", "task", "migration"])
+def test_a_move_its_undo_and_its_redo_carry_caption_files_no_row_names(library, how):
+    """With caption sync off, the default, the rows name no caption file."""
+    session, root = library["session"], library["root"]
+    old = os.path.join(root, "2024 Shoots", "Mira", "2026-08")
+    names = ["0412.caption", "0412.txt", "0412_tags.txt"]
+    for name in names:
+        with open(os.path.join(old, name), "w") as handle:
+            handle.write(name)
+
+    def folder_and_caption_files():
+        picture = session.get(Picture, library["picture_id"])
+        assert (picture.tags_file, picture.description_file) == (None, None)
+        folder = os.path.normpath(
+            os.path.dirname(os.path.join(root, picture.file_path))
+        )
+        return folder, sorted(n for n in os.listdir(folder) if n != "0412.png")
+
+    operation_id = _move_the_picture(library, how)
+    new, captions = folder_and_caption_files()
+    assert (new != old, captions) == (True, names)
+
+    undo_in_session(session, operation_id, image_root=root)
+    assert folder_and_caption_files() == (old, names)
+
+    redo_in_session(session, image_root=root)
+    assert folder_and_caption_files() == (new, names)
+
+
+@pytest.mark.parametrize(
+    "picture, carried",
+    [
+        ("0412.png", ["0412.txt", "0412_caption.txt"]),
+        ("0412_tags.png", ["0412_tags_caption.txt"]),
+    ],
+)
+def test_a_caption_file_two_pictures_could_claim_stays(tmp_path, picture, carried):
+    """``0412_tags.txt`` is the tags of ``0412.png`` or the caption of
+    ``0412_tags.png``."""
+    for name in [
+        "0412.png",
+        "0412.txt",
+        "0412_caption.txt",
+        "0412_tags.png",
+        "0412_tags.txt",
+        "0412_tags_caption.txt",
+    ]:
+        (tmp_path / name).write_text(name)
+
+    found = xmp_sidecars(str(tmp_path / picture), {})
+
+    assert [os.path.basename(path) for path in found] == carried
+
+
+def test_two_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(library):
+    """In the new folder ``0412.xmp`` could be about either picture."""
+    session, root = library["session"], library["root"]
+    folders = {
+        "0412.png": os.path.join(root, "2024 Shoots", "Mira", "2026-08"),
+        "0412.jpg": os.path.join(root, "Autumn", "Mira", "2026-08"),
+    }
+    os.makedirs(folders["0412.jpg"])
+    with open(os.path.join(folders["0412.jpg"], "0412.jpg"), "wb") as handle:
+        handle.write(b"pixels")
+    for name, folder in folders.items():
+        for xmp in (f"{name}.xmp", "0412.xmp"):
+            with open(os.path.join(folder, xmp), "w") as handle:
+                handle.write(name)
+    picture = Picture(
+        file_path="Autumn/Mira/2026-08/0412.jpg",
+        original_file_name="0412.jpg",
+        project_id=library["other_project_id"],
+    )
+    session.add_all([Project(name="Autumn"), picture])
+    session.commit()
+    session.add(
+        PictureProjectMember(
+            picture_id=picture.id, project_id=library["other_project_id"]
+        )
+    )
+    session.add(Face(picture_id=picture.id, character_id=library["person_id"]))
+    session.commit()
+    operation_id = _move_the_picture(library, "task", also=[picture])
+
+    new = os.path.join(root, "Client · Nordvik", "Mira", "2026-08")
+    assert sorted(os.listdir(new)) == [
+        "0412.jpg",
+        "0412.jpg.xmp",
+        "0412.png",
+        "0412.png.xmp",
+    ]
+
+    undo_in_session(session, operation_id, image_root=root)
+
+    assert os.listdir(new) == []
+    for name, folder in folders.items():
+        assert sorted(os.listdir(folder)) == sorted([name, f"{name}.xmp", "0412.xmp"])
+        with open(os.path.join(folder, "0412.xmp")) as handle:
+            assert handle.read() == name
 
 
 def test_a_move_and_its_undo_drop_the_renders_at_the_path_they_leave(library):
@@ -3283,6 +3505,45 @@ def _log_change(session, picture_id, score, **operation_context):
         after={str(picture_id): {FACET_SCORE: score}},
         **operation_context,
     )
+
+
+@pytest.mark.parametrize("how", ["preview", "run"])
+def test_a_migration_lists_a_folder_once_for_all_its_xmp_files(
+    library, monkeypatch, how
+):
+    """Once while it plans, also when the preview takes several windows, and the
+    new folder once when every picture of the pass is in it."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    for number in range(1, 4):
+        _plant(library, f"000{number}.png")
+        with open(os.path.join(root, f"000{number}.xmp"), "w"):
+            pass
+    new = os.path.join(root, "2024 Shoots", "Mira")
+    pictures = ["0001.png", "0002.png", "0003.png", "0412.png"]
+    real_listdir = os.listdir
+    listed = []
+
+    def listdir(path="."):
+        if str(path).startswith(root):
+            names = real_listdir(path)
+            listed.append((path, sorted(n for n in names if n.endswith(".png"))))
+            return names
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    if how == "preview":
+        monkeypatch.setattr(migration, "MIGRATION_BATCH", 2)
+        assert migration.preview_in_session(session, root)["picture_count"] == 3
+        assert listed == [(root, pictures[:3])]
+        return
+    migration.run_migration_pass(_StubVault(session, root))
+    assert listed == [(root, pictures[:3]), (new, pictures)]
+    assert sorted(n for n in real_listdir(new) if n.endswith(".xmp")) == [
+        "0001.xmp",
+        "0002.xmp",
+        "0003.xmp",
+    ]
 
 
 def test_a_pass_refused_for_its_batch_renames_nothing(library, monkeypatch):

@@ -2623,6 +2623,49 @@ def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_
     assert pic.description_file == os.path.join(dest_dir, "cat_description.txt")
 
 
+def test_move_reference_picture_takes_its_xmp_files(server, tmp_path):
+    """They keep the picture's name. One that may be about a raw file stays,
+    also when the picture only gets that file's name because its own is taken.
+    One that holds the picture's tags is moved once."""
+    client = _login_client(server)
+    source_dir = str(tmp_path / "source")
+    dest_dir = str(tmp_path / "dest")
+    source_folder_id = _make_folder(server, source_dir)
+    dest_folder_id = _make_folder(server, dest_dir)
+    _make_image(dest_dir, "cat.png")
+    _make_image(dest_dir, "fox.png")
+    _write(os.path.join(dest_dir, "fox_1.cr2"), "fox_1.cr2")
+    for name in (
+        "cat.png.xmp",
+        "cat.xmp",
+        "dog.xmp",
+        "dog.cr2",
+        "bird.xmp",
+        "fox.xmp",
+    ):
+        _write(os.path.join(source_dir, name), name)
+    ids = [
+        _index_picture(server, source_folder_id, _make_image(source_dir, name))
+        for name in ("cat.png", "dog.png", "bird.png", "fox.png")
+    ]
+    _set_picture_sidecars(
+        server, ids[2], tags_file=os.path.join(source_dir, "bird.xmp")
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": ids},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, ids[0]).file_path == os.path.join(dest_dir, "cat_1.png")
+    assert _read(os.path.join(dest_dir, "cat_1.png.xmp")) == "cat.png.xmp"
+    assert _read(os.path.join(dest_dir, "cat_1.xmp")) == "cat.xmp"
+    assert _picture(server, ids[3]).file_path == os.path.join(dest_dir, "fox_1.png")
+    assert sorted(os.listdir(source_dir)) == ["dog.cr2", "dog.xmp", "fox.xmp"]
+    assert _picture(server, ids[2]).tags_file == os.path.join(dest_dir, "bird.xmp")
+
+
 def test_move_reference_picture_auto_renames_on_collision(server, tmp_path):
     client = _login_client(server)
     source_dir = str(tmp_path / "source")
@@ -2867,6 +2910,192 @@ def test_move_keeps_a_file_that_arrives_at_the_sidecar_name(
     assert _picture(server, pic_id).tags_file == os.path.join(
         dest_dir, "cat_tags_1.txt"
     )
+
+
+def test_move_takes_the_caption_files_no_row_names(server, tmp_path):
+    """The folder syncs no captions, so the picture's row names none of them."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    captions = {
+        "cat.caption": b"a calm cat",
+        "cat.txt": b"a cat",
+        "cat_prompt.txt": b"photo of a cat",
+    }
+    for name, text in captions.items():
+        _write(os.path.join(source_dir, name), text.decode())
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(dest_dir) == {"cat.png": picture, **captions}
+    assert _contents(source_dir) == {}
+    moved = _picture(server, pic_id)
+    assert (moved.tags_file, moved.description_file) == (None, None)
+
+
+def test_move_leaves_an_xmp_file_whose_new_name_is_taken(server, tmp_path, monkeypatch):
+    """Under another name, such as ``cat_1.xmp``, it could be read as the XMP
+    file of another picture."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    _write(os.path.join(source_dir, "cat.xmp"), "about the cat")
+    _arrives_after_every_check(monkeypatch, os.path.join(dest_dir, "cat.xmp"))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(source_dir) == {"cat.xmp": b"about the cat"}
+    assert _contents(dest_dir) == {"cat.png": picture, "cat.xmp": b"another file"}
+
+
+def test_pictures_of_one_name_moved_together_leave_their_shared_xmp_files(
+    server, tmp_path
+):
+    """In the new folder ``cat.xmp`` could be about either picture."""
+    client = _login_client(server)
+    dest_dir = str(tmp_path / "dest")
+    dest_folder_id = _make_folder(server, dest_dir)
+    folders, ids = {}, []
+    for name in ("cat.jpg", "cat.png"):
+        folders[name] = str(tmp_path / f"source of {name}")
+        folder_id = _make_folder(server, folders[name])
+        ids.append(_index_picture(server, folder_id, _make_image(folders[name], name)))
+        for xmp in (f"{name}.xmp", "cat.xmp"):
+            _write(os.path.join(folders[name], xmp), name)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": ids},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert sorted(os.listdir(dest_dir)) == [
+        "cat.jpg",
+        "cat.jpg.xmp",
+        "cat.png",
+        "cat.png.xmp",
+    ]
+    for name, folder in folders.items():
+        assert _contents(folder) == {"cat.xmp": name.encode()}
+
+
+def test_move_decides_shared_xmp_names_from_the_names_pictures_get(server, tmp_path):
+    """The first ``cat.jpg`` becomes ``cat_1.jpg``, so it shares ``cat_1.xmp`` with
+    the next picture. ``dog.jpg`` and ``dog.png`` share ``dog.xmp`` before the move
+    and get different names in it."""
+    client = _login_client(server)
+    dest_dir = str(tmp_path / "dest")
+    dest_folder_id = _make_folder(server, dest_dir)
+    _make_image(dest_dir, "cat.jpg")
+    _make_image(dest_dir, "dog.png")
+    first_dir, second_dir = str(tmp_path / "first"), str(tmp_path / "second")
+    first_id = _make_folder(server, first_dir)
+    second_id = _make_folder(server, second_dir)
+    ids = [
+        _index_picture(server, folder_id, _make_image(folder, name))
+        for folder_id, folder, name in (
+            (first_id, first_dir, "cat.jpg"),
+            (second_id, second_dir, "cat_1.png"),
+            (first_id, first_dir, "dog.jpg"),
+            (first_id, first_dir, "dog.png"),
+        )
+    ]
+    for name in ("cat.xmp", "dog.xmp"):
+        _write(os.path.join(first_dir, name), name)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": ids},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(first_dir) == {"cat.xmp": b"cat.xmp", "dog.xmp": b"dog.xmp"}
+    assert sorted(os.listdir(dest_dir)) == [
+        "cat.jpg",
+        "cat_1.jpg",
+        "cat_1.png",
+        "dog.jpg",
+        "dog.png",
+        "dog_1.png",
+    ]
+
+
+def test_move_finds_the_raw_file_on_a_disk_that_ignores_case(
+    server, tmp_path, monkeypatch
+):
+    """There ``cat.xmp`` may be about ``CAT.CR2``. The stand-in gives such a
+    disk's answer to whether a name is there."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, _ = _cat_to_move(server, tmp_path)
+    for name in ("CAT.CR2", "cat.xmp", "cat.png.xmp"):
+        _write(os.path.join(source_dir, name), name)
+    real_lexists = os.path.lexists
+
+    def lexists(path):
+        folder, name = os.path.split(path)
+        return real_lexists(path) or (
+            folder == source_dir
+            and name.casefold() in (other.casefold() for other in os.listdir(folder))
+        )
+
+    monkeypatch.setattr(os.path, "lexists", lexists)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert sorted(os.listdir(source_dir)) == ["CAT.CR2", "cat.xmp"]
+    assert sorted(os.listdir(dest_dir)) == ["cat.png", "cat.png.xmp"]
+
+
+@pytest.mark.parametrize("unseen", ["a link", "the old folder", "the new folder"])
+def test_move_goes_on_when_it_cannot_look_beside_the_picture(
+    server, tmp_path, monkeypatch, caplog, unseen
+):
+    """``cat.xmp`` may then be about another file, so it stays and the log says
+    why. ``cat.PNG`` is a link to a file that is gone."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, _, pic_id, _ = _cat_to_move(server, tmp_path)
+    for name in ("cat.xmp", "cat.png.xmp"):
+        _write(os.path.join(source_dir, name), name)
+    stays = ["cat.xmp"]
+    unseen_path = dest_dir if unseen == "the new folder" else source_dir
+    if unseen == "a link":
+        unseen_path = os.path.join(source_dir, "cat.PNG")
+        if os.path.lexists(unseen_path):
+            pytest.skip("this disk ignores case: cat.PNG is the picture itself")
+        os.symlink(tmp_path / "gone.png", unseen_path)
+        stays = ["cat.PNG", "cat.xmp"]
+    real_listdir = os.listdir
+
+    def listdir(path="."):
+        if path == unseen_path:
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_listdir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", listdir)
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    assert resp.status_code == 200, resp.text
+
+    assert sorted(os.listdir(source_dir)) == stays
+    assert sorted(os.listdir(dest_dir)) == ["cat.png", "cat.png.xmp"]
+    assert any(m.startswith("Could not") and unseen_path in m for m in caplog.messages)
 
 
 def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(

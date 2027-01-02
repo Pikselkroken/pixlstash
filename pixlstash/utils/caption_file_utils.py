@@ -69,6 +69,7 @@ _KNOWN_SUFFIXES = {
         ".txt",
     ),
 }
+_ALL_KNOWN_SUFFIXES = frozenset().union(*_KNOWN_SUFFIXES.values())
 
 # Filename-suffix patterns that unambiguously indicate a type (matched against
 # the suffix that follows the image stem, e.g. ``_tags.txt``).
@@ -338,6 +339,102 @@ def resolve_typed_sidecar(
         if classify_sidecar(candidate, folder, resolved=resolved) == sidecar_type:
             return candidate
     return None
+
+
+def _has_namesake(path: str, listed: dict) -> bool:
+    """Whether a file beside *path* has its name with another extension.
+
+    That is another picture, or the raw file it was made from. Caption files and
+    XMP files do not count. The file system is asked for each name, so one that
+    ignores case finds ``PHOTO.CR2`` beside ``photo.jpg``.
+
+    *listed* keeps the extensions found in each folder, so a folder is listed once
+    for all its pictures. The caller starts with an empty dict, and with a new one
+    when files have moved. What cannot be looked at counts as a namesake.
+    """
+    folder = os.path.dirname(path)
+    if folder not in listed:
+        try:
+            listed[folder] = {os.path.splitext(n)[1] for n in os.listdir(folder)}
+        except OSError as exc:
+            logger.warning(
+                "Could not list %s (%s); an XMP or caption file that may be about "
+                "another file than its picture stays where it is.",
+                folder,
+                exc,
+            )
+            listed[folder] = None
+    if listed[folder] is None:
+        return True
+    stem, own = os.path.splitext(path)
+    for ext in listed[folder]:
+        if ext == own or ext.lower() in ("", ".xmp", ".txt", ".caption"):
+            continue
+        if not os.path.lexists(stem + ext):
+            continue
+        if ext.lower() != own.lower():
+            return True
+        try:
+            # ``photo.JPG`` can be ``photo.jpg`` itself.
+            if not os.path.samefile(stem + ext, path):
+                return True
+        except OSError as exc:
+            logger.warning(
+                "Could not compare %s with %s (%s); they count as two files, so "
+                "the XMP and caption files of that name stay where they are.",
+                stem + ext,
+                path,
+                exc,
+            )
+            return True
+    return False
+
+
+def xmp_files_beside(image_path: str) -> list[str]:
+    """The files about *image_path* that a move takes along although no row may
+    name them, as far as they exist.
+
+    These are the XMP files of other photo programs, ``photo.jpg.xmp`` and
+    ``photo.xmp``, and the caption files under every known name. The scan records
+    a caption file only while its type is kept in sync.
+    """
+    stem = os.path.splitext(image_path)[0]
+    names = [f"{image_path}.xmp", f"{stem}.xmp"]
+    names += [stem + suffix for suffix in sorted(_ALL_KNOWN_SUFFIXES)]
+    return [path for path in names if os.path.isfile(path)]
+
+
+def xmp_is_ambiguous(xmp_path: str, image_path: str, listed: dict) -> bool:
+    """Whether *xmp_path*, one of the names of :func:`xmp_files_beside`, could be
+    about another file than *image_path*.
+
+    ``photo.jpg.xmp`` never is. ``photo.xmp`` and ``photo.txt`` are when the
+    picture has a namesake such as ``photo.cr2``. ``photo_tags.txt`` also is when
+    there are both a ``photo.jpg`` and a ``photo_tags.jpg``. A move asks for the
+    old names before the first picture leaves, and for the new names once every
+    picture has landed, each time with its own *listed* (see
+    :func:`_has_namesake`).
+    """
+    if xmp_path == f"{image_path}.xmp":
+        return False
+    if _has_namesake(image_path, listed):
+        return True
+    stems = {
+        xmp_path.removesuffix(suffix)
+        for suffix in _ALL_KNOWN_SUFFIXES
+        if xmp_path.endswith(suffix)
+    }
+    stems.discard(os.path.splitext(image_path)[0])
+    return any(_has_namesake(f"{stem}.txt", listed) for stem in stems)
+
+
+def xmp_sidecars(image_path: str, listed: dict) -> list[str]:
+    """The files of :func:`xmp_files_beside` that are to move with a picture."""
+    return [
+        path
+        for path in xmp_files_beside(image_path)
+        if not xmp_is_ambiguous(path, image_path, listed)
+    ]
 
 
 def is_recorded_sidecar_shape(image_path: str, path: str | None) -> bool:

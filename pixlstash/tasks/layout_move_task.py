@@ -36,6 +36,7 @@ from pixlstash.services.layout_move_service import (
     rollback_applied_moves,
 )
 from pixlstash.services.operation_log_service import (
+    add_xmp_files,
     capture_state_in_session,
     record_operation_in_session,
 )
@@ -203,6 +204,7 @@ class LayoutMoveTask(BaseTask):
             time.time() + RETRY_AFTER_FAILURE_S,
         )
         after = capture_state_in_session(session, targets)
+        add_xmp_files(before, after, [move for move, _ in landed])
         operation = None
         if moved:
             record = record_operation_in_session(
