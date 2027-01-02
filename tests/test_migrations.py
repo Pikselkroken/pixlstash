@@ -3476,6 +3476,7 @@ def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
 
 # 0173 clears the text score of every fixture picture that scored 0.
 _VALUES_RESET_AFTER_0156 |= {("picture", "text_score")}
+_VALUES_RESET_AFTER_0156 |= {("quality", "sharpness")}
 
 
 def test_0173_scores_text_again_only_where_it_scored_zero():
@@ -3503,7 +3504,11 @@ def test_0173_scores_text_again_only_where_it_scored_zero():
             )
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        up = run_alembic(
+            ["upgrade", "0173_rescore_text_where_it_scored_zero"],
+            db_url,
+            MIGRATIONS_DIR,
+        )
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3866,7 +3871,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3880,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
@@ -3909,3 +3913,41 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
                 "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
             ).fetchall()
         assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_clears_failed_quality_and_text_scores_only():
+    """A picture whose quality and text score failed (-1.0) loses both, so the
+    finders read its file again; a picture scored 0.0 keeps its scores.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, score in (("failed.jpg", -1.0), ("scored.jpg", 0.0)):
+                insert_minimal_row(conn, "picture", file_path=path, text_score=score)
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, sharpness=score
+                )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0180_merge_reference_sets_and_face_frame_time'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT picture.file_path, picture.text_score, quality.sharpness "
+                    "FROM picture JOIN quality ON quality.picture_id = picture.id"
+                )
+            }
+        assert rows == {"failed.jpg": (None, None), "scored.jpg": (0.0, 0.0)}
