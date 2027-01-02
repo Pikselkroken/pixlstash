@@ -1896,8 +1896,10 @@ class ImageUtils:
             if arr_a.shape != arr_b.shape or arr_a.size == 0:
                 return 0.0
             dot = np.dot(arr_a, arr_b)
-            norm_a = np.linalg.norm(arr_a)
-            norm_b = np.linalg.norm(arr_b)
+            # What np.linalg.norm returns, to the last bit, in half the time.
+            # A search calls this about twice per picture.
+            norm_a = np.sqrt(arr_a.dot(arr_a))
+            norm_b = np.sqrt(arr_b.dot(arr_b))
             if norm_a == 0 or norm_b == 0:
                 return 0.0
             return float(dot / (norm_a * norm_b))
