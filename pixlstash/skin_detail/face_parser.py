@@ -1,4 +1,5 @@
-"""Where a picture's hair is, from a small face parser, for the freckle layer's hairline fade.
+"""Where a picture's hair is, from a small face parser, for the freckle layer's hairline fade; and whether a head
+wears glasses, for the Studio's 3D-figure shoot.
 
 The parser is BiSeNet trained on CelebAMask-HQ (19 classes; 17 is hair, 18 a hat), as facexlib ships it: about
 53 MB, under a second a face on the CPU. Research idea 66 found the hairline with it on 252 of 276 library
@@ -7,16 +8,19 @@ faces; the app's own skin-colour test calls brown and red hair skin, so it canno
 The network below is facexlib's ``parsing/bisenet.py`` and ``parsing/resnet.py`` (Apache-2.0, after
 zllrunning/face-parsing.PyTorch, MIT), trimmed to what inference reads: the auxiliary heads are kept so the
 weights load strictly, but only the main head runs. The weights are downloaded once into PixlStash's own model
-folder from facexlib's release, checked against their SHA-256 and loaded with ``weights_only``.
+folder from facexlib's release and checked against their SHA-256. They are in torch's format from before 1.6,
+which ``torch.load(weights_only=True)`` no longer reads (torch 2.16), so ``read_state_dict`` reads them: it runs
+no code from the file, the same promise ``weights_only`` makes.
 
-Imported only when a freckle layer fades to the hairline (``apply.parse_hair``): torch stays out of start-up.
+Imported only when a freckle layer fades to the hairline (``apply.parse_hair``) or a shoot redraws a face:
+torch stays out of start-up.
 """
 
 from __future__ import annotations
 
 import hashlib
-import io
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -27,9 +31,13 @@ import requests
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import urllib3
+from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import builtin_model_dir
+from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.torch_checkpoint import read_state_dict
 
 from .colour import HairFinderError
 
@@ -43,6 +51,12 @@ PARSER_SHA256 = "468e13ca13a9b43cc0881a9f99083a430e9c0a38abd935431d1c28ee94b2656
 PARSER_MAX_BYTES = 64 * 1024 * 1024  # the file is 53,289,463 bytes
 PARSER_SIZE = 512  # the network's input side
 CROP = 2.4  # the parsed square's side, x the face's forehead-to-chin height
+GLASSES_CLASS = 6
+# The face itself: skin, brows, eyes, glasses, nose, mouth and lips.
+FACE_CLASSES = [1, 2, 3, 4, 5, 6, 10, 11, 12, 13]
+# A head wears glasses when they are more than this share of its face. On 79 reference pictures of ten people every
+# head without them read 0 and every head with them at least 0.007.
+GLASSES_SHARE = 0.005
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 
 
@@ -222,7 +236,7 @@ def _download(path: str) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
-        os.replace(partial, path)
+        replace_file(partial, path)
     except OSError:
         if os.path.exists(partial):
             os.remove(partial)
@@ -241,8 +255,17 @@ def _net() -> BiSeNet:
     try:
         if not os.path.exists(path):
             _download(path)
-        with open(path, "rb") as fh:
-            weights = fh.read()
+        # Only a regular file, and never more than the cap: a pipe or a huge file under the parser's name would
+        # otherwise hang the read or fill the memory. One byte past the cap fails the hash below. Opened without
+        # waiting and checked on the open file, so a pipe swapped in after a check by path cannot hang the open.
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ValueError(f"{path} is not a regular file")
+            weights = fh.read(PARSER_MAX_BYTES + 1)
         got = hashlib.sha256(weights).hexdigest()
         if got != PARSER_SHA256:
             os.remove(path)
@@ -250,12 +273,21 @@ def _net() -> BiSeNet:
                 f"{path} has SHA-256 {got}, not the pinned {PARSER_SHA256}; it is deleted and downloaded again"
             )
         net = BiSeNet(19)
-        # Loaded from the bytes that were checked, not from the path again.
-        net.load_state_dict(
-            torch.load(io.BytesIO(weights), map_location="cpu", weights_only=True),
-            strict=True,
-        )
-    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+        # Read from the bytes that were checked, not from the path again. A file the reader refuses raises
+        # CheckpointError, a ValueError.
+        state = {
+            key: torch.from_numpy(array)
+            for key, array in read_state_dict(weights).items()
+        }
+        net.load_state_dict(state, strict=True)
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        requests.RequestException,
+        # The body is read from urllib3's own response, so a cut connection raises urllib3's errors.
+        urllib3.exceptions.HTTPError,
+    ) as exc:
         _FAILED.update(until=time.monotonic() + RETRY_AFTER_FAILURE_S, reason=str(exc))
         logger.error(
             "Face parser %s could not be loaded: %s; freckle layers that fade to the hairline skip their faces, "
@@ -270,6 +302,40 @@ def _net() -> BiSeNet:
 
 
 # ---- parsing ---------------------------------------------------------------------------------------------------
+
+
+def _class_probabilities(rgb, size):
+    """(19, PARSER_SIZE, PARSER_SIZE): each class's probability in *rgb*, a uint8 square of PARSER_SIZE. *size*: the
+    (width, height) of the picture it was cut from, for the log.
+
+    HairFinderError when the parser cannot be loaded or fails."""
+    x = ((rgb.astype(np.float32) / 255.0 - MEAN) / STD).astype(np.float32)
+    x = x.transpose(2, 0, 1)[None]
+    with _LOCK:
+        net = _net()
+        try:
+            with torch.no_grad():
+                return torch.softmax(net(torch.from_numpy(x)), 1)[0].numpy()
+        except RuntimeError as exc:
+            logger.error("Face parser failed on a %dx%d picture: %s", *size, exc)
+            raise HairFinderError(f"the hair finder failed: {exc}") from exc
+
+
+def shows_glasses(head: Image.Image) -> bool | None:
+    """Whether the biggest face in *head*, a square picture of a head, wears glasses; None when the parser sees no
+    face there. HairFinderError when the parser cannot be loaded or fails."""
+    rgb = np.asarray(
+        head.convert("RGB").resize((PARSER_SIZE, PARSER_SIZE), Image.LANCZOS)
+    )
+    seen = _class_probabilities(rgb, head.size).argmax(0)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        np.isin(seen, FACE_CLASSES).astype(np.uint8)
+    )
+    if n < 2:
+        return None
+    # The biggest patch of face, not one in a photo on the wall behind.
+    face = labels == 1 + int(stats[1:, cv2.CC_STAT_AREA].argmax())
+    return bool((seen[face] == GLASSES_CLASS).mean() > GLASSES_SHARE)
 
 
 def parse_hair(img, face, classes):
@@ -295,16 +361,7 @@ def parse_hair(img, face, classes):
     small[ty0:ty1, tx0:tx1] = cv2.resize(
         img[sy0:sy1, sx0:sx1], (tx1 - tx0, ty1 - ty0), interpolation=cv2.INTER_AREA
     )
-    rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-    x = ((rgb - MEAN) / STD).astype(np.float32).transpose(2, 0, 1)[None]
-    with _LOCK:
-        net = _net()
-        try:
-            with torch.no_grad():
-                prob = torch.softmax(net(torch.from_numpy(x)), 1)[0].numpy()
-        except RuntimeError as exc:
-            logger.error("Face parser failed on a %dx%d picture: %s", W, H, exc)
-            raise HairFinderError(f"the hair finder failed: {exc}") from exc
+    prob = _class_probabilities(cv2.cvtColor(small, cv2.COLOR_BGR2RGB), (W, H))
     keep = np.zeros(len(prob), bool)
     keep[list(classes)] = True
     # One channel is scaled back rather than all 19: the hair's margin over the likeliest other class, read at

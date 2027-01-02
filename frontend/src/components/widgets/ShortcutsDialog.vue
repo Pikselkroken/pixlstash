@@ -229,8 +229,9 @@ const open = computed(() => props.modelValue);
             <kbd>{{ key }}</kbd>
           </td>
           <td>
-            <template v-if="userPrefs.tagShortcuts[i]"
-              >Add or remove the tag “{{ userPrefs.tagShortcuts[i] }}”</template
+            <template v-if="userPrefs.tagShortcuts[i].length"
+              >Add or remove the {{ userPrefs.tagShortcuts[i].length > 1 ? "tags" : "tag" }}
+              {{ userPrefs.tagShortcuts[i].map((t) => `“${t}”`).join(", ") }}</template
             ><template v-else
               >Add or remove a tag you choose: press {{ key }} to choose
               it</template
@@ -254,12 +255,20 @@ const open = computed(() => props.modelValue);
           <td>Copy the selected tags</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
+          <td><kbd>Q</kbd> / <kbd class="kbd-or">R</kbd></td>
+          <td>Give the key the selected tags</td>
+        </tr>
+        <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><KeyCap k="Ctrl" /><kbd>V</kbd></td>
           <td>Paste copied tags on the open picture</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>[</kbd> / <kbd class="kbd-or">]</kbd></td>
           <td>Rotate 90° left / right (JPEG and PNG only)</td>
+        </tr>
+        <tr>
+          <td>Hold <kbd>B</kbd></td>
+          <td>Show all face and object boxes</td>
         </tr>
         <tr>
           <td><kbd>Z</kbd></td>

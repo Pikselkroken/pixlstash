@@ -30,6 +30,7 @@ import sqlite3
 from typing import Callable
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.upgrade_notice import UpgradeNotice
 from pixlstash.utils.adapter_header import (
     FILE_CHECKPOINT,
     FILE_CONTROLNET,
@@ -78,7 +79,7 @@ CURRENT_SCHEMA_VERSION = 2
 # reasoning the model-shelf tables were amended into v2 for. ``user_version`` is
 # free (nothing in PixlStash has ever written it), costs no DDL, and an older
 # build ignores it entirely.
-CURRENT_DATA_VERSION = 26
+CURRENT_DATA_VERSION = 27
 
 # `model_file.state` for a copy the last scan actually looked at, spelled out
 # rather than imported from `services.model_folder_scanner`. That module imports
@@ -173,6 +174,7 @@ CREATE TABLE IF NOT EXISTS user (
     whats_changed               TEXT,
     stack_cover_order           TEXT,
     guide_welcome_seen          TEXT,
+    undesired_tags              TEXT,
 
     -- Library-scoped by §5; present only so the shared ``User`` model maps.
     -- Never read from the hub; the vault's library_settings row owns them.
@@ -1779,6 +1781,26 @@ CREATE TABLE IF NOT EXISTS workflow_layout (
 )
 """
 
+# The copy of a workflow the owner last opened on Comfy Cloud. ``seen`` is the
+# hash of its document as last written or read, ``graph`` that of the graph
+# here which says the same (NULL: not known), ``version`` the one it was made
+# of, ``waiting`` the hash of the waiting changes in it, ``removed`` (JSON)
+# what was not sent and goes back into it, and ``opening`` ties the saves of
+# one opening together.
+_V2_WORKFLOW_CLOUD_COPY = """
+CREATE TABLE IF NOT EXISTS workflow_cloud_copy (
+    workflow_id      TEXT PRIMARY KEY,
+    folder           TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    seen             TEXT NOT NULL,
+    version          INTEGER,
+    waiting          TEXT,
+    graph            TEXT,
+    removed          TEXT,
+    opening          TEXT NOT NULL
+)
+"""
+
 # A workflow's own picture (the custom thumbnail): the hash of an image in the
 # hub's icon store (``services/model_icons.py``), so it survives a library
 # switch as the workflow does. ``pinned`` 0 shows it only while the workflow
@@ -1854,8 +1876,9 @@ CREATE TABLE IF NOT EXISTS user_vram_preference (
 """
 
 # The tags the lightbox's Q and R keys switch (#3898); see
-# ``services/tag_shortcuts.py``. ``tags`` is a JSON list, Q's and then R's. No
-# row means neither key has a tag.
+# ``services/tag_shortcuts.py``. ``tags`` is a JSON list, Q's and then R's:
+# a string for a key with one tag or none, a list for several. No row means
+# neither key has a tag.
 _V2_USER_TAG_SHORTCUT = """
 CREATE TABLE IF NOT EXISTS user_tag_shortcut (
     user_id  INTEGER PRIMARY KEY,
@@ -2004,6 +2027,7 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_CHANGE,
     _V2_WORKFLOW_KEPT_VARIANT,
     _V2_WORKFLOW_LAYOUT,
+    _V2_WORKFLOW_CLOUD_COPY,
     _V2_WORKFLOW_THUMBNAIL,
     _V2_SHELF_IDENTITY,
     # Each operation's workflow menu.
@@ -2201,6 +2225,14 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     # An export keeps the workflow (#2417): NULL reads as strip.
     if "keep_workflow_on_export" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN keep_workflow_on_export INTEGER")
+    # Copies on Comfy Cloud, for a hub that got the table while it was made:
+    # NULL reads as not known, so the workflow opens there as a new copy.
+    copy_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(workflow_cloud_copy)")
+    }
+    for column in ("waiting", "graph", "removed"):
+        if copy_columns and column not in copy_columns:
+            conn.execute(f"ALTER TABLE workflow_cloud_copy ADD COLUMN {column} TEXT")
     # "What's changed" panel (#2145): NULL reads as never seen / nothing done.
     for column in ("last_seen_version", "whats_changed"):
         if column not in user_columns:
@@ -2211,6 +2243,9 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     # The Guide's welcome (#2825): NULL reads as never shown.
     if "guide_welcome_seen" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN guide_welcome_seen TEXT")
+    # Tags auto-tagging never adds (#4269): NULL reads as none.
+    if "undesired_tags" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN undesired_tags TEXT")
     # A hub an earlier build opened also has ``user.pull_comfyui_workflows``
     # (NOT NULL DEFAULT 1), the switch of the removed pull of ComfyUI's saved
     # workflows (#1854). Nothing reads or adds it; it is not worth a migration
@@ -2890,10 +2925,20 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
     write, so an interrupted upgrade leaves the hub on the last fully-applied
     version rather than half-way through one.
 
+    Upgrading a hub that already existed is announced to the desktop shell
+    (:class:`~pixlstash.upgrade_notice.UpgradeNotice`), so a long backfill is
+    not stopped as a start that hangs. Creating a new hub is not announced.
+
     Raises:
         HubSchemaTooNewError: The file is newer than this build understands.
     """
+    with UpgradeNotice("the hub database") as notice:
+        return _apply_migrations(conn, notice)
+
+
+def _apply_migrations(conn: sqlite3.Connection, notice: UpgradeNotice) -> int:
     version = read_schema_version(conn)
+    existed = version > 0
     if version > CURRENT_SCHEMA_VERSION:
         raise HubSchemaTooNewError(
             f"Hub schema version {version} is newer than this PixlStash build "
@@ -2904,6 +2949,8 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
     for target_version, statements in SCHEMA_MIGRATIONS:
         if target_version <= version:
             continue
+        if existed:
+            notice.start()
         logger.info("Upgrading hub schema to version %d", target_version)
         try:
             with conn:
@@ -2967,6 +3014,8 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
         or _has_old_cores(conn, "v3")
         or _has_old_cores(conn, "v4")
     ):
+        if existed:
+            notice.start()
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -3166,6 +3215,16 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
                     # (`minimax_h3_image_*`) were filename guesses of MiniMax
                     # H3, the video model, so a sheet offered it video LoRAs.
                     _reidentify_filename_guesses(conn)
+                if data_version < 27:
+                    # The upscale stage leaves out a resize of the input and
+                    # one fitting the result to a picture, so a cached stage
+                    # may be one of those. The stage only lost nodes, so only
+                    # a row naming it can change. The variant finder re-reads
+                    # a NULL `specials`, as for step 20.
+                    conn.execute(
+                        "UPDATE workflow_topology_core SET specials = NULL "
+                        "WHERE specials LIKE '%upscale%'"
+                    )
                 if data_version < CURRENT_DATA_VERSION:
                     # No placeholder: PRAGMA takes no parameters, and the value
                     # is this module's own constant, nothing from outside.

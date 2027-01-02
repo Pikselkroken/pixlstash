@@ -955,9 +955,8 @@ These get skipped and that is exactly why a UI looks cheap.
   `HighlightText` and `forced-color-adjust: none`, or the browser lays a Canvas
   plate behind the label, and its focus outline turns `HighlightText` so it
   does not vanish on the fill; a selected tab's underline, or its bar where the
-  bar is a background, turns `Highlight`, and a resting underline turns `Canvas`
-  unless it lies on a box's border (the rail's Tags tabs, where `Canvas` would
-  cut the frame); a row's rail rests at `Canvas` and turns `Highlight`
+  bar is a background, turns `Highlight`, and a resting underline turns
+  `Canvas`; a row's rail rests at `Canvas` and turns `Highlight`
   on `.active`; a selected tile gets a `--rail-w` `Highlight` ring inside it,
   and a focused selected tile adds a `CanvasText` ring just inside that one,
   because the raised selection layer covers the card's own focus outline.
@@ -1192,7 +1191,7 @@ vanish — they **fold** into the ⋯ overflow (`TbOverflowMenu`, a
   bar get a ⋯ for a single control: the burger takes the same width as that
   control's glyph, so it saves nothing and costs a click. Drop the label and
   keep the glyph instead (the grid toolbar's View, which is why that bar has
-  no ⋯).
+  no ⋯). A ⋯ never repeats a control that is on the bar.
 - **Some controls never fold.** Undo is the recovery control and stays a
   single visible target at every width. A standing state (the scope pill)
   compresses to its icon rather than folding — a filter that hides is a

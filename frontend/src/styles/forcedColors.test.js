@@ -148,13 +148,6 @@ describe("forced colors: tabs and colour swatches", () => {
         "border-bottom-color: Highlight",
       );
     }
-    // Its underline lies on the box's top border, so the resting one stays.
-    expect(
-      forcedRule(
-        "../components/panels/RailTags.vue",
-        '.rail-tags__tab[aria-selected="true"]',
-      ),
-    ).toContain("border-bottom-color: Highlight");
     for (const [path, selector] of [
       [
         "../components/io/RunDialog.vue",

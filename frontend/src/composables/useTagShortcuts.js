@@ -7,7 +7,9 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 const fold = (name) => String(name || "").trim().toLowerCase();
 
 /**
- * The lightbox's Q and R (#3898): put one tag on one picture, or take it off.
+ * The lightbox's Q and R (#3898): put a key's tags on one picture, or take
+ * them off. A key can hold several tags: when the picture has them all, they
+ * all come off; otherwise the missing ones go on. Either way, one undo step.
  *
  * It acts on the picture it is handed, never on the one on screen when a
  * request lands: somebody pressing D, Q, D is already a picture further. For
@@ -17,55 +19,67 @@ const fold = (name) => String(name || "").trim().toLowerCase();
  *
  * @param {Object} [options]
  * @param {(change: Object) => void} [options.onApplied] - told after a change:
- *   `{ tag, pictureIds, action: "add" | "remove" }`.
- * @returns {{ toggle: (pictureId: number|string, tag: string,
+ *   `{ tag, tags, pictureIds, action: "add" | "remove" }`, `tag` being the
+ *   tags joined with ", ".
+ * @returns {{ toggle: (pictureId: number|string, tags: string|string[],
  *   options?: { addOnly?: boolean }) => Promise<void> }}
  */
 export function useTagShortcuts({ onApplied = () => {} } = {}) {
   let queue = Promise.resolve();
 
-  async function run(pictureId, tag, addOnly) {
+  async function run(pictureId, tags, addOnly) {
     const rows = await bulkFetchTags([pictureId]);
     if (!rows?.[0]) throw new Error("The picture is not in the library.");
-    // Every spelling of it: tags are case-sensitive on the server, and a
+    const names = (rows[0].tags || []).map((t) => (typeof t === "string" ? t : t?.tag));
+    // Every spelling of each: tags are case-sensitive on the server, and a
     // "Hair" left beside a removed "hair" would still read as tagged.
-    const stored = (rows[0].tags || [])
-      .map((t) => (typeof t === "string" ? t : t?.tag))
-      .filter((name) => fold(name) === fold(tag));
-    if (stored.length && addOnly) return;
+    const storedOf = (tag) => names.filter((name) => fold(name) === fold(tag));
+    const missing = tags.filter((tag) => !storedOf(tag).length);
+    const remove = !missing.length;
+    if (remove && addOnly) return;
 
     const batchId = newOperationBatchId();
     const results = [];
-    if (stored.length) {
-      for (const name of stored) {
-        results.push(await bulkRemoveTag([pictureId], name, { batchId }));
+    // The tags the server changed, told even when a later request fails, so
+    // the panel and the grid never miss the ones that did land.
+    const changed = [];
+    try {
+      for (const tag of remove ? tags : missing) {
+        for (const name of remove ? storedOf(tag) : [tag]) {
+          const send = remove ? bulkRemoveTag : bulkAddTag;
+          const result = await send([pictureId], name, { batchId });
+          results.push(result);
+          if (result?.picture_ids?.length && !changed.includes(tag)) changed.push(tag);
+        }
       }
-    } else {
-      results.push(await bulkAddTag([pictureId], tag, { batchId }));
-    }
-    if (results.some((r) => r?.skipped_locked?.length)) {
-      useNoticeStore().warning(
-        lockedSkipSentence(stored.length ? "Untagged" : "Tagged", 0, 1),
-        { key: LOCKED_SKIP_NOTICE_KEY },
-      );
-    }
-    if (results.some((r) => r?.picture_ids?.length)) {
-      onApplied({
-        tag,
-        pictureIds: [pictureId],
-        action: stored.length ? "remove" : "add",
-      });
+    } finally {
+      if (results.some((r) => r?.skipped_locked?.length)) {
+        useNoticeStore().warning(
+          lockedSkipSentence(remove ? "Untagged" : "Tagged", 0, 1),
+          { key: LOCKED_SKIP_NOTICE_KEY },
+        );
+      }
+      if (changed.length) {
+        onApplied({
+          tag: changed.join(", "),
+          tags: changed,
+          pictureIds: [pictureId],
+          action: remove ? "remove" : "add",
+        });
+      }
     }
   }
 
-  /** Switch `tag` on the picture; with `addOnly`, put it there and leave it. */
-  function toggle(pictureId, tag, { addOnly = false } = {}) {
-    const turn = queue.then(() => run(Number(pictureId), tag, addOnly));
+  /** Switch `tags` on the picture; with `addOnly`, put them there and leave them. */
+  function toggle(pictureId, tags, { addOnly = false } = {}) {
+    const list = [tags].flat();
+    const named = `${list.length > 1 ? "tags" : "tag"} ${list.join(", ")}`;
+    const turn = queue.then(() => run(Number(pictureId), list, addOnly));
     queue = turn.catch((e) => {
-      console.error(`Couldn't switch the tag ${tag} on picture ${pictureId}`, e);
+      console.error(`Couldn't switch the ${named} on picture ${pictureId}`, e);
       useNoticeStore().push({
         level: "error",
-        text: `Couldn't change the tag ${tag}: ${errorDetail(e) || e?.message || e}`,
+        text: `Couldn't change the ${named}: ${errorDetail(e) || e?.message || e}`,
         key: "tag-shortcut-failed",
       });
     });

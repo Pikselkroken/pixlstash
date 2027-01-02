@@ -236,6 +236,7 @@ import {
   patchPictureSet,
 } from "../../api/pictureSets";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useGridStore } from "../../stores/useGridStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
@@ -260,6 +261,7 @@ import { API_BASE_URL } from "../../utils/apiClient";
 // alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
 const gridStore = useGridStore();
+const entityLists = useEntityListsStore();
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -443,6 +445,7 @@ async function saveSetFromEditor(setData) {
     let saved = null;
     if (setData.id) {
       await patchPictureSet(setData.id, setData);
+      entityLists.noteSaved("sets", setData.id, setData);
     } else {
       const created = await createPictureSet(setData);
       saved = created?.picture_set ?? null;
