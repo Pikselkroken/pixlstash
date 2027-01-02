@@ -23,7 +23,11 @@ const undoKeyHintKeys = undoKeyHint();
 // shelf's cut and paste (#2204) and the lightbox's stack steps, which take the
 // same modifier.
 const stackModKey = isApplePlatform() ? "⌘" : "Ctrl";
-const redoKeyHintKeys = redoKeyHint();
+// Redo answers both Ctrl+Y and Ctrl+Shift+Z, so the table lists both. macOS
+// keeps its one chord: its hint is already ⇧⌘Z.
+const redoKeyHintChords = isApplePlatform()
+  ? [redoKeyHint()]
+  : [redoKeyHint(), ["Ctrl", "Shift", "Z"]];
 const selectAllKeyHintKeys = selectAllKeyHint();
 const copyFiles = canCopyFiles();
 
@@ -96,9 +100,14 @@ const open = computed(() => props.modelValue);
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td>
-            <template v-for="key in redoKeyHintKeys" :key="key"
-              ><KeyCap :k="key" /></template
-            >
+            <template v-for="(keys, i) in redoKeyHintChords" :key="i"
+              >{{ i ? " / " : ""
+              }}<KeyCap
+                v-for="(key, j) in keys"
+                :key="key"
+                :k="key"
+                :class="{ 'kbd-or': i && !j }"
+            /></template>
           </td>
           <td>Redo the change you just undid</td>
         </tr>

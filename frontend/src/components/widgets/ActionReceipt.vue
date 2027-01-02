@@ -82,7 +82,7 @@ const {
   actionLabel,
   actionGlyph,
   keyHint,
-  text,
+  actionAccessibleName,
   title,
   note,
   count,
@@ -100,11 +100,6 @@ const {
 } = useActionReceipt();
 
 const router = useRouter();
-
-/** The button's accessible name: the verb alone does not say what it undoes. */
-const actionAccessibleName = computed(
-  () => `${actionLabel.value}: ${text.value}`,
-);
 
 // AppButton adds the prefix itself.
 const verbIcon = computed(() => actionGlyph.value.replace(/^mdi-/, ""));

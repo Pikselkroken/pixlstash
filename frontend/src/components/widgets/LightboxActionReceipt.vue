@@ -52,7 +52,7 @@ const {
   actionLabel,
   actionGlyph,
   keyHint,
-  text,
+  actionAccessibleName,
   title,
   note,
   showKeys,
@@ -84,11 +84,6 @@ const scopeNote = computed(() => {
     ? `Reverted across ${pictures}, not just this one`
     : `Across ${pictures}, not just this one`;
 });
-
-/** The button's accessible name: the verb alone does not say what it undoes. */
-const actionAccessibleName = computed(
-  () => `${actionLabel.value}: ${text.value}`,
-);
 
 function onAction(event) {
   return takeAction(event, () =>
