@@ -1360,6 +1360,31 @@ class TestPromotingAFirstImport:
         assert server.auth.vault_db is server.vault.db
         assert _picture_count(server) == 1
 
+    def test_a_hub_that_is_locked_once_still_finishes_the_import(
+        self, server, pending_library, monkeypatch
+    ):
+        registry = server.library_registry
+        real_finish = registry.finish_pending_import
+        tries: list[int] = []
+
+        def locked_the_first_time(library_id):
+            tries.append(library_id)
+            if len(tries) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real_finish(library_id)
+
+        monkeypatch.setattr(registry, "finish_pending_import", locked_the_first_time)
+
+        promoted = server.library_switch.promote_pending_vault(pending_library)
+
+        assert len(tries) == 2
+        assert promoted.pending_import_at is None
+        listed = registry.by_uuid(pending_library.uuid)
+        assert listed.vault_path == str(Path(pending_library.path) / VAULT_FILENAME)
+        assert os.path.isfile(listed.vault_path)
+        assert server.auth.vault_db is server.vault.db
+        assert _picture_count(server) == 0
+
     @pytest.mark.skipif(os.name == "nt", reason="Windows has no folder fsync")
     def test_the_rename_is_on_disk_before_the_mark_is_cleared(
         self, server, pending_library, monkeypatch

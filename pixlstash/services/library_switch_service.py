@@ -26,6 +26,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
+import sqlite3
 import threading
 import time
 from contextlib import contextmanager
@@ -675,6 +676,24 @@ class LibrarySwitchService:
                 self._reopen_after_promotion(current, renamed=renamed)
                 if isinstance(exc, LibrarySwitchError):
                     raise
+                if renamed and isinstance(exc, sqlite3.Error):
+                    # Until the mark is cleared, the library list and backups
+                    # look for the file the rename removed. Whatever held the
+                    # hub has had the reopen to let go of it.
+                    try:
+                        promoted = registry.finish_pending_import(library.id)
+                    except sqlite3.Error as retry_exc:
+                        logger.error(
+                            "Could not mark the import into %s as finished, "
+                            "tried twice; the next start does it: %s",
+                            library.path,
+                            retry_exc,
+                        )
+                    else:
+                        logger.warning(
+                            "Promoted %s at the second try: %s", promoted.name, exc
+                        )
+                        return promoted
                 # A second finish is refused once vault.db exists. The startup
                 # sweep clears the mark instead.
                 next_step = (
