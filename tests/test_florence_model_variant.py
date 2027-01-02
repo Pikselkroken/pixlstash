@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Tests for the configurable Florence-2 checkpoint (issue #512).
+"""Tests for the configurable Florence-2 checkpoint (issue #512) and Fast mode.
 
 These tests never load a model: they exercise the variant plumbing only -
 the service's variant switch, the VRAM figure the gate charges, the plugin
-parameter schema, and the engine property that reads the user's setting.
+parameter schema, and the engine property that reads the user's setting -
+and the task token Fast mode sends, through a stand-in processor.
 """
 
 from types import SimpleNamespace
@@ -13,6 +14,8 @@ import torch
 from PIL import Image
 
 from pixlstash.inference.engine import InferenceEngine
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tagger_plugins.florence2 import (
     DEFAULT_FLORENCE_VARIANT,
     FLORENCE_BASE_VRAM_MB,
@@ -302,3 +305,76 @@ class TestEngineReadsTheSetting:
             )
             == DEFAULT_FLORENCE_VARIANT
         )
+
+
+class _TaskRecordingProcessor:
+    """Answers like Florence-2's processor and records the task tokens it is
+    prompted with and asked to parse."""
+
+    def __init__(self):
+        self.prompted: list = []
+        self.parsed: list[str] = []
+        self.tokenizer = SimpleNamespace(pad_token_id=0)
+
+    def __call__(self, text, images, return_tensors, padding=False):
+        self.prompted.append(text)
+        count = len(text) if isinstance(text, list) else 1
+        return {
+            "input_ids": torch.zeros((count, 1), dtype=torch.long),
+            "pixel_values": torch.zeros((count, 3, 1, 1)),
+        }
+
+    def batch_decode(self, generated_ids, skip_special_tokens):
+        return ["A white square."] * len(generated_ids)
+
+    def post_process_generation(self, text, task):
+        self.parsed.append(task)
+        return {task: text}
+
+
+class TestFastMode:
+    def test_captions_ask_for_the_task_the_setting_names(self, tmp_path):
+        """Fast mode asks Florence-2 for its short caption, in the batch path
+        and in the one-picture path, and turning it off asks for the detailed
+        caption again at the next batch."""
+        path = tmp_path / "sample.png"
+        Image.new("RGB", (8, 8), "white").save(path)
+        svc = _service()
+        processor = _TaskRecordingProcessor()
+        svc._processor = processor
+        svc._model = SimpleNamespace(generate=lambda input_ids, **_: input_ids)
+        svc._model_device = torch.device("cpu")
+        svc._dtype = torch.float32
+        params = {"fast_mode": True}
+        engine = InferenceEngine(
+            "cpu",
+            None,
+            None,
+            None,
+            None,
+            svc,
+            vram_budget=None,
+            lifecycle=ModelLifecycleManager(device="cpu"),
+            tagger_settings={
+                "active_description_plugin": "florence2",
+                "plugins": {"florence2": {"params": params}},
+            },
+        )
+        workflow = DescriptionWorkflow(engine, image_root=None)
+        picture = SimpleNamespace(id=1, file_path=str(path))
+
+        for fast_mode, task in (
+            (True, "<CAPTION>"),
+            (False, "<MORE_DETAILED_CAPTION>"),
+        ):
+            params["fast_mode"] = fast_mode
+            processor.prompted.clear()
+            processor.parsed.clear()
+            assert workflow.generate_batch([picture]) == {1: "A white square."}
+            assert svc.generate_caption(str(path)) == "A white square."
+            assert processor.prompted == [[task], task], (
+                f"Fast mode {fast_mode}: Florence-2 was prompted with the wrong task"
+            )
+            assert processor.parsed == [task, task], (
+                f"Fast mode {fast_mode}: the caption was parsed as another task"
+            )

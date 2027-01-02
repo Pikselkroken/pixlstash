@@ -187,6 +187,7 @@ class Florence2Service:
         _base_vram_mb: Model footprint in MB for the active variant.
         _batch_size: Active batch size for GPU inference.
         _max_tokens: Maximum new tokens per generated caption.
+        _caption_task: Florence-2 task token the captions are generated with.
         _last_fallback_reason: Description of the last GPU-to-CPU fallback.
         _last_fallback_at: Unix timestamp of the last GPU-to-CPU fallback.
     """
@@ -226,6 +227,7 @@ class Florence2Service:
             FLORENCE_BATCH_SIZE_CPU if device == "cpu" else FLORENCE_BATCH_SIZE_GPU
         )
         self._max_tokens = 40 if fast_captions else 120
+        self._caption_task = "<MORE_DETAILED_CAPTION>"
         self._last_fallback_reason: Optional[str] = None
         self._last_fallback_at: Optional[float] = None
 
@@ -292,6 +294,11 @@ class Florence2Service:
             self._processor = None
             self._model_device = None
             self._dtype = None
+
+    def set_fast_mode(self, enabled: bool) -> None:
+        """Caption with Florence-2's short ``<CAPTION>`` task when *enabled*,
+        and with ``<MORE_DETAILED_CAPTION>`` otherwise."""
+        self._caption_task = "<CAPTION>" if enabled else "<MORE_DETAILED_CAPTION>"
 
     def is_loaded(self) -> bool:
         """Return True if the model and processor are both loaded."""
@@ -452,8 +459,9 @@ class Florence2Service:
                 return {}
 
             images = [img for _, img in valid_items]
+            task = self._caption_task
             inputs = self._processor(
-                text=["<MORE_DETAILED_CAPTION>"] * len(images),
+                text=[task] * len(images),
                 images=images,
                 return_tensors="pt",
                 padding=True,
@@ -483,7 +491,7 @@ class Florence2Service:
 
             captions = {}
             for (image_path, _), generated_text in zip(valid_items, generated_texts):
-                captions[image_path] = self._parse_caption(generated_text)
+                captions[image_path] = self._parse_caption(generated_text, task)
             return captions
 
         except Exception as e:
@@ -891,8 +899,9 @@ class Florence2Service:
         """Run inference on a single PIL image and return the caption."""
         import torch
 
+        task = self._caption_task
         inputs = self._processor(
-            text="<MORE_DETAILED_CAPTION>",
+            text=task,
             images=image,
             return_tensors="pt",
         )
@@ -912,14 +921,17 @@ class Florence2Service:
         generated_text = self._processor.batch_decode(
             generated_ids, skip_special_tokens=False
         )[0]
-        return self._parse_caption(generated_text)
+        return self._parse_caption(generated_text, task)
 
-    def _parse_caption(self, generated_text: str) -> Optional[str]:
-        """Post-process a raw generated text into a clean caption string."""
-        parsed = self._processor.post_process_generation(
-            generated_text, task="<MORE_DETAILED_CAPTION>"
-        )
-        caption = parsed.get("<MORE_DETAILED_CAPTION>", "").strip()
+    def _parse_caption(self, generated_text: str, task: str) -> Optional[str]:
+        """Post-process a raw generated text into a clean caption string.
+
+        Args:
+            generated_text: Raw decoded model output.
+            task: The task token the caption was generated with.
+        """
+        parsed = self._processor.post_process_generation(generated_text, task=task)
+        caption = parsed.get(task, "").strip()
         if not caption:
             return None
         return _truncate_at_sentence(caption)

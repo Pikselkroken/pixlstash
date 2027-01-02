@@ -235,6 +235,22 @@ class InferenceEngine:
             )
             return DEFAULT_FLORENCE_VARIANT
 
+    @property
+    def florence_fast_mode(self) -> bool:
+        """Whether Florence-2 captions with its short ``<CAPTION>`` task."""
+        try:
+            return bool(
+                self._tagger_settings["plugins"]["florence2"]["params"].get(
+                    "fast_mode", False
+                )
+            )
+        except (AttributeError, KeyError, TypeError) as exc:
+            logger.debug(
+                "Florence-2 Fast mode not readable from tagger_settings (%s); off.",
+                exc,
+            )
+            return False
+
     # ------------------------------------------------------------------
     # Workflow accessors
     # ------------------------------------------------------------------
@@ -516,7 +532,8 @@ class InferenceEngine:
         self.clip_service.ensure_ready()
 
     def ensure_captioning_ready(self) -> None:
-        """Apply the configured Florence-2 variant, then load it if needed.
+        """Apply the configured Florence-2 variant and Fast mode, then load it
+        if needed.
 
         This is the single chokepoint for the Florence-native paths (captions
         and Segment). Applying the variant here - rather than only in
@@ -526,6 +543,7 @@ class InferenceEngine:
         unloads the resident checkpoint, so the load below picks up the new one.
         """
         self.florence_service.set_model_variant(self.florence_model_variant)
+        self.florence_service.set_fast_mode(self.florence_fast_mode)
         self.lifecycle.ensure_captioning_ready(self.florence_service)
 
     def _ensure_captioning_ready(self) -> None:
