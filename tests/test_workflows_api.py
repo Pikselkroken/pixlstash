@@ -29735,6 +29735,33 @@ def test_a_held_run_opens_on_the_picture_it_put_in_not_on_the_pin(id_loaders):
     assert loader()["inputs"]["picture_ids"] == str(env.picture)
 
 
+def test_a_held_run_says_whose_the_id_in_the_workflows_own_loader_is(id_loaders):
+    """A workflow that holds the pack's picture loader already, as a shared one
+    does: its library is empty. Wrong if it stays so beside this run's picture,
+    since a picture queued from there then does not say what it was made from."""
+    env = id_loaders
+    document = _picture_document("unused.png")
+    document["7"] = {
+        "class_type": "PixlStashPictureLoader",
+        "inputs": {"picture_ids": "", "library": ""},
+    }
+    shared = workflows_routes.store_manual_workflow(
+        env.server.hub, "Shared loader", document, "import"
+    )
+    picked = {
+        "slot_label": _label_of(document, "7"),
+        "input_name": "picture_ids",
+        "picture_id": env.picture,
+    }
+    held = _hold_run(env, workflow_id=shared, inputs=[picked])
+    assert held.status_code == 200, held.text
+    opened = _opened(env, shared, run=held.json()["opening"])["workflow"]
+    assert opened["7"]["inputs"] == {
+        "picture_ids": str(env.picture),
+        "library": env.server.vault.library_uuid,
+    }
+
+
 def test_a_masked_upload_stays_a_load_image_whatever_its_content_name():
     """A picture not hashed yet is named by its file's mtime and size, not a
     digest: its masked upload must still be kept from the pack's loader."""

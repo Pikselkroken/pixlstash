@@ -11723,6 +11723,12 @@ def create_router(server) -> APIRouter:
                 node_id = workflow_bindings.target_node(graph, target.get("path"))
                 if node_id is not None:
                     filled[str(node_id)] = picture_id
+                if by_id and node_id in graph:
+                    # Whose the id is, beside it, as a run writes it
+                    # (`_fill_feeds`).
+                    graph[node_id]["inputs"][PICTURE_LOADER_LIBRARY] = (
+                        _library_uuid() or ""
+                    )
         # ComfyUI-PixlStash nodes in place of the stock ones, as the Workflow
         # tab's Open puts them: a picture queued by hand comes back, and a
         # picture input opens on the picture this run put there. The layout
