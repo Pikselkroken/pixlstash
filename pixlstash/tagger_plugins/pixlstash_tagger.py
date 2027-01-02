@@ -22,6 +22,7 @@ from PIL import Image
 if TYPE_CHECKING:  # annotations only - see the function-local import note below
     from torchvision import transforms
 
+from pixlstash.services.builtin_models import builtin_model_dir
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, supports_fp16
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -196,13 +197,15 @@ class PixlStashTaggerService:
         model_dir: Directory where model files are stored. Paths to the
             checkpoint, meta.json, and revision sidecar are constructed
             internally from ``model_dir`` and this class's filename constants.
+            ``None`` follows PixlStash's download folder, also when it moves
+            while the service runs.
         batch_size_fn: Callable that returns the current batch size cap.
     """
 
     def __init__(
         self,
         device: str,
-        model_dir: str,
+        model_dir: str | None,
         batch_size_fn: Callable[[], int],
     ) -> None:
         import torch
@@ -212,10 +215,7 @@ class PixlStashTaggerService:
         # to the CPU, and the next load would otherwise stay there. The load
         # sets ``_dtype`` from the device, so that needs no restoring.
         self._configured_device = device
-        self._model_path = os.path.join(model_dir, PIXLSTASH_TAGGER_FILENAME)
-        self._meta_path = os.path.join(model_dir, PIXLSTASH_TAGGER_META_FILENAME)
-        self._rev_path = os.path.join(model_dir, PIXLSTASH_TAGGER_REV_FILENAME)
-        self._config_path = os.path.join(model_dir, PIXLSTASH_TAGGER_CONFIG_FILENAME)
+        self._fixed_model_dir = model_dir
         self._image_size_full = PIXLSTASH_TAGGER_IMAGE_SIZE_FULL
         self._image_size_quality_crop = PIXLSTASH_TAGGER_IMAGE_SIZE_QUALITY_CROP
         self._batch_size_fn = batch_size_fn
@@ -254,6 +254,26 @@ class PixlStashTaggerService:
     def meta_path(self) -> str:
         """Return the path to the meta.json file for this tagger."""
         return self._meta_path
+
+    @property
+    def _model_dir(self) -> str:
+        return self._fixed_model_dir or builtin_model_dir()
+
+    @property
+    def _model_path(self) -> str:
+        return os.path.join(self._model_dir, PIXLSTASH_TAGGER_FILENAME)
+
+    @property
+    def _meta_path(self) -> str:
+        return os.path.join(self._model_dir, PIXLSTASH_TAGGER_META_FILENAME)
+
+    @property
+    def _rev_path(self) -> str:
+        return os.path.join(self._model_dir, PIXLSTASH_TAGGER_REV_FILENAME)
+
+    @property
+    def _config_path(self) -> str:
+        return os.path.join(self._model_dir, PIXLSTASH_TAGGER_CONFIG_FILENAME)
 
     def is_loaded(self) -> bool:
         """Return True when the model is ready for inference."""
@@ -348,7 +368,9 @@ class PixlStashTaggerService:
         try:
             from huggingface_hub import hf_hub_download
 
-            dest_dir = os.path.dirname(os.path.abspath(self._model_path))
+            # Read once: the folder can move while the files are on their way,
+            # and the sidecar must not vouch for files it did not come with.
+            dest_dir = os.path.abspath(self._model_dir)
             os.makedirs(dest_dir, exist_ok=True)
             logger.info(
                 "Downloading PixlStash tagger (revision=%s) from %s ...",
@@ -384,12 +406,13 @@ class PixlStashTaggerService:
                     revision=PIXLSTASH_TAGGER_REVISION,
                 )
                 shutil.copyfile(cached, os.path.join(dest_dir, local_name))
+            rev_path = os.path.join(dest_dir, PIXLSTASH_TAGGER_REV_FILENAME)
             try:
-                with open(self._rev_path, "w", encoding="utf-8") as f:
+                with open(rev_path, "w", encoding="utf-8") as f:
                     f.write(PIXLSTASH_TAGGER_REVISION)
             except OSError as rev_err:
                 logger.warning("Could not write revision sidecar: %s", rev_err)
-            logger.info("PixlStash tagger downloaded to %s", self._model_path)
+            logger.info("PixlStash tagger downloaded to %s", dest_dir)
         except Exception as e:
             logger.warning("Failed to download PixlStash tagger: %s", e)
 

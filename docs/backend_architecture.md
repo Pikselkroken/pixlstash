@@ -11453,7 +11453,9 @@ machine-global — one download serves every library and every server instance o
 the host — while a hub belongs to one deployment. In the hub, a second deployment
 on the same machine would keep downloading to the old place, which is the
 divergence the accessor exists to remove. Read on every call rather than cached,
-so a relocation applies to the next download instead of to the next restart.
+so a relocation applies to the next download instead of to the next restart. The
+two tagger services are built once and live as long as the engine, so they take
+no folder from it (`model_dir=None`) and ask the accessor each time.
 
 **Relocating it is `POST /model-folders/{id}/relocate`**, the managed store's
 route, gated by `managed_model_store.relocatable_identity()` — the one place that

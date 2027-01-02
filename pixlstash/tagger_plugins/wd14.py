@@ -16,6 +16,7 @@ from tqdm import tqdm
 
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.builtin_models import builtin_model_dir
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
     CUDA,
@@ -46,7 +47,8 @@ class WD14Service:
         device: Inference device string (``"cuda"`` or ``"cpu"``).
         model_dir: Base directory under which a ``WD14_HF_REPO``-named
             subdirectory is created to hold ``model.onnx`` and
-            ``selected_tags.csv``.
+            ``selected_tags.csv``. ``None`` follows PixlStash's download
+            folder, also when it moves while the service runs.
         batch_size_fn: Zero-argument callable returning the effective batch
             size to use for inference (should include any VRAM caps).
         silent: When ``True`` suppress tqdm progress bars.
@@ -55,7 +57,7 @@ class WD14Service:
     def __init__(
         self,
         device: str,
-        model_dir: str,
+        model_dir: str | None,
         batch_size_fn,
         silent: bool = True,
         vram_budget: VramBudget | None = None,
@@ -65,7 +67,7 @@ class WD14Service:
         # reads the new ceiling; a service built without one gets the arena
         # strategies and no limit.
         self._vram_budget = vram_budget or VramBudget(device)
-        self._model_location = os.path.join(model_dir, WD14_HF_REPO.replace("/", "_"))
+        self._fixed_model_dir = model_dir
         self._batch_size_fn = batch_size_fn
         self._silent = silent
         self._threshold = WD14_GENERAL_THRESHOLD
@@ -86,6 +88,13 @@ class WD14Service:
         # sweep and from shutdown and cannot see an in-flight load.
         self._load_lock = threading.RLock()
 
+    @property
+    def _model_location(self) -> str:
+        return os.path.join(
+            self._fixed_model_dir or builtin_model_dir(),
+            WD14_HF_REPO.replace("/", "_"),
+        )
+
     # ------------------------------------------------------------------ #
     # Public API                                                           #
     # ------------------------------------------------------------------ #
@@ -104,22 +113,23 @@ class WD14Service:
         """Download the ONNX model and tag CSV from HuggingFace."""
         from huggingface_hub import hf_hub_download
 
-        os.makedirs(self._model_location, exist_ok=True)
-        onnx_path = os.path.join(self._model_location, "model.onnx")
-        csv_path = os.path.join(self._model_location, WD14_CSV_FILE)
+        location = self._model_location
+        os.makedirs(location, exist_ok=True)
+        onnx_path = os.path.join(location, "model.onnx")
+        csv_path = os.path.join(location, WD14_CSV_FILE)
         logger.debug("Downloading WD14 model from HuggingFace: %s", WD14_HF_REPO)
         logger.debug("Downloading ONNX model to %s", onnx_path)
         hf_hub_download(
             repo_id=WD14_HF_REPO,
             filename="model.onnx",
-            local_dir=self._model_location,
+            local_dir=location,
             force_download=force_download,
         )
         logger.debug("Downloading %s to %s", WD14_CSV_FILE, csv_path)
         hf_hub_download(
             repo_id=WD14_HF_REPO,
             filename=WD14_CSV_FILE,
-            local_dir=self._model_location,
+            local_dir=location,
             force_download=force_download,
         )
 

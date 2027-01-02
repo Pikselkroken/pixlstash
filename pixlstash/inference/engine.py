@@ -632,8 +632,6 @@ class InferenceEngine:
         from pixlstash.tagger_plugins.wd14 import WD14Service
         from pixlstash.tagger_plugins.florence2 import Florence2Service
 
-        model_dir = builtin_model_dir()
-
         configure_metal_model_loading()
 
         # One resolution, accelerator-blind. ``force_cpu`` wins over everything
@@ -650,7 +648,7 @@ class InferenceEngine:
 
         pixlstash_tagger_service = PixlStashTaggerService(
             device=device,
-            model_dir=model_dir,
+            model_dir=None,
             batch_size_fn=lambda: (
                 _engine_cell[0]._effective_pixlstash_tagger_batch_size()
                 if _engine_cell[0] is not None
@@ -687,7 +685,7 @@ class InferenceEngine:
 
         wd14_service = WD14Service(
             device=device,
-            model_dir=model_dir,
+            model_dir=None,
             batch_size_fn=lambda: (
                 _engine_cell[0]._effective_wd14_batch_size()
                 if _engine_cell[0] is not None
@@ -707,7 +705,9 @@ class InferenceEngine:
             except Exception as exc:
                 logger.warning("WD14 tagger download failed (%s), disabling.", exc)
         if wd14_enabled and wd14_service.needs_download():
-            logger.warning("WD14 tagger model not found in %s, disabling.", model_dir)
+            logger.warning(
+                "WD14 tagger model not found in %s, disabling.", builtin_model_dir()
+            )
             wd14_enabled = False
 
         lifecycle = ModelLifecycleManager(device)

@@ -1318,6 +1318,31 @@ def test_a_recorded_location_survives_the_process_that_wrote_it(data_dir):
     assert builtin_model_dir() == "/mnt/big/models"
 
 
+def test_a_running_tagger_follows_the_folder_to_its_new_place(data_dir, tmp_path):
+    """Wrong if the engine keeps the folder it was built with: the first load
+    after the move finds nothing there and downloads both taggers again."""
+    from pixlstash.inference.engine import InferenceEngine
+
+    engine = InferenceEngine.create(
+        force_cpu=True, wd14_enabled=False, pixlstash_tagger_enabled=False
+    )
+    try:
+        anomaly, wd14 = engine.pixlstash_tagger_service, engine.wd14_service
+        assert anomaly.files_missing() and wd14.needs_download()
+
+        moved = tmp_path / "moved"
+        for path in declared_paths():
+            (moved / path).parent.mkdir(parents=True, exist_ok=True)
+            (moved / path).touch()
+        set_builtin_model_dir(str(moved))
+
+        assert not anomaly.files_missing()
+        assert os.path.dirname(anomaly.meta_path) == str(moved)
+        assert not wd14.needs_download()
+    finally:
+        engine.close()
+
+
 def test_an_unreadable_record_names_the_default_rather_than_nothing(
     data_dir, monkeypatch, caplog
 ):
