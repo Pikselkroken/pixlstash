@@ -159,10 +159,12 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     predictionLoading.value = true;
     let failed = false;
     try {
+      // The tagger's thresholds are the library's, the same on every
+      // picture, so only the first picture's read asks for them.
       const results = await Promise.all(
-        ids.map((id) =>
+        ids.map((id, i) =>
           listTagPredictions(id, {
-            ...(one ? {} : { status: "REJECTED" }),
+            ...(one ? {} : { status: "REJECTED", includeMeta: i === 0 }),
             signal: mine.signal,
           })
             .then((payload) => {
@@ -189,7 +191,7 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
                 );
               }
               const threshold = Number(payload?.meta?.acceptance_threshold);
-              if (mine === predictionRead) {
+              if (mine === predictionRead && payload?.meta) {
                 if (
                   Number.isFinite(threshold) &&
                   threshold > 0 &&
