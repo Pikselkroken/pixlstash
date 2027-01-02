@@ -4,7 +4,7 @@ Stacks are treated as a single unit for *grouping* membership: every member of a
 stack always shares the same project membership (``PictureProjectMember`` /
 ``Picture.project_id``) and the same set membership (``PictureSetMember``).
 
-Two operations maintain that invariant:
+Three operations maintain that invariant:
 
 * :func:`expand_picture_ids_to_stacks` - used by grouping *mutations* so that an
   add/remove/set applied to any stacked picture is applied to **every** member of
@@ -14,6 +14,9 @@ Two operations maintain that invariant:
   existing stack (stack create / add-members). The enlarged stack reconciles to
   the **union** of its members' project & set memberships so it becomes
   consistent again.
+* :func:`join_stack_memberships` - used when a picture comes *back* from the
+  Scrapheap. Expansion leaves scrapheaped members alone, so the rest of the stack
+  may have been added to sets and projects meanwhile.
 
 Character assignment also uses the expansion helper: an authoritative face stays
 fixed for its reviewed picture while the established face-selection rules choose
@@ -225,3 +228,80 @@ def reconcile_stack_membership(session: Session, stack_id) -> bool:
                 changed = True
 
     return changed
+
+
+def join_stack_memberships(session: Session, picture_ids) -> None:
+    """Put pictures back from the Scrapheap in the sets and projects their
+    stacks got meanwhile.
+
+    Only the returning pictures change, and they only gain. They join what all
+    the other live pictures of the stack are in: one that came back earlier, or
+    comes back now, may still hold a set its stack has left. A locked set is
+    skipped and logged, so it never keeps a picture in the Scrapheap. Does not
+    commit.
+
+    Args:
+        session: Pre-opened DB session.
+        picture_ids: The pictures that just left the Scrapheap.
+    """
+    # Imported locally for the reason given in reconcile_stack_membership.
+    from pixlstash.services.set_lock_service import drop_locked_set_ids
+
+    returning = scope_id_subquery(
+        session, picture_ids, name="_pixlstash_returning_picture_ids"
+    )
+    by_stack: dict[int, list[Picture]] = {}
+    for pic in session.exec(
+        select(Picture).where(Picture.id.in_(returning), Picture.stack_id.is_not(None))
+    ).all():
+        by_stack.setdefault(int(pic.stack_id), []).append(pic)
+
+    for stack_id, pictures in by_stack.items():
+        mates = select(Picture.id).where(
+            Picture.stack_id == stack_id,
+            Picture.deleted.is_(False),
+            Picture.id.not_in(returning),
+        )
+        mate_count = session.exec(
+            select(func.count()).select_from(mates.subquery())
+        ).one()
+        project_ids = session.exec(
+            select(PictureProjectMember.project_id)
+            .where(PictureProjectMember.picture_id.in_(mates))
+            .group_by(PictureProjectMember.project_id)
+            .having(func.count() == mate_count)
+        ).all()
+        # False as soon as the owner added one of them by hand: the smart set's
+        # rule may then not take the picture out again.
+        rule_only = dict(
+            session.exec(
+                select(PictureSetMember.set_id, func.min(PictureSetMember.smart_auto))
+                .where(PictureSetMember.picture_id.in_(mates))
+                .group_by(PictureSetMember.set_id)
+                .having(func.count() == mate_count)
+            ).all()
+        )
+        for pic in pictures:
+            for project_id in project_ids:
+                if session.get(PictureProjectMember, (pic.id, project_id)) is None:
+                    session.add(
+                        PictureProjectMember(picture_id=pic.id, project_id=project_id)
+                    )
+            if pic.project_id is None and project_ids:
+                pic.project_id = min(project_ids)
+                session.add(pic)
+            missing = [
+                set_id
+                for set_id in rule_only
+                if session.get(PictureSetMember, (set_id, pic.id)) is None
+            ]
+            for set_id in drop_locked_set_ids(
+                session, missing, "join the stack's sets", picture_ids=[pic.id]
+            ):
+                session.add(
+                    PictureSetMember(
+                        set_id=set_id,
+                        picture_id=pic.id,
+                        smart_auto=bool(rule_only[set_id]),
+                    )
+                )

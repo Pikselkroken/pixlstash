@@ -35,6 +35,7 @@ from pixlstash.services.scrapheap_service import (
     take_out_of_scrapheap,
 )
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.stack_membership import join_stack_memberships
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
@@ -886,6 +887,7 @@ class ReferenceFolderScanTask(BaseTask):
                     record_pending_reviews(session, external_moves)
                 for stack_id in back_stacks:
                     normalize_stack_positions(session, stack_id)
+                join_stack_memberships(session, moved_back)
                 session.commit()
                 return external, moved_back
 

@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from pixlstash.db_models import Face, PictureSetMember
+from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
@@ -180,6 +180,109 @@ def test_removing_collapsed_stack_from_set_removes_every_member():
         resp = client.delete(f"/picture_sets/{set_id}/members/{ids[0]}")
         assert resp.status_code == 200, resp.text
         assert _set_member_ids(server, set_id) == set()
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _post_ok(client, path, **kwargs):
+    resp = client.post(path, **kwargs)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _make_set(client, name, picture_id):
+    """A set holding *picture_id* and the live rest of its stack."""
+    set_id = _post_ok(client, "/picture_sets", json={"name": name})["picture_set"]["id"]
+    _post_ok(client, f"/picture_sets/{set_id}/members/{picture_id}")
+    return set_id
+
+
+def test_a_restored_picture_joins_what_its_stack_was_added_to_meanwhile():
+    """Adding a stack leaves its Scrapheap members out, so they catch up when
+    they come back. Undo takes that back with the restore."""
+    temp_dir, client, server = _setup()
+    try:
+        left_project, project_id = (
+            client.post("/projects", json={"name": name}).json()["id"]
+            for name in ("Left meanwhile", "Joined")
+        )
+
+        def move_to_project(picture_id, target):
+            resp = client.patch(
+                "/pictures/project",
+                json={"picture_ids": [picture_id], "project_id": target},
+            )
+            assert resp.status_code == 200, resp.text
+
+        ids = _import_pictures(
+            client, ["Reference1.png", "Reference2.png", "Reference3.png"]
+        )
+        _stack(client, ids)
+        early, late, kept = ids
+        left_set = _make_set(client, "Left meanwhile", early)
+        assert _set_member_ids(server, left_set) == set(ids)
+        move_to_project(early, left_project)
+        assert _project_picture_ids(client, left_project) == set(ids)
+
+        assert client.delete(f"/pictures/{early}").status_code == 200
+        resp = client.delete(f"/picture_sets/{left_set}/members/{kept}")
+        assert resp.status_code == 200, resp.text
+        move_to_project(kept, None)
+        assert client.delete(f"/pictures/{late}").status_code == 200
+        joined_set = _make_set(client, "Joined", kept)
+        rule_set = _make_set(client, "Joined by a rule", kept)
+        locked_set = _make_set(client, "Locked", kept)
+        resp = client.patch(f"/picture_sets/{locked_set}", json={"locked": True})
+        assert resp.status_code == 200, resp.text
+        move_to_project(kept, project_id)
+
+        def mark_as_rule_row(session):
+            session.get(PictureSetMember, (rule_set, kept)).smart_auto = True
+            session.commit()
+
+        server.vault.db.run_task(mark_as_rule_row)
+
+        restored = _post_ok(
+            client, "/pictures/scrapheap/restore", json={"picture_ids": [early, late]}
+        )
+        assert restored["restored_count"] == 2
+
+        assert _set_member_ids(server, joined_set) == set(ids)
+        assert _project_picture_ids(client, project_id) == set(ids)
+        assert _project_picture_ids(client, "UNASSIGNED") == set()
+        assert _set_member_ids(server, locked_set) == {kept}, "a locked set is kept"
+        assert _set_member_ids(server, left_set) == {early}, (
+            "no other picture is put back into the set the stack was taken out of"
+        )
+        assert _project_picture_ids(client, left_project) == {early}
+
+        def returned_row(session):
+            return (
+                session.get(PictureSetMember, (rule_set, late)).smart_auto,
+                session.get(PictureSetMember, (joined_set, late)).smart_auto,
+                session.get(Picture, late).project_id,
+            )
+
+        assert server.vault.db.run_task(returned_row) == (True, False, project_id)
+
+        # Undo moves the whole stack's positions back, so a lock refuses it.
+        resp = client.patch(f"/picture_sets/{locked_set}", json={"locked": False})
+        assert resp.status_code == 200, resp.text
+        _post_ok(client, "/operations/undo")
+        assert _set_member_ids(server, joined_set) == {kept}
+        assert _project_picture_ids(client, project_id) == {kept}
+        assert server.vault.db.run_task(
+            lambda s: (s.get(Picture, late).deleted, s.get(Picture, late).project_id)
+        ) == (True, None)
+
+        # One at a time, the first to return is live when the second does.
+        for pid in (early, late):
+            _post_ok(client, "/pictures/scrapheap/restore", json={"picture_ids": [pid]})
+        assert _set_member_ids(server, joined_set) == set(ids)
+        assert _set_member_ids(server, left_set) == {early}
+        assert _project_picture_ids(client, left_project) == {early}
     finally:
         server.close()
         temp_dir.cleanup()
