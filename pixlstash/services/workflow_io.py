@@ -316,7 +316,8 @@ def _own_prompts(
     A paid node turns words into a picture in one step, with no encoder and no
     sampler: its prompt is an input of its own. What writes that prompt, such
     as a language model, has a prompt too, but not the picture's, so the walk
-    does not go up the link that feeds one.
+    does not go up the link that feeds one. Nor does it go up a conditioning
+    link: a sampler that reads no words had them zeroed on the way.
     """
     found = set()
     seen = set()
@@ -331,7 +332,9 @@ def _own_prompts(
         stack.extend(
             source
             for name, source, _slot in nodes[key].inputs
-            if name not in PROMPT_FIELDS and name not in NEGATIVE_FIELDS
+            if name not in PROMPT_FIELDS
+            and name not in NEGATIVE_FIELDS
+            and not _is_conditioning_input(name)
         )
     return tuple(sorted(found))
 

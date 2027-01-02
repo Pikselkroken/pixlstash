@@ -2684,6 +2684,17 @@ def test_a_node_that_makes_the_picture_itself_takes_the_prompt(field, negative_f
     }
 
 
+def test_words_a_sampler_never_reads_are_not_the_prompt():
+    graph = {
+        "1": _node("CLIPLoader", clip_name="qwen.safetensors"),
+        "2": _node("TextEncodeQwenImageEditPlus", clip=["1", 0], prompt="a cat"),
+        "3": _node("ConditioningZeroOut", conditioning=["2", 0]),
+        "4": _node("KSampler", positive=["3", 0], negative=["3", 0], seed=1),
+        "5": _node("SaveImage", images=["4", 0]),
+    }
+    assert detect_workflow_io(graph).positive_prompts == ()
+
+
 def test_a_node_without_a_negative_prompt_has_none():
     found = detect_workflow_io(_paid_graph(**{"model.prompt": "a cat"}))
     assert (found.positive_prompts, found.negative_prompts) == (("1",), ())
