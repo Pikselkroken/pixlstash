@@ -343,7 +343,7 @@ def _compute_basic_counts(
         ~Tag.tag.like(TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR),
         Tag.tag.is_not(None),
     )
-    if params.penalised_tag_set:
+    if params.penalised_tag_set is not None:
         top_tags_q = top_tags_q.where(func.lower(Tag.tag).in_(params.penalised_tag_set))
     top_tags_rows = session.exec(
         top_tags_q.group_by(Tag.tag).order_by(desc("cnt")).limit(20)
@@ -403,7 +403,7 @@ def _compute_cooccurrences(
             ),
         )
     )
-    if params.penalised_tag_set:
+    if params.penalised_tag_set is not None:
         if params.penalised_cooc_both:
             cooc_base = cooc_base.where(
                 and_(

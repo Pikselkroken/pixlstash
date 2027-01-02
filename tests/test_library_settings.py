@@ -383,6 +383,66 @@ class TestCatchingUpADormantLibrary:
             is False
         )
 
+    def test_emptying_the_penalised_tags_while_closed_invalidates_on_open(self, server):
+        """An emptied table is a change from the defaults, not a return to them."""
+        from pixlstash.db_models import Picture
+        from pixlstash.db_models.tag import DEFAULT_SMART_SCORE_PENALIZED_TAGS
+        from pixlstash.services.library_settings_service import (
+            reconcile_settings_fingerprint,
+        )
+
+        library = server.library_registry.active_library()
+        client = _owner(server)
+        client.patch(f"{API}/users/me/config", json={"smart_score_penalised_tags": {}})
+        # This library was last open with the default table.
+        reconcile_settings_fingerprint(
+            server.vault.db,
+            library.settings_salt,
+            DEFAULT_SMART_SCORE_PENALIZED_TAGS,
+        )
+
+        def _add(session: Session):
+            picture = Picture(file_path="/tmp/emptied.png", smart_score=4.4)
+            session.add(picture)
+            session.commit()
+            session.refresh(picture)
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+
+        server.reconcile_library_settings(server.vault, library)
+
+        score = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, picture_id).smart_score
+        )
+        assert score is None, "the stale cached score should have been cleared"
+
+
+class TestAnEmptiedPenalisedTagTable:
+    """Removing the last penalised tag saves ``{}``, which penalises nothing."""
+
+    def test_it_reads_back_empty(self, server):
+        from types import SimpleNamespace
+
+        from pixlstash.scoring import (
+            get_smart_score_penalised_tags_from_request,
+            resolve_penalised_tag_weights,
+        )
+
+        client = _owner(server)
+        response = client.patch(
+            f"{API}/users/me/config", json={"smart_score_penalised_tags": {}}
+        )
+        assert response.status_code == 200, response.text
+
+        body = client.get(f"{API}/users/me/config").json()
+        assert body["smart_score_penalised_tags"] == {}
+        request = SimpleNamespace(
+            state=SimpleNamespace(auth_user_id=server.auth.user.id), cookies={}
+        )
+        assert get_smart_score_penalised_tags_from_request(server, request) == {}
+        assert resolve_penalised_tag_weights(server.auth) == {}
+
 
 class TestRequestBody:
     """A config PATCH body that is not a JSON object answers 422."""

@@ -302,6 +302,30 @@ def test_stats_include_cooc():
         gc.collect()
 
 
+def test_only_penalised_with_an_emptied_penalised_list_counts_no_tags():
+    """An empty penalised list penalises nothing, so "only penalised" shows none."""
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        pic_id = _upload_picture(client, "Bad1.png")
+        client.post(f"/pictures/{pic_id}/tags", json={"tag": "cooc_a"})
+        client.post(f"/pictures/{pic_id}/tags", json={"tag": "cooc_b"})
+        resp = client.patch("/users/me/config", json={"smart_score_penalised_tags": {}})
+        assert resp.status_code == 200, resp.text
+
+        for only in ("1", "both"):
+            clear_stats_cache()
+            resp = client.get(f"/pictures/stats?only_penalised={only}&include=cooc")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["top_tags"] == []
+            assert data["top_cooccurrences"] == []
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_stats_include_conf():
     """include=conf returns non-empty confidence_histogram and regular_tags."""
     temp_dir, client, server = _setup()

@@ -1292,7 +1292,7 @@ def register_routes(router, server):
             raw_penalised = get_smart_score_penalised_tags_from_request(server, request)
             penalised_tag_set = {
                 str(t).strip().lower() for t in (raw_penalised or {}).keys() if t
-            } or None
+            }
 
         character_id_raw = request.query_params.get("character_id")
         character_ids_raw = request.query_params.getlist("character_ids")

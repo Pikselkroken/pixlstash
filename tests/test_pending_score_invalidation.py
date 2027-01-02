@@ -222,3 +222,23 @@ class TestTheSettingsHandler:
         assert response.status_code == 200, response.text
         assert _score_of(server, picture_id) is None
         assert _pending(server) == [], "the record should be consumed inline"
+
+    def test_emptying_penalised_tags_invalidates_the_pictures_carrying_them(
+        self, server
+    ):
+        """``{}`` penalises nothing, so each tag it removed is a changed tag."""
+        from fastapi.testclient import TestClient
+
+        client = TestClient(server.api)
+        client.post("/login", json={"username": "pend", "password": "pendpass1"})
+        client.patch(
+            "/api/v1/users/me/config", json={"smart_score_penalised_tags": None}
+        )
+        picture_id = _picture_with_tag(server, "bad anatomy")
+
+        response = client.patch(
+            "/api/v1/users/me/config", json={"smart_score_penalised_tags": {}}
+        )
+
+        assert response.status_code == 200, response.text
+        assert _score_of(server, picture_id) is None

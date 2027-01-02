@@ -216,6 +216,7 @@ def serialize_user_config(user) -> dict:
     config["smart_score_penalised_tags"] = smart_score_penalised_tags(
         getattr(source, "smart_score_penalised_tags", None),
         DEFAULT_SMART_SCORE_PENALIZED_TAGS,
+        allow_empty=True,
         default_weight=DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
     config["hidden_tags"] = normalize_hidden_tags(getattr(source, "hidden_tags", None))

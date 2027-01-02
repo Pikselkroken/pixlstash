@@ -1375,6 +1375,7 @@ class Server(
             penalised = smart_score_penalised_tags(
                 getattr(self._user, "smart_score_penalised_tags", None),
                 DEFAULT_SMART_SCORE_PENALIZED_TAGS,
+                allow_empty=True,
             )
             library_settings_service.reconcile_settings_fingerprint(
                 vault.db, library.settings_salt, penalised

@@ -155,6 +155,7 @@ def get_smart_score_penalised_tags_from_request(server, request):
     return smart_score_penalised_tags(
         user.smart_score_penalised_tags if user else None,
         DEFAULT_SMART_SCORE_PENALIZED_TAGS,
+        allow_empty=True,
         default_weight=DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
 
@@ -423,6 +424,7 @@ def resolve_penalised_tag_weights(auth_service) -> dict:
     return smart_score_penalised_tags(
         user.smart_score_penalised_tags,
         DEFAULT_SMART_SCORE_PENALIZED_TAGS,
+        allow_empty=True,
         default_weight=DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
 

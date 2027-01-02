@@ -76,6 +76,7 @@ def _resolved_penalised_tags(raw) -> dict:
     return smart_score_penalised_tags(
         raw,
         DEFAULT_SMART_SCORE_PENALIZED_TAGS,
+        allow_empty=True,
         default_weight=DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
 
