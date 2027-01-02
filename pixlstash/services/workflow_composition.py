@@ -10,8 +10,10 @@ and asks three things more of the graph, all here:
   figure the size of their box and each boxed prop's picture scaled into its
   box. MiniMax follows the boxes closely from it. It stands in for picture 1,
   and is saved nowhere.
-- **Canvas megapixels**: the size of ``ImageScaleToTotalPixels`` nodes whose
-  IMAGE a ``GetImageSize`` reads, which is how a workflow sizes its canvas.
+- **Canvas megapixels**: the size of the nodes that scale a picture to a number
+  of megapixels (``ImageScaleToTotalPixels``, and ``ResizeImageMaskNode`` set to
+  "scale total pixels") and whose IMAGE a ``GetImageSize`` reads, which is how a
+  workflow sizes its canvas.
 
 Pure over the API-format graph: no server, no I/O. The sizes it needs are read
 by the caller (``shown_size`` turns a stored size into the shape it is shown at).
@@ -43,7 +45,12 @@ ASPECTS: dict[str, tuple[int, int]] = {
     "9:16": (9, 16),
 }
 
-_SCALE_TO_PIXELS = "ImageScaleToTotalPixels"
+# The input that holds the megapixels, by the class that scales to them.
+# ResizeImageMaskNode has it only while it is set to "scale total pixels".
+_MEGAPIXELS_KEYS = {
+    "ImageScaleToTotalPixels": "megapixels",
+    "ResizeImageMaskNode": "resize_type.megapixels",
+}
 _GET_SIZE = "GetImageSize"
 
 
@@ -313,9 +320,10 @@ def build_collage(
     return fed
 
 
-def _canvas_scales(graph: dict) -> list[str]:
-    """The ImageScaleToTotalPixels nodes whose IMAGE (output 0) a GetImageSize reads."""
-    found: list[str] = []
+def _canvas_scales(graph: dict) -> dict[str, str]:
+    """The nodes that scale to megapixels and whose IMAGE (output 0) a
+    GetImageSize reads, each with the name of its megapixels input."""
+    found: dict[str, str] = {}
     for node in graph.values():
         if not isinstance(node, dict) or node.get("class_type") != _GET_SIZE:
             continue
@@ -324,20 +332,18 @@ def _canvas_scales(graph: dict) -> list[str]:
                 continue
             source = str(value[0])
             source_node = graph.get(source)
-            if (
-                value[1] == IMAGE_OUTPUT
-                and isinstance(source_node, dict)
-                and source_node.get("class_type") == _SCALE_TO_PIXELS
-                and source not in found
-            ):
-                found.append(source)
+            if value[1] != IMAGE_OUTPUT or not isinstance(source_node, dict):
+                continue
+            key = _MEGAPIXELS_KEYS.get(source_node.get("class_type"))
+            if key is not None and key in (source_node.get("inputs") or {}):
+                found[source] = key
     return found
 
 
 def canvas_megapixels(graph: dict) -> float | None:
     """The workflow's own canvas size: the first canvas node's megapixels, or None."""
-    for node_id in _canvas_scales(graph):
-        value = (graph[node_id].get("inputs") or {}).get("megapixels")
+    for node_id, key in _canvas_scales(graph).items():
+        value = graph[node_id]["inputs"][key]
         if isinstance(value, (int, float)):
             return float(value)
     return None
@@ -345,5 +351,5 @@ def canvas_megapixels(graph: dict) -> float | None:
 
 def set_canvas_megapixels(graph: dict, megapixels: float) -> None:
     """Set the megapixels of every canvas node in *graph*; a graph with none is unchanged."""
-    for node_id in _canvas_scales(graph):
-        graph[node_id]["inputs"]["megapixels"] = float(megapixels)
+    for node_id, key in _canvas_scales(graph).items():
+        graph[node_id]["inputs"][key] = float(megapixels)

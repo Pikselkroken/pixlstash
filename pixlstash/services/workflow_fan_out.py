@@ -13,8 +13,10 @@ path's last node is wired into the next numbered slot of that consumer:
   yields it. A dotted API key (``images.image_1``) names the autogrow input and
   the name inside it. Each edge steps from its own number.
 - a node joins a path only when it has exactly one linked input, which is the
-  link from upstream, and its output 0 is IMAGE. A node with more links is
-  shared and never cloned; a node on no path to a numbered slot is not cloned.
+  link from upstream, and its output 0 is IMAGE: declared as IMAGE, or as the
+  type of whatever that one input is fed (``ResizeImageMaskNode``). A node with
+  more links is shared and never cloned; a node on no path to a numbered slot is
+  not cloned.
   A numbered consumer ends a path and is never walked through.
 - an edge whose next name is not accepted is not made for that clone. A clone
   that gets no edge at all means the input is at capacity.
@@ -47,6 +49,9 @@ MINIMAX_CONSUMERS = frozenset(
 )
 
 _AUTOGROW = "COMFY_AUTOGROW_V3"
+# An input and an output of this type with the same template id carry the same
+# type, whatever is linked in.
+_MATCH_TYPE = "COMFY_MATCHTYPE_V3"
 _NUMBERED = re.compile(r"(.*?)(\d+)")
 _CANONICAL_INDEX = re.compile(r"0|[1-9]\d*")
 
@@ -133,6 +138,25 @@ def _accepts(info: dict, base: str | None, name: str) -> bool:
     return bool(_CANONICAL_INDEX.fullmatch(index)) and int(index) < limit
 
 
+def _passes_image_on(info: dict, key: str) -> bool:
+    """Whether output 0 of class *info* is IMAGE when *key* is fed an IMAGE."""
+    outputs = info.get("output") or []
+    if not outputs or outputs[0] != _MATCH_TYPE:
+        return bool(outputs) and outputs[0] == IMAGE
+    followed = info.get("output_matchtypes") or []
+    spec = _declared(info).get(key)
+    if not (
+        followed
+        and isinstance(spec, list)
+        and len(spec) == 2
+        and spec[0] == _MATCH_TYPE
+        and isinstance(spec[1], dict)
+    ):
+        return False
+    template = spec[1].get("template")
+    return isinstance(template, dict) and template.get("template_id") == followed[0]
+
+
 def _joins_path(graph: dict, object_info: dict, node_id: str) -> bool:
     """Whether *node_id* can sit on a picture's path: one link, IMAGE out."""
     node = graph[node_id]
@@ -141,8 +165,7 @@ def _joins_path(graph: dict, object_info: dict, node_id: str) -> bool:
     ]
     if len(linked) != 1:
         return False
-    outputs = (object_info.get(node.get("class_type")) or {}).get("output") or []
-    return bool(outputs) and outputs[0] == IMAGE
+    return _passes_image_on(object_info.get(node.get("class_type")) or {}, linked[0])
 
 
 def _downstream(

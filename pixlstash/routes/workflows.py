@@ -1845,8 +1845,9 @@ class RunCanvas(BaseModel):
     """The canvas a scene run draws on; null in each is the workflow's own.
 
     ``aspect`` centre-crops the input's picture 1 before anything reads it.
-    ``megapixels`` sets every canvas node's size (an ``ImageScaleToTotalPixels``
-    that a ``GetImageSize`` reads).
+    ``megapixels`` sets every canvas node's size (a node that scales to
+    megapixels, such as ``ImageScaleToTotalPixels``, that a ``GetImageSize``
+    reads).
     """
 
     aspect: CanvasAspect | None = None
