@@ -45,12 +45,14 @@
         </div>
       </div>
       <!-- No ComfyUI, or no workflow to run: the picture can still be turned,
-           cropped and filtered. -->
+           cropped, filtered and given skin detail. -->
       <FoldList>
         <!-- Where the edit goes: the mark tools, then the selection's
-             refinements. Without a selection the whole picture changes. -->
+             refinements. Without a selection the whole picture changes.
+             Skin's Body part draws in the selection, so it needs the tools
+             with no workflow too; only a workflow reads Extend. -->
         <FoldSection
-          v-if="paint && formShown"
+          v-if="paint && (formShown || (nothingToRun && shownWhat === 'skin'))"
           name="edit.where"
           label="Where"
           :rank="5"
@@ -67,7 +69,7 @@
               <v-icon size="16" aria-hidden="true">mdi-help-circle-outline</v-icon>
             </button>
           </template>
-          <PaintToolbox :paint="paint" />
+          <PaintToolbox :paint="paint" :can-extend="!nothingToRun" />
           <!-- Where the What works: the selection, or the whole picture. -->
           <p class="edit-note" data-testid="edit-scope">
             <span class="edit-scope-label">Scope</span>
@@ -539,8 +541,12 @@
 
 
     <!-- The footer, Run at the very bottom. Detail faces is a quick change, so
-         it also works with no edit workflow to run: its button shows then too. -->
-    <div v-if="formShown || facePicking" class="edit-foot">
+         it also works with no edit workflow to run: its button shows then too.
+         So does Skin, whose selection is undone here. -->
+    <div
+      v-if="formShown || facePicking || (nothingToRun && shownWhat === 'skin')"
+      class="edit-foot"
+    >
       <p v-if="submitError && shownWhat === 'change'" class="edit-note" role="alert">
         {{ submitError }}
       </p>
@@ -875,6 +881,21 @@ const formShown = computed(
     !loading.value &&
     !loadError.value &&
     cards.value.length > 0,
+);
+
+/** Only the Quick changes and Skin: no ComfyUI, or no workflow for a picture. */
+const nothingToRun = computed(
+  () =>
+    !props.comfyuiConfigured ||
+    (!loading.value && !loadError.value && !cards.value.length),
+);
+
+// With nothing to run, the toolbox goes with Skin: put its tool down too.
+watch(
+  () => props.what,
+  (what) => {
+    if (what === "change" && nothingToRun.value) props.paint?.setTool(null);
+  },
 );
 
 const chosenCard = computed(
@@ -1696,6 +1717,8 @@ defineExpose({
   /** Stack with the original, for the Run popup Detail faces opens. */
   stack: () => stack.value,
   instruction: () => instruction.value,
+  /** Only the Quick changes and Skin are there, for the mark tools' keys. */
+  nothingToRun: () => nothingToRun.value,
   // The box has the keyboard and holds something other than what last ran.
   isDrafting: () =>
     document.activeElement?.id === instructionFieldId &&

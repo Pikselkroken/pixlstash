@@ -98,10 +98,16 @@ import Tooltip from "../widgets/Tooltip.vue";
 const props = defineProps({
   /** The `usePaintSelection` state. */
   paint: { type: Object, required: true },
+  /** Whether a workflow is there to fill what Extend adds. */
+  canExtend: { type: Boolean, default: true },
 });
 
 // Crop is a Quick change, not a mark tool; its key (C) still picks it.
-const tools = PAINT_TOOLS.filter((item) => item.id !== "crop");
+const tools = computed(() =>
+  PAINT_TOOLS.filter(
+    (item) => item.id !== "crop" && (props.canExtend || item.id !== "extend"),
+  ),
+);
 const sized = computed(() => SIZED_TOOLS.has(props.paint.tool.value));
 </script>
 

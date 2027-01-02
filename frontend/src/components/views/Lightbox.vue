@@ -6664,9 +6664,16 @@ function handlePaintKey(key) {
     paint.stepBrushSize(lower === "-" ? -1 : 1);
     return true;
   }
-  // Without a ComfyUI nothing reads a selection: only crop is a tool here.
+  // With no workflow to run only Skin reads a selection, and nothing Extend.
   const keyTool = PAINT_KEYS.get(lower);
-  if (keyTool && keyTool !== "crop" && !comfyuiConfigured.value) return false;
+  if (
+    keyTool &&
+    keyTool !== "crop" &&
+    editPanelRef.value?.nothingToRun() &&
+    (editWhat.value !== "skin" || keyTool === "extend")
+  ) {
+    return false;
+  }
   if (PAINT_KEYS.has(lower)) {
     paint.tool.value = PAINT_KEYS.get(lower);
     return true;
