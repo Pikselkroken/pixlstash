@@ -622,7 +622,10 @@ def preflight_prompt(prompt_graph: dict, object_info: dict) -> dict:
        image was generated, which is usually gone. This is a separate bucket
        because it is a different problem with a different fix, and because
        ComfyUI itself validates it by file existence rather than against the
-       combo list. Never reported as a "missing model".
+       combo list. Never reported as a "missing model". That list holds only
+       the top of the input folder, so a name in a subfolder
+       (``pasted/x.png``) or with its folder written out (``x.png [output]``)
+       is counted in ``unchecked_fields`` instead.
     4. **Output nodes** (``has_save_image``) - a graph with nothing that writes
        a picture or a video runs to completion and imports nothing. Catching it here saves
        the user the full generation wait for an empty result.
@@ -676,6 +679,11 @@ def preflight_prompt(prompt_graph: dict, object_info: dict) -> dict:
                     unchecked_fields += 1
                     continue
                 if _match_option(value, options) is not None:
+                    if "/" in _normalize_filename(value) or value.endswith(
+                        ("[input]", "[output]", "[temp]")
+                    ):
+                        unchecked_fields += 1
+                        continue
                     missing_input_images.append(
                         {
                             "node_id": str(node_id),

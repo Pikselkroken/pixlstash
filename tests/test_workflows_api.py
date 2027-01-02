@@ -14103,13 +14103,25 @@ def test_the_request_beats_the_pin_and_names_the_picture_it_sends(i2i):
     assert _inputs_of(r.json())[label]["fill"] == "request"
 
 
-def test_an_open_input_whose_file_is_on_this_comfyui_still_runs(i2i):
+@pytest.mark.parametrize(
+    "named",
+    [
+        "reference.png",
+        # Pasted on the node, and saved by the mask editor. ComfyUI accepts
+        # both, but lists only the top of its input folder.
+        "pasted/image (1).png",
+        "clipspace/clipspace-painted-masked-1.png [input]",
+        "reference.png [input]",
+    ],
+)
+def test_an_open_input_whose_file_is_on_this_comfyui_still_runs(i2i, named):
     """The positive control: a mask kept in ComfyUI's input folder is not a gap.
 
     `judge` never read image widgets, so this card ran before #1457. Refusing
     it now would be a regression dressed as a feature.
     """
     i2i.graph = _i2i_graph(references=1)
+    i2i.graph["6"]["inputs"]["image"] = named
     subject = _label_of(i2i.graph, "5")
     reference = _label_of(i2i.graph, "6")
     _set_inputs(
@@ -14126,7 +14138,7 @@ def test_an_open_input_whose_file_is_on_this_comfyui_still_runs(i2i):
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "success", r.json()
     assert _inputs_of(r.json())[reference]["fill"] == "graph"
-    assert i2i.submitted[0]["graph"]["6"]["inputs"]["image"] == "reference.png"
+    assert i2i.submitted[0]["graph"]["6"]["inputs"]["image"] == named
 
 
 def test_nothing_is_uploaded_when_anything_refuses(i2i):
