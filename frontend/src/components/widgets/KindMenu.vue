@@ -5,6 +5,7 @@
     origin="top start"
     :offset="4"
     :disabled="disabled"
+    @after-enter="onOpened"
   >
     <template #activator="{ props: menuProps }">
       <!-- The kind as it is read, and the menu that sets it. Two lines while
@@ -118,7 +119,7 @@
 // that on the `file_kind` write. "Don't suggest" records it without a kind,
 // and "Suggest a kind again" takes it back.
 
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref } from "vue";
 
 import Tooltip from "./Tooltip.vue";
 import { fileKindLabel } from "../../utils/modelShelf.js";
@@ -196,14 +197,11 @@ const ariaLabel = computed(
 );
 
 // The suggestion is focused as the menu opens, so Enter files it; without one,
-// the current kind. `v-menu` mounts its content on open, hence the wait.
-watch(open, async (isOpen) => {
-  if (!isOpen) return;
-  await nextTick();
-  requestAnimationFrame(() =>
-    menuEl.value?.querySelector("[data-autofocus]")?.focus(),
-  );
-});
+// the current kind. After the menu's transition: it keeps the content hidden
+// at first, and a hidden element does not take focus.
+function onOpened() {
+  menuEl.value?.querySelector("[data-autofocus]")?.focus();
+}
 
 function choose(kind) {
   open.value = false;

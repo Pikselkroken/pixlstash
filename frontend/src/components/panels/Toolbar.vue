@@ -348,6 +348,7 @@
             location="bottom start"
             origin="top start"
             :offset="8"
+            @after-enter="focusInboxPeriod"
           >
             <template #activator="{ props: menuProps }">
               <AppBarButton
@@ -428,7 +429,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useGridStore } from "../../stores/useGridStore";
@@ -477,15 +478,15 @@ const inboxMenuEl = ref(null);
 
 // Every row's count is read as the menu opens, so each period says what it
 // would hold before it is picked. The current period is focused, as a menu of
-// choices opens on its value; `v-menu` mounts its content on open.
-watch(inboxMenuOpen, async (isOpen) => {
-  if (!isOpen) return;
-  void inboxStore.refreshAllCounts();
-  await nextTick();
-  requestAnimationFrame(() =>
-    inboxMenuEl.value?.querySelector("[data-autofocus]")?.focus(),
-  );
+// choices opens on its value: after the menu's transition, which keeps the
+// content hidden at first, and a hidden element does not take focus.
+watch(inboxMenuOpen, (isOpen) => {
+  if (isOpen) void inboxStore.refreshAllCounts();
 });
+
+function focusInboxPeriod() {
+  inboxMenuEl.value?.querySelector("[data-autofocus]")?.focus();
+}
 
 function pickInboxPeriod(id) {
   inboxMenuOpen.value = false;

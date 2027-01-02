@@ -416,15 +416,14 @@ watch(
         .map((item) => item.id),
     );
     activeKey.value = null;
-    // v-menu mounts its teleported content asynchronously, and how long that
-    // takes is not ours to know: keep looking for a few frames rather than
-    // betting on one tick and leaving focus on <body> when it loses.
+    // v-menu mounts its teleported content asynchronously and its transition
+    // keeps it hidden at first, when a focus() is dropped. How long that takes
+    // is not ours to know: keep trying for a few frames until focus is there.
     for (let tries = 0; tries < 10 && props.open; tries += 1) {
       await nextTick();
-      if (fieldRef.value) {
-        fieldRef.value.focus();
-        return;
-      }
+      const field = fieldRef.value;
+      field?.focus();
+      if (field && field.ownerDocument.activeElement === field) return;
       await new Promise((resolve) => setTimeout(resolve, 16));
     }
   },

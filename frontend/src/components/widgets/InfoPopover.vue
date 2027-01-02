@@ -5,6 +5,7 @@
     origin="top end"
     :offset="8"
     :close-on-content-click="false"
+    @after-enter="focusPanel"
   >
     <template #activator="{ props: menuProps }">
       <slot
@@ -99,7 +100,7 @@
 // hover tips), so this is the `.tbm` panel shell on a `v-menu`, opened from
 // whatever the activator slot renders.
 
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 
 import { useWorkflowPictures } from "../../composables/useWorkflowPictures";
@@ -117,11 +118,11 @@ const { showPictures } = useWorkflowPictures();
 const open = ref(false);
 const panelEl = ref(null);
 
-watch(open, async (isOpen) => {
-  if (!isOpen) return;
-  await nextTick();
+// After the menu's transition: it keeps the panel hidden at first, and a
+// hidden element does not take focus.
+function focusPanel() {
   panelEl.value?.focus();
-});
+}
 
 // Split in two so the figure can be the link (F7) while the words around it
 // stay text.
