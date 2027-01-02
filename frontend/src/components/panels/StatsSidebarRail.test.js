@@ -798,6 +798,25 @@ describe("the File property's Show in folder", () => {
   });
 });
 
+describe("several pictures' thumbnails", () => {
+  it("draw the first 200 and count the rest, whose ratings still count", async () => {
+    const ids = Array.from({ length: 1500 }, (_, i) => i + 1);
+    const wrapper = mountRail();
+    useSelectionStore().selectedImageIds = ids;
+    // The grid has read 1,200 of them.
+    await wrapper.setProps({
+      pictures: ids.slice(0, 1200).map((id) => ({ id, score: 4 })),
+    });
+    await flush();
+    const strip = wrapper.find(".rail-pictures__thumbs");
+    expect(strip.findAll("img")).toHaveLength(200);
+    expect(strip.text()).toBe(`+${(1300).toLocaleString()}`);
+    expect(wrapper.find(".rail-hist").attributes("aria-label")).toContain(
+      "★4: 1200",
+    );
+  });
+});
+
 describe("several pictures' ratings", () => {
   it("claim nothing on the folded head until a card is loaded", async () => {
     foldSection("ratings");

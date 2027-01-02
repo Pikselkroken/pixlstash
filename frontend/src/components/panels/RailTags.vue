@@ -1131,21 +1131,23 @@ function onChipContextMenu(label, event) {
 }
 
 /** The selected chips that are applied tags, not rejected ones. */
-const selectedApplied = () => applied.value.filter((t) => isSelected(t.name));
+const selectedApplied = computed(() =>
+  applied.value.filter((t) => isSelected(t.name)),
+);
 
 function copySelection() {
   return tagClipboard.copyTags([...new Set(selectedLabels.value)]);
 }
 
 async function removeSelection() {
-  const tags = selectedApplied();
+  const tags = selectedApplied.value;
   if (readOnly.value || !tags.length) return;
   clearSelection();
   await removeAndReject(...tags);
 }
 
 function removeLabel(t) {
-  const n = selectedApplied().length;
+  const n = selectedApplied.value.length;
   if (n > 1 && isSelected(t.name)) return `Remove ${n} selected tags (Del)`;
   return many.value ? `Remove ${t.label} from ${t.count}` : `Remove ${t.label}`;
 }
@@ -1192,7 +1194,7 @@ const removeText = computed(() => {
 function openChipMenu(t, x, y, trigger) {
   if (!isSelected(t.name)) selectedLabels.value = [...selectedLabels.value, t.name];
   menuTag.value = t.name;
-  menuNames.value = selectedApplied().map((a) => a.name);
+  menuNames.value = selectedApplied.value.map((a) => a.name);
   subOpen.value = false;
   naming.value = false;
   newGroupName.value = "";
@@ -1380,7 +1382,7 @@ function onWindowKeydown(e) {
 /** The selected applied tags a key can hold: rejected chips are passed over,
  * as Delete passes them over, and so is a spelling already taken. */
 function keyTagsOfSelection() {
-  const names = selectedApplied()
+  const names = selectedApplied.value
     .map((t) => t.name)
     .filter((name) => !isSentinelTag(name));
   return names.filter((name, i) => names.findIndex((n) => fold(n) === fold(name)) === i);
@@ -1439,8 +1441,8 @@ function onDragStart(from, tag, event) {
   if (readOnly.value) return;
   // A selected applied chip carries the whole selection to a group.
   const names =
-    from === "applied" && isSelected(tag) && selectedApplied().length > 1
-      ? selectedApplied().map((t) => t.name)
+    from === "applied" && isSelected(tag) && selectedApplied.value.length > 1
+      ? selectedApplied.value.map((t) => t.name)
       : [tag];
   drag.value = { from, tag, names };
   if (event.dataTransfer) {
