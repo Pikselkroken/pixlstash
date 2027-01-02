@@ -6,6 +6,7 @@ import os
 import runpy
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 import threading
@@ -13,6 +14,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -1511,29 +1514,48 @@ def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
     ]
 
 
+def _write_padded_video(path, padding):
+    """A short clip recorded on 2021-02-03, with *padding* unused bytes in it."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (64, 48))
+    for i in range(3):
+        writer.write(np.full((48, 64, 3), i * 60, dtype=np.uint8))
+    writer.release()
+    data = bytearray(path.read_bytes())
+    # The movie header's name, then its version and flags, then the time.
+    at = data.index(b"mvhd") + 8
+    since_1904 = datetime(2021, 2, 3, tzinfo=timezone.utc) - datetime(
+        1904, 1, 1, tzinfo=timezone.utc
+    )
+    struct.pack_into(">I", data, at, int(since_1904.total_seconds()))
+    path.write_bytes(data + struct.pack(">I4s", 8 + padding, b"free") + bytes(padding))
+
+
+@pytest.mark.parametrize("name", ["first.png", "first.mp4"])
 def test_a_file_edited_while_it_is_imported_is_stored_under_the_hash_of_its_copy(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, name
 ):
-    """The picture hash, the full hash and the library copy are taken from one
-    read of the file. Wrong if an edit made while the file is imported leaves
-    the new picture under a hash its copy does not have, so a later scan of
-    the kept file adds it a second time."""
+    """The picture hash, the full hash and the library copy describe the same
+    content. Wrong if an edit made while the file is imported leaves the new
+    picture under a hash its copy does not have, so a later scan of the kept
+    file adds it a second time."""
     watch = tmp_path / "watch"
     watch.mkdir()
-    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "first.png")
-    padded = bytearray((watch / "first.png").read_bytes())
-    padded.extend(bytes(256 * 1024 - len(padded)))
-    (watch / "first.png").write_bytes(padded)
+    if name.endswith(".mp4"):
+        _write_padded_video(watch / name, 256 * 1024)
+    else:
+        Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / name)
+        padded = bytearray((watch / name).read_bytes())
+        padded.extend(bytes(256 * 1024 - len(padded)))
+        (watch / name).write_bytes(padded)
     real_open_within = watch_folder_import_task.open_within
+    edits = []
 
     class EditedAfterFirstRead(io.BufferedReader):
-        edited = False
-
         def read(self, size=-1):
             data = super().read(size)
-            if not self.edited:
-                self.edited = True
-                with open(watch / "first.png", "r+b") as handle:
+            if not edits:
+                edits.append(name)
+                with open(watch / name, "r+b") as handle:
                     # Byte 4096 lies in the first sampled chunk.
                     handle.seek(4096)
                     handle.write(b"\x01")
@@ -1548,12 +1570,53 @@ def test_a_file_edited_while_it_is_imported_is_stored_under_the_hash_of_its_copy
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         monkeypatch.setattr(watch_folder_import_task, "open_within", open_then_edit)
-        finder._find_task_from_db(rows)
-        finder._find_task_from_db(rows).run()
-        [picture] = db.run_task(lambda session: Picture.find(session))
-        copy_path = ImageUtils.resolve_picture_path(db.image_root, picture.file_path)
+        for _scan in range(4):
+            task = finder._find_task_from_db(rows)
+            if task is not None:
+                task.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+        stored = [picture.pixel_sha for picture in pictures]
+        copies = [
+            ImageUtils.calculate_hash_from_file_path(
+                ImageUtils.resolve_picture_path(db.image_root, picture.file_path)
+            )
+            for picture in pictures
+        ]
 
-        assert picture.pixel_sha == ImageUtils.calculate_hash_from_file_path(copy_path)
+    assert edits == [name], "the file was never edited"
+    assert stored == copies
+    assert ImageUtils.calculate_hash_from_file_path(str(watch / name)) in stored
+
+
+def test_a_watched_video_is_read_in_pieces(tmp_path, monkeypatch):
+    """A watched video can be larger than memory. Wrong if the import reads it
+    whole, or if its hash, size or recorded date is then not the video's."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    clip = watch / "clip.mp4"
+    _write_padded_video(clip, 8 * 1024 * 1024)
+    real_open_within = watch_folder_import_task.open_within
+    reads = []
+
+    class CountedReads(io.BufferedReader):
+        def read(self, size=-1):
+            data = super().read(size)
+            reads.append(len(data))
+            return data
+
+    monkeypatch.setattr(
+        watch_folder_import_task,
+        "open_within",
+        lambda *args: CountedReads(real_open_within(*args).detach()),
+    )
+    [picture] = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert reads and max(reads) <= 1024 * 1024
+    assert picture.pixel_sha == ImageUtils.calculate_hash_from_file_path(str(clip))
+    assert picture.size_bytes == clip.stat().st_size
+    assert picture.created_at.replace(tzinfo=timezone.utc) == datetime(
+        2021, 2, 3, tzinfo=timezone.utc
+    )
 
 
 def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(

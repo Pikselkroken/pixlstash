@@ -1,4 +1,5 @@
 import ctypes
+import hashlib
 import os
 import threading
 from datetime import datetime, timezone
@@ -23,6 +24,7 @@ from pixlstash.utils.caption_file_utils import (
     known_sidecar_paths,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import (
     final_path_of_handle,
@@ -387,14 +389,26 @@ class WatchFolderImportTask(BaseTask):
                 try:
                     # Before the read, so a write during it counts as a change.
                     read_state = _file_state(os.fstat(source.fileno()))
-                    image_bytes = source.read()
-                    pixel_sha = ImageUtils.calculate_hash_from_bytes(
-                        image_bytes, file_path
-                    )
                     # The sampled hash leaves most of a large file unread, so a
                     # file is a copy of another only when their full hashes agree.
-                    size_bytes = len(image_bytes)
-                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
+                    if VideoUtils.is_video_file(file_path):
+                        # Never read whole: it can be larger than memory.
+                        image_bytes = None
+                        pixel_sha = ImageUtils.calculate_hash_from_file(
+                            source, file_path
+                        )
+                        size_bytes = read_state[2]
+                        source.seek(0)
+                        full_sha = hashlib.file_digest(source, "sha256").hexdigest()
+                    else:
+                        image_bytes = source.read()
+                        pixel_sha = ImageUtils.calculate_hash_from_bytes(
+                            image_bytes, file_path
+                        )
+                        size_bytes = len(image_bytes)
+                        full_sha = ImageUtils.calculate_full_hash_from_bytes(
+                            image_bytes
+                        )
                 except Exception as exc:
                     logger.warning(
                         "Failed to hash watched file %s: %s (will retry on next scan)",
@@ -464,24 +478,41 @@ class WatchFolderImportTask(BaseTask):
                             pass_full_shas[full_sha],
                         )
                         continue
-                    created_at = ImageUtils.extract_created_at_from_metadata(
-                        image_bytes
-                    ) or datetime.fromtimestamp(
-                        os.fstat(source.fileno()).st_mtime, tz=timezone.utc
-                    )
-                    pic = unlisted = ImageUtils.create_picture_from_bytes(
-                        image_root_path=self._db.image_root,
-                        image_bytes=image_bytes,
-                        pixel_sha=pixel_sha,
-                        created_at=created_at,
-                        original_file_name=os.path.basename(file_path),
+                    if image_bytes is None:
+                        created_at = VideoUtils.extract_created_at_from_handle(
+                            source, file_path
+                        )
+                    else:
+                        created_at = ImageUtils.extract_created_at_from_metadata(
+                            image_bytes
+                        )
+                    known = {
+                        "image_root_path": self._db.image_root,
+                        "pixel_sha": pixel_sha,
+                        "created_at": created_at
+                        or datetime.fromtimestamp(
+                            os.fstat(source.fileno()).st_mtime, tz=timezone.utc
+                        ),
+                        "original_file_name": os.path.basename(file_path),
                         # Placement on write (v1.11 Phase 4b). A watch folder knows
                         # nothing about the picture's projects or people, so this is
                         # the unfiled folder in a laid-out library and nothing at
                         # all in one without a layout. The picture leaves the moment
                         # something files it.
-                        subfolder=resolve_placement(self._db),
-                    )
+                        "subfolder": resolve_placement(self._db),
+                    }
+                    if image_bytes is None:
+                        pic = unlisted = ImageUtils.create_picture_from_handle(
+                            source=source, **known
+                        )
+                        # Hashed and copied in two reads, so a write between them
+                        # leaves a copy the hashes do not describe.
+                        if _file_state(os.fstat(source.fileno())) != read_state:
+                            raise OSError(_CHANGED_SINCE_IMPORT)
+                    else:
+                        pic = unlisted = ImageUtils.create_picture_from_bytes(
+                            image_bytes=image_bytes, **known
+                        )
                     pic.imported_at = datetime.now(timezone.utc)
                     import_source_folder = candidate.get("import_source_folder")
                     if isinstance(import_source_folder, str) and import_source_folder:

@@ -1,0 +1,1 @@
+- A large video in a watch folder is now imported a piece at a time. Before, the whole file was loaded into memory first.
