@@ -559,9 +559,39 @@ def test_membership_filters_reach_the_listing_as_query_params():
     assert params["character_id"] == "3"
     assert params["project_id"] == "UNASSIGNED"
 
-    # A filter that is not an id is refused rather than sent.
-    assert _call(fetch, "list_pictures", set_id={"a": 1})["isError"] is True
+    _call(fetch, "count_pictures", character_id="UNASSIGNED", project_id="4")
+    _, params = seen.pop()
+    assert (params["character_id"], params["project_id"]) == ("UNASSIGNED", "4")
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("tool", ["search_pictures", "list_pictures", "count_pictures"])
+def test_a_filter_that_is_not_an_id_is_refused_rather_than_sent(tool):
+    """The routes drop an id they cannot read and answer for every picture."""
+    seen = []
+
+    def fetch(path, params):
+        seen.append(params)
+        return 200, "application/json", b"[]"
+
+    not_ids = ["Holiday", "12abc", "", "0", 0, -1, 1.5, True, {"a": 1}]
+    sent = []
+    for key, lister in [
+        ("set_id", "list_sets"),
+        ("character_id", "list_characters"),
+        ("project_id", "list_projects"),
+    ]:
+        # Only a set has no pictures "in none" to ask for.
+        for value in not_ids + (["UNASSIGNED"] if key == "set_id" else []):
+            result = _call(fetch, tool, query="cat", **{key: value})
+            if not result["isError"]:
+                sent.append((key, value))
+                continue
+            # The answer names the mistake and where the right id is.
+            text = result["content"][0]["text"]
+            assert lister in text and repr(value) in text
+    assert sent == []
+    assert seen == []
 
 
 WORKFLOW_ID = "auto:" + "a" * 64

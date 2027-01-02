@@ -229,6 +229,13 @@ _WORKFLOW_FILTER = {
     "description": "Only pictures made by this workflow: the workflow_id "
     "get_recipe reports.",
 }
+# A set's, character's or project's id, and the tool that lists each.
+_ROW_ID_RE = re.compile("[1-9][0-9]*")
+_FILTER_ID_TOOLS = {
+    "set_id": "list_sets",
+    "character_id": "list_characters",
+    "project_id": "list_projects",
+}
 # The membership filters every picture listing shares.
 _FILTERS = {
     "tags": _TAGS,
@@ -841,6 +848,25 @@ def _read_graph(in_path: str) -> dict:
     return document
 
 
+def _filter_id(key: str, value: object) -> str:
+    """The id a picture filter names, refused with a ToolError if it is not one.
+
+    The routes drop a set id they cannot read, and in places a character or
+    project id too, and then answer for the whole library: a wrong answer that
+    looks like the right one. A name in place of the id is the usual case.
+    """
+    text = str(value)
+    # The routes know this word for a character and a project, not for a set.
+    unassigned = key != "set_id"
+    if _ROW_ID_RE.fullmatch(text) or (unassigned and text == "UNASSIGNED"):
+        return text
+    raise ToolError(
+        f"{key} must be an id from {_FILTER_ID_TOOLS[key]}"
+        f"{' or UNASSIGNED' if unassigned else ''}, not {value!r}. "
+        "Leave it out to not filter by it."
+    )
+
+
 def _paging(arguments: dict) -> dict:
     try:
         limit = int(arguments.get("limit") or DEFAULT_LIMIT)
@@ -856,13 +882,9 @@ def _paging(arguments: dict) -> dict:
     # Membership filters. `GET /pictures` already takes all three, and a
     # scoped token still only sees what its scope allows: these narrow the
     # listing, they never widen it.
-    for key in ("set_id", "character_id", "project_id"):
-        value = arguments.get(key)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, (int, str)):
-            raise ToolError(f"{key} must be an id")
-        params[key] = str(value)
+    for key in _FILTER_ID_TOOLS:
+        if arguments.get(key) is not None:
+            params[key] = _filter_id(key, arguments[key])
     # A query parameter, not a path segment, so it cannot reshape the request.
     if arguments.get("workflow_id") is not None:
         params["workflow"] = _workflow_id(arguments)
