@@ -3,7 +3,7 @@ import time
 from typing import Callable
 
 from sqlmodel import Session, select
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 
 from pixlstash.db_models import (
     Picture,
@@ -15,7 +15,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
-from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.utils.service.scope_table import scope_id_subquery, without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
 from .base_task import TaskCancelledError
@@ -48,6 +48,12 @@ class MissingDescriptionFinder(BaseTaskFinder):
         # waits (for ever once it reaches MAX_FAILED_TRIES).
         self._failed_tries: dict[str | None, int] = {}
         self._waits_until: dict[str | None, float] = {}
+        # Per captioner name: the pictures it failed on, left out of its work
+        # until it is resumed or a person asks for them, or each is tried again
+        # on every sweep.
+        self._deferred: dict[str | None, frozenset[int]] = {}
+        # The captioners whose last task was one picture, and failed on it.
+        self._failed_alone: set[str | None] = set()
 
     def finder_name(self) -> str:
         return "MissingDescriptionFinder"
@@ -58,6 +64,8 @@ class MissingDescriptionFinder(BaseTaskFinder):
     def resume(self, captioner: str | None = None) -> None:
         """End a wait before its time: the captioner may load now.
 
+        The pictures it failed on are tried again too.
+
         Args:
             captioner: The captioner whose wait ends, or None for every one.
         """
@@ -67,6 +75,30 @@ class MissingDescriptionFinder(BaseTaskFinder):
                     kept.clear()
                 else:
                     kept.pop(captioner, None)
+            # Bound whole, never changed in place: a sweep may be reading it.
+            self._deferred = {
+                name: ids
+                for name, ids in self._deferred.items()
+                if captioner is not None and name != captioner
+            }
+            # One of those failing again is a first failure, not a second in a row.
+            if captioner is None:
+                self._failed_alone.clear()
+            else:
+                self._failed_alone.discard(captioner)
+
+    def try_again(self, picture_ids: list[int]) -> None:
+        """Hand out pictures a captioner failed on once more, as a person asked.
+
+        Args:
+            picture_ids: The pictures a new description was asked for.
+        """
+        with self._claim_lock:
+            # Bound whole, never changed in place: a sweep may be reading it.
+            self._deferred = {
+                name: ids.difference(picture_ids)
+                for name, ids in self._deferred.items()
+            }
 
     def find_task(self):
         engine = self._engine_getter()
@@ -98,7 +130,12 @@ class MissingDescriptionFinder(BaseTaskFinder):
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
         pictures = self._db.run_immediate_read_task(
             lambda session: self._fetch_missing_descriptions(
-                session, batch_limit * 3, suppressed_ids, waiting, active_plugin
+                session,
+                batch_limit * 3,
+                suppressed_ids,
+                waiting,
+                active_plugin,
+                self._deferred,
             )
         )
         if not pictures:
@@ -131,6 +168,14 @@ class MissingDescriptionFinder(BaseTaskFinder):
             if self._waits_until.get(captioner, 0.0) > now:
                 self._claimed_picture_ids.difference_update(p.id for p in selected)
                 return None
+            # So does a picture that batch was deferred for.
+            late = self._deferred.get(captioner, frozenset()).intersection(
+                p.id for p in selected
+            )
+            self._claimed_picture_ids -= late
+        selected = [pic for pic in selected if pic.id not in late]
+        if not selected:
+            return None
 
         return DescriptionTask(
             database=self._db,
@@ -143,17 +188,44 @@ class MissingDescriptionFinder(BaseTaskFinder):
 
     def on_task_complete(self, task, error) -> None:
         captioner = task.captioner
-        if error is None:
-            with self._claim_lock:
-                self._failed_tries.pop(captioner, None)
         # A cancel (the GPU taken for ComfyUI) or a full GPU says nothing
         # about the captioner, so the next sweep may try again at once.
-        elif not isinstance(error, TaskCancelledError) and not is_vram_oom(error):
-            with self._claim_lock:
-                tries = self._failed_tries.get(captioner, 0) + 1
+        failed = (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        )
+        # Nor does one picture. Two that fail alone in a row do: a captioner
+        # that gets one picture at a time would otherwise fail its way through
+        # the whole library.
+        alone = failed and len(task.deferred_ids) == 1
+        # Before the claims are released, or a sweep in between would hand the
+        # pictures straight back.
+        with self._claim_lock:
+            counts = failed and (not alone or captioner in self._failed_alone)
+            if alone:
+                self._failed_alone.add(captioner)
+            elif failed or error is None:
+                self._failed_alone.discard(captioner)
+            if error is None:
+                self._failed_tries.pop(captioner, None)
+            tries = self._failed_tries.get(captioner, 0) + 1
+            if counts:
                 self._failed_tries[captioner] = tries
                 wait = RETRY_AFTER_FAILURE_S if tries < MAX_FAILED_TRIES else math.inf
                 self._waits_until[captioner] = time.monotonic() + wait
+            # A whole batch it failed on is tried once more after the wait: the
+            # captioner may work again by then. The second time the pictures
+            # are left out, so that they do not use up the tries.
+            if task.deferred_ids and (not failed or alone or tries > 1):
+                # Bound whole, never changed in place: a sweep may be reading it.
+                self._deferred = {
+                    **self._deferred,
+                    captioner: self._deferred.get(captioner, frozenset()).union(
+                        task.deferred_ids
+                    ),
+                }
+        if counts:
             if tries < MAX_FAILED_TRIES:
                 then = f"tried again in {RETRY_AFTER_FAILURE_S:.0f} s"
             else:
@@ -178,6 +250,7 @@ class MissingDescriptionFinder(BaseTaskFinder):
         suppressed_ids: set[int] | None = None,
         waiting: frozenset[str | None] = frozenset(),
         active_plugin: str | None = None,
+        deferred: dict[str | None, frozenset[int]] | None = None,
     ):
         # A picture frozen by a locked set has a read-only description (rule 3):
         # never re-queue it for machine (re)description. Parity with the tagger's
@@ -208,6 +281,22 @@ class MissingDescriptionFinder(BaseTaskFinder):
         if active_plugin not in waiting:
             pending.append(Picture.description.is_(None))
         stmt = select(Picture).where(or_(*pending), not_locked)
+        # A picture is left out of the work of a captioner that failed on it.
+        for index, (name, picture_ids) in enumerate((deferred or {}).items()):
+            waits_for = [make_description_sentinel(name)]
+            if name == active_plugin:
+                # NULL (never captioned) reads as "" here.
+                waits_for += [make_description_sentinel(None), ""]
+            # A table each: every one of them is read by the one query.
+            left_out = scope_id_subquery(
+                session, picture_ids, name=f"_pixlstash_deferred_{index}"
+            )
+            stmt = stmt.where(
+                or_(
+                    func.coalesce(Picture.description, "").not_in(waits_for),
+                    Picture.id.not_in(left_out),
+                )
+            )
         # A held picture (an unplugged drive) cannot be captioned until it is
         # back, so it must not fill the window ahead of ones that can.
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)

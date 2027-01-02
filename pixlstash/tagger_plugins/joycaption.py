@@ -125,7 +125,8 @@ class JoyCaptionService:
                 max_new_tokens, suppress_tokens).
 
         Returns:
-            Generated text string, or None on failure.
+            Generated text string (empty when the model said nothing), or None
+            on failure.
 
         Raises:
             Exception: An out-of-GPU-memory error, rather than returning None.
@@ -204,7 +205,7 @@ class JoyCaptionService:
             input_len = inputs["input_ids"].shape[1]
             new_ids = output_ids[0, input_len:]
             text = self._processor.decode(new_ids, skip_special_tokens=True)
-            return text.strip() or None
+            return text.strip()
         except Exception as exc:
             if is_vram_oom(exc):
                 # A full card says nothing about the picture; None would be
@@ -319,7 +320,7 @@ class JoyCaptionService:
             for i in range(len(images)):
                 new_ids = output_ids[i, input_len:]
                 decoded = self._processor.decode(new_ids, skip_special_tokens=True)
-                results.append(decoded.strip() or None)
+                results.append(decoded.strip())
             return results
         except Exception as exc:
             if is_vram_oom(exc):
@@ -944,9 +945,11 @@ class JoyCaptionPlugin(TaggerPlugin):
             stop_event: If set, processing stops after the current batch.
 
         Returns:
-            ``{path: list[TagResult]}`` - empty list on per-image failure.
+            ``{path: list[TagResult]}`` - empty list for a file that cannot be
+            tagged.
 
         Raises:
+            RuntimeError: When the model failed on a batch.
             Exception: An out-of-GPU-memory error, rather than empty lists.
         """
         tag_prompt = str(parameters.get("tag_prompt", _DEFAULT_TAG_PROMPT))
@@ -975,6 +978,9 @@ class JoyCaptionPlugin(TaggerPlugin):
             captions = self.service.generate_captions_batch(
                 batch_images, tag_prompt, tag_params
             )
+            if None in captions:
+                # An empty list would record the pictures as tagged.
+                raise RuntimeError("JoyCaption inference failed; see the log above")
             for path_str, raw in zip(batch_paths, captions):
                 tags = _parse_tags(raw) if raw else []
                 logger.debug("[JoyCaption] Tagged %s → %d tag(s)", path_str, len(tags))
@@ -996,17 +1002,16 @@ class JoyCaptionPlugin(TaggerPlugin):
             try:
                 image = opaque_rgb(Image.open(path_str))
                 image = _resize_to_max_dim(image, max_dim=512)
-                batch_paths.append(path_str)
-                batch_images.append(image)
-                if len(batch_paths) >= tag_batch_size:
-                    _flush_batch()
             except Exception as exc:
-                if is_vram_oom(exc):
-                    raise
                 logger.warning(
                     "[JoyCaption] Failed to load image %s: %s", path_str, exc
                 )
                 results[path_str] = []
+                continue
+            batch_paths.append(path_str)
+            batch_images.append(image)
+            if len(batch_paths) >= tag_batch_size:
+                _flush_batch()
 
         _flush_batch()  # process any remaining images
 
@@ -1027,7 +1032,8 @@ class JoyCaptionPlugin(TaggerPlugin):
             stop_event: If set, processing stops after the current image.
 
         Returns:
-            ``{path: caption_str}`` - value is ``None`` on failure.
+            ``{path: caption_str}`` - value is ``None`` when the model failed,
+            ``""`` when the file cannot be captioned.
 
         Raises:
             Exception: An out-of-GPU-memory error, which the task retries.
@@ -1049,7 +1055,7 @@ class JoyCaptionPlugin(TaggerPlugin):
             path_str = str(path)
             ext = os.path.splitext(path_str)[1].lower()
             if ext in _VIDEO_EXTS:
-                results[path_str] = None
+                results[path_str] = ""
                 continue
             try:
                 image = opaque_rgb(Image.open(path_str))
@@ -1067,7 +1073,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 logger.warning(
                     "[JoyCaption] Description failed for %s: %s", path_str, exc
                 )
-                results[path_str] = None
+                results[path_str] = ""
 
         logger.debug(
             "[JoyCaption] generate_descriptions() complete - %d results", len(results)

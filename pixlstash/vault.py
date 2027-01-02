@@ -2709,6 +2709,7 @@ class Vault:
         found = self.db.run_task(_set_sentinel)
         if not found:
             return False
+        self._caption_again([picture_id])
         announcement = {
             "picture_ids": [picture_id],
             "origin_client_id": origin_client_id,
@@ -2774,6 +2775,7 @@ class Vault:
         reset_ids = self.db.run_task(_set_sentinels)
         if not reset_ids:
             return 0
+        self._caption_again(reset_ids)
         announcement = {
             "picture_ids": reset_ids,
             "origin_client_id": origin_client_id,
@@ -2782,6 +2784,12 @@ class Vault:
         self.notify(EventType.CHANGED_PICTURES, dict(announcement))
         self.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
         return len(reset_ids)
+
+    def _caption_again(self, picture_ids: list[int]) -> None:
+        """Let the finder hand out pictures a captioner failed on before."""
+        finder = self._planner_work_finders.get(TaskType.DESCRIPTION)
+        if finder is not None:
+            finder.try_again(picture_ids)
 
     def generate_text_embedding(self, query: str) -> Optional[np.ndarray]:
         """

@@ -64,6 +64,8 @@ class DescriptionTask(BaseTask):
         # The captioner the batch counts for: the one it was handed out for,
         # then, once it starts, the one the workflow runs.
         self.captioner = captioner
+        # The pictures the captioner failed on, which are left as they were.
+        self.deferred_ids: list[int] = []
 
     @property
     def priority(self) -> TaskPriority:
@@ -190,6 +192,7 @@ class DescriptionTask(BaseTask):
         }
 
     def _generate_descriptions_batch(self, pictures: list[Picture]) -> list[Picture]:
+        self.deferred_ids = []
         picture_ids = [pic.id for pic in pictures]
         # Drop pictures frozen by a locked set: their description is read-only
         # (rule 3), so never machine-regenerate it. MissingDescriptionFinder also
@@ -277,31 +280,16 @@ class DescriptionTask(BaseTask):
                     self._cpu_spillover_last_used_at = time.perf_counter()
                 self._release_idle_cpu_spillover_engine(force=False)
 
-        # Blanking is how a picture the model genuinely cannot caption stops
-        # being retried for ever - MissingDescriptionFinder selects only NULL
-        # or a ``__description::`` sentinel, so an empty string is a permanent
-        # exclusion. A cancel is not a failure: it says nothing about these
-        # pictures, so leave them exactly as they were and let the finder pick
-        # them up on the next run. Nor is an unplugged drive: such a picture is
-        # held until its folder is back, and the finder leaves it out meanwhile.
+        # Blanking is how a picture that cannot be captioned stops being
+        # retried for ever - MissingDescriptionFinder selects only NULL or a
+        # ``__description::`` sentinel, so an empty string is a permanent
+        # exclusion. So it takes an empty answer. A cancel says nothing about
+        # these pictures, so leave them exactly as they were and let the finder
+        # pick them up on the next run. Nor does an unplugged drive: such a
+        # picture is held until its folder is back, and the finder leaves it
+        # out meanwhile. Nor does a captioner that failed on the picture: the
+        # finder does not hand it to that captioner again until a restart.
         cancelled = self._cancel_event.is_set()
-
-        if not batch_results:
-            if cancelled:
-                return []
-            if self._engine_override:
-                logger.error(
-                    "DescriptionTask: plugin %r failed for ids=%s; "
-                    "description will be cleared.",
-                    self._engine_override,
-                    picture_ids,
-                )
-            for pic in pictures:
-                if self._hold_if_unreachable(pic):
-                    continue
-                pic.description = ""
-                descriptions_generated.append(pic)
-            return descriptions_generated
 
         for pic in pictures:
             description = batch_results.get(pic.id)
@@ -311,10 +299,27 @@ class DescriptionTask(BaseTask):
                 # Skipped by the cancel, never attempted, or on an unplugged
                 # drive. Persist nothing.
                 continue
+            elif description is None:
+                self.deferred_ids.append(pic.id)
+                continue
             else:
                 logger.error("Failed to generate description for picture %s", pic.id)
                 pic.description = ""
             descriptions_generated.append(pic)
+        if self.deferred_ids:
+            captioner = self._engine_override or self.captioner
+            if all(answer is None for answer in batch_results.values()):
+                # Not one answer: the finder weighs whether the captioner is
+                # at fault, or the one picture it was given.
+                raise RuntimeError(
+                    f"{captioner} failed on all {len(self.deferred_ids)} "
+                    "picture(s) of a batch; see the log above"
+                )
+            logger.warning(
+                "DescriptionTask: %s failed on ids=%s; descriptions left unchanged",
+                captioner,
+                self.deferred_ids,
+            )
         return descriptions_generated
 
     def _hold_if_unreachable(self, pic: Picture) -> bool:

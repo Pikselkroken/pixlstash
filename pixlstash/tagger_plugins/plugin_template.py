@@ -248,7 +248,9 @@ class MyCaptioner(TaggerPlugin):
 
         Returns:
             ``{path: caption}``.  Map a path to ``None`` to report a
-            per-image failure; the rest of the batch is still stored.
+            per-image failure; the rest of the batch is still stored.  Map it
+            to ``""`` when it cannot be described at all (a file you cannot
+            open, a video you do not handle): it is then not sent again.
         """
         prompt = parameters.get("prompt") or "Describe this image."
         max_tokens = int(parameters.get("max_tokens") or 128)

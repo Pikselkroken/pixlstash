@@ -69,9 +69,10 @@ class DescriptionWorkflow:
                 one on every access).
 
         Returns:
-            A ``{picture_id: caption_str}`` mapping.  Missing or failed
-            captions are stored as ``None``.  An empty dict is returned when
-            *pictures* is empty or the batch was cancelled before it began.
+            A ``{picture_id: caption_str}`` mapping.  ``""`` is the final
+            answer for a picture that cannot be captioned.  A picture that is
+            ``None`` or left out was not answered for: the captioner failed on
+            it, or the batch was cancelled first.
         """
         if stop_event is not None and stop_event.is_set():
             return {}
@@ -165,7 +166,7 @@ class DescriptionWorkflow:
                 self._image_root, getattr(picture, "file_path", None)
             )
             if not picture_path:
-                results[picture.id] = None
+                results[picture.id] = ""
                 continue
             image_paths.append(picture_path)
             path_to_id[picture_path] = picture.id
@@ -187,9 +188,25 @@ class DescriptionWorkflow:
                 )
                 raise
             logger.exception(
-                "Description plugin %r raised during generation; results may be partial.",
+                "Description plugin %r failed on a batch of %d picture(s): %s",
                 plugin_name,
+                len(image_paths),
+                image_paths,
             )
+            # One picture a plugin cannot take fails the whole call, so each is
+            # asked for again alone, and only the ones it fails on are left out.
+            if len(pictures) > 1:
+                for picture in pictures:
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    results.update(
+                        self._generate_batch_plugin(
+                            [picture],
+                            plugin_name,
+                            explicit=explicit,
+                            stop_event=stop_event,
+                        )
+                    )
 
         return results
 
@@ -220,12 +237,12 @@ class DescriptionWorkflow:
                 self._image_root, getattr(picture, "file_path", None)
             )
             if not picture_path:
-                results[picture.id] = None
+                results[picture.id] = ""
                 continue
             ext = os.path.splitext(picture_path)[1].lower()
             if ext in _VIDEO_EXTS or VideoUtils.is_animated_gif(picture_path):
                 results[picture.id] = self._engine.florence_service.generate_caption(
-                    picture_path, _retry_on_cpu=False
+                    picture_path
                 )
             else:
                 batch_items.append((picture.id, picture_path))

@@ -369,6 +369,7 @@ class TaggerPlugin(ABC):
                 inference mid-batch.
 
         Returns:
-            ``{path: caption_str}`` - value is ``None`` on per-image failure.
+            ``{path: caption_str}`` - value is ``None`` on per-image failure,
+            and ``""`` for a file that cannot be described, which is final.
         """
         raise NotImplementedError(f"{self.name} does not support descriptions")

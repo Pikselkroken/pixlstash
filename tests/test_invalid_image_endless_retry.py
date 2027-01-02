@@ -532,19 +532,19 @@ def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
 
 
 class _NoCaptionWorkflow:
-    """Returns no caption, in either shape a workflow answers with.
+    """Gives every picture *answer*, or none at all.
 
-    Florence answers ``None`` for each file it cannot open. An empty answer
-    takes the task's batch-wide branch instead.
+    A captioner answers ``""`` for a file it cannot open. One that fails
+    answers ``None`` or leaves the picture out.
     """
 
     tagger_settings = {"active_description_plugin": "florence2"}
 
-    def __init__(self, per_picture: bool):
-        self._per_picture = per_picture
+    def __init__(self, *answer: str | None):
+        self._answer = answer
 
     def generate_batch(self, pictures, engine_override=None, stop_event=None):
-        return {pic.id: None for pic in pictures} if self._per_picture else {}
+        return {pic.id: answer for pic in pictures for answer in self._answer}
 
 
 @pytest.mark.parametrize(
@@ -568,18 +568,14 @@ class _NoCaptionWorkflow:
             id="text-score",
         ),
         pytest.param(
-            lambda db, pic: DescriptionTask(
-                db, _NoCaptionWorkflow(per_picture=False), [pic]
-            ),
+            lambda db, pic: DescriptionTask(db, _NoCaptionWorkflow(""), [pic]),
             lambda session, pid: session.get(Picture, pid).description,
             id="description",
         ),
         pytest.param(
-            lambda db, pic: DescriptionTask(
-                db, _NoCaptionWorkflow(per_picture=True), [pic]
-            ),
+            lambda db, pic: DescriptionTask(db, _NoCaptionWorkflow(), [pic]),
             lambda session, pid: session.get(Picture, pid).description,
-            id="description-per-picture",
+            id="description-left-out",
         ),
         pytest.param(
             lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
@@ -678,9 +674,7 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
 
         QualityTask(vault.db, [pic])._run_task()
         TextScoreTask(vault.db, [pic])._run_task()
-        DescriptionTask(
-            vault.db, _NoCaptionWorkflow(per_picture=True), [pic]
-        )._run_task()
+        DescriptionTask(vault.db, _NoCaptionWorkflow(""), [pic])._run_task()
         OrientationTask(vault.db, [pic])._run_task()
         faces = FaceExtractionTask(
             vault.db,
