@@ -32,6 +32,7 @@ from pixlstash.skin_detail.layers import FRECKLE_RANGES, default_rule
 from tests.utils import (
     API_PREFIX,
     bearer_client,
+    loop_running,
     mint_read_token,
     seeded_freckle_maps,
     synthetic_face_landmarks,
@@ -1047,6 +1048,38 @@ def _applied(env, picture_id):
         )
 
     return env.server.vault.db.run_task(fetch)
+
+
+def test_a_skin_detail_run_reads_and_records_off_the_event_loop(env, monkeypatch):
+    """Both wait for the library; on the loop they hold up every other request."""
+    on_loop = {}
+    for name in ("originals_of", "record_renders"):
+        real = getattr(S, name)
+
+        def spy(*args, _name=name, _real=real, **kwargs):
+            on_loop[_name] = loop_running()
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(S, name, spy)
+
+    layer = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Off the loop")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": layer["id"], "strength": 0.6}]},
+    )
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [env.picture],
+            "parameters": {
+                "people": json.dumps({str(env.Alder): {"set_id": mine["id"]}})
+            },
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert on_loop == {"originals_of": False, "record_renders": False}
 
 
 def test_a_layer_already_on_a_picture_is_drawn_again_only_when_asked(env):

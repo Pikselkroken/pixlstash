@@ -23,7 +23,7 @@ from tests.cmyk_vectors import (
     left_and_right,
     through_profile,
 )
-from tests.utils import upload_pictures_and_wait
+from tests.utils import loop_running, upload_pictures_and_wait
 
 
 def _setup(workers=True):
@@ -80,11 +80,21 @@ def test_patch_character_name_and_description():
         resp = client.post("/characters", json={"name": "Charlie"})
         char_id = resp.json()["character"]["id"]
 
+        run_task = server.vault.db.run_task
+        saved_on_the_event_loop = []
+
+        def spy(func, *args, **kwargs):
+            if func.__name__ == "alter_char":
+                saved_on_the_event_loop.append(loop_running())
+            return run_task(func, *args, **kwargs)
+
+        server.vault.db.run_task = spy
         resp = client.patch(
             f"/characters/{char_id}",
             json={"name": "Charles", "description": "Updated description"},
         )
         assert resp.status_code == 200
+        assert saved_on_the_event_loop == [False]
 
         resp = client.get(f"/characters/{char_id}")
         assert resp.status_code == 200

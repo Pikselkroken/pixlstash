@@ -11,7 +11,6 @@ scoped token is denied (403) and the owner is allowed (200 / works) - over-block
 the owner would be its own regression.
 """
 
-import asyncio
 import errno
 import functools
 import io
@@ -45,7 +44,7 @@ from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import upload_pictures_and_wait, wait_for_import_task
+from tests.utils import loop_running, upload_pictures_and_wait, wait_for_import_task
 
 API = "/api/v1"
 
@@ -1156,35 +1155,35 @@ def test_macos_side_files_in_a_zip_are_not_pictures(owner_server):
     assert status["failed_count"] == 0, status
 
 
-def _loop_running() -> bool:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    return True
-
-
-def test_staging_zip_unpacks_off_the_event_loop(owner_server, monkeypatch):
+@pytest.mark.parametrize("one_shot", [False, True], ids=["staging", "one-shot"])
+def test_an_uploaded_zip_unpacks_off_the_event_loop(
+    owner_server, monkeypatch, one_shot
+):
     """A multi-GB zip takes minutes to unpack; on the loop it froze the app."""
     _srv, client = owner_server
-    zip_data = _zip_bytes({"a.png": _png_bytes()})
+    zip_data = _zip_bytes({"a.png": _png_bytes((9, 8, 7) if one_shot else (1, 1, 1))})
     on_loop = []
     real_zipfile = zipfile.ZipFile
 
     def recording_zipfile(*args, **kwargs):
-        on_loop.append(_loop_running())
+        on_loop.append(loop_running())
         return real_zipfile(*args, **kwargs)
 
     monkeypatch.setattr(import_routes.zipfile, "ZipFile", recording_zipfile)
-    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
-        "staging_id"
-    ]
-    r = client.post(
-        f"{API}/pictures/import/staging/{staging_id}/files",
-        files=[("file", ("bundle.zip", zip_data))],
-    )
+    if one_shot:
+        url = f"{API}/pictures/import"
+    else:
+        staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+            "staging_id"
+        ]
+        url = f"{API}/pictures/import/staging/{staging_id}/files"
+    r = client.post(url, files=[("file", ("bundle.zip", zip_data))])
     assert r.status_code == 200, r.text
-    assert r.json()["staged"] == 1, r.json()
+    if one_shot:
+        done = wait_for_import_task(client, r.json()["task_id"])
+        assert done["status"] == "completed", done
+    else:
+        assert r.json()["staged"] == 1, r.json()
     assert on_loop == [False]
 
 

@@ -13,6 +13,7 @@ from fastapi import (
 from sqlalchemy import text
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 from typing import Literal, Optional
 
 from pixlstash.db_models import (
@@ -322,7 +323,9 @@ def register_routes(router, server):
         # for the picture it was drawn from. Swapped before the scope guard, so
         # the guard checks the picture that is read.
         if name == skin_detail_service.PLUGIN_NAME:
-            picture_ids = skin_detail_service.originals_of(server, picture_ids)
+            picture_ids = await run_in_threadpool(
+                skin_detail_service.originals_of, server, picture_ids
+            )
 
         # Scope guard (BOLA): a write-capable resource-scoped token may only run
         # plugins on pictures within its granted resource. None == owner /
@@ -389,7 +392,8 @@ def register_routes(router, server):
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
         if name == skin_detail_service.PLUGIN_NAME:
-            skin_detail_service.record_renders(
+            await run_in_threadpool(
+                skin_detail_service.record_renders,
                 server,
                 picture_ids,
                 result.get("output_picture_ids") or [],
