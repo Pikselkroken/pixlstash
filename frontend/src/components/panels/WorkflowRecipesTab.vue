@@ -53,9 +53,9 @@
                   aria-label="Name for this recipe"
                   autofocus
                   autoselect
-                  @enter="commitRename(recipe)"
+                  @enter="endRename(recipe, commitRename)"
                   @blur="commitRename(recipe)"
-                  @keydown.esc.stop.prevent="!isImeKey($event) && cancelRename()"
+                  @keydown.esc.stop.prevent="!isImeKey($event) && endRename(recipe, cancelRename)"
                 />
                 <span v-else class="wfrt-name">{{ recipe.name || "Untitled" }}</span>
                 <v-menu
@@ -233,9 +233,9 @@
                       aria-label="Name for this recipe"
                       autofocus
                       autoselect
-                      @enter="commitRename(recipe)"
+                      @enter="endRename(recipe, commitRename)"
                       @blur="commitRename(recipe)"
-                      @keydown.esc.stop.prevent="!isImeKey($event) && cancelRename()"
+                      @keydown.esc.stop.prevent="!isImeKey($event) && endRename(recipe, cancelRename)"
                     />
                     <span v-else class="wfrt-name">{{ recipe.name || "Untitled" }}</span>
 
@@ -938,6 +938,14 @@ function move(index, delta) {
   void place(index, to);
 }
 
+/** Show the recipes in this order. Moving a card drops the focus inside it. */
+async function showOrder(list) {
+  const held = document.activeElement;
+  recipes.value = list;
+  await nextTick();
+  if (held?.isConnected) held.focus();
+}
+
 /**
  * Move one recipe and write the whole order back.
  *
@@ -951,7 +959,7 @@ async function place(from, to) {
   const next = recipes.value.slice();
   const [row] = next.splice(from, 1);
   next.splice(to, 0, row);
-  recipes.value = next;
+  showOrder(next);
   say(`${row.name || "Recipe"} moved to ${to + 1} of ${next.length}.`);
   try {
     await reorderSavedRecipes(next.map((entry) => entry.id));
@@ -960,7 +968,7 @@ async function place(from, to) {
     // mid-write and then being refused would otherwise render the previous
     // card's recipes under the new card's header.
     if (token !== loadToken) return;
-    recipes.value = before;
+    showOrder(before);
     const reason = errorMessage(err, "Could not save that order.");
     notices.push({ level: "error", text: reason });
     say(`Order not saved. ${reason}`);
@@ -994,6 +1002,12 @@ async function commitRename(recipe) {
 function cancelRename() {
   renamingId.value = null;
   renameDraft.value = "";
+}
+
+/** End a rename from the keyboard, whose field goes and takes the focus along. */
+function endRename(recipe, how) {
+  void how(recipe);
+  nextTick(() => focusMenuButton(recipe.id));
 }
 
 /**

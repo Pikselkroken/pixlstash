@@ -57,7 +57,13 @@ vi.mock("../../stores/useRunDialogStore", () => ({
 }));
 vi.mock("vuetify/components", async () => {
   const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
-  return vuetifyComponentStubs();
+  const VMenu = {
+    name: "VMenu",
+    template: `<div><slot name="activator" :props="{}" /><slot /></div>`,
+  };
+  return new Proxy(vuetifyComponentStubs(), {
+    get: (target, prop) => (prop === "VMenu" ? VMenu : target[prop]),
+  });
 });
 
 import { useNoticeStore } from "../../stores/useNoticeStore";
@@ -113,7 +119,7 @@ function diffsOf(wrapper) {
     .map((line) => line.findAll(".wfrt-seg").map((chip) => chip.text()).join(" · "));
 }
 
-function render(props = {}) {
+function render(props = {}, options = {}) {
   return mount(WorkflowRecipesTab, {
     props: {
       workflowIds: [KEY],
@@ -121,6 +127,7 @@ function render(props = {}) {
       ...props,
     },
     global: { stubs: { teleport: true } },
+    ...options,
   });
 }
 
@@ -193,6 +200,38 @@ describe("WorkflowRecipesTab", () => {
       "Rainy tram platform",
       "Harbour fog",
     ]);
+  });
+
+  it("keeps the keyboard on the recipe it moved, and on the one it renamed", async () => {
+    editSavedRecipe.mockResolvedValue({ id: 1, name: "Renamed" });
+    const wrapper = render({}, { attachTo: document.body });
+    await flushPromises();
+    const focused = () => document.activeElement.getAttribute("aria-label");
+    const handle = wrapper.findAll(".wfrt-handle")[2];
+    handle.element.focus();
+    for (const key of ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown"]) {
+      await handle.trigger("keydown", { key, altKey: true });
+      await flushPromises();
+      expect(focused()).toContain("Reorder Harbour fog");
+    }
+    reorderSavedRecipes.mockRejectedValueOnce(new Error("no"));
+    await handle.trigger("keydown", { key: "ArrowUp", altKey: true });
+    await flushPromises();
+    expect(focused()).toContain("Reorder Harbour fog");
+
+    const menuButton = () => wrapper.find(".wfrt-card [aria-haspopup='menu']").element;
+    for (const key of ["Escape", "Enter"]) {
+      await wrapper.findAll(".ctx-item")[0].trigger("click"); // Rename
+      await flushPromises();
+      const field = wrapper.find(".wfrt-card input");
+      field.element.focus();
+      await field.setValue("Renamed");
+      await field.trigger("keydown", { key });
+      await flushPromises();
+      expect(document.activeElement).toBe(menuButton());
+    }
+    expect(editSavedRecipe).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 
   it("does not move the first recipe up, or the last one down", async () => {

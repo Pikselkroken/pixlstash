@@ -21,6 +21,10 @@ vi.mock("../../api/workflows", () => ({
   })),
   preflightWorkflowRun: vi.fn(async () => ({ groups: [] })),
 }));
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: vi.fn(async () => ({ operations: {} })),
+  setOperationChoice: vi.fn(),
+}));
 vi.mock("../../composables/useComfyuiOpen", async () => {
   const { ref } = await import("vue");
   return {
@@ -30,7 +34,9 @@ vi.mock("../../composables/useComfyuiOpen", async () => {
 });
 
 import OperationWorkflowsPanel from "./OperationWorkflowsPanel.vue";
+import { setOperationChoice } from "../../api/workflowOperations";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 
 const sheet = (id, name) => ({
   id,
@@ -57,6 +63,65 @@ async function builtInRows(cards) {
     empty: wrapper.find(".owp-empty").text(),
   };
 }
+
+describe("OperationWorkflowsPanel's own list", () => {
+  const listed = ["a", "b", "c"];
+
+  // Of two rows that trade places Vue moves the one that goes up. So the refused
+  // row goes down here, and loses the focus when it comes back up.
+  it.each([
+    ["saved", 2, "ArrowUp", ["a", "c", "b"], ["a", "c", "b"]],
+    ["refused", 0, "ArrowDown", ["b", "a", "c"], listed],
+  ])(
+    "keeps the focus on the handle of a row whose move is %s",
+    async (outcome, index, key, shown, order) => {
+      setActivePinia(createPinia());
+      const store = useWorkflowsStore();
+      store.cards = listed.map((id) => ({ ...sheet(id, id), built_in: false }));
+      store.loaded = true;
+      const operations = useWorkflowOperationsStore();
+      operations.choices = {
+        ...operations.choices,
+        character_sheet: { listed, off: [], default_id: null },
+      };
+      let settle;
+      setOperationChoice.mockImplementation(
+        (id, choice) =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === "saved"
+                ? resolve({ operations: { [id]: choice } })
+                : reject(new Error("refused"));
+          }),
+      );
+      const wrapper = mount(OperationWorkflowsPanel, {
+        props: { operation: "character_sheet" },
+        attachTo: document.body,
+        global: {
+          stubs: { Tooltip: true, "v-icon": true, "v-checkbox-btn": true },
+        },
+      });
+      await flushPromises();
+      const handles = () => wrapper.findAll("button.owp-handle");
+      const names = () =>
+        handles().map(
+          (handle) => handle.attributes("aria-label").split(/[ :]/)[1],
+        );
+      const handle = handles()[index].element;
+      handle.focus();
+
+      await handles()[index].trigger("keydown", { key, altKey: true });
+      await flushPromises();
+      expect(names()).toEqual(shown);
+      expect(document.activeElement).toBe(handle);
+      settle();
+      await flushPromises();
+      expect(names()).toEqual(order);
+      expect(document.activeElement).toBe(handle);
+      wrapper.unmount();
+    },
+  );
+});
 
 describe("OperationWorkflowsPanel's PixlStash section", () => {
   beforeEach(() => window.localStorage.clear());
