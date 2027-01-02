@@ -100,7 +100,7 @@
             aria-label="New group name"
             @keydown.enter.prevent="!isImeKey($event) && commitNew()"
             @keydown.escape.stop.prevent="!isImeKey($event) && cancelNew()"
-            @blur="cancelNew"
+            @blur="!isWindowBlur($event) && cancelNew()"
           />
         </div>
 
@@ -320,6 +320,7 @@ import {
 import { listGroupTags } from "../../api/tagGroups";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
+import { isWindowBlur } from "../../utils/dom";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { debounce } from "../../utils/utils";
 import AppButton from "../widgets/AppButton.vue";

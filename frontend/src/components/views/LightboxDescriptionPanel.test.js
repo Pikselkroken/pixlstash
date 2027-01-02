@@ -225,6 +225,30 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     outside.remove();
   });
 
+  it("switching to another window keeps the edit and its text", async () => {
+    // The browser sends focusout, but keeps the field as the active element
+    // and focuses it again when the person comes back.
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    await area.trigger("focusout", { relatedTarget: null });
+    expect(w.vm.isEditingDescription).toBe(true);
+    await area.trigger("focus");
+    expect(area.element.value).toBe("a louder harbour");
+
+    // Back in the page, leaving the field cancels as before.
+    outside.focus();
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(false);
+    w.unmount();
+    outside.remove();
+  });
+
   it("moving to another picture ends the edit, so Save cannot write to it", async () => {
     const w = mountPanel();
     const area = w.find("textarea");

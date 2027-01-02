@@ -316,6 +316,19 @@ describe("rename and edit address, in place", () => {
     wrapper.unmount();
   });
 
+  it("switching to another window keeps the name being typed", async () => {
+    const wrapper = mountTable();
+    await menuItem(wrapper, "box", "rename").trigger("click");
+    const field = byTestId(wrapper, "comfyui-rename-field").find("input");
+    await field.setValue("Studio");
+    // Another window took the focus: the field is still the active element.
+    field.element.focus();
+    await field.trigger("blur");
+    expect(byTestId(wrapper, "comfyui-rename-field").exists()).toBe(true);
+    expect(field.element.value).toBe("Studio");
+    wrapper.unmount();
+  });
+
   it("the same address in another case is no move, and asks nothing", async () => {
     comfyui.probeComfyui.mockResolvedValue({ reachable: true, url: PC.url });
     const wrapper = mountTable([{ ...PC, url: "HTTP://127.0.0.1:8188" }, BOX]);

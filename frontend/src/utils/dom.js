@@ -42,6 +42,20 @@ export function isTypingTarget(target) {
   return [target, active].some(isEditableElement);
 }
 
+/**
+ * Whether a `blur` or `focusout` is the whole window losing the focus.
+ *
+ * The browser then keeps the field as the active element and gives it the
+ * focus again when the person comes back. When the focus moves within the page
+ * the field is no longer active by the time the event arrives.
+ *
+ * @param {FocusEvent} event
+ * @returns {boolean}
+ */
+export function isWindowBlur(event) {
+  return document.activeElement === event.target;
+}
+
 /** The keys that press a focused button, link, checkbox or menu item. */
 const ACTIVATION_KEYS = new Set(["Enter", " ", "Spacebar"]);
 

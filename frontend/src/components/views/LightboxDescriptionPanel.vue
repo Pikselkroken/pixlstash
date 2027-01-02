@@ -422,6 +422,7 @@ import {
 } from "../../api/pictures";
 import { listTaggers } from "../../api/taggers";
 import { copyText } from "../../utils/clipboard";
+import { isWindowBlur } from "../../utils/dom";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { errorDetail } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
@@ -795,7 +796,9 @@ function onFieldBlur() {
 // its own Save or Cancel button stays inside, so the click still lands.
 // A save in flight disables Save, and the browser then moves focus off it;
 // that is not the person leaving, and a failed save must keep the text.
+// Neither is a switch to another window: they come back to the same edit.
 function onEditorFocusOut(event) {
+  if (isWindowBlur(event)) return;
   if (isSavingDescription.value) return;
   if (event.currentTarget.contains(event.relatedTarget)) return;
   cancelEditDescription();

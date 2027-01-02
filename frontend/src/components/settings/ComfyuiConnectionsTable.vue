@@ -34,6 +34,7 @@ import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
 import Segmented from "../widgets/Segmented.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { isWindowBlur } from "../../utils/dom";
 import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
@@ -449,7 +450,7 @@ function onMenuKey(event, row) {
                     :disabled="saving"
                     data-testid="comfyui-rename-field"
                     @enter="saveName(row)"
-                    @blur="!saving && cancelEdit(false)"
+                    @blur="!saving && !isWindowBlur($event) && cancelEdit(false)"
                   />
                 </form>
                 <template v-else>

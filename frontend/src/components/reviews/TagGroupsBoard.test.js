@@ -622,6 +622,26 @@ describe("TagGroupsBoard: new group", () => {
     expect(tagGroupsApi.createTagGroup).toHaveBeenCalledWith("Wildlife");
   });
 
+  it("switching to another window keeps the typed name; leaving the field drops it", async () => {
+    const wrapper = mount(TagGroupsBoard, {
+      global: globalOpts,
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await wrapper.find('button[aria-label="New group"]').trigger("click");
+    const input = wrapper.find(".tgb-input");
+    await input.setValue("Wildlife");
+    // Another window took the focus: the field is still the active element.
+    expect(document.activeElement).toBe(input.element);
+    await input.trigger("blur");
+    expect(wrapper.find(".tgb-input").element?.value).toBe("Wildlife");
+
+    input.element.blur();
+    await flushPromises();
+    expect(wrapper.find(".tgb-input").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("a refused name stays typed in the open field, to be corrected", async () => {
     tagGroupsApi.createTagGroup.mockRejectedValueOnce(
       Object.assign(new Error("409"), { response: { status: 409, data: { detail: "taken" } } }),
