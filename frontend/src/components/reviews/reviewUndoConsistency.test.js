@@ -32,6 +32,7 @@ vi.mock("../../utils/apiClient", () => ({
   isReadOnly: { value: false },
 }));
 
+import { apiClient } from "../../utils/apiClient";
 import ReviewSessionView from "./ReviewSessionView.vue";
 import ReviewSessionsOverlay from "../views/ReviewSessionsOverlay.vue";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
@@ -187,6 +188,22 @@ describe("review undo - one gate for `U` and Ctrl+Z", () => {
     expect(w.find('[aria-live="assertive"]').text()).toBe(
       "Undone. The last decision is back in the queue.",
     );
+  });
+
+  it("does not announce a success when the undo failed", async () => {
+    const store = seedWithHistory(useReviewSessionsStore());
+    const w = mountSession();
+    // The card's own requests are done, so the next one is the reopen.
+    await flushPromises();
+    apiClient.post.mockRejectedValueOnce(new Error("Network Error"));
+
+    w.vm.handleKey("undo");
+    await flushPromises();
+    await nextTick();
+
+    expect(w.find(".rs-error-bar").exists()).toBe(true);
+    expect(store.canUndo).toBe(true);
+    expect(w.find('[aria-live="assertive"]').text()).toBe("");
   });
 });
 

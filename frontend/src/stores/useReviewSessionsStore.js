@@ -1222,7 +1222,8 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
   // Undo the most recent decision OR skip in the active session: reopen
   // server-side, put the card back at the head, reverse the tally/progress and
   // the consistency votes. XP/level/streak are NET (a decision-undo decrements
-  // them); stickers are never removed and celebrations never re-fire.
+  // them); stickers are never removed and celebrations never re-fire. Resolves
+  // to false when the reopen failed and the decision still stands.
   async function undo() {
     const s = activeSession.value;
     if (!s) return;
@@ -1244,7 +1245,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
       const now = [...(undoStacks.value[s.id] || [])];
       now.splice(Math.min(at, now.length), 0, last);
       undoStacks.value = { ...undoStacks.value, [s.id]: now };
-      return;
+      return false;
     }
     bumpTally(s.id, last.delta, -1);
     if (last.action === "skip") {

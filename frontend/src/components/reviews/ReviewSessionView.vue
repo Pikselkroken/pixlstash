@@ -668,7 +668,7 @@ function attemptUndo() {
  * success is silent, which looks exactly like a working feature.
  */
 async function undoAndAnnounce() {
-  await store.undo();
+  if ((await store.undo()) === false) return; // the error bar says why
   await nextTick();
   announcement.value = "Undone. The last decision is back in the queue.";
 }
