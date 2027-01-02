@@ -2224,6 +2224,148 @@ def test_a_deleted_pictures_row_is_dropped_rather_than_crashing(library):
     }
 
 
+def _picture_moved_through(library, folders, *, project_ids=None):
+    """Queue one move per step of *folders*, as a scan after each move does.
+
+    Returns ``(picture_id, review_ids)``, oldest move first. The library also
+    gets a third project, "Archive", so a picture can go somewhere twice.
+    """
+    session = library["session"]
+    session.add(Project(name="Archive"))
+    folder_id, root = _reference_folder(library)
+    paths = [f"{root}/{folder}/twice.png" for folder in folders]
+    picture_id = _reference_picture(
+        library,
+        folder_id,
+        paths[-1],
+        project_ids=project_ids or [library["project_id"]],
+    )
+    for old_path, new_path in zip(paths, paths[1:]):
+        reconciliation.record_pending_reviews(
+            session, [(picture_id, old_path, new_path)]
+        )
+        session.commit()
+    review_ids = session.exec(
+        select(ExternalMoveReview.id).order_by(ExternalMoveReview.id)
+    ).all()
+    return picture_id, list(review_ids)
+
+
+def _waiting_moves(session):
+    """What the review screen shows: ``(from, to, removed, added)`` per move."""
+    summary = reconciliation.pending_summary_in_session(session)
+    shown = [
+        (
+            item["old_path"].split("/")[-2],
+            item["new_path"].split("/")[-2],
+            [change["name"] for change in item["removals"]],
+            [change["name"] for change in item["additions"]],
+        )
+        for bucket in summary.values()
+        for item in bucket
+    ]
+    # The queue itself holds what is shown and nothing else.
+    assert len(session.exec(select(ExternalMoveReview)).all()) == len(shown)
+    return shown
+
+
+@pytest.mark.parametrize(
+    "folders, expected",
+    [
+        (["2024 Shoots", "Client · Nordvik", "2024 Shoots"], []),
+        (["_inbox", "_unsorted", "_inbox"], []),
+        (
+            ["2024 Shoots", "Client · Nordvik", "Archive"],
+            [("2024 Shoots", "Archive", ["2024 Shoots"], ["Archive"])],
+        ),
+        (
+            ["2024 Shoots", "_unsorted", "Archive"],
+            [("2024 Shoots", "Archive", ["2024 Shoots"], ["Archive"])],
+        ),
+        (
+            ["2024 Shoots", "Client · Nordvik", "_unsorted", "Archive"],
+            [("2024 Shoots", "Archive", ["2024 Shoots"], ["Archive"])],
+        ),
+        (
+            ["2024 Shoots", "Client · Nordvik", "2024 Shoots", "Archive"],
+            [("2024 Shoots", "Archive", ["2024 Shoots"], ["Archive"])],
+        ),
+    ],
+    ids=[
+        "there and back",
+        "there and back between folders of the owner's own",
+        "on to a third project",
+        "by way of an unsorted folder",
+        "by way of two folders",
+        "back and then on",
+    ],
+)
+def test_a_picture_moved_more_than_once_waits_as_one_move(library, folders, expected):
+    """Asking about each step would file the picture by a folder it has left."""
+    _picture_moved_through(library, folders)
+
+    assert _waiting_moves(library["session"]) == expected
+
+
+def test_a_second_move_starts_where_the_owner_settled_the_first(library):
+    """The first move was answered by hand, so it is not asked about again."""
+    # In "Client · Nordvik" already: the owner put it there in the grid.
+    _picture_moved_through(
+        library,
+        ["2024 Shoots", "Client · Nordvik", "Archive"],
+        project_ids=[library["other_project_id"]],
+    )
+
+    assert _waiting_moves(library["session"]) == [
+        ("Client · Nordvik", "Archive", ["Client · Nordvik"], ["Archive"])
+    ]
+
+
+def test_a_second_move_starts_where_pixlstash_put_the_picture(library):
+    """PixlStash filed the picture between the two moves, and that settled it."""
+    session = library["session"]
+    folder_id, root = _reference_folder(library)
+    session.add(Project(name="Archive"))
+    picture_id = _reference_picture(
+        library,
+        folder_id,
+        f"{root}/Archive/twice.png",
+        project_ids=[library["project_id"]],
+    )
+    for old, new in (("_inbox", "Client · Nordvik"), ("2024 Shoots", "Archive")):
+        reconciliation.record_pending_reviews(
+            session,
+            [(picture_id, f"{root}/{old}/twice.png", f"{root}/{new}/twice.png")],
+        )
+    session.commit()
+
+    assert _waiting_moves(session) == [
+        ("2024 Shoots", "Archive", ["2024 Shoots"], ["Archive"])
+    ]
+
+
+def test_applying_both_moves_of_one_picture_files_it_by_the_last(library):
+    """A screen opened before the moves became one can still send both ids."""
+    session = library["session"]
+    picture_id, review_ids = _picture_moved_through(
+        library, ["2024 Shoots", "Client · Nordvik", "Archive"]
+    )
+    assert len(review_ids) == 2
+
+    changed, skipped = reconciliation._apply_or_dismiss(
+        session, review_ids, apply_changes=True
+    )
+    session.commit()
+
+    assert (changed, skipped) == ([picture_id], [])
+    assert session.exec(
+        select(Project.name)
+        .join(PictureProjectMember, PictureProjectMember.project_id == Project.id)
+        .where(PictureProjectMember.picture_id == picture_id)
+    ).all() == ["Archive"]
+    assert session.exec(select(ExternalMoveReview)).all() == []
+
+
 # ---------------------------------------------------------------------------
 # The appliers - set and person, the two facets pending_summary never exercises
 # ---------------------------------------------------------------------------

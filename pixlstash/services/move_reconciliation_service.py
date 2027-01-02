@@ -178,16 +178,38 @@ def _classify(
 ) -> dict[int, tuple[Optional[ReconciledMove], dict]]:
     """Return ``{review.id: (reconciled_or_None, current_facets)}``.
 
-    ``reconciled`` is ``None`` when the picture or its layout is gone - the
+    ``reconciled`` is ``None`` when the picture or its layout is gone, when the
+    file is back where it started, or when a later row replaces this one - the
     caller's cue to drop the row rather than show or act on it.
+
+    A picture moved again before its first move was answered has a row per move.
+    Judged one by one they would file it by a folder it has already left, so
+    the newest row takes over the older one's ``old_path`` and is the only one
+    left. It keeps its own ``old_path`` when the older move is already settled
+    (nothing left to change), or when PixlStash moved the file in between.
     """
     context = _reconciliation_context(
         session, (r.picture_id for r in reviews), image_root
     )
     result: dict = {}
-    for review in reviews:
+    latest: dict[int, ExternalMoveReview] = {}
+    for review in sorted(reviews, key=lambda r: r.id):
         entry = context.get(review.picture_id)
         if entry is None:
+            result[review.id] = (None, {})
+            continue
+        earlier = latest.get(review.picture_id)
+        latest[review.picture_id] = review
+        if earlier is not None:
+            unanswered, _ = result[earlier.id]
+            result[earlier.id] = (None, {})
+            if (
+                unanswered is not None
+                and unanswered.outcome != MoveOutcome.NONE
+                and earlier.new_path == review.old_path
+            ):
+                review.old_path = earlier.old_path
+        if review.old_path == review.new_path:
             result[review.id] = (None, {})
             continue
         root, vocabulary, facets = entry

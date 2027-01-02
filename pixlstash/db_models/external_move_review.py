@@ -15,6 +15,8 @@ memberships changed between the move and the review is judged on what is true
 now, not on a snapshot from the moment it moved. A row is deleted once it is
 acted on (applied or dismissed) or once a read finds nothing left to reconcile
 - there is no status column, the table holds exactly what is still pending.
+A picture moved again before its first move was answered has a row per move until
+the next read, which keeps the newest and gives it the older one's ``old_path``.
 """
 
 from datetime import datetime, timezone

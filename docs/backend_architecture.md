@@ -10816,13 +10816,23 @@ there is Phase 5 undoing Phase 4b's write. A crashed undo queues one too, which
 is the safe side of a distinction that cannot be made: the row is a question for
 the owner and never an applied change.
 
-**Classification never touches the row it reads until it deletes it.**
+**No verdict is stored.**
 `pending_summary_in_session` reclassifies every row against the picture's
 *current* facets and the root's *current* layout on every call — there is no
 cached verdict to invalidate, so a picture whose memberships changed between
 the move and the review is judged on what is true now. `reconcile_move` reuses
 `layout_move_service.layout_roots` / `library_vocabulary` / `picture_facets`,
 the same reads §24.4's engine uses, rather than a second query surface.
+
+**A picture is asked about once, from its last settled place to where it is
+now.** The scan writes a row per move, so a picture moved again before the
+first answer has several. `_classify` folds them: the newest row takes over the
+older row's `old_path` and the older row is dropped. A picture that is back
+where it started has nothing left to ask. The newest row keeps its own
+`old_path` when the older move has nothing left to change, or when the two do
+not meet because PixlStash moved the file in between. Reading and applying both
+go through `_classify`, so rows an earlier version left behind fold at the first
+read.
 
 #### `reconcile_move`: the three outcomes, and a fourth
 

@@ -38,7 +38,7 @@ from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
-from pixlstash.services import move_reconciliation_service
+from pixlstash.services import move_reconciliation_service, operation_log_service
 from pixlstash.services.scrapheap_service import remove_picture_files
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.utils.image_processing.image_utils import (
@@ -1764,6 +1764,57 @@ def test_applying_an_unambiguous_move_swaps_the_project_and_clears_the_queue(
     assert len(operations) == 1, (
         "an applied reconciliation must be one undoable operation"
     )
+
+
+def test_a_picture_moved_twice_before_an_answer_is_filed_by_its_last_folder(
+    server, tmp_path
+):
+    """Two scans, one question: from the first folder to the last, and undoable."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, layout=format_layout(DEFAULT_LAYOUT))
+    first, second, third = (
+        _make_project(server, name)
+        for name in ("Shoots (twice)", "Wrong (twice)", "Archive (twice)")
+    )
+    path = _make_image(
+        os.path.join(folder_dir, "Shoots (twice)", "mira.png"), (10, 20, 30)
+    )
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = _pictures(server, folder_dir)[0].id
+    _assign_project(server, picture_id, first)
+
+    for name in ("Wrong (twice)", "Archive (twice)"):
+        moved_to = os.path.join(folder_dir, name, "mira.png")
+        os.makedirs(os.path.dirname(moved_to), exist_ok=True)
+        os.rename(path, moved_to)
+        path = moved_to
+        _run_scan(server, folder_id, folder_dir)
+
+    def _projects():
+        return server.vault.db.run_task(
+            lambda s: s.exec(
+                select(PictureProjectMember.project_id).where(
+                    PictureProjectMember.picture_id == picture_id
+                )
+            ).all()
+        )
+
+    waiting = [
+        item
+        for bucket in move_reconciliation_service.pending_moves(server.vault).values()
+        for item in bucket
+        if item["picture_id"] == picture_id
+    ]
+    assert [(item["old_path"], item["new_path"]) for item in waiting] == [
+        (os.path.join(folder_dir, "Shoots (twice)", "mira.png"), path)
+    ]
+
+    move_reconciliation_service.apply_reviews(server.vault, [waiting[0]["review_id"]])
+    assert _projects() == [third], f"not {second}, a folder it has left"
+    assert _pending_review(server, picture_id) is None
+
+    operation_log_service.undo(server.vault)
+    assert _projects() == [first]
 
 
 def test_dismissing_a_move_clears_the_queue_without_changing_membership(
