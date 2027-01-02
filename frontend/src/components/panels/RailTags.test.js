@@ -60,6 +60,8 @@ import {
 import RailTags from "./RailTags.vue";
 import { listTags } from "../../api/tags";
 import { getUserConfig } from "../../api/config";
+import { resetPicturesTags } from "../../api/pictures";
+import { storeRetagMode } from "../../composables/confirmRetag";
 import { notifySessionReset, sessionContext } from "../../utils/apiClient";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
@@ -1537,5 +1539,31 @@ describe("RailTags: the tags of the lightbox's Q and R (#3898)", () => {
     const offered = wrapper.findAll(".tag-keys__chip").map((c) => c.text());
     expect(offered.join()).toContain("filing cabinet");
     expect(offered.join()).not.toContain("film grain");
+  });
+});
+
+describe("a retag", () => {
+  afterEach(() => storeRetagMode(null));
+
+  async function retag(ids, mode, count) {
+    storeRetagMode(mode);
+    resetPicturesTags.mockReset().mockResolvedValue({ status: "ok", count });
+    const wrapper = await mountTags(ids);
+    await wrapper.find('[aria-label^="Generate tags"]').trigger("click");
+    await flush();
+    expect(resetPicturesTags).toHaveBeenCalledWith(ids, { mode });
+    return wrapper.find(".rail-tags__note").text();
+  }
+
+  it("sends how to retag, and says how many were passed over", async () => {
+    expect(await retag([1, 2, 3], "add", 3)).toBe(
+      "Queued 3 pictures for tagging.",
+    );
+    expect(await retag([1, 2, 3], "untagged", 1)).toBe(
+      "Queued picture for tagging. 2 pictures already have tags and stay as they are.",
+    );
+    expect(await retag([1], "untagged", 0)).toBe(
+      "1 picture already has tags and stays as it is.",
+    );
   });
 });

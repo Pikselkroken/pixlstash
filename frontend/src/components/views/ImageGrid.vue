@@ -1380,7 +1380,7 @@ import {
   useOperationStore,
 } from "../../stores/useOperationStore";
 import { useNoticeStore, DEFAULT_TIMEOUTS } from "../../stores/useNoticeStore";
-import { confirmRetag } from "../../composables/confirmRetag";
+import { alreadyTagged, confirmRetag } from "../../composables/confirmRetag";
 import { useBreadcrumb } from "../../composables/useBreadcrumb";
 import {
   useAnchorHeight,
@@ -2092,13 +2092,20 @@ async function fetchTaggerPlugins() {
 async function handleAutoTag({ model } = {}) {
   const ids = selectedPictureIds();
   if (!ids.length || !props.backendUrl) return;
-  if (!(await confirmRetag(ids.length))) return;
+  const mode = await confirmRetag(ids.length);
+  if (!mode) return;
   try {
     // One request marks the whole selection. No grid reload: the backend's
     // origin-stamped tags_changed event already refreshes a tag-filtered grid,
     // and reloading every card for a change that touches none of their
     // thumbnails is what blanked the grid (#1162).
-    await resetPicturesTags(ids, model ? { model } : {});
+    const { count } = await resetPicturesTags(
+      ids,
+      model ? { model, mode } : { mode },
+    );
+    const passedOver =
+      mode === "untagged" ? alreadyTagged(ids.length - count) : "";
+    if (passedOver) noticeStore.info(passedOver);
   } catch (err) {
     console.error("Auto-tag failed:", err);
   }

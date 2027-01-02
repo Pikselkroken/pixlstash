@@ -806,9 +806,10 @@ class TagTask(BaseTask):
         # a retag sentinel either creates the picture or deletes its Tag rows
         # first (sidecar reconciliation deletes all of them), except two that
         # keep some on purpose: `reset_pictures_tags` keeps the tags a person
-        # added (`Tag.source` "human"), and `retag_face_crops` (#1662) deletes
-        # only the crop-owned tags - so after it, a kept tag the model did not
-        # reproduce is expected and the warning below is benign. And this
+        # added (`Tag.source` "human"), or every tag in its "add" mode (#3832),
+        # and `retag_face_crops` (#1662) deletes only the crop-owned tags - so
+        # after it, a kept tag the model did not reproduce is expected and the
+        # warning below is benign. And this
         # pass is the only thing that removes the sentinel, and a pass that read
         # the picture before such a reset is dropped by `_add_tags_unless_reset`
         # (#1361). So a non-sentinel row present now was written by someone
@@ -1569,9 +1570,12 @@ class TagTask(BaseTask):
             if not label_scores:
                 continue
             applied_tags = tags_by_pic_id.get(picture_id, set())
+            # A tag the picture kept through the retag is on it, whatever this
+            # pass makes of it.
+            on_picture = applied_tags | applied_tags_by_pic.get(picture_id, set())
 
             for tag, confidence in label_scores.items():
-                status = "CONFIRMED" if tag in applied_tags else "REJECTED"
+                status = "CONFIRMED" if tag in on_picture else "REJECTED"
                 existing = existing_map.get((picture_id, tag))
                 if (
                     existing is not None

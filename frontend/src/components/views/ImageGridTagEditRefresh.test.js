@@ -9,7 +9,9 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
+import { storeRetagMode } from "../../composables/confirmRetag.js";
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { useWsStore } from "../../stores/useWsStore.js";
 
@@ -268,5 +270,31 @@ describe("a descriptions_changed event", () => {
 
   it("re-reads no card when it names more than fifty", async () => {
     expect(await metadataReadsAfter(ids(51))).toBe(0);
+  });
+});
+
+describe("Tag automatically", () => {
+  afterEach(() => storeRetagMode(null));
+
+  it("sends how to retag, and says which pictures it passed over", async () => {
+    storeRetagMode("untagged");
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    wrapper.vm.selectedImageIds = [7, 8, 9];
+    const info = vi.spyOn(useNoticeStore(), "info");
+    apiPost.mockClear();
+    apiPost.mockResolvedValue({ data: { status: "ok", count: 1 } });
+
+    await wrapper.vm.handleAutoTag({ model: "wd14" });
+
+    expect(apiPost).toHaveBeenCalledWith("/pictures/reset_tags", {
+      model: "wd14",
+      mode: "untagged",
+      picture_ids: [7, 8, 9],
+    });
+    expect(info).toHaveBeenCalledWith(
+      "2 pictures already have tags and stay as they are.",
+    );
+    wrapper.unmount();
   });
 });

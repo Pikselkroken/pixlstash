@@ -60,6 +60,39 @@ describe("useConfirm - host mounted", () => {
     await expect(pending).resolves.toBe(false);
   });
 
+  describe("with choices", () => {
+    const choices = [
+      { id: "all", label: "All", message: "Every one goes.", danger: true },
+      { id: "some", label: "Some", message: "A few go." },
+    ];
+
+    it("resolves to the picked id, and false when cancelled", async () => {
+      registerConfirmHost();
+      const { confirm } = useConfirm();
+      const onDontShowAgain = vi.fn();
+      const picked = confirm({ choices, onDontShowAgain });
+      // The first one stands until another is picked.
+      expect(activeConfirm.value.options).toMatchObject({
+        choice: "all",
+        message: "Every one goes.",
+        danger: true,
+      });
+      resolveConfirm(true, true, "some");
+      await expect(picked).resolves.toBe("some");
+      expect(onDontShowAgain).toHaveBeenCalledWith("some");
+
+      const cancelled = confirm({ choices });
+      resolveConfirm(false, false, "some");
+      await expect(cancelled).resolves.toBe(false);
+    });
+
+    it("asks about the first one natively while no host is mounted", async () => {
+      window.confirm.mockReturnValue(true);
+      await expect(useConfirm().confirm({ choices })).resolves.toBe("all");
+      expect(window.confirm).toHaveBeenCalledWith("Every one goes.");
+    });
+  });
+
   it("unregistering the host cancels a dangling request", async () => {
     registerConfirmHost();
     const { confirm } = useConfirm();

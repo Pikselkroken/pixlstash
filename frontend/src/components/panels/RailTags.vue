@@ -678,7 +678,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
-import { confirmRetag } from "../../composables/confirmRetag";
+import { alreadyTagged, confirmRetag } from "../../composables/confirmRetag";
 import {
   MAX_TAG_FETCH,
   useSelectionTags,
@@ -1828,14 +1828,24 @@ async function fetchTaggers() {
 async function retag(model = null) {
   const ids = pictureIds.value;
   if (!ids.length || retagging.value) return;
-  if (!(await confirmRetag(ids.length))) return;
+  const mode = await confirmRetag(ids.length);
+  if (!mode) return;
   retagging.value = true;
   tagError.value = "";
   retagNote.value = "";
   try {
-    await resetPicturesTags(ids, model ? { model } : {});
-    const what = ids.length === 1 ? "picture" : `${ids.length} pictures`;
-    retagNote.value = `Queued ${what} for tagging${model ? ` with ${model}` : ""}`;
+    const { count } = await resetPicturesTags(
+      ids,
+      model ? { model, mode } : { mode },
+    );
+    const queued = mode === "untagged" ? count : ids.length;
+    const what = queued === 1 ? "picture" : `${queued} pictures`;
+    retagNote.value = [
+      queued ? `Queued ${what} for tagging${model ? ` with ${model}` : ""}.` : "",
+      alreadyTagged(ids.length - queued),
+    ]
+      .filter(Boolean)
+      .join(" ");
     emit("tags-applied", { pictureIds: ids, action: "reset" });
     await refreshSelectionTags();
   } catch (e) {

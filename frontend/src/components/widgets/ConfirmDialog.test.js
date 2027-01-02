@@ -118,6 +118,55 @@ describe("ConfirmDialog", () => {
     wrapper.unmount();
   });
 
+  it("lets the user pick how to go ahead, and says what each pick does", async () => {
+    const wrapper = mount(ConfirmDialog, { attachTo: document.body });
+    const ask = () =>
+      useConfirm().confirm({
+        title: "Retag?",
+        choices: [
+          { id: "all", label: "All", message: "Every one goes.", danger: true },
+          { id: "some", label: "Some", message: "A few go." },
+        ],
+      });
+    const message = () => wrapper.find(".confirm-dialog__message").text();
+    const primary = () => wrapper.findAll("button").at(-1);
+    const checked = () =>
+      wrapper.findAll('[role="radio"]').map((r) => r.attributes("aria-checked"));
+
+    const first = ask();
+    await settle();
+    expect(checked()).toEqual(["true", "false"]);
+    expect(message()).toBe("Every one goes.");
+    expect(primary().classes().join(" ")).toContain("danger");
+    // Every message holds its room, so a pick does not move the buttons. Only
+    // the chosen one is read out.
+    expect(
+      wrapper
+        .findAll('.confirm-dialog__message[aria-hidden="true"]')
+        .map((m) => m.text()),
+    ).toEqual(["Every one goes.", "A few go."]);
+
+    await wrapper.findAll('[role="radio"]')[1].trigger("click");
+    expect(message()).toBe("A few go.");
+    expect(primary().classes().join(" ")).not.toContain("danger");
+    await primary().trigger("click");
+    await expect(first).resolves.toBe("some");
+
+    // The next question starts from its own default again.
+    const second = ask();
+    await settle();
+    expect(checked()).toEqual(["true", "false"]);
+    await primary().trigger("click");
+    await expect(second).resolves.toBe("all");
+
+    const plain = useConfirm().confirm("Continue?");
+    await settle();
+    expect(wrapper.find('[role="radiogroup"]').exists()).toBe(false);
+    await primary().trigger("click");
+    await expect(plain).resolves.toBe(true);
+    wrapper.unmount();
+  });
+
   it("shows no checkbox unless the caller asks for one", async () => {
     const wrapper = mount(ConfirmDialog, { attachTo: document.body });
     const pending = useConfirm().confirm("Continue?");

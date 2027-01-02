@@ -788,7 +788,7 @@ export async function renderPictureMask(id, selection, { signal } = {}) {
  * Re-run tagging on one picture, replacing its generated tags.
  * @param {number|string} id
  * @param {Object} [body] - `{ model }` to pick a tagger, or empty for the
- *   configured one.
+ *   configured one; `{ mode }` as in `resetPicturesTags`.
  * @returns {Promise<Object>} the response body.
  */
 export async function resetPictureTags(id, body = {}) {
@@ -818,7 +818,8 @@ export async function resetPictureDescription(
  * Re-run tagging on many pictures in one request. The backend marks them and
  * the background tagger batches them; nothing is queued per picture.
  * @param {Array<number|string>} pictureIds
- * @param {Object} [body] - `{ model }` to pick a tagger.
+ * @param {Object} [body] - `{ model }` to pick a tagger; `{ mode }` "add" to
+ *   keep every tag, or "untagged" to pass over the pictures that have one.
  * @returns {Promise<Object>} the response body: `count` marked.
  */
 export async function resetPicturesTags(pictureIds, body = {}) {

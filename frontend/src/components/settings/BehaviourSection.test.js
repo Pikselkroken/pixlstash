@@ -43,6 +43,7 @@ vi.mock("../../api/taggers", () => ({
 }));
 
 import { getUserConfig, patchUserConfig } from "../../api/config";
+import { storeRetagMode, storedRetagMode } from "../../composables/confirmRetag";
 import BehaviourSection from "./BehaviourSection.vue";
 import SettingsAddTagRow from "./SettingsAddTagRow.vue";
 
@@ -268,6 +269,8 @@ describe("the PixlStash tagger's settings sit in the pane", () => {
   };
   const WD14 = { name: "wd14", display_name: "WD14", supports_tags: true, parameter_schema: [] };
 
+  let pane = null;
+
   async function openPane(active) {
     const { listTaggers } = await import("../../api/taggers");
     listTaggers.mockResolvedValue({
@@ -277,11 +280,15 @@ describe("the PixlStash tagger's settings sit in the pane", () => {
         plugins: { pixlstash_tagger: { params: { threshold_offset: 0.1 } } },
       },
     });
-    const w = mountPane();
+    pane = mountPane();
     await flushPromises();
     await nextTick();
-    return w;
+    return pane;
   }
+
+  // An edit saves by itself a moment later. Closing the pane saves it now, so
+  // that save cannot take the answer a later test gives `patchUserConfig`.
+  afterEach(() => pane?.unmount());
 
   const panel = (w) => w.findComponent({ name: "TaggerPluginSettingsPanel" });
   const form = (w) => w.findComponent({ name: "TaggerParametersUI" });
@@ -453,6 +460,25 @@ describe("the loaded-state poll reads only while the pane can be seen", () => {
     await wrapper.setProps({ open: false });
     await vi.advanceTimersByTimeAsync(15000);
     expect(listTaggers).toHaveBeenCalledTimes(1);
+  });
+});
+
+// "Don't show this again" in the Retag dialog has its way back here (#3832).
+describe("how to retag", () => {
+  afterEach(() => storeRetagMode(null));
+
+  it("shows what the dialog kept, changes it, and can ask again", async () => {
+    storeRetagMode("add");
+    const wrapper = mountPane();
+    await flushPromises();
+    const select = wrapper.get(".retag-mode select");
+    expect(select.element.value).toBe("add");
+
+    await select.setValue("untagged");
+    expect(storedRetagMode()).toBe("untagged");
+    await select.setValue("");
+    expect(storedRetagMode()).toBeNull();
+    expect(select.element.value).toBe("");
   });
 });
 
