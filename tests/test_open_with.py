@@ -7,9 +7,12 @@ are in ``tests/test_share_copies.py``, which already has a Server.
 
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -223,6 +226,37 @@ def test_windows_lines_keep_only_browsers_apart():
         ("Microsoft.Windows.Photos_8wekyb3d8bbwe!App", "Photos", True, True),
         ("C:\\Program Files\\Edge\\msedge.exe", "Microsoft Edge", False, False),
     ]
+
+
+def test_app_names_are_read_as_utf8_whatever_the_system_encoding_is():
+    """A child process, because the encoding is fixed when Python starts."""
+    row = "C:\\Apps\\Фото\\フォト.exe\tBilder für Jørn\t1\t0\n"
+    tool = f"import sys; sys.stdout.buffer.write({row.encode()!r})"
+    read = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from pixlstash.utils import open_with;"
+            "out = open_with._run_tool([sys.executable, '-c', sys.argv[1]]);"
+            "(app,) = open_with.parse_windows_apps(out);"
+            "print(ascii((app.id, app.name)))",
+            tool,
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "LC_ALL": "C",
+            "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert read.returncode == 0, read.stderr
+    assert read.stdout.strip().splitlines()[-1] == ascii(
+        ("C:\\Apps\\Фото\\フォト.exe", "Bilder für Jørn")
+    )
 
 
 def test_one_row_per_name_and_the_default_keeps_its_name():

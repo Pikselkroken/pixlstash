@@ -214,7 +214,10 @@ def _run_tool(argv: list[str], env: dict[str, str] | None = None) -> str | None:
         completed = subprocess.run(  # noqa: S603 - fixed argv
             argv,
             capture_output=True,
-            text=True,
+            # What every tool here writes. The system's own encoding is another
+            # one on Windows: it garbled app names and the ids they launch by.
+            encoding="utf-8",
+            errors="replace",
             timeout=_LIST_TIMEOUT_S,
             env={**os.environ, **(env or {})},
             check=False,
