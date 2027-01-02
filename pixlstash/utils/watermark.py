@@ -69,14 +69,17 @@ def get_default_watermark_bytes() -> bytes | None:
 def apply_watermark(pil_img: Image.Image, watermark_bytes: bytes) -> Image.Image:
     """Composite a watermark onto the bottom-right corner of *pil_img*.
 
-    The watermark is scaled to 25 % of the image width and blended at 80 %
-    opacity.  Returns a new RGB image, laid over white where *pil_img* is
-    transparent, so the colour stored under a clear pixel never shows.
+    The watermark is scaled to 25 % of the image width, or to half of its
+    height when it would be taller than that, and blended at 80 % opacity.
+    Returns a new RGB image, laid over white where *pil_img* is transparent,
+    so the colour stored under a clear pixel never shows.
     """
     wm = Image.open(BytesIO(watermark_bytes)).convert("RGBA")
 
-    target_w = max(64, pil_img.width // 4)
-    scale = target_w / wm.width
+    # Never wider than the image, nor over half as high, so no edge cuts it.
+    target_w = min(max(64, pil_img.width // 4), pil_img.width)
+    scale = min(target_w / wm.width, max(1, pil_img.height // 2) / wm.height)
+    target_w = max(1, round(wm.width * scale))
     target_h = max(1, int(wm.height * scale))
     wm = wm.resize((target_w, target_h), Image.LANCZOS)
 

@@ -26,7 +26,7 @@ from pixlstash.services.edit_copies import (
     reconcile_all,
     write_session,
 )
-from pixlstash.utils import open_with
+from pixlstash.utils import open_with, watermark
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.share_copies import (
@@ -558,6 +558,25 @@ def test_max_long_edge_never_enlarges_and_keeps_a_small_picture_untouched(librar
     assert entry["resized"] is False
     with open(entry["path"], "rb") as fh:
         assert fh.read() == original
+
+
+@pytest.mark.parametrize(
+    "picture, mark, box",
+    [
+        pytest.param((1600, 900), (100, 300), (1434, 434, 1584, 884), id="tall"),
+        pytest.param((4000, 600), (90, 90), (3684, 284, 3984, 584), id="panorama"),
+        pytest.param((50, 400), (60, 20), (0, 368, 50, 384), id="narrow"),
+        pytest.param((1600, 900), (90, 90), (1184, 484, 1584, 884), id="square"),
+        pytest.param((1600, 900), (384, 64), (1184, 818, 1584, 884), id="wide"),
+    ],
+)
+def test_the_whole_watermark_fits_on_the_picture(picture, mark, box):
+    png = BytesIO()
+    Image.new("RGBA", mark, (255, 0, 0, 255)).save(png, format="PNG")
+
+    marked = watermark.apply_watermark(Image.new("RGB", picture), png.getvalue())
+
+    assert marked.getbbox() == box
 
 
 def test_watermark_is_applied(library):

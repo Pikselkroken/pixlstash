@@ -16,6 +16,7 @@ from pixlstash.services.retired_render_sweep import (
 )
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
+    RENDER_CACHE_SUFFIXES,
     WATERMARK_CACHE_SUFFIX,
 )
 
@@ -30,7 +31,8 @@ def _touch(path) -> str:
 def test_only_retired_names_beside_a_library_picture_go(tmp_path):
     root = tmp_path / "library"
     _touch(root / "Mira" / "a.png")
-    retired = [_touch(root / "Mira" / f"a{s}.png") for s in RETIRED_RENDER_SUFFIXES]
+    # Every name after the two the picture route still reads.
+    retired = [_touch(root / "Mira" / f"a{s}.png") for s in RENDER_CACHE_SUFFIXES[2:]]
     current = [
         _touch(root / "Mira" / f"a{s}.png")
         for s in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
