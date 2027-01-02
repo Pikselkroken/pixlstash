@@ -1227,6 +1227,20 @@ function reload() {
   return Promise.all([loadRuns(), runsStore.loadJobs()]);
 }
 
+/**
+ * Reload, unless the last reload started this way is still out.
+ *
+ * Each read supersedes the one still out, so a reload on every poll tick
+ * would drop any listing slower than the poll before it could land.
+ */
+let unpromptedRead = null;
+function reloadUnprompted() {
+  if (unpromptedRead) return;
+  unpromptedRead = reload().finally(() => {
+    unpromptedRead = null;
+  });
+}
+
 /** Only the button's own reload shows on the button. */
 const reloadingByHand = ref(false);
 async function reloadByHand() {
@@ -1242,13 +1256,13 @@ async function reloadByHand() {
  * Reload when the tab is looked at again.
  *
  * `visibilitychange` covers switching tabs and un-minimising; `focus` covers
- * moving between windows on one desktop, which fires no visibility change. Both
- * are cheap here because the listing walks a directory and reads nothing else,
- * and neither runs while the tab is hidden, which is what a polling timer could
- * not promise.
+ * moving between windows on one desktop, which fires no visibility change.
+ * Neither runs while the tab is hidden, which is what a polling timer could
+ * not promise. A tab switch fires both, so the second finds the first's read
+ * still out and starts none.
  */
 function onVisible() {
-  if (document.visibilityState === "visible") reload();
+  if (document.visibilityState === "visible") reloadUnprompted();
 }
 
 /**
@@ -1292,7 +1306,7 @@ watch(
     liveTimer = null;
     if (n > 0) {
       liveTimer = setInterval(() => {
-        if (document.visibilityState === "visible") reload();
+        if (document.visibilityState === "visible") reloadUnprompted();
       }, LIVE_POLL_MS);
     }
     if (before != null && n < before) loadRuns();

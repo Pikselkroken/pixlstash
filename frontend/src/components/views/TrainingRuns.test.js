@@ -1049,6 +1049,21 @@ describe("staying current without moving the ground", () => {
     expect(checked).toEqual(["Foxglove"]);
   });
 
+  it("reads once when a tab switch fires both visibility and focus", async () => {
+    const wrapper = await openWith([run()]);
+    let release;
+    listRuns.mockReturnValue(new Promise((r) => (release = r)));
+    const before = listRuns.mock.calls.length;
+
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+    await wrapper.vm.$nextTick();
+
+    expect(listRuns).toHaveBeenCalledTimes(before + 1);
+    release([run()]);
+    await settle(wrapper);
+  });
+
   // Mount, a folder change, a visibility change and a window focus each start a
   // read, and none of them cancels the last, so two are in flight whenever one
   // is slow. Ordering is not promised: the older read can answer last, and what
@@ -1192,8 +1207,9 @@ describe("staying current without moving the ground", () => {
     });
 
     it("keeps the newer listing when the same folder is read twice", async () => {
-      // Two focus events, no folder change: the older read still must not win,
-      // or a run that has just finished importing comes back.
+      // A focus, then the reload button, no folder change: the older read
+      // still must not win, or a run that has just finished importing comes
+      // back.
       const wrapper = await openWith([run()]);
       const first = deferred();
       const second = deferred();
@@ -1201,7 +1217,9 @@ describe("staying current without moving the ground", () => {
         .mockReturnValueOnce(first.promise)
         .mockReturnValueOnce(second.promise);
       window.dispatchEvent(new Event("focus"));
-      document.dispatchEvent(new Event("visibilitychange"));
+      await wrapper
+        .find("button[aria-label='Reload the training runs']")
+        .trigger("click");
       await wrapper.vm.$nextTick();
 
       second.resolve([run("Foxglove")]);
@@ -1275,6 +1293,30 @@ describe("the runs PixlStash trains (#2118)", () => {
     wrapper = await openWith([halfDrawn()]);
     expect(wrapper.findAll(".tr-card-blank")).toHaveLength(1);
     expect(wrapper.findAll(".tr-card-blank--live")).toHaveLength(0);
+  });
+
+  it("waits for its read to answer before it reads again", async () => {
+    // A listing slower than the poll: each read answers only when released.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      // A running job keeps the live poll going.
+      listTrainingJobs.mockResolvedValue([job()]);
+      const wrapper = await openWith([run("Clementine_abcd1234")]);
+      const releases = [];
+      listRuns.mockImplementation(
+        () => new Promise((resolve) => releases.push(resolve)),
+      );
+      const before = listRuns.mock.calls.length;
+
+      vi.advanceTimersByTime(15000);
+      await settle(wrapper);
+      releases[0]([run("Clementine_abcd1234"), run("Foxglove")]);
+      await settle(wrapper);
+      expect(wrapper.findAll(".tr-card")).toHaveLength(2);
+      expect(listRuns).toHaveBeenCalledTimes(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("picks a live run on its own, and offers no import for it", async () => {
