@@ -474,7 +474,8 @@ def scrapheap_pictures(server, request: Request, pic_ids: list[int]):
         for pid in ids:
             if pid in locked:
                 continue
-            pic = session.get(Picture, pid)
+            with session.no_autoflush:
+                pic = session.get(Picture, pid)
             if not pic or pic.deleted:
                 continue
             pic.deleted = True
@@ -2099,7 +2100,8 @@ def register_routes(router, server):
             """
             enforce_pictures_not_locked(session, ids, "rotate")
             for pid in ids:
-                pic = session.get(Picture, pid)
+                with session.no_autoflush:
+                    pic = session.get(Picture, pid)
                 if pic is None or pic.orientation is not None or not pic.file_path:
                     continue
                 path = library_file(pic.file_path)

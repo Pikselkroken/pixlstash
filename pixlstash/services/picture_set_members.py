@@ -19,6 +19,20 @@ from pixlstash.services.project_membership_service import (
 from pixlstash.services.set_lock_service import enforce_set_not_locked
 from pixlstash.services.smart_sets import record_hand_edit
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.utils.service.scope_table import scope_id_subquery
+
+
+def live_picture_ids(session: Session, picture_ids: list[int]) -> set[int]:
+    """The ids in *picture_ids* of pictures that exist and are not in the
+    Scrapheap, in one read whatever the list's length."""
+    return set(
+        session.exec(
+            select(Picture.id).where(
+                Picture.id.in_(scope_id_subquery(session, picture_ids)),
+                Picture.deleted.is_(False),
+            )
+        ).all()
+    )
 
 
 def replace_members(
@@ -39,11 +53,8 @@ def replace_members(
     enforce_set_not_locked(session, picture_set, "replace the members of a locked set")
     # Sets are atomic for stacks: keep every member of any stack together.
     picture_ids = expand_picture_ids_to_stacks(session, picture_ids)
-    member_ids: list[int] = []
-    for pic_id in dict.fromkeys(picture_ids):
-        pic = session.get(Picture, pic_id)
-        if pic and not pic.deleted:
-            member_ids.append(pic_id)
+    live = live_picture_ids(session, picture_ids)
+    member_ids = [pic_id for pic_id in dict.fromkeys(picture_ids) if pic_id in live]
     existing_members = session.exec(
         select(PictureSetMember).where(PictureSetMember.set_id == set_id)
     ).all()

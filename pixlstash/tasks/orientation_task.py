@@ -143,7 +143,8 @@ class OrientationTask(BaseTask):
         """
         changed = []
         for picture_id, orientation in updates:
-            pic = session.get(Picture, picture_id)
+            with session.no_autoflush:
+                pic = session.get(Picture, picture_id)
             if pic is None or pic.orientation is not None:
                 continue
             store_first_orientation(session, pic, orientation)

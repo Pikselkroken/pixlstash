@@ -38,7 +38,7 @@ from pixlstash.services.project_membership_service import (
     reconcile_entity_projects_change,
     set_picture_set_projects,
 )
-from pixlstash.services.picture_set_members import replace_members
+from pixlstash.services.picture_set_members import live_picture_ids, replace_members
 from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
 )
@@ -2301,13 +2301,11 @@ def create_router(server) -> APIRouter:
                     )
                 ).all()
             )
+            live = live_picture_ids(session, picture_ids)
             added = 0
             added_ids: list[int] = []
             for pic_id in picture_ids:
-                if pic_id in existing:
-                    continue
-                pic = session.get(Picture, pic_id)
-                if not pic or pic.deleted:
+                if pic_id in existing or pic_id not in live:
                     continue
                 session.add(PictureSetMember(set_id=set_id, picture_id=pic_id))
                 added_ids.append(pic_id)
