@@ -405,3 +405,103 @@ describe("ImageGrid - rotate in place", () => {
     wrapper.unmount();
   });
 });
+
+describe("ImageGrid - the undo of a large rotate", () => {
+  // One undo reaches every window as a single message that names all of its
+  // pictures. The metadata of a picture is one request, so what a window asks
+  // for has to follow what it shows, not what the message names.
+  const range = (count) => Array.from({ length: count }, (_, i) => i + 1);
+  const forgetFilmstripThumbs = vi.fn();
+  let wrapper;
+
+  async function mountWithCards(count) {
+    wrapper = mount(ImageGrid, {
+      shallow: true,
+      global: {
+        stubs: {
+          Lightbox: { template: "<div />", methods: { forgetFilmstripThumbs } },
+        },
+        config: {
+          compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
+        },
+      },
+      props: { backendUrl: "/api/v1" },
+    });
+    await flushRotate();
+    wrapper.vm.allGridImages = range(count).map((id, idx) => ({
+      id,
+      idx,
+      orientation: 6,
+      thumbnail: `/t/${id}.webp?v=o6`,
+      tags: [],
+    }));
+    apiGet.mockImplementation(async (url) => ({
+      data: { id: Number(String(url).split("/")[2]), orientation: 1 },
+    }));
+    apiPost.mockImplementation(async (_url, body) => ({
+      data: Object.fromEntries(
+        body.ids.map((id) => [id, { thumbnail: `/t/${id}.webp?v=o1` }]),
+      ),
+    }));
+    apiGet.mockClear();
+    apiPost.mockClear();
+  }
+
+  const metadataReads = () =>
+    apiGet.mock.calls
+      .map(([url]) => String(url).match(/^\/pictures\/(\d+)\/metadata/)?.[1])
+      .filter(Boolean)
+      .map(Number);
+  const thumbnailReads = () =>
+    apiPost.mock.calls
+      .filter(([url]) => url === "/pictures/thumbnails")
+      .map(([, body]) => body.ids.map(Number));
+  const turnedBack = () =>
+    wrapper.vm.allGridImages
+      .filter((p) => p.orientation === 1 && p.thumbnail.endsWith("?v=o1"))
+      .map((p) => p.id);
+
+  beforeEach(() => forgetFilmstripThumbs.mockClear());
+  afterEach(() => wrapper.unmount());
+
+  it("reads only the pictures that have a card, and turns them", async () => {
+    await mountWithCards(3);
+
+    const landed = wrapper.vm.applyRotatedCards(range(1000));
+    await flushRotate();
+    await landed;
+
+    expect(metadataReads()).toEqual([1, 2, 3]);
+    expect(thumbnailReads()).toEqual([[1, 2, 3]]);
+    expect(turnedBack()).toEqual([1, 2, 3]);
+    // The filmstrip can hold a stack member that has no card here.
+    expect(forgetFilmstripThumbs).toHaveBeenCalledWith(range(1000).map(String));
+  });
+
+  it("asks for nothing when it shows none of them", async () => {
+    await mountWithCards(3);
+
+    await wrapper.vm.applyRotatedCards([4, 5, 6]);
+
+    expect(metadataReads()).toEqual([]);
+    expect(thumbnailReads()).toEqual([]);
+  });
+
+  it("reads a long list of cards one part at a time", async () => {
+    await mountWithCards(450);
+    holdBitmaps = true;
+
+    const landed = wrapper.vm.applyRotatedCards(range(1000));
+    const readSoFar = [];
+    for (let part = 0; part < 3; part++) {
+      await flushRotate();
+      readSoFar.push(metadataReads().length);
+      settleBitmaps();
+    }
+    await landed;
+
+    expect(readSoFar).toEqual([200, 400, 450]);
+    expect(thumbnailReads().map((ids) => ids.length)).toEqual([200, 200, 50]);
+    expect(turnedBack()).toEqual(range(450));
+  });
+});

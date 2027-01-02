@@ -2923,7 +2923,7 @@ for the length of an import, not a gesture waiting to land.
 
 **`MAX_TARGETED_UPDATE` does not apply to the applier.** That cap is written for
 the per-id `refreshGridImage` loop ("one /metadata + thumbnail fetch each"), and
-the applier is one batched `POST /pictures/thumbnails` for the whole set.
+the applier reads only the pictures that have a card, `ROTATE_MAX_IDS` at a time.
 Escalating it sent the tab that *issued* a 51–200 picture rotate
 (`ROTATE_MAX_IDS` is 200) into a whole-library reload of a change it had already
 applied optimistically.

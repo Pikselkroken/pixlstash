@@ -5027,6 +5027,10 @@ function preloadBitmap(url) {
  * not move in the grid, which is why this can be safe inside an open lightbox
  * where a refetch would not be.
  *
+ * ONLY CARDS ARE READ: the undo of a large rotate or folder move names every
+ * picture of it in one message, and this window may show a few of them. The
+ * filmstrip can hold a picture that has no card, so it forgets every id.
+ *
  * @param {Array<number|string>} pictureIds - pictures the server actually turned.
  * @returns {Promise<void>} settles once the cards show the new picture.
  */
@@ -5041,6 +5045,23 @@ async function applyRotatedCards(pictureIds) {
   if (!ids.length) return;
   lightboxRef.value?.forgetFilmstripThumbs?.(ids);
 
+  const cardIds = new Set(
+    rawRows(allGridImages.value).map((img) => getPictureId(img?.id)),
+  );
+  const shown = ids.filter((id) => cardIds.has(id));
+  // One part at a time, as `runRotate` lands its own requests.
+  for (const chunk of requestChunks(shown, ROTATE_MAX_IDS)) {
+    await landRotatedCards(chunk);
+  }
+}
+
+/**
+ * Read these cards again and write them, for `applyRotatedCards`.
+ *
+ * @param {string[]} ids - pictures that have a card, at most `ROTATE_MAX_IDS`.
+ * @returns {Promise<void>}
+ */
+async function landRotatedCards(ids) {
   let thumbData;
   let records;
   try {

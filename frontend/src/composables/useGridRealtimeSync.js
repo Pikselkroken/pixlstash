@@ -776,8 +776,8 @@ export function useGridRealtimeSync(deps) {
       //
       // NO `MAX_TARGETED_UPDATE` ESCALATION on this path. That cap is written
       // for the per-id `refreshGridImage` loop below - "one /metadata +
-      // thumbnail fetch each" - and the applier is not that shape: one batched
-      // `POST /pictures/thumbnails` for the whole set. Escalating it sent the
+      // thumbnail fetch each" - and the applier is not that shape: it reads only
+      // the pictures that have a card, 200 at a time. Escalating it sent the
       // tab that ISSUED a 51-200 picture rotate (ROTATE_MAX_IDS is 200) into a
       // whole-library reload of a change it had already applied optimistically,
       // where before this branch existed its own echo was simply suppressed.
