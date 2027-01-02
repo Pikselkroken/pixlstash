@@ -19,7 +19,8 @@ rather than about the workflow (implementation plan §5.7):
   so an emptied slot is the fallback, never the plan);
 * ``_meta`` titles, stripped, because a person names nodes after what they are
   making;
-* picture loader filenames, blanked;
+* the names of the owner's own files, blanked: pictures, videos, sound, 3D
+  models, documents, and any folder path of this machine;
 * output paths, reset - ``filename_prefix`` is where a file lands on the
   owner's disk, and a person names that folder after what is in it;
 * any model name this machine cannot vouch for
@@ -52,7 +53,9 @@ about, and the export is a promise.
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
+from pathlib import PurePath
 from typing import Any, Callable, Iterable
 
 from pixlstash.pixl_logging import get_logger
@@ -63,6 +66,11 @@ from pixlstash.services.comfyui_recipe_service import (
     PICTURE_LOADER_LIBRARY,
     PIXLSTASH_CHECKPOINT_LOADER,
     PIXLSTASH_PICTURE_LOADER,
+)
+from pixlstash.services.comfyui_ui_graph import (
+    _DYNAMIC_COMBO,
+    _declared_inputs,
+    _dynamic_option_inputs,
 )
 from pixlstash.services.workflow_hash import (
     IMAGE_EXTENSIONS,
@@ -81,6 +89,7 @@ from pixlstash.services.workflow_hash import (
 from pixlstash.services.workflow_io import is_picture_loader, picture_fields
 from pixlstash.services.workflow_run_service import FORGOTTEN_MODEL
 from pixlstash.utils.comfyui_utilities import PRIMITIVE_STRING_CLASSES
+from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 
 logger = get_logger(__name__)
 
@@ -111,6 +120,19 @@ _MAX_STEM_BYTES = 200
 # adds them, and only the export.
 _PRIMITIVE_STRING_WIDGETS = frozenset({"value", "string"})
 
+# What ComfyUI calculates with. It has spaces and lines like a text has, but it
+# says nothing about the owner, and the node fails without it.
+_FORMULA_WIDGETS = frozenset(
+    {("ComfyMathExpression", "expression"), ("GLSLShader", "fragment_shader")}
+)
+
+# What ComfyUI's text tools look for in a text and put in its place. ComfyUI
+# shows a large box for them as well, but `^---$` is a setting, not a text.
+_SEARCH_WIDGETS = frozenset({"regex_pattern", "find", "replace", "substring"})
+
+# The number ComfyUI or a node pack puts behind a name it repeats: `prompt2`.
+_REPEAT_NUMBER_RE = re.compile(r"_?[0-9]+$")
+
 # The categories :func:`scrub_for_export` reports. Named rather than spelled at
 # each site so the route, the tests and the UI copy agree on the vocabulary -
 # and so nothing here is ever a VALUE. What was taken out of a file is the
@@ -120,11 +142,34 @@ SEEDS = "seeds"
 LORA_SLOTS = "LoRA slots that are part of the look"
 NODE_TITLES = "node titles"
 PICTURE_NAMES = "picture file names"
+OTHER_FILES = "names of other files and folders"
 OUTPUT_PATHS = "where the pictures were saved"
 MODEL_NAMES = "model names this machine does not hold"
 MODEL_FOLDERS = "the folders your models are filed in"
 CREDENTIALS = "values in fields named like a key or a password"
 
+# What ComfyUI's own nodes load besides pictures and models: video, sound, 3D
+# models, latents, and the documents its language model nodes read.
+_OTHER_FILE_EXTENSIONS = (
+    *VIDEO_EXTENSIONS,
+    *(".m4v", ".mpg", ".mpeg"),
+    *(".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".aif", ".aiff"),
+    *(".glb", ".gltf", ".obj", ".fbx", ".stl", ".ply", ".spz", ".splat", ".ksplat"),
+    *(".latent", ".txt", ".pdf"),
+)
+
+# A path from the root of a drive or from a home folder. It often holds the
+# name of the account.
+_ABSOLUTE_PATH_RE = re.compile(r"/[^/]+/|~[/\\]|[A-Za-z]:[/\\]|\\\\")
+
+# Where the nodes that come with ComfyUI live (``python_module``). A node pack
+# is ``custom_nodes.<its folder>``.
+_COMFYUI_MODULE_RE = re.compile(r"nodes$|comfy_extras\.|comfy_api_nodes\.")
+
+# A dropdown of what is on this machine's disk: a choice with a file extension,
+# or an input named for a folder.
+_FILE_CHOICE_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{1,5}$")
+_FOLDER_INPUT_RE = re.compile(r"(folder|folder_name|path|directory)$")
 
 # The widget beside a row id that says whose the id is (#1912), per loader. It
 # goes with the id: it is this library's uuid or this shelf's, which names the
@@ -141,6 +186,7 @@ def scrub_for_export(
     *,
     kept_lora_slots: Iterable[tuple[str, str]] = (),
     unvouched: Callable[[str, str], bool] = lambda _widget, _value: False,
+    object_info: dict | None = None,
 ) -> tuple[dict, list[str]]:
     """A copy of *graph* safe to give away, and what was taken out of it.
 
@@ -155,6 +201,8 @@ def scrub_for_export(
             a model this machine cannot vouch for. The default vouches for
             nothing being wrong, which is only right for a caller that has
             already decided the graph carries no model names.
+        object_info: What ComfyUI says about its nodes. Without it a setting
+            picked from a list is taken for a prompt when it has a space in it.
 
     Returns:
         ``(document, removed)`` — the scrubbed copy, and the sorted categories
@@ -193,6 +241,9 @@ def scrub_for_export(
         pictures = picture_fields(class_type) if is_picture_loader(class_type) else ()
         raw_string = class_type in PRIMITIVE_STRING_CLASSES
         whose = _WHOSE_THE_ID_IS.get(class_type)
+        spec = (object_info or {}).get(class_type)
+        choices = _shipped_choices(spec, inputs)
+        text_boxes = _text_boxes(spec, inputs)
         for widget in list(inputs):
             name = str(widget)
             if name == whose:
@@ -211,7 +262,9 @@ def scrub_for_export(
                 removed,
                 is_picture=name in pictures,
                 is_lora_slot=is_lora and (str(node_id), name) not in keep_lora,
-                primitive_string=raw_string and name in _PRIMITIVE_STRING_WIDGETS,
+                is_text_box=name in text_boxes
+                or (raw_string and name in _PRIMITIVE_STRING_WIDGETS),
+                is_choice=name in choices or (class_type, name) in _FORMULA_WIDGETS,
                 unvouched=unvouched,
             )
 
@@ -223,40 +276,108 @@ def scrub_for_export(
     return exported, sorted(removed)
 
 
-def _names_a_file(value: str) -> bool:
-    """True when this string is shaped like a model or picture filename.
+def _shipped_choices(spec: Any, inputs: dict) -> set[str]:
+    """The names of the *inputs* that hold a choice ComfyUI itself comes with.
 
-    The line between "a name ComfyUI will look up" and "something a person
-    typed". Everything past it in :func:`_scrub` is judged as prose, which is
-    only safe because this returns first for every value the shelf check has
-    already had its say about.
+    ``16:9 (Widescreen)`` has a space like a sentence has, but it was picked from
+    a list that is the same in every ComfyUI, and ComfyUI refuses to run a file
+    with an empty one. Only ComfyUI's own nodes are asked, because the list of a
+    node pack can hold names the owner made up. A list of the files or folders
+    on this machine can too, so it is left out.
     """
-    lowered = normalized_filename(value)
-    return lowered.endswith(MODEL_EXTENSIONS) or lowered.endswith(IMAGE_EXTENSIONS)
+    if not isinstance(spec, dict) or not _COMFYUI_MODULE_RE.match(
+        str(spec.get("python_module") or "")
+    ):
+        return set()
+    found = set()
+    declared = _declared_inputs(spec)
+    for name, type_field, options, _required in declared:
+        value = inputs.get(name)
+        choices = type_field if isinstance(type_field, list) else options.get("options")
+        if type_field == _DYNAMIC_COMBO:
+            brought = _dynamic_option_inputs(name, options, value)
+            choices = None if brought is None else [value]
+            # The choice brings inputs of its own; the loop goes on to them.
+            declared.extend(brought or ())
+        if (
+            isinstance(choices, list)
+            and value in choices
+            and not _FOLDER_INPUT_RE.search(name)
+            and not any(_FILE_CHOICE_RE.search(str(choice)) for choice in choices)
+        ):
+            found.add(name)
+    return found
 
 
-def _is_prose(value: str, *, primitive_string: bool) -> bool:
+def _text_boxes(spec: Any, inputs: dict) -> set[str]:
+    """The names of the *inputs* ComfyUI shows as a box of several lines.
+
+    That is where a person writes, whatever the input is called: FLUX has its
+    prompt in ``clip_l`` and ``t5xxl``, and music nodes have ``lyrics``. Node
+    packs are asked too, because a wrong answer here only empties a text.
+    """
+    found = set()
+    declared = _declared_inputs(spec) if isinstance(spec, dict) else []
+    for name, type_field, options, _required in declared:
+        if type_field == _DYNAMIC_COMBO:
+            # As above: the choice brings inputs of its own.
+            declared.extend(
+                _dynamic_option_inputs(name, options, inputs.get(name)) or ()
+            )
+        elif type_field == "STRING" and options.get("multiline"):
+            found.add(name)
+    return found - _SEARCH_WIDGETS
+
+
+def _plain_name(name: str) -> str:
+    """What an input is called, without the choice and the number around it.
+
+    ComfyUI writes an input that a choice brings as ``model.prompt``, and one
+    that repeats as ``frames.prompt2``. Both are a ``prompt``. Only the export
+    reads names this way. The reducer's keys are stored with every picture, and
+    another rule there would give those pictures another key.
+    """
+    return _REPEAT_NUMBER_RE.sub("", name.rsplit(".", 1)[-1])
+
+
+def _owners_file(value: str) -> str | None:
+    """The category of a file or folder of the owner's own, or ``None``."""
+    # Not ``endswith``: a setting that holds only ".txt" names no file.
+    extension = PurePath(normalized_filename(value)).suffix
+    if extension in _OTHER_FILE_EXTENSIONS or _ABSOLUTE_PATH_RE.match(value):
+        return OTHER_FILES
+    return PICTURE_NAMES if extension in IMAGE_EXTENSIONS else None
+
+
+def _is_prose(value: str, *, is_text_box: bool) -> bool:
     """True when a leftover string is something a person wrote.
 
-    Three rules, none of them invented here:
+    Four rules:
 
-    * the node is one of :data:`PRIMITIVE_STRING_CLASSES` handing on its raw
+    * the widget is a text box: ComfyUI says so (:func:`_text_boxes`), or the
+      node is one of :data:`PRIMITIVE_STRING_CLASSES` handing on its raw
       string, which is where a prompt lives when it is wired into an encoder
       rather than typed into one;
+    * a value without a letter is no text. ``0.5, 0`` is a list of numbers, and
+      a node that reads one fails without it;
     * the reducer's own backstop — a newline, or longer than
       :data:`MAX_FILENAME_LENGTH` — which it applies for exactly this reason,
       that such a value cannot be a filename;
     * whitespace. A combo token ComfyUI would offer (``dpmpp_2m``, ``normal``,
       ``nearest-exact``, ``randomize``) has none; a sentence does. Filenames do
-      contain spaces — 5,066 real ones in this library — which is why
-      :func:`_names_a_file` gets to answer first.
+      contain spaces — 5,066 real ones in this library — which is why the
+      model extensions are asked first, and so do the choices of some of
+      ComfyUI's lists, which is what :func:`_shipped_choices` is for.
 
-    The residual is a single word, on an unknown node, in a widget no rule
-    names. It is the narrowest shape left, and widening past it would start
-    blanking the enum tokens that make an exported file loadable.
+    The residual is a single word in a widget that no rule names and that
+    ComfyUI does not call a text box, or was not there to ask about. It is the
+    narrowest shape left, and widening past it would start blanking the enum
+    tokens that make an exported file loadable.
     """
-    if primitive_string:
+    if is_text_box:
         return True
+    if not any(character.isalpha() for character in value):
+        return False
     if "\n" in value or len(value.encode("utf-8", "ignore")) > MAX_FILENAME_LENGTH:
         return True
     return any(character.isspace() for character in value)
@@ -269,7 +390,8 @@ def _scrub(
     *,
     is_picture: bool,
     is_lora_slot: bool,
-    primitive_string: bool,
+    is_text_box: bool,
+    is_choice: bool,
     unvouched: Callable[[str, str], bool],
 ) -> Any:
     """One widget's value, scrubbed, recording what it cost in *removed*.
@@ -294,7 +416,8 @@ def _scrub(
             removed,
             is_picture=is_picture,
             is_lora_slot=is_lora_slot,
-            primitive_string=primitive_string,
+            is_text_box=is_text_box,
+            is_choice=is_choice,
             unvouched=unvouched,
         )
 
@@ -306,7 +429,8 @@ def _scrub(
     # Seeds are judged on the widget's NAME alone, the way the reducer judges
     # them: a seed stored as a string is still the seed that made this picture,
     # and two rules for "this is a seed" is one rule too many.
-    if SEED_FIELD_RE.search(name):
+    plain = _plain_name(name)
+    if SEED_FIELD_RE.search(plain):
         if isinstance(value, bool) or value is None or value == NULLED_SEED:
             return value
         removed.add(SEEDS)
@@ -322,7 +446,7 @@ def _scrub(
     if SECRET_FIELD_RE.search(name):
         removed.add(CREDENTIALS)
         return BLANK
-    if carries_prose(name):
+    if carries_prose(plain):
         removed.add(PROMPTS)
         return BLANK
     if is_picture:
@@ -356,7 +480,7 @@ def _scrub(
     if is_lora_slot:
         removed.add(LORA_SLOTS)
         return BLANK
-    if _names_a_file(value):
+    if normalized_filename(value).endswith(MODEL_EXTENSIONS):
         # Vouched for, so the name travels — but as the basename it was JUDGED
         # by. ComfyUI files models in subfolders and a person names a folder
         # after what is in it, so "characters/<a person>/base.safetensors"
@@ -369,7 +493,13 @@ def _scrub(
             removed.add(MODEL_FOLDERS)
             return basename
         return value
-    if _is_prose(value, primitive_string=primitive_string):
+    owners = _owners_file(value)
+    if owners is not None:
+        # On every node, not only on the loaders PixlStash knows: what a person
+        # calls a recording or a folder is theirs wherever it is read.
+        removed.add(owners)
+        return BLANK
+    if not is_choice and _is_prose(value, is_text_box=is_text_box):
         removed.add(PROMPTS)
         return BLANK
     return value

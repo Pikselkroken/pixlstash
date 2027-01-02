@@ -20092,6 +20092,23 @@ def test_an_export_carries_no_prompt_no_seed_no_title_and_no_picture_name(export
     assert EXPORT_PROMPT not in json.dumps(payload)
 
 
+def test_an_export_asks_comfyui_which_settings_come_from_a_list(exportable):
+    """The route hands on what ComfyUI says; without it the choice is blanked."""
+    node = "ResolutionSelector"
+    exportable.graph["8"] = {
+        "class_type": node,
+        "inputs": {"aspect_ratio": "16:9 (Widescreen)"},
+    }
+    exported = []
+    for info in ({node: _NODES_WITH_LISTS[node]}, None):
+        exportable.monkeypatch.setattr(
+            workflows_routes, "_read_object_info", lambda url, **_: (info, "refused")
+        )
+        r = exportable.owner.get(f"{API}/workflows/{RUN_WF}/export")
+        exported.append(r.json()["workflow"]["8"]["inputs"]["aspect_ratio"])
+    assert exported == ["16:9 (Widescreen)", ""]
+
+
 def test_an_export_leaves_out_a_forgotten_lora_a_picture_still_names(exportable):
     """The acceptance case: the name is in the picture and not in the file."""
     payload = exportable.owner.get(f"{API}/workflows/{RUN_WF}/export").json()
@@ -26009,6 +26026,275 @@ def test_a_seed_kept_as_a_string_is_nulled_like_any_other():
     exported, removed = scrub_for_export(graph)
     assert exported["4"]["inputs"]["seed"] == 0
     assert "seeds" in removed
+
+
+# What ComfyUI says about a few nodes, in the three ways it lists the values of a
+# dropdown: the list as the type, `COMBO`, and a choice that brings inputs.
+_NODES_WITH_LISTS = {
+    "ResolutionSelector": {
+        "python_module": "comfy_extras.nodes_resolution",
+        "input": {
+            "required": {
+                "aspect_ratio": [
+                    "COMBO",
+                    {"options": ["1:1 (Square)", "16:9 (Widescreen)"]},
+                ]
+            }
+        },
+    },
+    "WanCameraEmbedding": {
+        "python_module": "comfy_extras.nodes_camera_trajectory",
+        "input": {"required": {"camera_pose": [["Static", "Zoom Out"], {}]}},
+    },
+    "SaveImageAdvanced": {
+        "python_module": "nodes",
+        "input": {
+            "required": {
+                "format": [
+                    "COMFY_DYNAMICCOMBO_V3",
+                    {
+                        "options": [
+                            {"key": "jpg", "inputs": {}},
+                            {
+                                "key": "png",
+                                "inputs": {
+                                    "required": {
+                                        "channels": [
+                                            "COMBO",
+                                            {"options": ["color", "grayscale (1)"]},
+                                        ],
+                                        "note": ["STRING", {}],
+                                    }
+                                },
+                            },
+                        ]
+                    },
+                ]
+            }
+        },
+    },
+    "LoadImageDataSetFromFolder": {
+        "python_module": "comfy_extras.nodes_dataset",
+        "input": {
+            "required": {
+                "folder": ["COMBO", {"options": ["my holiday", "Jo Smith"]}],
+                "order": ["COMBO", {"options": ["by name", "by date"]}],
+            }
+        },
+    },
+    "LoadLatent": {
+        "python_module": "nodes",
+        "input": {"required": {"latent": [["Jo Smith", "a b.latent"], {}]}},
+    },
+    "StylePicker": {
+        "python_module": "custom_nodes.ComfyUI-Styles",
+        "input": {"required": {"style": [["Jo Smith style", "plain look"], {}]}},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "class_type, inputs, kept",
+    [
+        pytest.param(
+            "ResolutionSelector",
+            {"aspect_ratio": "16:9 (Widescreen)"},
+            True,
+            id="combo",
+        ),
+        pytest.param(
+            "WanCameraEmbedding", {"camera_pose": "Zoom Out"}, True, id="list-as-type"
+        ),
+        pytest.param(
+            "SaveImageAdvanced",
+            {"format": "png", "format.channels": "grayscale (1)"},
+            True,
+            id="brought-by-a-choice",
+        ),
+        pytest.param(
+            "LoadImageDataSetFromFolder", {"order": "by name"}, True, id="order"
+        ),
+        pytest.param(
+            "SaveImageAdvanced",
+            {"format.note": "for Jo Smith"},
+            False,
+            id="typed-text-brought-by-a-choice",
+        ),
+        pytest.param(
+            "ResolutionSelector",
+            {"aspect_ratio": "Jo Smith (tall)"},
+            False,
+            id="not-in-the-list",
+        ),
+        pytest.param(
+            "LoadImageDataSetFromFolder", {"folder": "Jo Smith"}, False, id="folders"
+        ),
+        pytest.param("LoadLatent", {"latent": "Jo Smith"}, False, id="files"),
+        pytest.param("StylePicker", {"style": "Jo Smith style"}, False, id="node-pack"),
+        pytest.param("NotInstalled", {"style": "Jo Smith style"}, False, id="unknown"),
+    ],
+)
+def test_an_export_keeps_a_setting_picked_from_a_list_of_comfyuis_own(
+    class_type, inputs, kept
+):
+    """A choice with a space in it is no prompt, and ComfyUI refuses an empty one.
+
+    Only a list that is the same in every ComfyUI counts. Folders and files of
+    this machine are listed the same way, and so is what a node pack found in
+    the owner's own style file.
+    """
+    brought = {"format": "png"} if "format.note" in inputs else {}
+    graph = _sdxl_graph()
+    graph["8"] = {"class_type": class_type, "inputs": {**brought, **inputs}}
+    exported, _removed = scrub_for_export(graph, object_info=_NODES_WITH_LISTS)
+    wanted = inputs if kept else dict.fromkeys(inputs, "")
+    assert exported["8"]["inputs"] == {**brought, **wanted}
+
+    # Nobody to ask: a sentence and a choice look the same.
+    exported, _removed = scrub_for_export(graph)
+    assert not [v for v in exported["8"]["inputs"].values() if " " in v]
+
+
+@pytest.mark.parametrize(
+    "value, category",
+    [
+        ("jo.smith-birthday.mp4", "names of other files and folders"),
+        ("jo.smith-birthday.M4V", "names of other files and folders"),
+        ("voices/jo.smith.wav", "names of other files and folders"),
+        ("jo.smith.glb", "names of other files and folders"),
+        ("jo.smith.pdf", "names of other files and folders"),
+        ("/home/me/jo.smith", "names of other files and folders"),
+        ("~/jo.smith", "names of other files and folders"),
+        ("D:\\jo.smith", "names of other files and folders"),
+        ("\\\\nas\\jo.smith", "names of other files and folders"),
+        ("jo.smith.png", "picture file names"),
+    ],
+)
+def test_an_export_leaves_out_the_name_of_any_file_of_the_owners(value, category):
+    """On a node PixlStash has never heard of too, nested or not."""
+    graph = _sdxl_graph()
+    graph["8"] = {"class_type": "SomeLoader", "inputs": {"a": value, "b": [[value]]}}
+    exported, removed = scrub_for_export(graph)
+    assert exported["8"]["inputs"] == {"a": "", "b": [[""]]}
+    assert category in removed
+
+
+@pytest.mark.parametrize("value", [".txt", ".png", "mp4", "a/b", "16:9", "euler"])
+def test_an_export_keeps_a_setting_that_only_resembles_a_file(value):
+    graph = _sdxl_graph()
+    graph["8"] = {"class_type": "SomeSaver", "inputs": {"setting": value}}
+    exported, _removed = scrub_for_export(graph)
+    assert exported["8"]["inputs"] == {"setting": value}
+
+
+def _declares(required: dict, module: str = "nodes") -> dict:
+    return {"python_module": module, "input": {"required": required}}
+
+
+# What ComfyUI says about a few nodes a person types into.
+_NODES_WITH_TEXT_BOXES = {
+    "CLIPTextEncodeFlux": _declares(
+        {
+            "clip_l": ["STRING", {"multiline": True, "dynamicPrompts": True}],
+            "label": ["STRING", {}],
+        }
+    ),
+    "SomePackNode": _declares(
+        {"notes": ["STRING", {"multiline": True}]}, module="custom_nodes.some-pack"
+    ),
+    "SayIt": _declares(
+        {
+            "speech": [
+                "COMFY_DYNAMICCOMBO_V3",
+                {
+                    "options": [
+                        {
+                            "key": "on",
+                            "inputs": {
+                                "required": {"words": ["STRING", {"multiline": True}]}
+                            },
+                        }
+                    ]
+                },
+            ]
+        }
+    ),
+    "RegexExtract": _declares({"regex_pattern": ["STRING", {"multiline": True}]}),
+    "StringReplace": _declares(
+        {
+            "find": ["STRING", {"multiline": True}],
+            "replace": ["STRING", {"multiline": True}],
+        }
+    ),
+}
+
+
+@pytest.mark.parametrize("prompt", ["Jo", "\u4e00\u4e2a\u5deb\u5e08", "Jo Smith"])
+@pytest.mark.parametrize(
+    "class_type, widget, needs_comfyui",
+    [
+        pytest.param("PaidPicture", "model.prompt", False, id="of-a-choice"),
+        pytest.param("PaidPicture", "model.negative_prompt", False, id="negative"),
+        pytest.param("PaidVideo", "frames.prompt2", False, id="repeated"),
+        pytest.param("SomePackNode", "text_3", False, id="numbered"),
+        pytest.param("CLIPTextEncodeFlux", "clip_l", True, id="box"),
+        pytest.param("SomePackNode", "notes", True, id="box-of-a-pack"),
+        pytest.param("SayIt", "speech.words", True, id="box-of-a-choice"),
+    ],
+)
+def test_an_export_leaves_out_a_prompt_of_one_word_wherever_it_is_typed(
+    class_type, widget, needs_comfyui, prompt
+):
+    """Chinese has no spaces, so a whole sentence of it counts as one word."""
+    graph = _sdxl_graph()
+    graph["8"] = {
+        "class_type": class_type,
+        "inputs": {
+            **({"speech": "on"} if class_type == "SayIt" else {}),
+            widget: prompt,
+        },
+    }
+    object_info = _NODES_WITH_TEXT_BOXES if needs_comfyui else None
+    exported, removed = scrub_for_export(graph, object_info=object_info)
+    assert exported["8"]["inputs"][widget] == ""
+    assert "prompts" in removed
+
+
+@pytest.mark.parametrize(
+    "widget", ["model.seed", "sampling_mode.seed", "model.noise_seed", "seed_2"]
+)
+def test_an_export_leaves_out_the_seed_of_a_choice(widget):
+    graph = _sdxl_graph()
+    graph["8"] = {"class_type": "PaidPicture", "inputs": {widget: 77123}}
+    exported, removed = scrub_for_export(graph)
+    assert exported["8"]["inputs"] == {widget: 0}
+    assert "seeds" in removed
+
+
+@pytest.mark.parametrize(
+    "class_type, widget, value",
+    [
+        ("ComfyMathExpression", "expression", "a * 16 + 1"),
+        ("ComfyMathExpression", "expression", "max(a, b)\n- 1"),
+        ("GLSLShader", "fragment_shader", "void main() {\n  fragColor = c;\n}"),
+        ("ManualSigmas", "sigmas", "1.0, 0.725, 0.4219, 0.0"),
+        ("StringConcatenate", "delimiter", ", "),
+        ("RegexExtract", "regex_pattern", "^(.*?)^---$"),
+        ("StringReplace", "find", "{subject}"),
+        ("StringReplace", "replace", "[]"),
+        ("CLIPTextEncodeFlux", "label", "cat"),
+        ("PaidPicture", "model.resolution", "2K"),
+    ],
+)
+@pytest.mark.parametrize("object_info", [None, _NODES_WITH_TEXT_BOXES])
+def test_an_export_keeps_what_comfyui_calculates_with(
+    class_type, widget, value, object_info
+):
+    """ComfyUI stops at an empty formula, so the exported file could not run."""
+    graph = _sdxl_graph()
+    graph["8"] = {"class_type": class_type, "inputs": {widget: value}}
+    exported, _removed = scrub_for_export(graph, object_info=object_info)
+    assert exported["8"]["inputs"] == {widget: value}
 
 
 def test_prose_nested_in_a_list_or_a_dict_is_blanked_and_a_link_is_not():
