@@ -162,10 +162,10 @@ class ComfyUIExtractionTask(BaseTask):
             revisit = pic.workflow_instance_hash is not None
 
             if not resolved or not os.path.exists(resolved):
-                # Held, not marked checked, while its drive is unplugged: the
-                # finder looks only for an unchecked picture. Another stage may
-                # have held it first.
-                if resolved and self._db.unprocessable_images.hold_if_unreachable(
+                # Not marked checked while its drive is unplugged or the machine
+                # cannot reach it just now: the finder looks only for an
+                # unchecked picture.
+                if resolved and self._db.unprocessable_images.leave_unread(
                     pic.id, resolved
                 ):
                     continue
@@ -179,8 +179,11 @@ class ComfyUIExtractionTask(BaseTask):
             models = []
             loras = []
             embedded_metadata = None
+            read_error = None
             try:
-                embedded_metadata = ImageUtils.extract_embedded_metadata(resolved)
+                embedded_metadata = ImageUtils.extract_embedded_metadata(
+                    resolved, raise_transient=True
+                )
                 # Skipped on a revisit: the answer is already in the row, and
                 # this is the expensive half of the parse.
                 workflow_info = (
@@ -193,12 +196,19 @@ class ComfyUIExtractionTask(BaseTask):
                     models = workflow_info.get("models") or []
                     loras = workflow_info.get("loras") or []
             except Exception as exc:
+                read_error = exc
                 logger.debug(
                     "ComfyUIExtractionTask: extraction failed for picture %s (%s): %s",
                     pic.id,
                     resolved,
                     exc,
                 )
+
+            registry = self._db.unprocessable_images
+            if embedded_metadata:
+                registry.read_succeeded(pic.id)
+            elif registry.leave_unread(pic.id, resolved, error=read_error):
+                continue
 
             # Always write at least "[]" so comfyui_models IS NULL remains the
             # "not yet checked" sentinel and this picture is never revisited.

@@ -23,7 +23,6 @@ without the orientation. :func:`store_first_orientation` turns them as it fills
 the column.
 """
 
-import os
 import time
 
 from sqlmodel import Session, select
@@ -100,24 +99,25 @@ class OrientationTask(BaseTask):
     def _run_task(self):
         start = time.time()
         updates: list[tuple[int, int]] = []
+        registry = self._db.unprocessable_images
         for pic in self._pictures:
             file_path = ImageUtils.resolve_picture_path(
                 self._db.image_root, pic.file_path
             )
             if not file_path:
                 continue
-            # Held, not stored as 1, while its drive is unplugged: the finder
-            # looks only for a NULL orientation. Another stage may have held it
-            # first.
-            if not os.path.exists(
-                file_path
-            ) and self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path):
-                continue
             # read_orientation never raises: an unreadable or orientation-less
             # file reports 1, which is what the decoders assume anyway. Writing
             # that is what makes the probe terminate instead of re-selecting the
             # same rows for ever.
-            updates.append((int(pic.id), read_orientation(str(file_path))))
+            orientation = read_orientation(str(file_path))
+            # Not stored as 1 while its drive is unplugged or the machine cannot
+            # open it just now: the finder looks only for a NULL orientation.
+            if orientation != ORIENTATION_NORMAL:
+                registry.read_succeeded(pic.id)
+            elif registry.leave_unread(pic.id, str(file_path)):
+                continue
+            updates.append((int(pic.id), orientation))
 
         if not updates:
             return {"changed_count": 0, "changed": []}

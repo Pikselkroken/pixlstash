@@ -363,6 +363,7 @@ def test_one_picture_that_fails_detection_does_not_hold_back_the_rest(
     assert photo["faces"][-1]["pack"] == ANIME_FACE_MODEL_PACK
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_picture_whose_detection_always_runs_out_of_memory_is_held(
     server, pictures, monkeypatch
 ):

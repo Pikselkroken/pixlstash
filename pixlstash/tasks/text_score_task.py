@@ -52,14 +52,13 @@ class TextScoreTask(BaseTask):
             )
             img = ImageUtils.load_image_or_video(str(file_path))
             if img is None:
-                # Held, not scored, while its drive is unplugged: the finder
-                # looks only for a missing score.
-                if self._db.unprocessable_images.hold_if_unreachable(
-                    pic.id, str(file_path)
-                ):
+                # Not scored while its drive is unplugged or the machine cannot
+                # open it just now: the finder looks only for a missing score.
+                if self._db.unprocessable_images.leave_unread(pic.id, str(file_path)):
                     continue
                 score = -1.0
             else:
+                self._db.unprocessable_images.read_succeeded(pic.id)
                 try:
                     score = float(Quality._calculate_text_score(img))
                 except Exception as exc:

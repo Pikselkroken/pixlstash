@@ -15,6 +15,7 @@ from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
 
@@ -392,6 +393,9 @@ class VideoUtils:
 
         With *handle*, the file the caller opened is read, and *file_path*
         only names it in the log.
+
+        Raises:
+            OSError: The machine cannot read the file just now.
         """
         try:
             if handle is None:
@@ -401,6 +405,8 @@ class VideoUtils:
             else:
                 tags = _container_tags(handle)
         except (OSError, struct.error, ValueError) as exc:
+            if read_error_is_transient(exc):
+                raise
             logger.warning(
                 "Could not read the container tags of %s, so it is read as "
                 "carrying none: %s",

@@ -555,8 +555,12 @@ runtime. It also fails the startup check and
 
 - **Batch work.** For images, sort and group by size so each batch has tensors
   of the same size.
-- **Always set metrics to -1.0 if calculation fails.** Log OpenCV errors with
-  the file path, bounding box, crop shape and error.
+- **Set metrics to -1.0 when calculation fails for good.** A file read that
+  can clear by itself (a file another program holds, a network drive failing
+  for a moment) is retried through
+  `UnprocessableImageRegistry.retry_after_read_error` first, and gets -1.0
+  once that gives up. Log OpenCV errors with the file path, bounding box, crop
+  shape and error.
 - **Database updates:** log before you update metrics. Set every metric so the
   row is not picked again.
 - **Bounding boxes:** clamp to the image edges before cropping or resizing.

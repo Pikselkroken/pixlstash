@@ -131,7 +131,13 @@ class UnprocessableImageRegistry:
     # unreadable file. A file another program keeps open fails that way on every
     # read; a good read in between (:meth:`read_succeeded`) starts the count again.
     # Running out of file handles is not counted (`retry_after_read_error`).
-    TRANSIENT_MISS_LIMIT = 3
+    #
+    # The finders skip the picture for this long after its first and its second
+    # counted failure. The planner sweeps again as soon as a task ends, so
+    # without a pause every try falls within a second, and a virus scanner or a
+    # sync tool keeps a file open for longer than that.
+    TRANSIENT_RETRY_PAUSES_S = (2.0, 30.0)
+    TRANSIENT_MISS_LIMIT = len(TRANSIENT_RETRY_PAUSES_S) + 1
 
     def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
         self._max_entries = int(max_entries)
@@ -140,9 +146,9 @@ class UnprocessableImageRegistry:
         self._entries: dict[int, tuple[str, int, int]] = {}
         # (monotonic time, ids) of the last full re-validation, or None.
         self._active_cache: "tuple[float, frozenset[int]] | None" = None
-        # picture_id -> reads in a row that failed for a reason that clears by
-        # itself.
-        self._transient_misses: dict[int, int] = {}
+        # picture_id -> (reads in a row that failed for a reason that clears by
+        # itself, monotonic time until which the finders skip the picture).
+        self._transient_misses: dict[int, tuple[int, float]] = {}
         # Whether the current shortage of file handles has had its warning.
         self._out_of_handles_reported = False
         # Reads ``(roots, mount_points)`` (see `use_library_locations`), the
@@ -240,8 +246,11 @@ class UnprocessableImageRegistry:
         Only an error that can clear by itself (:func:`read_error_is_transient`)
         is retried, and only until :attr:`TRANSIENT_MISS_LIMIT` reads of the
         picture have failed that way. After that the answer is ``False`` and the
-        caller holds the picture. A read that failed because the server is out
-        of file handles is retried every time and not counted.
+        caller treats the failure as lasting. The finders skip the picture
+        between those reads (:attr:`TRANSIENT_RETRY_PAUSES_S`), and a read that
+        fails in such a pause, by a stage that already had the picture, is not
+        counted. Nor is one that failed because the server is out of file
+        handles: it is retried every time, without a pause.
         """
         if not read_error_is_transient(error):
             return False
@@ -273,31 +282,96 @@ class UnprocessableImageRegistry:
                 )
             return True
         with self._lock:
-            misses = self._transient_misses.get(pid, 0) + 1
+            if self._is_paused(pid):
+                logger.debug(
+                    "UnprocessableImageRegistry: %s cannot be read for now (%s); "
+                    "picture id=%s already waits for its next try.",
+                    file_path,
+                    error,
+                    pid,
+                )
+                return True
+            misses = self._transient_misses.get(pid, (0, 0.0))[0] + 1
+            lasting = misses >= self.TRANSIENT_MISS_LIMIT
+            pause = 0.0 if lasting else self.TRANSIENT_RETRY_PAUSES_S[misses - 1]
             # Capped like the marks: a picture left out is read again each time.
             if (
                 pid in self._transient_misses
                 or len(self._transient_misses) < self._max_entries
             ):
-                self._transient_misses[pid] = misses
-        if misses >= self.TRANSIENT_MISS_LIMIT:
+                self._transient_misses[pid] = (misses, time.monotonic() + pause)
+        if lasting:
             return False
         logger.warning(
             "UnprocessableImageRegistry: %s cannot be read for now (%s); picture "
-            "id=%s will be read again (failed read %d of %d).",
+            "id=%s will be read again after %g s (failed read %d of %d).",
             file_path,
             error,
             pid,
+            pause,
             misses,
             self.TRANSIENT_MISS_LIMIT,
         )
         return True
 
+    def _is_paused(self, pid: int) -> bool:
+        """Whether *pid* waits for its next try. Call under ``self._lock``."""
+        return time.monotonic() < self._transient_misses.get(pid, (0, 0.0))[1]
+
     def read_succeeded(self, picture_id: int) -> None:
-        """Start *picture_id*'s count of failed reads again after a read that worked."""
+        """Start *picture_id*'s count of failed reads again: after a read that
+        worked, or once a stage's result for the picture is final."""
         with self._lock:
             self._transient_misses.pop(int(picture_id), None)
             self._out_of_handles_reported = False
+
+    def leave_unread(
+        self,
+        picture_id: int,
+        file_path: str,
+        *,
+        error: "BaseException | None" = None,
+    ) -> bool:
+        """Whether a stage that got nothing from *file_path* leaves the picture
+        for a later sweep instead of storing "nothing here".
+
+        The question every stage asks before it stores that value, because its
+        finder looks only for a missing one. ``True`` when the file cannot be
+        opened and the reason can end without the file changing: its location
+        is gone or the picture moved (:meth:`hold_if_unreachable`), or the read
+        failed in a way that clears by itself (:meth:`retry_after_read_error`).
+        Not the second once the registry holds the picture: the finder skips it
+        from then on.
+
+        *error* is what the stage's own read raised, if it has one. Without it
+        the file is opened again to find the reason, and that can work where
+        the stage's read failed.
+        """
+        if error is None:
+            error = self._read_error(file_path)
+        if error is not None:
+            if self.hold_if_unreachable(picture_id, file_path):
+                return True
+            with self._lock:
+                held = self._is_held(int(picture_id))
+            if not held and self.retry_after_read_error(picture_id, file_path, error):
+                return True
+        self.read_succeeded(picture_id)
+        return False
+
+    @staticmethod
+    def _read_error(file_path: str) -> "OSError | None":
+        """What opening *file_path* raises, or ``None`` when it can be read.
+
+        Most loaders return ``None`` for any failure, so the reason is read here.
+        """
+        try:
+            require_regular_file(file_path)
+            with open(file_path, "rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            return exc
+        return None
 
     def mark_unprocessable(
         self,
@@ -340,13 +414,7 @@ class UnprocessableImageRegistry:
             )
             return False
         if error is None:
-            # Most loaders return None for any failure, so the reason is read here.
-            try:
-                require_regular_file(file_path)
-                with open(file_path, "rb") as handle:
-                    handle.read(1)
-            except OSError as exc:
-                error = exc
+            error = self._read_error(file_path)
         if error is not None:
             if self.retry_after_read_error(pid, file_path, error):
                 return False
@@ -431,12 +499,12 @@ class UnprocessableImageRegistry:
         """Hold *picture_id* if its file's location is gone; ``True`` if it is,
         or if the picture has moved from *file_path*.
 
-        The question every stage asks before it writes a "nothing here" value
-        for a file it could not read. ``True`` means skip the picture and write
-        nothing: it is held now, was held before by another stage, or the
-        registry is full. In the last case it is not held, so the next sweep
-        picks it again, but writing a sentinel would still be wrong. The
-        location is listed once, which on a dead mount is one timeout.
+        The part of :meth:`leave_unread` about a file that is not there. ``True``
+        means skip the picture and write nothing: it is held now, was held
+        before by another stage, or the registry is full. In the last case it is
+        not held, so the next sweep picks it again, but writing a sentinel would
+        still be wrong. The location is listed once, which on a dead mount is
+        one timeout.
 
         A picture PixlStash moved after the stage read its path is not held
         either: the next sweep reads it at the new one.
@@ -503,7 +571,8 @@ class UnprocessableImageRegistry:
         """Return whether *picture_id* is currently suppressed.
 
         ``True`` only if the picture is recorded and its stored file's current
-        ``(mtime_ns, size)`` still match the marked signature. If the file changed
+        ``(mtime_ns, size)`` still match the marked signature, or if it waits for
+        its next try (:meth:`retry_after_read_error`). If the file changed
         or can no longer be stat'd the stale entry is pruned and ``False`` is
         returned, so the picture is retried.
 
@@ -516,16 +585,20 @@ class UnprocessableImageRegistry:
             return False
         pid = int(picture_id)
         with self._lock:
-            existing = self._entries.get(pid)
-            if existing is None:
-                return False
-            path, mtime_ns, size = existing
-            if self._entry_is_live(path, mtime_ns, size):
-                return True
-            # Rewritten, repaired, or the volume is back - retry it.
-            self._entries.pop(pid, None)
-            self._active_cache = None
+            return self._is_paused(pid) or self._is_held(pid)
+
+    def _is_held(self, pid: int) -> bool:
+        """Whether *pid* has a live entry. Call under ``self._lock``."""
+        existing = self._entries.get(pid)
+        if existing is None:
             return False
+        path, mtime_ns, size = existing
+        if self._entry_is_live(path, mtime_ns, size):
+            return True
+        # Rewritten, repaired, or the volume is back - retry it.
+        self._entries.pop(pid, None)
+        self._active_cache = None
+        return False
 
     def active_suppressed_ids(self) -> set[int]:
         """Return the set of currently-suppressed picture ids, pruning stale entries.
@@ -535,15 +608,17 @@ class UnprocessableImageRegistry:
         :attr:`ACTIVE_CACHE_TTL_S`, because every finder asks for it within one
         planner sweep and an unreachable entry costs a mount timeout per stat.
         Any write to the map drops the cache, so a newly marked picture is
-        never served from a set built before it.
+        never served from a set built before it. The pictures that wait for
+        their next try are added to every answer, cached or not.
         """
         with self._lock:
+            paused = {pid for pid in self._transient_misses if self._is_paused(pid)}
             cached = self._active_cache
             if (
                 cached is not None
                 and time.monotonic() - cached[0] < self.ACTIVE_CACHE_TTL_S
             ):
-                return set(cached[1])
+                return paused.union(cached[1])
             active: set[int] = set()
             for pid, (path, mtime_ns, size) in list(self._entries.items()):
                 if self._entry_is_live(path, mtime_ns, size):
@@ -556,7 +631,7 @@ class UnprocessableImageRegistry:
             # read rather than baked into a deadline, so lowering the TTL takes
             # effect at once.
             self._active_cache = (time.monotonic(), frozenset(active))
-        return active
+        return active | paused
 
     def discard(self, picture_id: "int | None") -> None:
         """Forget *picture_id*, as when the picture is deleted.

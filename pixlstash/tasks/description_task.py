@@ -306,6 +306,7 @@ class DescriptionTask(BaseTask):
         for pic in pictures:
             description = batch_results.get(pic.id)
             if description:
+                self._db.unprocessable_images.read_succeeded(pic.id)
                 pic.description = description
             elif cancelled or self._hold_if_unreachable(pic):
                 # Skipped by the cancel, never attempted, or on an unplugged
@@ -318,11 +319,9 @@ class DescriptionTask(BaseTask):
         return descriptions_generated
 
     def _hold_if_unreachable(self, pic: Picture) -> bool:
-        """Hold *pic* when its drive is unplugged; ``True`` if it is held.
-
-        Another stage may have held it first, so an existing hold counts too.
-        """
+        """Whether *pic* is left for a later sweep instead of being blanked: its
+        drive is unplugged, or the machine cannot open its file just now."""
         file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
         if file_path is None:
             return False
-        return self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)
+        return self._db.unprocessable_images.leave_unread(pic.id, file_path)

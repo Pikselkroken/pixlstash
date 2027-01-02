@@ -515,6 +515,7 @@ def _clip_task(tmp_path, frames, detector=None):
         image_root=str(tmp_path),
         # What decides ``need_faces`` when the relationship is not loaded.
         run_immediate_read_task=lambda _fetch: False,
+        unprocessable_images=UnprocessableImageRegistry(),
     )
     task._engine = SimpleNamespace(insightface_model_pack="buffalo_l")
     task._stop_event = threading.Event()

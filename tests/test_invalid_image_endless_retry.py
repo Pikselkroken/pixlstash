@@ -23,6 +23,7 @@ touches CLIP) and the real suppression path (``_filter_and_claim`` /
 """
 
 import errno
+import json
 import logging
 import os
 import shutil
@@ -32,6 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -66,6 +68,7 @@ from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import (
     UnprocessableImageRegistry,
@@ -653,6 +656,48 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
     )
 
 
+def test_a_drive_that_goes_during_the_comfyui_read_does_not_cost_the_details(
+    unmounted_vault, tmp_path, monkeypatch
+):
+    """The file is there when the step starts and gone once it opens it. The
+    empty answer is not kept, so the details are read when the drive is back."""
+    vault, _ = unmounted_vault
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    path = str(drive / "made.png")
+    loader = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "made-with.safetensors"},
+    }
+    text = PngInfo()
+    text.add_text("prompt", json.dumps({"1": loader}))
+    Image.new("RGB", (8, 8)).save(path, pnginfo=text)
+    pic_id = _seed_picture(vault, path)
+    task = ComfyUIExtractionTask(
+        vault.db, vault.db.image_root, [SimpleNamespace(id=pic_id, file_path=path)]
+    )
+    unplugged = tmp_path / "unplugged"
+    open_image = Image.open
+
+    def unplug_then_open(*args, **kwargs):
+        drive.rename(unplugged)
+        return open_image(*args, **kwargs)
+
+    def stored():
+        return vault.db.run_task(
+            lambda session: session.get(Picture, pic_id).comfyui_models
+        )
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Image, "open", unplug_then_open)
+        task._run_task()
+    assert stored() is None
+
+    unplugged.rename(drive)
+    task._run_task()
+    assert json.loads(stored()) == ["made-with.safetensors"]
+
+
 @pytest.mark.parametrize("size_recorded", [True, False], ids=["size", "no-size"])
 def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
     tmp_path, size_recorded
@@ -707,6 +752,325 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
                 ).all(),
             )
         ) == (-1.0, -1.0, "", 1, [(-1, None)])
+
+
+_score_steps = pytest.mark.parametrize(
+    ("score", "read_score"),
+    [
+        (
+            QualityTask,
+            lambda session, pic_id: session.exec(
+                select(Quality.sharpness).where(Quality.picture_id == pic_id)
+            ).first(),
+        ),
+        (
+            TextScoreTask,
+            lambda session, pic_id: session.get(Picture, pic_id).text_score,
+        ),
+    ],
+    ids=["quality", "text-score"],
+)
+
+
+class _CaptionIfItOpens:
+    """Captions a picture whose file loads and answers "" for any other."""
+
+    tagger_settings = {"active_description_plugin": "florence2"}
+
+    def generate_batch(self, pictures, engine_override=None, stop_event=None):
+        return {
+            pic.id: ""
+            if ImageUtils.load_image_or_video(pic.file_path) is None
+            else "a picture"
+            for pic in pictures
+        }
+
+
+class _TextOfFilesThatLoad:
+    """Leaves out a file that does not load. The other entry stands for the rest
+    of the batch: an answer with nothing in it is the reader failing."""
+
+    def read_text(self, paths):
+        return {
+            "another.jpg": [],
+            **{
+                path: []
+                for path in paths
+                if ImageUtils.load_image_or_video(path) is not None
+            },
+        }
+
+
+class _FaceStepWithoutAModel(FaceExtractionTask):
+    """Reads its pictures as ever, and finds no face in one that loads."""
+
+    def __init__(self, database, pictures):
+        super().__init__(
+            database, SimpleNamespace(keep_models_in_memory=True), pictures
+        )
+
+    def _init_insightface_app(self):
+        return None
+
+    def _run_task(self):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                FaceExtractionTask,
+                "detect_faces_in_images",
+                staticmethod(lambda _app, images: [[] for _ in images]),
+            )
+            super()._run_task()
+        for write in self.pending_writes:
+            write.result()
+
+
+_reading_steps = pytest.mark.parametrize(
+    "make_task, stored",
+    [
+        pytest.param(
+            lambda db, pic: QualityTask(db, [pic]),
+            lambda session, pid: session.exec(
+                select(Quality.sharpness).where(Quality.picture_id == pid)
+            ).first(),
+            id="quality",
+        ),
+        pytest.param(
+            lambda db, pic: TextScoreTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).text_score,
+            id="text-score",
+        ),
+        pytest.param(
+            lambda db, pic: OrientationTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).orientation,
+            id="orientation",
+        ),
+        pytest.param(
+            lambda db, pic: DescriptionTask(db, _CaptionIfItOpens(), [pic]),
+            lambda session, pid: session.get(Picture, pid).description,
+            id="description",
+        ),
+        pytest.param(
+            lambda db, pic: OcrTask(db, _TextOfFilesThatLoad(), [pic]),
+            lambda session, pid: session.get(Picture, pid).ocr_text,
+            id="ocr",
+        ),
+        pytest.param(
+            lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
+            lambda session, pid: session.get(Picture, pid).comfyui_models,
+            id="comfyui",
+        ),
+        pytest.param(
+            lambda db, pic: _FaceStepWithoutAModel(db, [pic]),
+            lambda session, pid: session.exec(
+                select(Face.face_index).where(Face.picture_id == pid)
+            ).first(),
+            id="faces",
+        ),
+    ],
+)
+
+
+@_reading_steps
+@pytest.mark.usefixtures("no_retry_pauses")
+def test_a_file_another_program_holds_is_left_for_a_later_sweep(
+    tmp_path, monkeypatch, make_task, stored
+):
+    """A file another program holds just now gets no value, so the finder picks
+    the picture again. Once the reads have failed the limit's number of times,
+    it gets the "nothing here" value of any file that will not load."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        # Format and size known, so the quality pass's size backfill does
+        # not read the file as well.
+        pic = SimpleNamespace(
+            id=pic_id,
+            file_path=path,
+            format="jpg",
+            width=64,
+            height=64,
+            orientation=None,
+            description=None,
+        )
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+
+        left_out = []
+        for _ in range(limit):
+            make_task(vault.db, pic)._run_task()
+            left_out.append(
+                vault.db.run_task(lambda session: stored(session, pic_id)) is None
+            )
+
+        assert left_out == [True] * (limit - 1) + [False]
+
+
+@_reading_steps
+@pytest.mark.usefixtures("no_retry_pauses")
+def test_a_good_read_by_any_step_starts_the_count_again(tmp_path, make_task, stored):
+    """The steps share one count of failed reads in a row, so each of them ends
+    it when it reads the picture."""
+    path = str(tmp_path / "picture.jpg")
+    # Turned, as a phone stores it: the orientation step stores this answer
+    # without asking whether the file could be read.
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (64, 64)).save(path, format="JPEG", exif=exif)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id,
+            file_path=path,
+            format="jpg",
+            width=64,
+            height=64,
+            orientation=None,
+            description=None,
+        )
+        registry = vault.db.unprocessable_images
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT - 1):
+            assert registry.retry_after_read_error(pic_id, path, _sharing_violation())
+
+        make_task(vault.db, pic)._run_task()
+
+        assert vault.db.run_task(lambda session: stored(session, pic_id)) is not None
+        assert registry.retry_after_read_error(pic_id, path, _sharing_violation())
+
+
+@_score_steps
+@pytest.mark.usefixtures("no_retry_pauses")
+def test_a_good_read_by_the_other_score_step_starts_the_count_again(
+    tmp_path, monkeypatch, score, read_score
+):
+    """The stages share one count of failed reads in a row. A good read by
+    the other score step between this step's failed reads starts it again, so
+    this step's score stays unset."""
+    other = TextScoreTask if score is QualityTask else QualityTask
+    path = str(tmp_path / "held.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "held.jpg":
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+
+        def _failed_read():
+            _write_corrupt_jpeg(path)
+            score(vault.db, [pic])._run_task()
+            return vault.db.run_task(lambda session: read_score(session, pic_id))
+
+        scores = [_failed_read() for _ in range(limit - 1)]
+        Image.new("RGB", (64, 64)).save(path, format="JPEG")
+        other(vault.db, [pic])._run_task()
+        scores.append(_failed_read())
+
+        assert scores == [None] * limit
+
+
+@_score_steps
+@pytest.mark.usefixtures("no_retry_pauses")
+def test_a_score_final_at_minus_one_leaves_room_to_count_the_next_picture(
+    tmp_path, monkeypatch, score, read_score
+):
+    """The failed-read counts are capped. A picture whose score is final at
+    -1.0 gives its count up, so with the cap reached the next picture whose
+    reads keep failing still gets -1.0 instead of being read forever."""
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) in ("a.jpg", "b.jpg"):
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        vault.db.unprocessable_images = UnprocessableImageRegistry(max_entries=1)
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+
+        def _scores(name):
+            path = _write_corrupt_jpeg(tmp_path / name)
+            pic_id = _seed_picture(vault, path)
+            pic = SimpleNamespace(
+                id=pic_id, file_path=path, format="jpg", width=64, height=64
+            )
+            scores = []
+            for _ in range(limit):
+                score(vault.db, [pic])._run_task()
+                scores.append(
+                    vault.db.run_task(lambda session: read_score(session, pic_id))
+                )
+            return scores
+
+        _scores("a.jpg")
+
+        assert _scores("b.jpg") == [None] * (limit - 1) + [-1.0]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@_score_steps
+def test_a_score_step_does_not_read_a_named_pipe(tmp_path, score, read_score):
+    """The loaders refuse a named pipe unread; the check for a read that can
+    clear by itself must too, or it waits for a writer."""
+    path = str(tmp_path / "pipe.jpg")
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+
+        score(vault.db, [pic])._run_task()
+
+        assert freed == [], "the score step opened the named pipe"
+
+
+@_score_steps
+def test_a_score_read_that_fails_once_the_picture_is_held_stores_minus_one(
+    tmp_path, monkeypatch, score, read_score
+):
+    """Once a stage has held the picture (the quality pass's size backfill
+    can, in the same pass), the finder skips it, so a failed read then
+    stores -1.0 instead of starting the count again."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+        registry = vault.db.unprocessable_images
+        assert registry.mark_unprocessable(
+            pic_id, path, error=PermissionError(errno.EACCES, "Permission denied")
+        )
+
+        score(vault.db, [pic])._run_task()
+
+        assert vault.db.run_task(lambda session: read_score(session, pic_id)) == -1.0
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
@@ -806,6 +1170,7 @@ def test_a_refused_hash_read_is_judged_by_its_own_error(tmp_path, monkeypatch):
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
     tmp_path, monkeypatch
 ):
@@ -830,6 +1195,102 @@ def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
         assert registry.is_suppressed(pic_id)
         assert finder.find_task() is None
+
+
+@pytest.fixture
+def registry_clock(monkeypatch):
+    """The clock the registry reads, set by hand: ``registry_clock.now``."""
+    clock = SimpleNamespace(now=1000.0)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr("pixlstash.utils.unprocessable_image_registry.time", clock)
+    return clock
+
+
+@pytest.mark.parametrize(
+    ("held_for_s", "hashed"),
+    [(20, True), (float("inf"), False)],
+    ids=["freed-after-20-s", "never-freed"],
+)
+def test_the_tries_of_a_held_file_are_spread_over_time(
+    tmp_path, monkeypatch, registry_clock, held_for_s, hashed
+):
+    """The planner sweeps again as soon as a task ends. Three reads in a row
+    would all fail while a virus scanner or a sync tool holds a new file for a
+    few seconds. The other pictures do not wait for it."""
+    monkeypatch.setattr(PixelShaTask, "BATCH_SIZE", 1)
+    for name in ("held.jpg", "other.jpg"):
+        (tmp_path / name).write_bytes(name.encode())
+    start = registry_clock.now
+    read = ImageUtils.calculate_hash_from_file_path
+    reads = []
+
+    def _read(path):
+        reads.append(os.path.basename(str(path)))
+        if reads[-1] == "held.jpg" and registry_clock.now - start < held_for_s:
+            raise _sharing_violation()
+        return read(path)
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _read)
+    with Vault(image_root=str(tmp_path)) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        _seed_picture(vault, str(tmp_path / "other.jpg"))
+        finder = MissingPixelShaFinder(vault.db)
+
+        while registry_clock.now - start < 120:
+            task = finder.find_task()
+            if task is None:
+                registry_clock.now += 1
+                continue
+            task.run()
+            finder.on_task_complete(task, None)
+
+        assert reads == ["held.jpg", "other.jpg", "held.jpg", "held.jpg"]
+        sha = vault.db.run_task(lambda session: session.get(Picture, held).pixel_sha)
+        assert (sha is not None) is hashed
+        assert vault.db.unprocessable_images.is_suppressed(held) is not hashed
+
+
+def test_steps_that_fail_on_a_held_file_together_use_up_one_try(
+    tmp_path, monkeypatch, registry_clock
+):
+    """Several steps can have a new picture in a batch while a program holds
+    its file. Each would keep a "nothing here" value for good if its failed
+    read were the third."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise _sharing_violation()
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=64, height=64
+        )
+
+        for step in (OrientationTask, QualityTask, TextScoreTask):
+            step(vault.db, [pic])._run_task()
+
+        def _values(session):
+            picture = session.get(Picture, pic_id)
+            quality = select(Quality.sharpness).where(Quality.picture_id == pic_id)
+            return (
+                picture.orientation,
+                session.exec(quality).first(),
+                picture.text_score,
+            )
+
+        assert vault.db.run_task(_values) == (None, None, None)
+        # Some finders ask about one picture, others leave out the whole set.
+        registry = vault.db.unprocessable_images
+        for waits in (True, False):
+            assert registry.is_suppressed(pic_id) is waits
+            assert (pic_id in registry.active_suppressed_ids()) is waits
+            registry_clock.now += registry.TRANSIENT_RETRY_PAUSES_S[0]
 
 
 @pytest.mark.parametrize(
@@ -871,6 +1332,7 @@ def test_an_embedding_read_is_retried_only_when_the_machine_failed(
         assert (pic_id in work) is not held
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
     tmp_path, monkeypatch
 ):
@@ -906,6 +1368,7 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
         assert finder.find_task() is None
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monkeypatch):
     """A network mount that fails now and then fails a few reads of the same
     picture over a long session. Only failures with no good read between them

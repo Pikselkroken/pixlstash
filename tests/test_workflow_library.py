@@ -18,7 +18,9 @@ because a rule shipped without them was found broken by measurement:
 """
 
 import copy
+import errno
 import hashlib
+import io
 import json
 import os
 import random
@@ -1792,6 +1794,77 @@ def test_a_video_is_filed_exactly_as_a_picture_of_the_same_graph(store, writer):
         os.path.join(store.image_root, name)
     )
     assert find_comfy_workflow(embedded) == workflow
+
+
+def _held_by_another_program(path):
+    raise OSError(errno.EBUSY, "Device or resource busy", path)
+
+
+class _FailsAfterItsFirstRead(io.FileIO):
+    """A file whose start can be read, so a check that opens it finds no fault."""
+
+    def read(self, size=-1):
+        if self.tell():
+            raise OSError(errno.EIO, "Input/output error", self.name)
+        return super().read(size)
+
+
+def _reading(name, opened):
+    """The ``open`` that hands reads of the file *name* to *opened*."""
+    really_open = open
+
+    def _open(file, mode="r", *args, **kwargs):
+        if str(file).endswith(name) and "r" in mode:
+            return opened(str(file))
+        return really_open(file, mode, *args, **kwargs)
+
+    return _open
+
+
+_failed_reads = pytest.mark.parametrize(
+    "opened",
+    [_held_by_another_program, _FailsAfterItsFirstRead],
+    ids=["held", "partway"],
+)
+
+
+@_failed_reads
+@pytest.mark.parametrize("name", ["held.png", "held.mp4"])
+def test_a_file_that_cannot_be_read_just_now_is_scanned_later(store, name, opened):
+    """The failed read is not remembered for the file, which has not changed."""
+    api, workflow = api_graph(TXT2IMG), ui_workflow(TXT2IMG)
+    if name.endswith(".png"):
+        write_png(Path(store.image_root), name, api=api)
+    else:
+        content = mp4_bytes(_video_tags(api, workflow))
+        (Path(store.image_root) / name).write_bytes(content)
+    picture_id = add_picture(store, name)
+
+    with pytest.MonkeyPatch.context() as held:
+        held.setattr("builtins.open", _reading(name, opened))
+        run_extraction(store, [picture_id])
+    assert read_picture(store, picture_id).comfyui_models is None
+
+    run_extraction(store, [picture_id])
+
+    picture = read_picture(store, picture_id)
+    assert picture.workflow_instance_hash == instance_hash(api)
+    assert picture.comfyui_positive_prompt == "a lighthouse at dusk"
+
+
+@_failed_reads
+def test_an_import_that_cannot_read_the_graph_leaves_it_to_the_scan(tmp_path, opened):
+    """The scan fills the ComfyUI columns only where the import left them unset."""
+    write_png(tmp_path, "source.png", api=api_graph(TXT2IMG))
+    content = (tmp_path / "source.png").read_bytes()
+
+    with pytest.MonkeyPatch.context() as held:
+        held.setattr("builtins.open", _reading("new.png", opened))
+        picture = ImageUtils.create_picture_from_bytes(
+            str(tmp_path), content, picture_uuid="new.png"
+        )
+
+    assert (picture.comfyui_models, picture.comfyui_loras) == (None, None)
 
 
 def test_a_comfyui_webp_is_filed_exactly_as_a_png_of_the_same_graph(store):

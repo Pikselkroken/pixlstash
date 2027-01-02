@@ -190,14 +190,14 @@ class QualityTask(BaseTask):
                 # Fallback: not preloaded (added after on_queued, or preload failed).
                 img = ImageUtils.load_image_reduced(file_path, self.FULL_IMAGE_MAX_SIDE)
             if img is None:
-                # A picture on an unplugged drive is held, not scored: the finder
-                # looks only for a missing score, so a sentinel would stay after
-                # the drive is back. Another stage may have held it first.
-                if not self._db.unprocessable_images.hold_if_unreachable(
-                    pic.id, file_path
-                ):
-                    skipped_pics.append(pic)
+                # A picture on an unplugged drive, or one the machine cannot open
+                # just now, is not scored: the finder looks only for a missing
+                # score, so a sentinel would stay after the file is back.
+                if self._db.unprocessable_images.leave_unread(pic.id, file_path):
+                    continue
+                skipped_pics.append(pic)
             else:
+                self._db.unprocessable_images.read_succeeded(pic.id)
                 shape_groups[img.shape].append((pic, img))
 
         if not shape_groups and not skipped_pics:

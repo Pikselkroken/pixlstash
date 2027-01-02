@@ -78,8 +78,11 @@ excuses an authorization, data-loss or secret-exposure defect in `pixlstash/` or
   circular dependency or a heavy optional module, never torch, numpy, PIL or
   cv2.
 - **Metrics.** A failed calculation stores `-1.0`, never leaves the value unset
-  (that makes the row re-selected forever). Bounding boxes are clamped to the
-  image before cropping.
+  (that makes the row re-selected forever). The one exception is a file read
+  that can clear by itself: it is retried through
+  `UnprocessableImageRegistry.retry_after_read_error`, which bounds the retries
+  unless the server is out of file handles, and then stores `-1.0`. Bounding
+  boxes are clamped to the image before cropping.
 - **Tests** reuse a module-scoped environment rather than building a `Server`
   per test, and assert on identity rather than global counts. A test that
   would still pass with the fix reverted is a finding.

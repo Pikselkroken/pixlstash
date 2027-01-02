@@ -265,6 +265,7 @@ def test_a_named_pipe_at_a_video_path_is_not_read(tmp_path):
     assert loaded == (path, None, None)
 
 
+@pytest.mark.usefixtures("no_retry_pauses")
 def test_a_read_that_keeps_failing_for_now_is_held_at_the_registry_limit(
     tmp_path, monkeypatch
 ):

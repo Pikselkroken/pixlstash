@@ -832,6 +832,7 @@ class _FakeDB:
     def __init__(self, engine, image_root):
         self._engine = engine
         self.image_root = image_root
+        self.unprocessable_images = UnprocessableImageRegistry()
 
     def submit_task(self, fn, *args, priority=None, **kwargs):
         with Session(self._engine) as session:

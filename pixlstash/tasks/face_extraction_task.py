@@ -1015,20 +1015,13 @@ class FaceExtractionTask(BaseTask):
                 face_obj.face_index = idx
 
             if need_faces:
-                # Held, not stored as having no face, while its drive is
-                # unplugged: the finder looks only for a picture with no Face
-                # row. Another stage may have held it first. `nothing_read`
-                # and the `exists` test are shortcuts, not needed for
-                # correctness: a file that was read or is there is in a folder
-                # that is not empty, which the location checks do not hold
-                # unless it cannot be listed. They save a listing per picture.
-                if (
-                    nothing_read
-                    and not os.path.exists(file_path)
-                    and self._db.unprocessable_images.hold_if_unreachable(
-                        pic.id, file_path
-                    )
-                ):
+                # Not stored as having no face while its drive is unplugged or
+                # the machine cannot open it just now: the finder looks only for
+                # a picture with no Face row.
+                registry = self._db.unprocessable_images
+                if not nothing_read:
+                    registry.read_succeeded(pic.id)
+                elif registry.leave_unread(pic.id, file_path):
                     continue
                 if not face_objects:
                     # Not a warning: most pictures have no face in them, and

@@ -50,6 +50,7 @@ from pixlstash.utils.path_utils import (
     open_resolved,
     require_regular_file,
 )
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
 
@@ -255,7 +256,10 @@ class ImageUtils:
 
     @staticmethod
     def extract_embedded_metadata(
-        file_path: str, handle: Optional[BinaryIO] = None
+        file_path: str,
+        handle: Optional[BinaryIO] = None,
+        *,
+        raise_transient: bool = False,
     ) -> dict:
         """Extract embedded EXIF and PNG metadata from an image file.
 
@@ -267,20 +271,44 @@ class ImageUtils:
         Results are cached in memory keyed by (file_path, mtime) so repeated
         calls for the same unchanged file (e.g. on every overlay open) are free.
 
+        A read that failed for a reason that can clear by itself
+        (:func:`read_error_is_transient`) answers ``{}``, like a file that
+        carries nothing. A caller that stores the answer passes
+        *raise_transient* to get the error instead.
+
         With *handle*, the file the caller opened is read, never the path. It
         is cached by the file itself, and never answers a read by path.
         """
+        mtime = opened = None
         if handle is not None:
-            return ImageUtils._extract_embedded_metadata_cached(
-                file_path, None, _OpenedFile.of(handle)
-            )
-        if not file_path or not os.path.exists(file_path):
-            return {}
+            opened = _OpenedFile.of(handle)
+        else:
+            if not file_path or not os.path.exists(file_path):
+                return {}
+            try:
+                mtime = os.stat(file_path).st_mtime
+            except OSError:
+                return {}
         try:
-            mtime = os.stat(file_path).st_mtime
-        except OSError:
+            metadata = ImageUtils._extract_embedded_metadata_cached(
+                file_path, mtime, opened
+            )
+        except (OSError, MemoryError) as exc:
+            # Only an error that can clear by itself is raised this far, so that
+            # this answer is not cached for the unchanged file.
+            if raise_transient:
+                raise
+            logger.warning(
+                "Could not read the embedded metadata of %s just now: %s",
+                file_path,
+                exc,
+            )
             return {}
-        return ImageUtils._extract_embedded_metadata_cached(file_path, mtime)
+        if not metadata and handle is None and not os.path.exists(file_path):
+            # The file went away during the read, with its drive perhaps. The
+            # empty answer must not be given again once the file is back.
+            ImageUtils._extract_embedded_metadata_cached.cache_clear()
+        return metadata
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
@@ -330,6 +358,8 @@ class ImageUtils:
                 except Exception as exc:
                     logger.debug("Failed to extract EXIF tags from image: %s", exc)
         except Exception as exc:
+            if read_error_is_transient(exc):
+                raise
             logger.warning("Failed to extract embedded metadata: %s", exc)
         return metadata
 
@@ -1845,8 +1875,11 @@ class ImageUtils:
         if not is_video:
             models = []
             loras = []
+            unread = False
             try:
-                embedded_metadata = ImageUtils.extract_embedded_metadata(full_path)
+                embedded_metadata = ImageUtils.extract_embedded_metadata(
+                    full_path, raise_transient=True
+                )
                 workflow_info = extract_generation_columns(embedded_metadata)
                 if workflow_info:
                     comfyui_positive_prompt = (
@@ -1856,8 +1889,11 @@ class ImageUtils:
                     loras = workflow_info.get("loras") or []
             except Exception as exc:
                 logger.debug("ComfyUI extraction failed for %s: %s", full_path, exc)
-            comfyui_models_json = json.dumps(models)
-            comfyui_loras_json = json.dumps(loras)
+                # Both stay unset, so the ComfyUI step reads the file again.
+                unread = read_error_is_transient(exc)
+            if not unread:
+                comfyui_models_json = json.dumps(models)
+                comfyui_loras_json = json.dumps(loras)
 
         return Picture(
             file_path=picture_file_path,

@@ -123,7 +123,7 @@ class OcrTask(BaseTask):
             # folder that is there is stored as having no text; Read again still
             # tries it, so its stored text is kept unless a read succeeds.
             if not os.path.exists(path):
-                if self._db.unprocessable_images.hold_if_unreachable(pic.id, path):
+                if self._db.unprocessable_images.leave_unread(pic.id, path):
                     held.add(pic.id)
                     continue
                 if not self._interactive:
@@ -149,15 +149,17 @@ class OcrTask(BaseTask):
         }
         for path, lines in lines_by_path.items():
             if path in path_to_id:
+                self._db.unprocessable_images.read_succeeded(path_to_id[path])
                 results[path_to_id[path]] = lines
         skipped = [pid for pid in results if pid not in path_to_id.values()]
         failed = []
         for path, pid in path_to_id.items():
             if path in lines_by_path:
                 continue
-            # Held, not stored as having no text: the finder looks only for an
-            # unread picture. Another stage may have held it first.
-            if self._db.unprocessable_images.hold_if_unreachable(pid, path):
+            # Not stored as having no text while its drive is unplugged or the
+            # machine cannot open it just now: the finder looks only for an
+            # unread picture.
+            if self._db.unprocessable_images.leave_unread(pid, path):
                 del results[pid]
             else:
                 failed.append(pid)
