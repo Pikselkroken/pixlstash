@@ -7531,7 +7531,9 @@ and updates `file_path` on the existing row instead.
   written (`changed_since_recorded`: edited outside PixlStash), is left for
   the scan (`writeback_target`), never replaced by an
   edit (the explicit `POST /reference-folders/{folder_id}/metadata/export`
-  does replace it: the owner asked for the database's copy); a tag edit first
+  does replace it: the owner asked for the database's copy. It empties a file
+  only for a caption the owner cleared: a picture whose tags or description are
+  still being made again keeps its file); a tag edit first
   reads a changed tags file in, as the scan does, and applies the edit over it:
   the edited tags follow the picture and every other tag follows the file
   (`sync_picture_sidecar`'s `edited_tags`), and a description edit first

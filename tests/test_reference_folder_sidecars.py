@@ -38,6 +38,7 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.db_models.picture_move import RETENTION_S
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.routes.reference_folders import (
     _move_and_flush,
@@ -2099,6 +2100,87 @@ def test_metadata_export_writes_the_captions_of_a_mapped_folder(
     assert resp.status_code == 200, resp.text
     assert resp.json()["tags_count"] == 1
     assert _read(os.path.join(folder_dir, "cat_tags.txt")) == "cat"
+
+
+def test_metadata_export_keeps_the_captions_of_a_picture_that_waits_for_new_ones(
+    server, tmp_path
+):
+    """A retag removes the tagger's tags at once and writes the new ones later; a
+    new description is made the same way. An export in between lacks that text,
+    so both files keep what they say, also when some tags stayed ("partly") and
+    when the lightbox asked for the description with NULL ("described again").
+    What the owner cleared is still exported as an empty file."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_ids = {
+        name: _index_picture(
+            server,
+            folder_id,
+            _make_image(folder_dir, f"{name}.png"),
+            tags=["cat", "dog", *marks],
+            description="A cat.",
+        )
+        for name, marks in (
+            ("waiting", ()),
+            ("cleared", ()),
+            ("blank", ()),
+            ("partly", (TAG_PENDING_SENTINEL,)),
+            ("described again", ()),
+        )
+    }
+
+    def export():
+        resp = client.post(
+            f"/reference-folders/{folder_id}/metadata/export",
+            json={"types": ["tags", "descriptions"]},
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    def files(name):
+        return tuple(
+            _read(os.path.join(folder_dir, f"{name}_{kind}.txt"))
+            for kind in ("tags", "description")
+        )
+
+    export()
+    for name in pic_ids:
+        assert files(name) == ("cat, dog", "A cat."), name
+
+    for kind in ("tags", "description"):
+        resp = client.post(
+            f"/pictures/reset_{kind}", json={"picture_ids": [pic_ids["waiting"]]}
+        )
+        assert resp.json()["count"] == 1, resp.text
+
+    cleared = pic_ids["cleared"]
+    assert client.delete(f"/pictures/{cleared}/tags").status_code == 200
+    for name, description in (
+        ("cleared", ""),
+        ("blank", "  "),
+        ("described again", None),
+    ):
+        resp = client.patch(
+            f"/pictures/{pic_ids[name]}", json={"description": description}
+        )
+        assert resp.status_code == 200, resp.text
+
+    def _drop_a_tag(session: Session):
+        session.exec(
+            delete(Tag).where(Tag.picture_id == pic_ids["partly"], Tag.tag == "dog")
+        )
+        session.commit()
+
+    server.vault.db.run_task(_drop_a_tag)
+    counts = export()
+
+    assert files("waiting") == ("cat, dog", "A cat.")
+    assert files("cleared") == ("", "")
+    assert files("blank") == ("cat, dog", "")
+    assert files("partly") == ("cat, dog", "A cat.")
+    assert files("described again") == ("cat, dog", "A cat.")
+    assert (counts["tags_count"], counts["descriptions_count"]) == (3, 3)
 
 
 def test_metadata_import_reads_the_captions_of_a_mapped_folder(

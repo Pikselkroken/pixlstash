@@ -20,6 +20,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.tag import (
     Tag,
     description_caption_content,
+    is_description_sentinel,
     is_tag_sentinel,
 )
 from pixlstash.db_models.picture import Picture
@@ -1883,7 +1884,11 @@ def create_router(server) -> APIRouter:
     @router.post(
         "/reference-folders/{folder_id}/metadata/export",
         summary="Export reference folder TXT metadata",
-        description="Writes tags and/or descriptions for indexed pictures to TXT sidecars.",
+        description=(
+            "Writes tags and/or descriptions for indexed pictures to TXT sidecars. "
+            "A picture whose tags or description are still being made again keeps "
+            "the file it has."
+        ),
         response_model=ReferenceFolderMetadataResponse,
         tags=["folders"],
     )
@@ -1911,10 +1916,17 @@ def create_router(server) -> APIRouter:
                 )
             ).all()
             tags_by_picture: dict[int, list[str]] = {}
+            awaiting_tags: set[int] = set()
             for picture_id, tag in tag_rows:
-                if tag and not is_tag_sentinel(tag):
+                if is_tag_sentinel(tag):
+                    awaiting_tags.add(picture_id)
+                elif tag:
                     tags_by_picture.setdefault(picture_id, []).append(tag)
 
+            # A caption that is still being made again leaves its file alone:
+            # what the database holds is not the whole text, and nothing would
+            # write the file once it is made. NULL asks for a new description, as
+            # a sentinel does. One the owner cleared is a blank text.
             tags_count = 0
             descriptions_count = 0
             skipped_count = 0
@@ -1925,7 +1937,7 @@ def create_router(server) -> APIRouter:
                 dirty = False
                 if SIDECAR_TYPE_TAGS in requested_types:
                     tags = tags_by_picture.get(pic.id, [])
-                    if tags or pic.tags_file:
+                    if (pic.id not in awaiting_tags) if pic.tags_file else tags:
                         target = writeback_path(
                             pic.file_path,
                             SIDECAR_TYPE_TAGS,
@@ -1944,7 +1956,11 @@ def create_router(server) -> APIRouter:
                             dirty = True
                 if SIDECAR_TYPE_DESCRIPTION in requested_types:
                     description = description_caption_content(pic.description)
-                    if description or pic.description_file:
+                    if description or (
+                        pic.description_file
+                        and pic.description is not None
+                        and not is_description_sentinel(pic.description)
+                    ):
                         target = writeback_path(
                             pic.file_path,
                             SIDECAR_TYPE_DESCRIPTION,
