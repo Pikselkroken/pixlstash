@@ -84,6 +84,7 @@ import ShortcutsDialog from "./components/widgets/ShortcutsDialog.vue";
 import ConfirmDialog from "./components/widgets/ConfirmDialog.vue";
 import ModelDropFolderDialog from "./components/dialogs/ModelDropFolderDialog.vue";
 import TrainLoraDialog from "./components/io/TrainLoraDialog.vue";
+import VastSettingsDialog from "./components/dialogs/VastSettingsDialog.vue";
 import TrainingSetBuild from "./components/views/TrainingSetBuild.vue";
 import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
@@ -1551,6 +1552,7 @@ defineExpose({
     <ConfirmDialog />
     <ModelDropFolderDialog />
     <TrainLoraDialog />
+    <VastSettingsDialog />
     <LocationAnglesDialog
       :open="locationDraw.dialogOpen"
       :location="locationDraw.dialogLocation"

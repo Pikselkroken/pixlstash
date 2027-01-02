@@ -14,6 +14,9 @@ import ComfyuiHostSection from "./ComfyuiHostSection.vue";
 import ComputeSection from "./ComputeSection.vue";
 import ModelFoldersSection from "./ModelFoldersSection.vue";
 import AiToolkitSetup from "./AiToolkitSetup.vue";
+import HuggingFaceTokenSection from "./HuggingFaceTokenSection.vue";
+import TrainingComputerSection from "./TrainingComputerSection.vue";
+import TrainingOutputSection from "./TrainingOutputSection.vue";
 import PrivacySection from "./PrivacySection.vue";
 import SharingSection from "./SharingSection.vue";
 import ScrapheapSection from "./ScrapheapSection.vue";
@@ -159,7 +162,7 @@ const navGroups = computed(() =>
           // in the Training runs view; the output folder is under Models.
           id: "training",
           icon: "school-outline",
-          label: "AI-toolkit",
+          label: "Training",
           show: !isReadOnly.value,
         },
         {
@@ -454,6 +457,11 @@ watch(
         role="region"
         aria-labelledby="settings-nav-training"
       >
+        <template v-if="settingsTab === 'training'">
+          <TrainingComputerSection />
+          <TrainingOutputSection />
+          <HuggingFaceTokenSection />
+        </template>
         <AiToolkitSetup :open="dialogOpen && settingsTab === 'training'" />
       </div>
       <div
