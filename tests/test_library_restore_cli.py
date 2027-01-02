@@ -429,6 +429,165 @@ def test_restore_survives_scratch_and_config_on_different_filesystems(
     assert active.path == os.path.realpath(destination)
 
 
+@pytest.fixture
+def empty_drive(monkeypatch):
+    """Make an empty folder that is a drive of its own: no rename enters or leaves it.
+
+    Simulated, because the gate has no second filesystem to mount.
+    """
+
+    def make(folder: str) -> str:
+        os.makedirs(folder, mode=0o700)
+        real_replace, real_ismount = os.replace, os.path.ismount
+
+        def on_drive(path) -> bool:
+            return os.path.abspath(path).startswith(folder + os.sep)
+
+        def replace(src, dst, *args, **kwargs):
+            if on_drive(src) != on_drive(dst):
+                raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
+            return real_replace(src, dst, *args, **kwargs)
+
+        monkeypatch.setattr(os, "replace", replace)
+        monkeypatch.setattr(
+            os.path, "ismount", lambda path: path == folder or real_ismount(path)
+        )
+        return folder
+
+    return make
+
+
+def _assert_only_the_library_is_in(folder: str) -> None:
+    """The three pictures and the vault, and no staging folder left behind."""
+    assert sorted(os.listdir(folder)) == sorted(
+        [VAULT_FILENAME, "picture-0.jpg", "picture-1.jpg", "picture-2.jpg"]
+    )
+
+
+def test_restore_fills_an_empty_drive(temp_root, capsys, monkeypatch, empty_drive):
+    """Unpacked beside the drive, the library could not be renamed onto it, and the
+    restore said so only after the whole archive was unpacked."""
+    source = _install(temp_root, "to-drive")
+    archive = os.path.join(temp_root, "to-drive.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    drive = empty_drive(os.path.join(temp_root, "drive"))
+    beside = set(os.listdir(temp_root))
+    measured = []
+    monkeypatch.setattr(
+        restore_module,
+        "space_shortfall",
+        lambda path, needed: measured.append(path),
+    )
+
+    assert _restore(source, archive, drive) == 0, capsys.readouterr().err
+
+    _assert_only_the_library_is_in(drive)
+    assert set(os.listdir(temp_root)) == beside
+    assert _active_library(source["hub_path"]).path == os.path.realpath(drive)
+    # The room that counts is the drive's own.
+    assert measured == [drive]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder this user may not write to",
+)
+def test_restore_fills_an_empty_folder_below_one_it_may_not_write_to(temp_root, capsys):
+    """The owner's folder below a mount root that belongs to the system."""
+    source = _install(temp_root, "to-owned-folder")
+    archive = os.path.join(temp_root, "to-owned-folder.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    parent = os.path.join(temp_root, "system-folder")
+    folder = os.path.join(parent, "mine")
+    os.makedirs(folder, mode=0o700)
+    os.chmod(parent, 0o500)
+    try:
+        assert _restore(source, archive, folder) == 0, capsys.readouterr().err
+        assert os.listdir(parent) == ["mine"]
+        _assert_only_the_library_is_in(folder)
+    finally:
+        os.chmod(parent, 0o700)
+
+
+def test_a_folder_on_the_same_drive_is_still_unpacked_beside_it(temp_root):
+    """A restore that is killed leaves its staging folder. Beside the destination it
+    does not stop the next try; inside, the folder would no longer be empty."""
+    existing = os.path.join(temp_root, "empty-folder")
+    os.makedirs(existing)
+    for folder in (existing, os.path.join(temp_root, "not-made-yet")):
+        scratch = restore_module.restore_scratch(folder)
+        try:
+            assert os.path.dirname(scratch) == temp_root
+        finally:
+            restore_module.remove_scratch(scratch)
+
+
+def test_a_restore_that_fails_leaves_an_empty_drive_empty(
+    temp_root, capsys, monkeypatch, empty_drive
+):
+    source = _install(temp_root, "drive-withdrawn")
+    archive = os.path.join(temp_root, "drive-withdrawn.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    drive = empty_drive(os.path.join(temp_root, "drive-withdrawn-to"))
+
+    def refuse(hub_copy, plan):
+        assert VAULT_FILENAME in os.listdir(drive), "nothing was published yet"
+        raise RestoreError("test-hub-refused")
+
+    monkeypatch.setattr(restore_module, "_point_hub_at", refuse)
+    assert _restore(source, archive, drive) == 1
+    assert "test-hub-refused" in capsys.readouterr().err
+    assert os.listdir(drive) == []
+
+
+def test_an_empty_drive_of_another_user_stays_empty(
+    temp_root, capsys, monkeypatch, empty_drive
+):
+    """Open to everyone but not this user's: its mode cannot be made private."""
+    source = _install(temp_root, "drive-of-another")
+    archive = os.path.join(temp_root, "drive-of-another.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    drive = empty_drive(os.path.join(temp_root, "drive-of-another-to"))
+    real_chmod = os.chmod
+
+    def chmod(path, mode, *args, **kwargs):
+        if path == drive:
+            raise PermissionError(errno.EPERM, "Operation not permitted", drive)
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    assert _restore(source, archive, drive) == 1
+    assert "Operation not permitted" in capsys.readouterr().err
+    assert os.listdir(drive) == []
+
+
+def test_a_file_put_on_the_drive_meanwhile_stops_the_restore_and_stays(
+    temp_root, capsys, monkeypatch, empty_drive
+):
+    """Only the restore's own staging folder is overlooked in the second check."""
+    source = _install(temp_root, "drive-in-use")
+    archive = os.path.join(temp_root, "drive-in-use.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    drive = empty_drive(os.path.join(temp_root, "drive-in-use-to"))
+    extract = restore_module._extract
+
+    def extract_while_someone_copies(archive, scratch):
+        count = extract(archive, scratch)
+        with open(os.path.join(drive, "keep-me.txt"), "w") as handle:
+            handle.write("not yours")
+        return count
+
+    monkeypatch.setattr(restore_module, "_extract", extract_while_someone_copies)
+    assert _restore(source, archive, drive) == 1
+    assert "already has contents, such as keep-me.txt" in capsys.readouterr().err
+    assert os.listdir(drive) == ["keep-me.txt"]
+
+
 def test_a_config_write_cut_short_leaves_no_half_written_config(
     temp_root, capsys, monkeypatch
 ):

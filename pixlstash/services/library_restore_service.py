@@ -436,8 +436,12 @@ def _require_extracted_members(scratch: str, archive: str) -> None:
             )
 
 
-def _require_empty_destination(folder: str) -> None:
-    """Refuse anything that would put the restored library on top of something."""
+def _require_empty_destination(folder: str, scratch: Optional[str] = None) -> None:
+    """Refuse anything that would put the restored library on top of something.
+
+    *scratch* is this restore's own staging folder, which may be inside *folder*
+    (:func:`_staging_parent`) and does not count.
+    """
     if os.path.islink(folder):
         raise RestoreError(
             f"Refusing to restore through symlink {folder}. Name a new folder."
@@ -446,9 +450,13 @@ def _require_empty_destination(folder: str) -> None:
         return
     if not os.path.isdir(folder):
         raise RestoreError(f"{folder} already exists and is not a folder.")
-    if os.listdir(folder):
+    contents = sorted(
+        entry for entry in os.listdir(folder) if os.path.join(folder, entry) != scratch
+    )
+    if contents:
         raise RestoreError(
-            f"{folder} already has contents. Restore names a NEW folder so that "
+            f"{folder} already has contents, such as {contents[0]}. Restore names a "
+            "NEW folder so that "
             "nothing can be overwritten; pick a path that does not exist yet."
         )
 
@@ -647,13 +655,14 @@ def _space_warning(archive: str, folder: str) -> Optional[str]:
     on, which is where the bytes actually go.
     """
     needed, exact = _estimated_extracted_bytes(archive)
-    shortfall = space_shortfall(os.path.dirname(folder) or ".", needed)
+    parent = _staging_parent(folder)
+    shortfall = space_shortfall(parent, needed)
     if shortfall is None:
         return None
     required, free = shortfall
     qualifier = "needs" if exact else "looks like it needs roughly"
     return (
-        f"{os.path.dirname(folder) or '.'} may not have room: this restore "
+        f"{parent} may not have room: this restore "
         f"{qualifier} {human_bytes(required)} including 10% headroom, and only "
         f"{human_bytes(free)} is free."
     )
@@ -945,22 +954,24 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     # Checked again: PixlStash may have started while the prompt waited or the
     # archive unpacked.
     _assert_server_not_running(os.path.join(plan.config_dir, _HUB_NAME))
-    _require_empty_destination(plan.library_folder)
+    _require_empty_destination(plan.library_folder, scratch)
     created_folder = not os.path.isdir(plan.library_folder)
     parent = os.path.dirname(plan.library_folder) or "."
     os.makedirs(parent, exist_ok=True)
     try:
         if created_folder:
             os.replace(staged_library, plan.library_folder)
-        else:
-            # An empty folder the user made themselves: fill it rather than
-            # refusing, since _require_empty_destination has cleared it.
+        # Before a folder the user made themselves is filled: it fails where that
+        # folder is another user's, which then stays empty.
+        os.chmod(plan.library_folder, 0o700)
+        if not created_folder:
+            # Fill it rather than refusing, since _require_empty_destination has
+            # cleared it.
             for entry in os.listdir(staged_library):
                 os.replace(
                     os.path.join(staged_library, entry),
                     os.path.join(plan.library_folder, entry),
                 )
-        os.chmod(plan.library_folder, 0o700)
     except OSError as exc:
         raise RestoreError(
             f"Could not put the restored library at {plan.library_folder}: {exc}. "
@@ -1078,18 +1089,34 @@ def _withdraw_library_folder(folder: str, *, remove_folder: bool) -> None:
         )
 
 
+def _staging_parent(folder: str) -> str:
+    """The folder a restore into *folder* is unpacked in: beside it, or inside it.
+
+    Inside only where beside cannot work: *folder* is a drive of its own, so
+    nothing can be renamed into it, or it lies in a folder this user may not write
+    to. Beside is the better place: a killed restore leaves its staging folder
+    there, and inside it would make the next try find *folder* no longer empty.
+    """
+    parent = os.path.dirname(folder) or "."
+    if os.path.ismount(folder) or (
+        os.path.isdir(folder) and not os.access(parent, os.W_OK)
+    ):
+        return folder
+    return parent
+
+
 def restore_scratch(folder: str) -> str:
     """Create a scratch directory on the destination's own filesystem.
 
     Publication is ``os.replace``, which cannot cross a filesystem, and a
     library is exactly the payload nobody wants copied twice.
     """
-    parent = os.path.dirname(os.path.abspath(os.path.expanduser(folder))) or "."
+    parent = _staging_parent(os.path.abspath(os.path.expanduser(folder)))
     try:
         os.makedirs(parent, exist_ok=True)
         return tempfile.mkdtemp(prefix=".pixlstash-restore-", dir=parent)
     except OSError as exc:
-        raise RestoreError(f"Could not stage a restore beside {parent}: {exc}") from exc
+        raise RestoreError(f"Could not stage a restore in {parent}: {exc}") from exc
 
 
 def remove_scratch(path: Optional[str]) -> None:
