@@ -1319,6 +1319,52 @@ describe("a large selection's tags (#3323)", () => {
     );
   });
 
+  // What the rail has asked for so far: the first pictures' tags, the counts
+  // over all of them, and the rejected tags, one request per picture.
+  const requests = () =>
+    [bulkFetchTags, fetchTagSummary, listTagPredictions].map(
+      (read) => read.mock.calls.length,
+    );
+  let eventKey = 0;
+  async function tagEvents(...pictureIds) {
+    for (const id of pictureIds) {
+      useWsStore().wsTagUpdate = { key: (eventKey += 1), pictureIds: [id] };
+      await flush();
+    }
+    await new Promise((r) => setTimeout(r, 260));
+    await flush();
+  }
+
+  it("a tag event re-reads the rejected tags only for a picture they were read from", async () => {
+    bulkFetchTags.mockClear();
+    fetchTagSummary.mockClear();
+    listTagPredictions.mockClear();
+    await mountTags(ids);
+    expect(requests()).toEqual([1, 1, 100]);
+    // Picture 101 is the first whose rejected tags are not read.
+    await tagEvents(101);
+    expect(requests()).toEqual([2, 2, 100]);
+    // Two events within one settle: the first names picture 100, which is.
+    await tagEvents(100, 101);
+    expect(requests()).toEqual([3, 3, 200]);
+    await tagEvents(101);
+    expect(requests()).toEqual([4, 4, 200]);
+  });
+
+  it("any tag event tries a failed read of the rejected tags again", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      listTagPredictions.mockRejectedValueOnce(new Error("offline"));
+      const wrapper = await mountTags(ids);
+      const note = "Some pictures' rejected tags couldn't be read.";
+      expect(wrapper.text()).toContain(note);
+      await tagEvents(101);
+      expect(wrapper.text()).not.toContain(note);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("selects a part-covered chip on a click rather than add it to thousands", async () => {
     const wrapper = await mountTags(ids);
     expect(chip(wrapper, "night").find(".tip").attributes("data-text")).toBe(

@@ -1766,14 +1766,23 @@ watch(
 // Something changed these pictures' tags: a tagger run, another window, or
 // this window outside the rail (an undo or redo, Ctrl+V on the grid).
 // This window's changes carry its own origin too, so the origin is no guide.
+// The rejected tags are read for the first MAX_TAG_FETCH pictures only, one
+// request each, so a change past them leaves that list as it is.
 let wsTimer = null;
+let rejectedChanged = false;
 watch(
   () => wsStore.wsTagUpdate,
   (update) => {
-    const mine = new Set(pictureIds.value.map(String));
-    if (!(update?.pictureIds || []).some((id) => mine.has(String(id)))) return;
+    const named = new Set((update?.pictureIds || []).map(String));
+    const first = pictureIds.value.findIndex((id) => named.has(String(id)));
+    if (first < 0) return;
+    if (first < MAX_TAG_FETCH) rejectedChanged = true;
     clearTimeout(wsTimer);
-    wsTimer = setTimeout(() => void refreshSelectionTags(), SETTLE_MS);
+    wsTimer = setTimeout(() => {
+      const readRejected = rejectedChanged || predictionReadFailed.value;
+      rejectedChanged = false;
+      void (readRejected ? refreshSelectionTags() : fetchSelectedImageTags());
+    }, SETTLE_MS);
   },
 );
 
