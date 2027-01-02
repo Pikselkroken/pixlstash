@@ -442,11 +442,19 @@ class TestTagShortcuts:
 
     def test_a_key_with_one_tag_is_stored_in_the_shape_older_builds_read(self, server):
         client = _owner(server)
-        client.patch(
+        response = client.patch(
             f"{API}/users/me/config", json={"tag_shortcuts": [["solo"], ["a", "b"]]}
         )
-        rows = server.hub.fetchall("SELECT tags FROM user_tag_shortcut")
-        assert any(json.loads(row["tags"]) == ["solo", ["a", "b"]] for row in rows)
+        assert response.status_code == 200, response.text
+        user_id = server.hub_engine.run_immediate_read_task(
+            lambda session: (
+                session.exec(select(User).where(User.username == "libset")).one().id
+            )
+        )
+        row = server.hub.fetchone(
+            "SELECT tags FROM user_tag_shortcut WHERE user_id = ?", (user_id,)
+        )
+        assert json.loads(row["tags"]) == ["solo", ["a", "b"]]
         client.patch(f"{API}/users/me/config", json={"tag_shortcuts": [[], []]})
 
     @pytest.mark.parametrize(
