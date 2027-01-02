@@ -193,6 +193,9 @@ class PictureImportTask(BaseTask):
         # The planner this import holds, so a renewal reaches the same one.
         self._yield_planner = None
         self._library_lease_release = library_lease_release
+        # New pictures whose files are moved into the library and whose rows
+        # are not saved yet. Emptied once the rows commit.
+        self._unsaved: list[Picture] = []
 
     @property
     def priority(self) -> TaskPriority:
@@ -235,7 +238,7 @@ class PictureImportTask(BaseTask):
     def _run_task(self):
         planner = getattr(self._vault, "_work_planner", None)
         if planner is None:
-            return self._import_staged_files()
+            return self._import_or_remove_unsaved()
         owner = f"import:{self.id}"
         self._yield_planner = planner
         planner.hold(owner, IMPORT_YIELD_LEASE_S)
@@ -245,10 +248,21 @@ class PictureImportTask(BaseTask):
             self._staging_id,
         )
         try:
-            return self._import_staged_files()
+            return self._import_or_remove_unsaved()
         finally:
             planner.release(owner)
             logger.info("import yield: released (owner=%s)", owner)
+
+    def _import_or_remove_unsaved(self):
+        try:
+            return self._import_staged_files()
+        except BaseException:
+            # A file left in the library without its row is indexed by the
+            # library scan as a picture without this import's captions,
+            # project or set.
+            unsaved, self._unsaved = self._unsaved, []
+            import_dedup_service.remove_unsaved_copies(self._db, unsaved)
+            raise
 
     def _renew_yield(self) -> None:
         """Renew this import's hold on the work planner for another lease."""
@@ -433,6 +447,7 @@ class PictureImportTask(BaseTask):
                 if not pending:
                     pending_since = time.monotonic()
                 pending.append((pic, entry["sidecar_folder"]))
+                self._unsaved.append(pic)
                 built_count += 1
                 seen_fingerprints.add(intra_batch_key)
                 self._record_outcome(entry, "new")
@@ -603,6 +618,8 @@ class PictureImportTask(BaseTask):
                         keep_pending=plan.tagger_adds_to_captions,
                     )
             session.commit()
+            # Saved: a failure from here on must not remove their files.
+            self._unsaved = []
             for pic in fresh:
                 session.refresh(pic)
             return [pic.id for pic in batch if pic.id is not None]
