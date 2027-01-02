@@ -3150,6 +3150,53 @@ class Vault:
                 self.notify(EventType.CHANGED_PICTURES, picture_ids)
                 self.notify(EventType.PICTURE_IMPORTED, picture_ids)
 
+    def resolve_pending_people_with_faces(self, picture_ids: list[int]) -> int:
+        """Name a face for each picture that waits for a person but has its faces.
+
+        A person given to a picture through ``Picture.pending_character_id`` is
+        resolved by ``FaceExtractionTask``'s completion hook, but only for the
+        pictures it just extracted. A folder mapping that commits after the
+        extraction, or a redo of an assignment, would otherwise leave the
+        picture waiting for good. Pictures whose extraction has not run are left
+        alone on purpose: the resolver treats "no face rows" as "extraction
+        found nothing" and would discard the pending id.
+
+        Returns:
+            How many pictures were handed to the resolver.
+        """
+        if not picture_ids:
+            return 0
+
+        def fetch(session: Session) -> list[int]:
+            found: list[int] = []
+            # Chunked: SQLite bounds the number of bound parameters per statement.
+            extracted = select(Face.id).where(Face.picture_id == Picture.id).exists()
+            for chunk in chunked(picture_ids):
+                found.extend(
+                    session.exec(
+                        select(Picture.id).where(
+                            Picture.id.in_(list(chunk)),
+                            Picture.pending_character_id.is_not(None),
+                            extracted,
+                        )
+                    ).all()
+                )
+            return found
+
+        ready = self.db.run_task(fetch)
+        if ready:
+            logger.info(
+                "%d picture(s) had their faces before their person was assigned; "
+                "assigning now",
+                len(ready),
+            )
+            # Waited for, so the caller answers with the person on their faces.
+            # `_notify_if_assigned` logs a failed write.
+            concurrent.futures.wait(
+                [self._process_pending_character_assignments(ready)]
+            )
+        return len(ready)
+
     def _process_pending_character_assignments(self, picture_ids: list[int]) -> Future:
         """Honour deferred face-to-character assignments after face extraction runs.
 

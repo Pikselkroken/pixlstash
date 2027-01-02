@@ -2869,12 +2869,14 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
 def _keep_later_memberships(
     session: Session, state: dict[str, dict], replaced: dict[str, dict]
 ) -> dict[str, dict]:
-    """Return *state* with the tags, sets and projects added or removed since.
+    """Return *state* with the tags, sets, projects and people changed since kept.
 
     These facets are recorded as whole lists, but a tagger run, a caption-file
     sync or a picture joining a stack changes them without an operation.
     Writing the recorded list back would drop what those added, so a restore
-    reverses only the difference between the two recorded sides.
+    reverses only the difference between the two recorded sides. The people on
+    faces are recorded whole too: only the faces that differ between the two
+    sides are written back.
 
     The pending-tagging sentinel is not put back once the picture has tags
     written since: it has been tagged, or waits under a newer sentinel.
@@ -2922,9 +2924,63 @@ def _keep_later_memberships(
                 added = {tag for tag in added if not is_tag_sentinel(tag)}
             result = (current - (left - wanted)) | added
             facets[facet] = sorted(result)
+    for picture_id, facets in kept.items():
+        people = facets.get(FACET_CHARACTERS)
+        left = (replaced.get(picture_id) or {}).get(FACET_CHARACTERS)
+        if isinstance(people, dict) and isinstance(left, dict):
+            facets[FACET_CHARACTERS] = {
+                face_id: person
+                for face_id, person in people.items()
+                if face_id not in left or left[face_id] != person
+            }
+    _take_back_waited_for_people(session, kept, replaced)
     _keep_later_tag_sources(session, kept, replaced)
     _settle_main_projects(session, state, kept)
     return kept
+
+
+def _take_back_waited_for_people(
+    session: Session, kept: dict[str, dict], replaced: dict[str, dict]
+) -> None:
+    """Take a person off the faces found after the picture started to wait for them.
+
+    A person put on a picture whose faces are not read yet is recorded as
+    ``pending_character_id`` alone. Face detection then names a face without an
+    operation, so neither recorded side knows that face. A second face that
+    ``SourceFaceLikenessTask`` gave the same person is cleared too, because
+    nothing records which of the two the picture's wait named.
+
+    Args:
+        session: Pre-opened DB session.
+        kept: The state being restored; such a face is added to it as naming
+            nobody.
+        replaced: The same operations' other side, which the restore takes away.
+    """
+    waited_for = {
+        picture_id: replaced[picture_id][FACET_PENDING_CHARACTER_ID]
+        for picture_id in kept
+        if (replaced.get(picture_id) or {}).get(FACET_PENDING_CHARACTER_ID) is not None
+    }
+    if not waited_for:
+        return
+    scope = scope_id_subquery(
+        session,
+        [int(picture_id) for picture_id in waited_for],
+        name="_pixlstash_restored_waiting_ids",
+    )
+    for face_id, owner, person in session.exec(
+        select(Face.id, Face.picture_id, Face.character_id).where(
+            Face.picture_id.in_(scope), Face.character_id.is_not(None)
+        )
+    ).all():
+        picture_id = str(int(owner))
+        recorded = replaced[picture_id].get(FACET_CHARACTERS) or {}
+        if person == waited_for[picture_id] and str(face_id) not in recorded:
+            facets = kept[picture_id]
+            facets[FACET_CHARACTERS] = {
+                **(facets.get(FACET_CHARACTERS) or {}),
+                str(face_id): None,
+            }
 
 
 def _keep_later_tag_sources(
@@ -3708,6 +3764,10 @@ def operation_pictures(vault: "Vault", operation_id: int) -> Optional[dict]:
 def _finish(
     vault: "Vault", members, touched, facets, lifecycle, origin_client_id
 ) -> dict:
+    if FACET_PENDING_CHARACTER_ID in facets:
+        # Face detection names a waiting person only as it finds the faces, so
+        # a picture that has its faces by now would wait for good.
+        vault.resolve_pending_people_with_faces(touched)
     _emit(vault, touched, set(facets), origin_client_id, lifecycle)
     # A restore of a non-picture operation (a tag-group move) announces no
     # picture, so no event clears the stats cache, yet a stats query narrowed

@@ -7937,7 +7937,7 @@ Instead of teaching each mutating endpoint how to invert itself, the log snapsho
 - The stored payload is exactly the `{before, after}` shape the roadmap specifies for the audit log, so the feed needs no second representation.
 - Restoring is idempotent: applying a state twice is a no-op, so a retried undo cannot corrupt anything.
 
-**Tags, sets and projects are restored as a difference.** The log stores these as whole lists, but the tagger, *Retag*, a caption-file sync and a picture joining a stack change them without an operation. `_restore` therefore passes both recorded sides through `_keep_later_memberships`, which takes away only what the operation added and puts back only what it removed; anything written since stays. With nothing written in between, the result is the recorded list. The smart-set marks (`smart_sets`) are the exception: each mark belongs to one set, so `_apply_smart_sets` writes the recorded mark for every set the operation changed, whatever was written since, and leaves the other smart sets alone. Who added a tag (`tag_sources`) is put back the same way, so a tag written since keeps its source (`_keep_later_tag_sources`). The pending-tagging sentinel is not put back on a picture that has tags written since, because the tagger has already seen it. If the recorded main project is not one the picture ends up in, the lowest project it is in is used, or none when it is in none (`_settle_main_projects`).
+**Tags, sets and projects are restored as a difference.** The log stores these as whole lists, but the tagger, *Retag*, a caption-file sync and a picture joining a stack change them without an operation. `_restore` therefore passes both recorded sides through `_keep_later_memberships`, which takes away only what the operation added and puts back only what it removed; anything written since stays. With nothing written in between, the result is the recorded list. The smart-set marks (`smart_sets`) are the exception: each mark belongs to one set, so `_apply_smart_sets` writes the recorded mark for every set the operation changed, whatever was written since, and leaves the other smart sets alone. Who added a tag (`tag_sources`) is put back the same way, so a tag written since keeps its source (`_keep_later_tag_sources`). The people on faces are recorded for the whole picture, and only the faces the operation changed are written back, so a person linked to another face since stays. A person put on a picture whose faces were not read yet is recorded as `pending_character_id` alone; undo also takes them off the face that detection gave them since (`_take_back_waited_for_people`). The pending-tagging sentinel is not put back on a picture that has tags written since, because the tagger has already seen it. If the recorded main project is not one the picture ends up in, the lowest project it is in is used, or none when it is in none (`_settle_main_projects`).
 
 **Reversible facets** (the DAM 1.2 metadata scope, `FACETS` in [services/operation_log_service.py](../pixlstash/services/operation_log_service.py)): tags, who added each tag (`tag_sources`, a sparse `{tag: source}` map; an operation without it restores tags with no source), the tag-prediction rows and their human-label ledger (see §21.2), description/caption, score (rating), picture-set membership and, for smart sets, who owns each row (`smart_sets`: per changed smart set, a rule row, an owner row, taken out (`smart.removed`) or out; the locked-set guard covers a change to any of them), project membership (`PictureProjectMember` + the `Picture.project_id` FK), per-face character assignment + `pending_character_id`, stacking (`stack_id` / `stack_position`, with the stack's name so a dissolved stack can be recreated on undo; symmetrically, a `PictureStack` row a restore empties of its last member is deleted after all states are applied — `_delete_emptied_stacks` — never leaving an orphaned empty row, while a stack that still has members, e.g. a picture outside the restored operations, is kept), the scrapheap soft-delete state (`deleted` + `deleted_at`, see §21.1), and the EXIF **orientation** (see §21.5).
 
@@ -10183,7 +10183,7 @@ new code here to do it.
 **A mapping that sets a person on a picture whose faces already exist resolves
 it after its commit**, because extraction resolves a pending person only for the
 pictures it has just extracted. Both passes (`apply_mapping`,
-`apply_local_mapping`) call `resolve_pending_people_with_faces(server,
+`apply_local_mapping`) call `Vault.resolve_pending_people_with_faces(
 picture_ids)`, which hands those of their pictures that hold a
 `pending_character_id` and at least one face row to
 `Vault._process_pending_character_assignments`, after `run_task` returns; a
@@ -10191,9 +10191,8 @@ picture with no face row is left for extraction. The resolver gives the person
 the face that names nobody where the picture's source shows them (a same-size
 edit), else the largest face that names nobody: a face naming someone else is never taken,
 and a picture with a face already naming the person is left as it is. An undo
-or redo restores `pending_character_id` as recorded and leaves it pending: a
-face named after its commit would be in neither state of the operation, so no
-undo could take it back. A duplicate merge's metadata union names the face
+or redo that sets `pending_character_id` back calls it too, so the picture does
+not wait for a detection that has already run. A duplicate merge's metadata union names the face
 itself, inside the verdict's transaction, so that the operation records it.
 
 #### Nearest-ancestor-wins, tags are not exclusive

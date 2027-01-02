@@ -3799,6 +3799,46 @@ def test_undo_and_redo_keep_the_sets_and_projects_joined_since(client, server):
     assert server.vault.db.run_task(memberships) == (sets, projects, projects[0])
 
 
+def test_undo_and_redo_keep_the_person_another_face_got_since(client, server):
+    """PixlStash links people to faces by itself too, without an operation, so
+    undoing an assignment writes back only the face that assignment changed."""
+    picture_id = _upload(client)
+
+    def add_faces(session):
+        faces = [
+            Face(picture_id=picture_id, frame_index=0, face_index=index)
+            for index in range(2)
+        ]
+        session.add_all(faces)
+        session.commit()
+        return [face.id for face in faces]
+
+    face_ids = server.vault.db.run_task(add_faces)
+    first, later = (
+        client.post(f"{API}/characters", json={"name": name}).json()["character"]["id"]
+        for name in ("Undo first", "Undo later")
+    )
+    resp = client.post(
+        f"{API}/characters/{first}/faces",
+        json={"face_assignments": [{"picture_id": picture_id, "face_id": face_ids[0]}]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    def link_later(session):
+        session.get(Face, face_ids[1]).character_id = later
+        session.commit()
+
+    def people(session):
+        return [session.get(Face, face_id).character_id for face_id in face_ids]
+
+    server.vault.db.run_task(link_later)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(people) == [None, later]
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert server.vault.db.run_task(people) == [first, later]
+
+
 def test_undo_leaves_no_main_project_the_picture_has_left(client, server):
     """Editing a set's projects moves its pictures without an operation, so an
     undo must not point the main project at one the picture is no longer in."""
