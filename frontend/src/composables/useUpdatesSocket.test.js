@@ -88,7 +88,10 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 import { useWsStore } from "../stores/useWsStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useGridStore } from "../stores/useGridStore";
+import { useFilterStore } from "../stores/useFilterStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
+import { useSortStore } from "../stores/useSortStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
@@ -101,6 +104,7 @@ import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { useFilterListsStore } from "../stores/useFilterListsStore";
+import { useSearchStore } from "../stores/useSearchStore";
 // The real ones: the apiClient mock below spreads `importOriginal`, so a test
 // can drive an actual session transition rather than a stand-in for one.
 import {
@@ -1367,6 +1371,115 @@ describe("useUpdatesSocket: pictures were rated (#3826)", () => {
     receive(rated({ change_kind: "removed" }));
     receive(rated({ fields: ["detections"] }));
     expect(wsStore.wsRatingUpdate.key).toBe(0);
+  });
+});
+
+describe("useUpdatesSocket: which views a rating or a face can change", () => {
+  it.each([
+    ["sorted by rating", () => (useSortStore().selectedSort = "SCORE")],
+    ["from two stars up", () => (useFilterStore().minScoreFilter = 2)],
+    ["only unrated", () => (useFilterStore().unscoredOnlyFilter = true)],
+    ["only favourites", () => (useFilterStore().favouriteOnlyFilter = true)],
+    ["without a person", () => (useFilterStore().noCharacterFilter = true)],
+  ])("%s", (_name, arrange) => {
+    connect();
+    useSortStore().selectedSort = "DATE";
+    expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(false);
+    arrange();
+    expect(realtimeDeps.viewReadsRatingOrFaces()).toBe(true);
+  });
+});
+
+describe("useUpdatesSocket: a description edited under a text search", () => {
+  const otherWindow = {
+    type: "descriptions_changed",
+    picture_ids: [5, 9],
+    source: "ui",
+    origin_client_id: "another-window",
+  };
+  const search = (query) => (useSearchStore().searchQuery = query);
+
+  it("offers a refresh when another window edits it", () => {
+    connect();
+    search("red bicycle");
+    receive(otherWindow);
+    expect(useWsStore().sortChangedExternalIds).toEqual([5, 9]);
+  });
+
+  it("offers none without a search, for this window's edit or for background work", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(otherWindow);
+    search("red bicycle");
+    receive({ ...otherWindow, origin_client_id: wsStore.clientId });
+    receive({ ...otherWindow, origin_client_id: null, source: "external" });
+    expect(wsStore.wsDescriptionUpdate.key).toBe(3);
+    expect(wsStore.sortChangedExternalIds).toEqual([]);
+  });
+
+  it("waits for an open lightbox to close", () => {
+    const markLightboxDeferredRefresh = vi.fn();
+    connect({
+      gridContainer: ref({
+        isLightboxOpen: () => true,
+        markLightboxDeferredRefresh,
+      }),
+    });
+    search("red bicycle");
+    receive(otherWindow);
+    expect(markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
+  });
+});
+
+describe("useUpdatesSocket: which views pick pictures by set or project", () => {
+  const openProject = () => (useProjectStore().projectViewMode = "project");
+  it.each([
+    ["a set", ["set_ids"], () => (useSelectionStore().selectedSet = 4)],
+    [
+      "several sets",
+      ["set_ids"],
+      () => (useSelectionStore().selectedSetIds = [4, 5]),
+    ],
+    [
+      "Unassigned",
+      ["set_ids"],
+      () => (useSelectionStore().selectedCharacter = "UNASSIGNED"),
+    ],
+    ["in no set", ["set_ids"], () => (useFilterStore().noSetFilter = true)],
+    [
+      "the Inbox",
+      ["set_ids"],
+      () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
+    ],
+    ["a project", ["project_ids"], openProject],
+    [
+      "a person",
+      ["character_ids"],
+      () => (useSelectionStore().selectedCharacterIds = [7]),
+    ],
+  ])("%s", (_name, fields, arrange) => {
+    connect();
+    expect(realtimeDeps.viewSelectsOnMembership(fields)).toBe(false);
+    arrange();
+    expect(realtimeDeps.viewSelectsOnMembership(fields)).toBe(true);
+    const other = fields[0] === "set_ids" ? "project_ids" : "set_ids";
+    expect(realtimeDeps.viewSelectsOnMembership([other])).toBe(false);
+  });
+
+  it.each([
+    [
+      "Unassigned",
+      () => (useSelectionStore().selectedCharacter = "UNASSIGNED"),
+    ],
+    [
+      "the Inbox",
+      () => (useSelectionStore().selectedFolderFilter = { inbox: true }),
+    ],
+  ])("%s also leaves out a picture given to a person", (_name, arrange) => {
+    connect();
+    arrange();
+    expect(realtimeDeps.viewSelectsOnMembership(["character_ids"])).toBe(true);
   });
 });
 

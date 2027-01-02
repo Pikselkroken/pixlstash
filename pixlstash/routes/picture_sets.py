@@ -363,7 +363,9 @@ def create_router(server) -> APIRouter:
         """Name the pictures whose sets changed.
 
         A card's set tabs read ``set_ids``, a listing-only value that the
-        blanket ``updated`` event does not lead the grid to re-read.
+        blanket ``updated`` event does not lead the grid to re-read. No source
+        is named, so a change without a client id, such as a script's, counts
+        as external and moves no cards in an open window.
         """
         if not picture_ids:
             return
@@ -371,7 +373,6 @@ def create_router(server) -> APIRouter:
             EventType.CHANGED_PICTURES,
             {
                 "picture_ids": list(picture_ids),
-                "source": "ui",
                 "origin_client_id": origin_client_id,
                 "change_kind": "updated",
                 "fields": ["set_ids"],

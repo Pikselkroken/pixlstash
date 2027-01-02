@@ -54,6 +54,9 @@ function makeHarness(overrides = {}) {
     grid,
     wsStore,
     pictureChangeAffectsView,
+    viewReadsRatingOrFaces: () => overrides.readsRating === true,
+    viewSelectsOnMembership: (fields) =>
+      fields.some((field) => overrides.selectsOn?.includes(field)),
     getSelectedSort: () => selectedSort.value,
     logger: { warn: vi.fn() },
     reload,
@@ -151,6 +154,37 @@ describe("useGridRealtimeSync decision table", () => {
     expect(h.grid.refreshGridImage).toHaveBeenCalledWith(3);
     expect(h.grid.refreshGridImage).toHaveBeenCalledWith(4);
   });
+
+  // A rating or a heart names no field, and the card refresh moves no card.
+  it.each([
+    ["reads ratings", { readsRating: true }, true, false],
+    ["does not read ratings", {}, false, false],
+    [
+      "reads ratings behind an open lightbox",
+      { readsRating: true, lightboxOpen: true },
+      false,
+      true,
+    ],
+  ])(
+    "foreign-ui rating in a view that %s",
+    (_name, overrides, offersRefresh, deferred) => {
+      h = makeHarness(overrides);
+      h.sync.handleMessage({
+        type: "pictures_changed",
+        source: "ui",
+        origin_client_id: OTHER_ID,
+        picture_ids: [3],
+        change_kind: "updated",
+      });
+      expect(h.grid.refreshGridImage).toHaveBeenCalledWith(3);
+      expect(h.wsStore.addSortChangedExternalIds.mock.calls).toEqual(
+        offersRefresh ? [[[3]]] : [],
+      );
+      expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(
+        deferred ? 1 : 0,
+      );
+    },
+  );
 
   it("foreign-ui updated with sort-field change -> reposition", () => {
     h.selectedSort.value = "SMART_SCORE";
@@ -626,6 +660,63 @@ describe("useGridRealtimeSync: set-membership updates (set_ids)", () => {
     expect(h.grid.refreshSetIds).toHaveBeenCalledWith([3, 4]);
     expect(h.grid.refreshGridImage).not.toHaveBeenCalled();
   });
+
+  const moved = (extra) => ({
+    type: "pictures_changed",
+    source: "ui",
+    origin_client_id: OTHER_ID,
+    picture_ids: [3, 4],
+    change_kind: "updated",
+    fields: ["set_ids"],
+    ...extra,
+  });
+
+  it.each([
+    ["set", "set_ids", ["set_ids"]],
+    ["project", "project_ids", ["project_ids"]],
+    ["project, named with the sets", "project_ids", ["set_ids", "project_ids"]],
+    ["person", "character_ids", ["set_ids", "project_ids", "character_ids"]],
+  ])("another window's change re-reads an open %s view", (_name, on, fields) => {
+    const h = makeHarness({ selectsOn: [on] });
+    const res = h.sync.handleMessage(moved({ fields }));
+    expect(res).toEqual({ action: "reload", reason: "foreign-ui-membership" });
+    expect(h.grid.refetchInPlace).toHaveBeenCalledTimes(1);
+    expect(h.reload).not.toHaveBeenCalled();
+  });
+
+  it("this window's own change re-reads the tabs only", () => {
+    const h = makeHarness({ selectsOn: ["set_ids"] });
+    h.sync.handleMessage(moved({ origin_client_id: MY_ID }));
+    expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
+    expect(h.grid.refreshSetIds).toHaveBeenCalledWith([3, 4]);
+  });
+
+  it.each([
+    ["offers a refresh in an open set", ["set_ids"], [[[3, 4]]]],
+    ["re-reads the tabs only elsewhere", ["project_ids"], []],
+  ])("a script's change %s", (_name, selectsOn, offered) => {
+    const h = makeHarness({ selectsOn });
+    h.sync.handleMessage(moved({ source: "external", origin_client_id: null }));
+    expect(h.wsStore.addSortChangedExternalIds.mock.calls).toEqual(offered);
+    expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
+    expect(h.grid.refreshSetIds).toHaveBeenCalledWith([3, 4]);
+  });
+
+  it.each(["ui", "external"])("waits under the lightbox (%s)", (source) => {
+    const h = makeHarness({ selectsOn: ["set_ids"], lightboxOpen: true });
+    const res = h.sync.handleMessage(moved({ source }));
+    expect(res.action).toBe("deferred");
+    expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
+    expect(h.wsStore.addSortChangedExternalIds).not.toHaveBeenCalled();
+    expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalled();
+  });
+
+  it("a project or person change alone draws nothing on a card", () => {
+    const h = makeHarness({ selectsOn: ["set_ids"] });
+    h.sync.handleMessage(moved({ fields: ["project_ids", "character_ids"] }));
+    expect(h.grid.refreshSetIds).not.toHaveBeenCalled();
+    expect(h.grid.refetchInPlace).not.toHaveBeenCalled();
+  });
 });
 
 // A stack made, merged or unstacked by the stacks routes. Cards have to fold
@@ -1015,6 +1106,8 @@ function makeCoalescingHarness(overrides = {}) {
     grid,
     wsStore,
     pictureChangeAffectsView,
+    viewReadsRatingOrFaces: () => false,
+    viewSelectsOnMembership: () => false,
     getSelectedSort: () => selectedSort.value,
     logger: { warn: vi.fn() },
     reload,

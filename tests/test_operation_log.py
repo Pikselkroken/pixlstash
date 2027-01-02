@@ -26,6 +26,7 @@ Covers the three things the design rests on:
    redo and the undo state do not grow with the length of the history.
 """
 
+import asyncio
 import gc
 import io
 import json
@@ -997,6 +998,39 @@ def test_set_membership_undo_and_redo_announce_set_ids(monkeypatch, client, serv
         assert resp.status_code == 200, resp.text
         seen[path] = list(announced)
     assert seen == {path: [([picture_id], "tab-1")] for path in seen}
+
+
+def test_project_change_undo_and_redo_announce_project_ids(monkeypatch, client, server):
+    """Joining a project, its undo and its redo each name ``project_ids``.
+
+    Another window showing that project gains or loses the picture, and the
+    plain ``updated`` event beside it only refreshes cards already on screen.
+    """
+    picture_id = _upload(client)
+    project_id = client.post(f"{API}/projects", json={"name": "Shown"}).json()["id"]
+    announced: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["project_ids"]:
+            announced.append((data["picture_ids"], data["origin_client_id"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    headers = {"X-Client-Id": "tab-1"}
+    for method, path, body in (
+        (
+            "PATCH",
+            "pictures/project",
+            {"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        ),
+        ("POST", "operations/undo", None),
+        ("POST", "operations/redo", None),
+    ):
+        announced.clear()
+        resp = client.request(method, f"{API}/{path}", json=body, headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert announced == [([picture_id], "tab-1")], path
 
 
 def test_record_failure_rolls_back_set_membership(monkeypatch, client, server):
@@ -2336,6 +2370,101 @@ def test_undo_refuses_to_change_the_members_of_a_set_locked_since(client, server
     lock(False)
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert server.vault.db.run_task(members) == sorted([keep, removed])
+
+
+# ---------------------------------------------------------------------------
+# Live-update source of an edit
+# ---------------------------------------------------------------------------
+
+
+class _CaptureWS:
+    """An owner WebSocket stand-in that records the frames it is sent."""
+
+    def __init__(self):
+        self.received = []
+
+    async def send_json(self, payload):
+        self.received.append(payload)
+
+
+def _edit_frames(monkeypatch, client, server, headers):
+    """The wire frames an owner socket gets for a rating, a heart and a tag.
+
+    The vault's events are captured as the routes raise them, then sent
+    through the real broadcaster to one owner socket, so the result is the
+    frame another window reads, envelope included.
+    """
+    picture_id = _upload(client)
+    emitted: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        # Only the route's own announcements: background rescores carry no
+        # ``change_kind`` and may land at any moment.
+        if isinstance(data, dict) and "change_kind" in data:
+            emitted.append((event_type, data))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+
+    rate = client.patch(
+        f"{API}/pictures/{picture_id}", json={"score": 4}, headers=headers
+    )
+    assert rate.status_code == 200, rate.text
+    heart = client.post(
+        f"{API}/pictures/favourite",
+        json={"picture_ids": [picture_id], "favourite": True},
+        headers=headers,
+    )
+    assert heart.status_code == 200, heart.text
+    tag = client.post(
+        f"{API}/pictures/{picture_id}/tags", json={"tag": "sunset"}, headers=headers
+    )
+    assert tag.status_code == 200, tag.text
+
+    ws = _CaptureWS()
+    with server._ws_clients_lock:
+        saved = list(server._ws_clients)
+        server._ws_clients = [{"ws": ws, "filters": {}, "owner": True}]
+    try:
+        for event_type, data in emitted:
+            if picture_id in (data.get("picture_ids") or []):
+                asyncio.run(server._broadcast_ws_event(event_type, data))
+    finally:
+        with server._ws_clients_lock:
+            server._ws_clients = saved
+    wire_types = {frame["type"] for frame in ws.received}
+    assert {"pictures_changed", "tags_changed"} <= wire_types, ws.received
+    return ws.received
+
+
+def test_an_edit_from_another_app_window_reaches_the_rest_as_ui(
+    monkeypatch, client, server
+):
+    """A rating, heart or tag set in a second window updates the others in place.
+
+    The app's frontend sends ``X-Client-Id`` on every change, so the frame
+    carries that window's id. The other windows only refresh the card in place
+    for ``source: "ui"``; ``"external"`` raises the "View changed externally"
+    pill and leaves the tile stale until Refresh.
+    """
+    frames = _edit_frames(
+        monkeypatch, client, server, {"X-Client-Id": "example-lightbox-window"}
+    )
+    for frame in frames:
+        assert frame["origin_client_id"] == "example-lightbox-window", frame
+        assert frame["source"] == "ui", frame
+
+
+def test_an_edit_from_outside_the_app_stays_external(monkeypatch, client, server):
+    """A client that is not the app's frontend sends no ``X-Client-Id``.
+
+    An API script, the MCP server or the ComfyUI node has no window to tell
+    apart, so its edits keep the external treatment.
+    """
+    for frame in _edit_frames(monkeypatch, client, server, {}):
+        assert frame["origin_client_id"] is None, frame
+        assert frame["source"] == "external", frame
 
 
 # ---------------------------------------------------------------------------

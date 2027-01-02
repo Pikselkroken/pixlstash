@@ -243,7 +243,13 @@ class WsBroadcasterMixin:
 
     @staticmethod
     def _source_from(data) -> str:
-        """Coarse origin class for the envelope. Defaults to ``"external"``.
+        """Coarse origin class for the envelope.
+
+        An explicit ``source`` in ``data`` wins. Without one, an event that
+        carries an ``origin_client_id`` is ``"ui"``: only the app's own
+        frontend sends ``X-Client-Id``, so the id marks an owner action made
+        through the app, in whichever window. Anything else is
+        ``"external"``.
 
         Reads from the ``data`` dict ONLY - the broadcaster runs on
         ``self._ws_loop`` (a different thread/task than the request), so the
@@ -255,6 +261,8 @@ class WsBroadcasterMixin:
                 return "ui"
             if source in ("ui", "external"):
                 return source
+            if WsBroadcasterMixin._origin_from(data):
+                return "ui"
         return "external"
 
     @staticmethod

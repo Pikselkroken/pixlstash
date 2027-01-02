@@ -53,6 +53,7 @@ import json
 import os
 import tempfile
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1486,6 +1487,38 @@ def test_unstack_dissolves_the_stack_and_is_undoable_in_one_step():
         assert _stack_state(server, picture_ids) == before
     finally:
         _teardown(temp_dir, server)
+
+
+@pytest.mark.parametrize("change", ["split_stranded", "unstack"])
+def test_splitting_or_unstacking_tells_other_windows_the_stacks_moved(change):
+    """Without ``stack_id`` another window keeps the old stack on the screen."""
+    notifications = []
+
+    class FakeDatabase:
+        def run_task(self, func, *args, **kwargs):
+            assert func is getattr(mixed_stack_service, f"{change}_in_session")
+            return {"stack_id": 7, "event_picture_ids": [3, 1]}
+
+    vault = SimpleNamespace(
+        db=FakeDatabase(),
+        notify=lambda event_type, payload: notifications.append(payload),
+    )
+
+    result = getattr(mixed_stack_service, change)(
+        vault, 7, source="ui", origin_client_id="tab-1"
+    )
+
+    assert result == {"stack_id": 7}
+    envelope = {
+        "picture_ids": [1, 3],
+        "origin_client_id": "tab-1",
+        "change_kind": "updated",
+        "source": "ui",
+    }
+    assert notifications == [
+        envelope,
+        {**envelope, "fields": ["stack_count", "stack_id"]},
+    ]
 
 
 def test_unstack_of_a_stack_with_no_live_members_is_a_400():

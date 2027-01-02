@@ -12,8 +12,10 @@ import { useWsStore } from "../stores/useWsStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
+import { useProjectStore } from "../stores/useProjectStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import { useSearchStore } from "../stores/useSearchStore";
+import { UNASSIGNED_PICTURES_ID } from "../stores/useViewStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
 import { useDedupStore } from "../stores/useDedupStore";
@@ -184,6 +186,7 @@ export function useUpdatesSocket({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const selectionStore = useSelectionStore();
+  const projectStore = useProjectStore();
   const searchStore = useSearchStore();
   const operationStore = useOperationStore();
   const snapshotsStore = useSnapshotsStore();
@@ -288,6 +291,50 @@ export function useUpdatesSocket({
     return fields.some(pictureChangeFieldAffectsView);
   }
 
+  // True when a rating, a heart or a face changed elsewhere can move a card in
+  // this view, or take one in or out. Those edits name no field.
+  function viewReadsRatingOrFaces() {
+    return (
+      sortStore.selectedSort === "SCORE" ||
+      sortStore.selectedSort === "CHARACTER_LIKENESS" ||
+      filterStore.minScoreFilter != null ||
+      filterStore.maxScoreFilter != null ||
+      filterStore.unscoredOnlyFilter ||
+      filterStore.favouriteOnlyFilter ||
+      filterStore.faceBboxFilter != null ||
+      filterStore.noCharacterFilter
+    );
+  }
+
+  // True when the view picks its pictures by what `fields` names: their sets
+  // (`set_ids`), their projects (`project_ids`) or their people
+  // (`character_ids`). Unassigned and the Inbox leave out every picture that
+  // is in a set or has a person.
+  function viewSelectsOnMembership(fields) {
+    if (
+      fields.includes("project_ids") &&
+      projectStore.projectViewMode === "project"
+    ) {
+      return true;
+    }
+    const inSet = fields.includes("set_ids");
+    const hasPerson = fields.includes("character_ids");
+    if (
+      (inSet || hasPerson) &&
+      (String(selectionStore.selectedCharacter) === UNASSIGNED_PICTURES_ID ||
+        !!selectionStore.selectedFolderFilter?.inbox)
+    ) {
+      return true;
+    }
+    return (
+      (inSet &&
+        (selectionStore.selectedSet != null ||
+          selectionStore.selectedSetIds.length > 0 ||
+          filterStore.noSetFilter)) ||
+      (hasPerson && selectionStore.selectedCharacterIds.length > 0)
+    );
+  }
+
   function sendUpdatesFilters() {
     if (!updatesSocket) return;
     if (updatesSocket.readyState !== WebSocket.OPEN) return;
@@ -361,6 +408,8 @@ export function useUpdatesSocket({
     grid: gridApi,
     wsStore,
     pictureChangeAffectsView,
+    viewReadsRatingOrFaces,
+    viewSelectsOnMembership,
     getSelectedSort: () => sortStore.selectedSort,
     reload: fullGridReload,
     refreshSidebar: (flash) => refreshSidebarPicturesDebounced(flash),
@@ -627,6 +676,15 @@ export function useUpdatesSocket({
           payload.origin_client_id && payload.origin_client_id === wsStore.clientId
         );
         wsStore.wsDescriptionUpdate = { key: nextKey, pictureIds, external };
+        // A text search reads descriptions, so an edit made in another window
+        // can put a picture in or take one out. Background captions stay quiet.
+        if (
+          external &&
+          payload.source === "ui" &&
+          searchStore.isSearchActive
+        ) {
+          offerRefresh(pictureIds);
+        }
       } else if (payload?.type === "plugin_progress") {
         wsStore.wsPluginProgress = {
           key: Date.now(),
@@ -958,6 +1016,17 @@ export function useUpdatesSocket({
   // A Set, so a long pass costs one insert per id rather than a rebuild of
   // everything held so far on every eight-picture batch.
   const heldSortChangedIds = new Set();
+
+  /** Raise the pill, or leave the change to the lightbox's close: no pill
+   *  under an open one, as in useGridRealtimeSync. */
+  function offerRefresh(ids) {
+    if (!ids?.length) return;
+    if (gridApi.isLightboxOpen()) {
+      gridApi.markLightboxDeferredRefresh();
+      return;
+    }
+    wsStore.addSortChangedExternalIds(ids);
+  }
 
   /** Hand whatever is held to the store. Bypasses the hold test on purpose:
    *  the two callers below release BECAUSE the reason to hold has gone (the

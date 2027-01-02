@@ -2053,6 +2053,7 @@ def _notify_pictures_changed(
     picture_ids: list[int],
     origin_client_id: Optional[str],
     source: str,
+    stacks_moved: bool = True,
 ) -> None:
     """Announce a committed verdict on the WS envelope (§15).
 
@@ -2062,32 +2063,25 @@ def _notify_pictures_changed(
     undo/redo wrappers emit after their DB task returns. ``origin_client_id`` /
     ``source`` are the values the handler read from the request and passed down
     explicitly - never a contextvar, which is dead off the request's task.
+    *stacks_moved* is False for a verdict that leaves every stack as it is.
     """
     if not picture_ids:
         return
-    ids = sorted({int(pid) for pid in picture_ids})
-    vault.notify(
-        EventType.CHANGED_PICTURES,
-        {
-            "picture_ids": ids,
-            "origin_client_id": origin_client_id,
-            "change_kind": "updated",
-            "source": source,
-        },
-    )
-    # A stack verdict gives every member the union of the stack's sets, and a
-    # card's set tabs read ``set_ids``, which the event above does not lead the
-    # grid to re-read (#3701).
-    vault.notify(
-        EventType.CHANGED_PICTURES,
-        {
-            "picture_ids": ids,
-            "origin_client_id": origin_client_id,
-            "change_kind": "updated",
-            "fields": ["set_ids"],
-            "source": source,
-        },
-    )
+    envelope = {
+        "picture_ids": sorted({int(pid) for pid in picture_ids}),
+        "origin_client_id": origin_client_id,
+        "change_kind": "updated",
+        "source": source,
+    }
+    vault.notify(EventType.CHANGED_PICTURES, envelope)
+    if not stacks_moved:
+        return
+    # Neither of these is something the event above leads the grid to re-read.
+    # Cards fold into a stack or come out of it, as for the stacks routes
+    # (#3681), and a stack verdict gives every member the union of the stack's
+    # sets, which a card's set tabs show (#3701).
+    for fields in (["stack_count", "stack_id"], ["set_ids"]):
+        vault.notify(EventType.CHANGED_PICTURES, {**envelope, "fields": fields})
 
 
 def apply_stack_verdict(
@@ -2143,7 +2137,9 @@ def apply_keep_separate(
         source,
         origin_client_id,
     )
-    _notify_pictures_changed(vault, result.event_picture_ids, origin_client_id, source)
+    _notify_pictures_changed(
+        vault, result.event_picture_ids, origin_client_id, source, stacks_moved=False
+    )
     return result
 
 
@@ -2238,7 +2234,13 @@ def apply_verdict_batch(
         registry=vault.interactive_rescore_registry,
     )
     event_picture_ids = report.pop("event_picture_ids", [])
-    _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
+    _notify_pictures_changed(
+        vault,
+        event_picture_ids,
+        origin_client_id,
+        source,
+        stacks_moved=any(r["verdict"] == VERDICT_STACKED for r in report["results"]),
+    )
     return report
 
 
@@ -2268,7 +2270,13 @@ def reopen_verdict(
         origin_client_id,
     )
     event_picture_ids = result.pop("event_picture_ids", [])
-    _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
+    _notify_pictures_changed(
+        vault,
+        event_picture_ids,
+        origin_client_id,
+        source,
+        stacks_moved=bool(result["unstacked_picture_ids"]),
+    )
     return result
 
 

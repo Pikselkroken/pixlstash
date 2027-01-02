@@ -150,14 +150,16 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            # A move can change sets; the cards' set tabs read `set_ids`.
+            # A move can change sets, projects and people. The cards' set tabs
+            # read `set_ids`, and an open set, project or person view re-reads
+            # its pictures on these.
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
                 {
                     "picture_ids": applied_ids,
                     "origin_client_id": origin_client_id,
                     "change_kind": "updated",
-                    "fields": ["set_ids"],
+                    "fields": ["set_ids", "project_ids", "character_ids"],
                 },
             )
         return result
