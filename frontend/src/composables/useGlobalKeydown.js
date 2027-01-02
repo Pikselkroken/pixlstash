@@ -70,11 +70,13 @@ export function useGlobalKeydown({
     // operation store's busy-queue happily executed as a queued second step.
     // Ownership is therefore stated here explicitly, on the same DOM signal the
     // lightbox renders (`.lightbox` is v-if'd on open), not on ordering.
-    // `?` is the one key it leaves here: the keyboard help opens over it.
+    // `?` and F1 are the keys it leaves here: the keyboard help opens over it,
+    // and F1 opens the Guide, as the title bar's Guide button beside it does.
     if (
       typeof document !== "undefined" &&
       document.querySelector(".lightbox") != null &&
-      e.key !== "?"
+      e.key !== "?" &&
+      e.key !== "F1"
     ) {
       return;
     }
