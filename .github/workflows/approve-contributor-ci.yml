@@ -14,6 +14,9 @@ name: Approve contributor CI
 # It starts from open PRs, not from the list of waiting runs: that list stops
 # at 1,000 results and holds runs for commits a later push has replaced. Only
 # a PR's current head commit is approved.
+#
+# A PR that changes anything under .github/ is left for the manual click: a fork
+# PR runs its own copy of the workflows, so it could rewrite what CI does.
 
 permissions: {}
 
@@ -80,6 +83,21 @@ jobs:
               --jq '.workflow_runs[] | [.id, (.triggering_actor.login // "" | ascii_downcase)] | @tsv' \
               | awk -F'\t' 'NR==FNR { ok[$1]=1; next } ok[$2] { print $1 }' <(echo "$allowed") -)
             [ -n "$runs" ] || continue
+
+            # Files first, then the PR: a push in between changes the head sha, and
+            # a list cut short (the API stops at 3,000) does not match the count.
+            if ! gh api --paginate "repos/$REPO/pulls/$pr/files?per_page=100" \
+                 --jq '.[] | [.filename, .previous_filename // ""] | @tsv' > files.tsv \
+               || ! current=$(gh api "repos/$REPO/pulls/$pr" --jq '"\(.head.sha) \(.changed_files)"') \
+               || [ "$current" != "$sha $(wc -l < files.tsv)" ]; then
+              echo "::warning::Skipping PR #$pr: could not read its full file list."
+              continue
+            fi
+            if grep -qP '(^|\t)\.github/' files.tsv; then
+              echo "::notice::Skipping PR #$pr: it changes .github/ and needs a manual approval."
+              continue
+            fi
+
             approved=$((approved + 1))
             for run_id in $runs; do
               echo "Approving run $run_id for PR #$pr"

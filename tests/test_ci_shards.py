@@ -328,6 +328,53 @@ def test_privileged_workflow_inventory_is_complete():
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the job runs on Linux only")
+@pytest.mark.parametrize(
+    ("files", "changed_files", "head", "approved"),
+    [
+        ("docs/a.github/x.md\\t\\n", 1, "abc", True),
+        (".github/workflows/ci.yml\\t\\n", 1, "abc", False),
+        ("moved.yml\\t.github/workflows/ci.yml\\n", 1, "abc", False),
+        ("README.md\\t\\n", 2, "abc", False),
+        ("README.md\\t\\n", 1, "pushed-since", False),
+    ],
+    ids=["ordinary", "changes", "renames-out", "list-cut-short", "head-moved"],
+)
+def test_contributor_approval_skips_github_changes(
+    tmp_path, files, changed_files, head, approved
+):
+    """The auto-approval job leaves PRs that touch .github/ to a person."""
+    path = REPO_ROOT / ".github" / "workflows" / "approve-contributor-ci.yml"
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["approve"]
+    gh = tmp_path / "gh"
+    gh.write_text(
+        f"""#!/bin/bash
+case "$*" in
+  "pr list"*) printf '7\\talice\\tabc\\n' ;;
+  *"/approve") echo "$*" >> approvals ;;
+  *"/actions/runs?"*) printf '99\\talice\\n' ;;
+  *"/pulls/7/files"*) printf '{files}' ;;
+  *"/pulls/7 "*) echo "{head} {changed_files}" ;;
+  *) exit 1 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    subprocess.run(
+        ["bash", "-c", job["steps"][0]["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "REPO": "o/r",
+            "ALLOWED": "Alice",
+            "COUNT": "2",
+        },
+        check=True,
+    )
+    assert (tmp_path / "approvals").exists() is approved
+
+
 def test_privileged_workflow_actions_are_immutable():
     """Third-party code in release-capable jobs must use reviewed commits."""
     for path, _workflow, text in _privileged_workflows():
