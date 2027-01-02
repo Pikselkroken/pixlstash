@@ -25,6 +25,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from types import SimpleNamespace
@@ -1425,6 +1426,112 @@ def test_reconcile_on_startup_dead_running_job_finalizes(hub, repo_dir):
     # Dead-process reconcile must not have taken the GPU lease at all.
     assert lease.acquire_count == 0
     assert lease.release_count == 0
+
+
+class _WaitsForTheNetwork:
+    """A rented run whose runner died, and whose machine cannot be destroyed yet."""
+
+    def __init__(self):
+        self.asked = threading.Event()
+        self.network = threading.Event()
+
+    def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
+        return AiToolkitPlugin.handle_for(
+            work_dir, job_id, name, pid, training_folder=training_folder
+        )
+
+    def is_alive(self, handle):
+        return False
+
+    def resume(self, handle):
+        return False
+
+    def reconcile(self, handle):
+        self.asked.set()
+        self.network.wait(5)
+        return TrainingProgress("error", "The machine is gone", 4, 10, "")
+
+
+def _dead_rented_run(hub, tmp_path):
+    """A rented run left running, and a function that starts a service on it."""
+    job_uuid = "dead-rented-uuid-0001"
+    training_runs.create_run(
+        hub,
+        library_uuid=_LIBRARY_UUID,
+        uuid=job_uuid,
+        name="rented",
+        set_id=None,
+        character_id=_CHARACTER_ID,
+        base_model="m",
+        trigger_word="t",
+        trainer="ai-toolkit-vastai",
+    )
+    training_runs.update_run(
+        hub,
+        job_uuid,
+        status="running",
+        pid=999_999_999,
+        training_folder=str(tmp_path / "out"),
+    )
+
+    def start():
+        backend = _WaitsForTheNetwork()
+        service = TrainingService(
+            hub,
+            _LIBRARY_UUID,
+            os.path.dirname(hub.path),
+            request_gpu=StubLease().request,
+            import_run=_RecordingImport(),
+            settle_cover=_no_settle,
+            notify=_CapturingNotify(),
+            config_provider=lambda _trainer: {},
+            dataset_builder=_make_dataset_builder(),
+            backend_factory=lambda name, config: backend,
+        )
+        service.reconcile_on_startup()
+        assert backend.asked.wait(5)
+        return service, backend
+
+    return job_uuid, start
+
+
+def _wait_for_the_leftover(job_uuid):
+    for thread in threading.enumerate():
+        if thread.name == f"TrainingLeftover-{job_uuid[:8]}":
+            thread.join(5)
+
+
+def test_start_up_does_not_wait_for_a_rented_machine_to_be_destroyed(hub, tmp_path):
+    """Without a network that is tried for hours, and PixlStash would not open.
+    The run ends once the machine is gone."""
+    job_uuid, start = _dead_rented_run(hub, tmp_path)
+
+    _service, backend = start()
+    assert _job_status(hub, job_uuid).status == "running"
+
+    backend.network.set()
+    _wait_for_the_leftover(job_uuid)
+    final = _job_status(hub, job_uuid)
+    assert (final.status, final.finished_unwatched) == ("error", 1)
+    assert "The machine is gone" in final.error
+
+
+def test_a_machine_not_destroyed_before_pixlstash_stops_is_asked_for_again(
+    hub, tmp_path
+):
+    """Ended at once, the run would be forgotten and its machine with it."""
+    job_uuid, start = _dead_rented_run(hub, tmp_path)
+
+    service, backend = start()
+    service.stop()
+    backend.network.set()
+    _wait_for_the_leftover(job_uuid)
+    assert _job_status(hub, job_uuid).status == "running"
+
+    _service, again = start()
+    again.network.set()
+    _wait_for_the_leftover(job_uuid)
+    assert _job_status(hub, job_uuid).status == "error"
 
 
 def test_a_polling_run_keeps_its_lease_step_total_and_loss_live(hub, repo_dir):

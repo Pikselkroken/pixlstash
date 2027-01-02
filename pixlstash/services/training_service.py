@@ -953,9 +953,45 @@ class TrainingService:
         if info["status"] != "completed":
             # A completed run left unimported was watched to its end.
             self._update_job(info["uuid"], finished_unwatched=1)
+        if _rented(info):
+            # Its machine is destroyed first, and without a network that is
+            # tried for hours: PixlStash starts meanwhile.
+            threading.Thread(
+                target=self._finish_dead_rented,
+                args=(backend, handle, info),
+                name=f"TrainingLeftover-{info['uuid'][:8]}",
+                daemon=True,
+            ).start()
+            return
         progress = backend.reconcile(handle)
         self._finalize(backend, handle, info, progress)
         self._drop_pending_spec(info["uuid"])
+
+    def _finish_dead_rented(self, backend: TrainerBackend, handle, info: dict) -> None:
+        """End a rented run whose runner died, once its machine is destroyed.
+
+        The run stays unfinished until then, so when PixlStash stops first the
+        next start asks for the machine again.
+
+        Args:
+            backend: The backend of the run.
+            handle: The reconstructed handle.
+            info: Persisted job fields.
+        """
+        try:
+            progress = backend.reconcile(handle)
+            if self._stop.is_set():
+                logger.info(
+                    "Job %s: PixlStash stops; the next start ends the run.",
+                    info["uuid"],
+                )
+                return
+            self._finalize(backend, handle, info, progress)
+            self._drop_pending_spec(info["uuid"])
+        except Exception:
+            logger.exception(
+                "reconcile_on_startup: failed to end rented job %s", info["uuid"]
+            )
 
     def _poll_and_finalize_reattached(
         self, backend: TrainerBackend, handle, info: dict, lease: Lease
