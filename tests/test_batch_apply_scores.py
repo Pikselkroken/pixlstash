@@ -9,12 +9,18 @@ from io import BytesIO
 from sqlalchemy import update
 from sqlmodel import select
 
+from pixlstash.db_models import Tag
 from pixlstash.db_models.picture import Picture
-from pixlstash.scoring import fetch_smart_score_data
+from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.scoring import fetch_smart_score_data, resolve_penalised_tag_weights
 from pixlstash.server import Server
+from pixlstash.tasks import smart_score_task
 from pixlstash.tasks.smart_score_task import SmartScoreTask
-from pixlstash.utils.service.smart_score_invalidation import anchor_set_signature
-from tests.utils import upload_pictures_and_wait
+from pixlstash.utils.service.smart_score_invalidation import (
+    anchor_set_signature,
+    invalidate_on_anchor_change,
+)
+from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
 
 def _png_bytes(seed: int) -> bytes:
@@ -197,7 +203,8 @@ def test_rating_resets_smart_scores_only_when_the_anchor_lists_move():
 
     205 good anchors (200 rated 5, five older ones rated 4) fill the scorer's
     top-200 list, so rating an even older picture 4 crosses the anchor
-    boundary without changing what the scorer learns from.
+    boundary without changing what the scorer learns from. A Smart score
+    batch already in flight must not store scores from the old anchors.
     """
 
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -296,3 +303,178 @@ def test_rating_resets_smart_scores_only_when_the_anchor_lists_move():
             server.vault.db.run_task(seed_smart_scores)
             assert rate(fives[0], 4) is True
             assert server.vault.db.run_task(smart_scores) == {None}
+
+            # A Smart score batch that read the anchors before a rating moved
+            # them stores nothing, so its pictures stay owed; a rating that
+            # leaves the anchors as they were lets the batch store.
+            batch = fives[1:3]
+
+            def score_batch_around(rating):
+                before = server.vault.db.run_immediate_read_task(
+                    SmartScoreTask._fetch_score_data, batch
+                )[4]
+                reset = rating()
+                persisted = server.vault.db.run_task(
+                    SmartScoreTask._persist_scores, dict.fromkeys(batch, 3.0), before
+                )
+                return reset, persisted
+
+            assert score_batch_around(lambda: rate(fives[0], 5)) == (True, [])
+            assert server.vault.db.run_task(smart_scores) == {None}
+            assert score_batch_around(lambda: rate(older, 3)) == (False, batch)
+
+            # One session can commit several resets, as bulk auto-stacking
+            # does once per group: each one counts.
+            def reset_and_commit(session, score):
+                with invalidate_on_anchor_change(session, context="test") as outcome:
+                    session.get(Picture, fives[0]).score = score
+                session.commit()
+                assert outcome["reset"] is True
+
+            def score_batch_between_two_resets(session):
+                reset_and_commit(session, 4)
+                before = SmartScoreTask._fetch_score_data(session, batch)[4]
+                reset_and_commit(session, 5)
+                return SmartScoreTask._persist_scores(
+                    session, dict.fromkeys(batch, 3.0), before
+                )
+
+            assert server.vault.db.run_task(score_batch_between_two_resets) == []
+
+
+def _seed_watermarked_picture(server) -> int:
+    """An unscored picture whose Smart score charges a ``watermark`` flaw."""
+
+    def seed(session):
+        pic = Picture(
+            file_path="watermarked.png",
+            image_embedding=np.random.default_rng(0)
+            .random(512, dtype=np.float32)
+            .tobytes(),
+        )
+        session.add(pic)
+        session.flush()
+        session.add(Tag(picture_id=pic.id, tag="watermark"))
+        session.add(
+            TagPrediction(
+                picture_id=pic.id,
+                tag="watermark",
+                confidence=0.95,
+                model_version="test-v1",
+                status="PENDING",
+                predicted_at=datetime.now(timezone.utc),
+            )
+        )
+        session.commit()
+        return int(pic.id)
+
+    return server.vault.db.run_task(seed)
+
+
+def _score_with_save_mid_batch(server, client, monkeypatch, pic_id, change=None):
+    """Run one Smart score batch over the owed pictures.
+
+    *change* is saved through the settings route after the batch has resolved
+    its settings and before it reads the library. Returns the picture's stored
+    score and the ids still owed afterwards.
+    """
+
+    def resolve_then_save(auth_service):
+        weights = resolve_penalised_tag_weights(auth_service)
+        if change is not None:
+            resp = client.patch("/users/me/config", json=change)
+            assert resp.status_code == 200, resp.text
+        return weights
+
+    monkeypatch.setattr(
+        smart_score_task, "resolve_penalised_tag_weights", resolve_then_save
+    )
+
+    def owed(session):
+        return SmartScoreTask.find_pictures_missing_smart_score(session, 50)
+
+    SmartScoreTask(server.vault, server.vault.db.run_task(owed))._run_task()
+    stored = server.vault.db.run_task(lambda s: s.get(Picture, pic_id).smart_score)
+    return stored, [pic.id for pic in server.vault.db.run_task(owed)]
+
+
+def _forget_smart_score(server, pic_id):
+    def forget(session):
+        session.exec(
+            update(Picture).where(Picture.id == pic_id).values(smart_score=None)
+        )
+        session.commit()
+
+    server.vault.db.run_task(forget)
+
+
+def test_a_weight_change_mid_batch_leaves_the_batch_unstored(monkeypatch):
+    """A batch scored with the old penalised-tag weights stores nothing.
+
+    The change clears stored scores only, so it cannot reach the batch's
+    pictures while they are still unscored.
+    """
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            login_resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert login_resp.status_code == 200
+            quiesce_background_work(server)
+            pic_id = _seed_watermarked_picture(server)
+            light = {"smart_score_penalised_tags": {"watermark": 1}}
+            heavy = {"smart_score_penalised_tags": {"watermark": 5}}
+            assert client.patch("/users/me/config", json=light).status_code == 200
+
+            def score(change=None):
+                return _score_with_save_mid_batch(
+                    server, client, monkeypatch, pic_id, change
+                )
+
+            assert score(heavy) == (None, [pic_id])
+            stored, owed = score()
+            assert stored is not None and owed == []
+
+            # Saving the same weights again clears nothing.
+            _forget_smart_score(server, pic_id)
+            stored, owed = score(heavy)
+            assert stored is not None and owed == []
+
+
+def test_a_tagger_offset_change_mid_batch_leaves_the_batch_unstored(monkeypatch):
+    """A batch scored with the old tagger threshold offset stores nothing."""
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            login_resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert login_resp.status_code == 200
+            quiesce_background_work(server)
+            pic_id = _seed_watermarked_picture(server)
+            raised = {
+                "tagger_settings": {
+                    "plugins": {
+                        "pixlstash_tagger": {"params": {"threshold_offset": 0.15}}
+                    }
+                }
+            }
+
+            def score(change=None):
+                return _score_with_save_mid_batch(
+                    server, client, monkeypatch, pic_id, change
+                )
+
+            assert score(raised) == (None, [pic_id])
+            stored, owed = score()
+            assert stored is not None and owed == []
+
+            # Saving the same offset again clears nothing.
+            _forget_smart_score(server, pic_id)
+            stored, owed = score(raised)
+            assert stored is not None and owed == []
