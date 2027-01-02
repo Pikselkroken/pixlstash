@@ -3538,7 +3538,9 @@ read from the filesystem as it is now — `folder_missing`, `vault_missing`,
 `LibraryFingerprintConflictError` for a readable vault that is another library)
 — the reason, and the attached libraries that pass the same read-only check.
 `app.main` prints what is missing, the likely cause and every way out as
-copy-pasteable commands (`cli_hint`), and for Electron a final
+copy-pasteable commands (`cli_hint` with `server_stopped=True`: in Docker the
+container ends with the server, so they name a one-off `docker compose run`
+container instead of `docker exec`), and for Electron a final
 `PIXLSTASH_LIBRARY_UNAVAILABLE=` JSON line the shell turns into its recovery
 screen (`electron/src/backend/LibraryRecovery.ts`). The ways out:
 

@@ -27,7 +27,7 @@ from pixlstash.hub.bootstrap import (  # noqa: E402
     UnusableVaultError,
     VAULT_RECREATE_ENV,
 )
-from pixlstash.hub.cli_hint import cli_hint  # noqa: E402
+from pixlstash.hub.cli_hint import cli_hint, running_in_docker  # noqa: E402
 from pixlstash.hub.db import HubPermissionError  # noqa: E402
 from pixlstash.startup_permissions import (  # noqa: E402
     PERMISSION_REPAIR_ENV,
@@ -306,7 +306,10 @@ def _format_library_unavailable(exc: LibraryUnavailableError) -> str:
             "not opened."
         ),
     }.get(exc.kind, "")
-    hub = exc.hub_path
+
+    def command(verb: str) -> str:
+        return f"    {cli_hint(verb, exc.hub_path, server_stopped=True)}"
+
     lines = [
         f'PixlStash could not open its library "{library.name}":',
         f"- {exc.reason}",
@@ -317,23 +320,33 @@ def _format_library_unavailable(exc: LibraryUnavailableError) -> str:
         "To carry on, do one of these and start PixlStash again:",
         "- Reconnect the drive, or put the folder back where it was.",
         "- If the library moved, point PixlStash at where it lives now:",
-        f"    {cli_hint(f'libraries relocate {library.id} <folder> --same-library', hub)}",
+        command(f"libraries relocate {library.id} <folder> --same-library"),
     ]
     if exc.alternatives:
         lines.append("- Open another library instead:")
         lines.extend(
-            f"    {cli_hint(f'libraries activate {other.id}', hub)}   ({other.name})"
+            f"{command(f'libraries activate {other.id}')}   ({other.name})"
             for other in exc.alternatives
         )
     lines.extend(
         [
             "- Start a new library, then make it the one that opens:",
-            f"    {cli_hint('libraries create <folder>', hub)}",
-            f"    {cli_hint('libraries activate <name>', hub)}",
+            command("libraries create <folder>"),
+            command("libraries activate <name>"),
             f"  {library.name} can then be forgotten (its files are kept):",
-            f"    {cli_hint(f'libraries detach {library.id}', hub)}",
+            command(f"libraries detach {library.id}"),
         ]
     )
+    if running_in_docker():
+        lines.extend(
+            [
+                "",
+                "Folders are paths inside the container. If you use `docker run` "
+                "instead of Docker Compose, replace `docker compose run --rm "
+                "--entrypoint pixlstash-cli pixlstash` with `docker run --rm "
+                "--entrypoint pixlstash-cli <your -v options> <image>`.",
+            ]
+        )
     return "\n".join(lines)
 
 

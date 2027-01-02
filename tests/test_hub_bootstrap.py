@@ -6,10 +6,12 @@ library 1, and a lost hub costs preferences rather than pictures.
 """
 
 from contextlib import closing
+import gc
 import json
 import logging
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -50,6 +52,7 @@ from pixlstash.database import VaultDatabase
 from pixlstash.db_models import User, UserToken
 from pixlstash.services.portable_identity import PortableIdentityScrubError
 from pixlstash import trusted_sqlite as trusted_sqlite_module
+from pixlstash import cli
 from tests.windows_acl_vectors import (
     AUTHENTICATED_USERS,
     ME,
@@ -1978,6 +1981,34 @@ class TestTheRecoveryReport:
         assert "libraries relocate" in text and "--same-library" in text
         assert "libraries activate" in text
         assert "Nothing was created or changed" in text
+
+    def test_in_docker_the_commands_work_although_the_container_has_stopped(
+        self, hub_with_two, monkeypatch
+    ):
+        """``docker exec`` needs the container that this message is the end of."""
+        hub_path, kept, gone, _uuid = hub_with_two
+        shutil.rmtree(gone)
+        monkeypatch.setenv("PIXLSTASH_IN_DOCKER", "1")
+        monkeypatch.delenv("PIXLSTASH_CLI_COMMAND", raising=False)
+        with pytest.raises(LibraryUnavailableError) as raised:
+            bootstrap_hub(kept, hub_path)
+
+        text = app_module._format_library_unavailable(raised.value)
+
+        one_off = "docker compose run --rm --entrypoint pixlstash-cli pixlstash "
+        commands = [line for line in text.splitlines() if line.startswith("    ")]
+        assert len(commands) == 5
+        assert "docker exec" not in text
+        assert all(line.strip().startswith(one_off) for line in commands)
+
+        # What the one-off container runs acts on this server's own hub. By then
+        # the start that failed has ended and let go of it.
+        del raised
+        gc.collect()
+        activate = next(line for line in commands if "libraries activate" in line)
+        arguments = activate.strip().removeprefix(one_off).removesuffix("(Kept)")
+        assert cli.main(shlex.split(arguments)) == 0
+        assert self._active_path(hub_path) == kept
 
 
 class TestLosingTheHub:

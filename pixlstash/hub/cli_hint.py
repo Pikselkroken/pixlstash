@@ -144,15 +144,23 @@ def _shorten(path: str) -> str:
     return path
 
 
-def cli_hint(verb: str = "libraries list", hub_path: str | None = None) -> str:
+def cli_hint(
+    verb: str = "libraries list",
+    hub_path: str | None = None,
+    server_stopped: bool = False,
+) -> str:
     """Return a copy-pasteable command that runs the library CLI here.
 
     Args:
         verb: The command to show, group included. ``libraries list`` is the
             safe one to put in front of a user who has not read the docs yet.
         hub_path: This deployment's hub, when the caller knows it. Only the
-            bundled Windows desktop runtime needs it - see
-            :func:`desktop_windows_command`.
+            bundled Windows desktop runtime (see
+            :func:`desktop_windows_command`) and the one-off container below
+            need it.
+        server_stopped: The command is read after this process has ended. In
+            Docker its container ends with it, so ``docker exec`` would find
+            nothing to run in and the command names a one-off container.
 
     Returns:
         A single shell command line. Paths are quoted, so a Windows install
@@ -178,6 +186,13 @@ def cli_hint(verb: str = "libraries list", hub_path: str | None = None) -> str:
         return f"{bundled} {verb}"
 
     if running_in_docker():
+        if server_stopped:
+            # The service name is the one docker-compose.yml ships.
+            hub = f"--hub {shlex.quote(hub_path)} " if hub_path else ""
+            return (
+                f"docker compose run --rm --entrypoint {CONSOLE_SCRIPT} pixlstash "
+                f"{hub}{verb}"
+            )
         container = os.environ.get("HOSTNAME") or socket.gethostname()
         return f"docker exec -it {shlex.quote(container)} {CONSOLE_SCRIPT} {verb}"
 
