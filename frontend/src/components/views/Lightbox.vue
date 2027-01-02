@@ -4622,7 +4622,12 @@ function handleKeydown(e) {
     if (!chromeHidden.value) {
       chromeHidden.value = true;
     }
-  } else if (e.key === "s" || e.key === "S") {
+  } else if (
+    (e.key === "s" || e.key === "S") &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
     toggleSidebar();
   } else if (
     (e.key === "i" || e.key === "I") &&
@@ -4655,7 +4660,12 @@ function handleKeydown(e) {
       e.preventDefault();
       void rotateCurrentImage(e.key === "[" ? ROTATE_CCW : ROTATE_CW);
     }
-  } else if (e.key === "t" || e.key === "T") {
+  } else if (
+    (e.key === "t" || e.key === "T") &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
     if (!isReadOnly.value) {
       e.preventDefault();
       beginTagEntry();

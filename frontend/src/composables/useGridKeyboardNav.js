@@ -12,7 +12,7 @@ import { useSearchStore } from "../stores/useSearchStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { FAVOURITE_KEY } from "../stores/useFavouritesStore";
 import { useTagClipboardStore } from "../stores/useTagClipboardStore";
-import { bareDigit } from "../utils/shortcutKeys";
+import { bareDigit, letterFromEvent } from "../utils/shortcutKeys";
 import { focusedControlOwnsKey, hasNativeCopyContext } from "../utils/dom.js";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
 
@@ -572,8 +572,14 @@ export function useGridKeyboardNav(
           openLightbox(cursorImg);
         }
       }
-    } else if (event.key === "g" || event.key === "G") {
-      // Focus the first visible image in the grid
+    } else if (
+      (event.key === "g" || event.key === "G") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      // Focus the first visible image in the grid. Ctrl+G and Alt+G are the
+      // browser's or the system's.
       event.preventDefault();
       const idx = skipGhosts(visibleStart.value, 1);
       if (idx === null) return;
@@ -589,7 +595,12 @@ export function useGridKeyboardNav(
       if (selectedImageIds.value.length > 0 && !isReadOnly.value) {
         deleteSelected();
       }
-    } else if ((event.ctrlKey || event.metaKey) && event.key === "a") {
+    } else if (
+      (event.ctrlKey || event.metaKey) &&
+      letterFromEvent(event) === "a" &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
       event.preventDefault();
       // Select all images with valid IDs from allGridImages (not just visible).
       // Ghosts are excluded: "select all" has to mean "all a bulk action can
@@ -603,6 +614,9 @@ export function useGridKeyboardNav(
       lastSelectedImageId.value = null;
     } else if (
       (event.key === "t" || event.key === "T") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
       selectedImageIds.value.length > 0 &&
       !isReadOnly.value
     ) {
@@ -629,7 +643,7 @@ export function useGridKeyboardNav(
       toggleFavourite(ids);
     } else if (
       (event.ctrlKey || event.metaKey) &&
-      String(event.key).toLowerCase() === "c" &&
+      letterFromEvent(event) === "c" &&
       !event.shiftKey &&
       !event.altKey &&
       !event.repeat &&
@@ -646,7 +660,10 @@ export function useGridKeyboardNav(
         .filter((id) => Number.isFinite(id) && id > 0);
       if (ids.length) copyPicturesAsFiles(ids);
     } else if (
-      (event.code === "KeyV" || event.key === "v" || event.key === "V") &&
+      // A Greek, Cyrillic or Hebrew layout has no key that types a Latin V, so
+      // there the key in its place counts.
+      (letterFromEvent(event) === "v" ||
+        (event.code === "KeyV" && /[^ -~]/.test(event.key))) &&
       event.ctrlKey &&
       !event.metaKey &&
       !event.shiftKey &&
