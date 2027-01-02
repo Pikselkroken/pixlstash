@@ -41,6 +41,9 @@ from pixlstash.utils.comfyui_utilities import (
 )
 
 _PROMPT_SIDES = ("positive", "negative")
+# Where a node that makes the picture by itself keeps the prompt. Its ``text``
+# is something else: the words to speak, or to write into the picture.
+_OWN_PROMPT_FIELDS = ("prompt", "model.prompt")
 
 # Conditioning nodes that do not put positive on output 0 and negative on 1.
 _SIDE_OUTPUTS = {
@@ -278,6 +281,21 @@ def detect_workflow_io(document: dict) -> WorkflowIO:
                 ambiguities.append(f"{len(ids)} {side} prompts: {', '.join(ids)}")
         positive, negative = sides["positive"], sides["negative"]
         one_positive = _one_prompt(nodes, graph, positive)
+    elif own := _own_prompts(nodes, graph or {}, save_nodes):
+        # No sampler reads a prompt, so nothing else says which one is the
+        # picture's: several that differ are left alone.
+        one_positive = _one_prompt(nodes, graph, own)
+        if one_positive:
+            positive = own
+            negative = tuple(
+                key
+                for key in own
+                if prompt_field(graph[key]["inputs"], NEGATIVE_FIELDS)
+            )
+        else:
+            ambiguities.append(
+                f"{len(own)} nodes hold a different prompt: {', '.join(own)}"
+            )
 
     return WorkflowIO(
         save_nodes=tuple(save_nodes),
@@ -288,6 +306,34 @@ def detect_workflow_io(document: dict) -> WorkflowIO:
         positive_one_prompt=one_positive and bool(positive),
         ambiguities=tuple(ambiguities),
     )
+
+
+def _own_prompts(
+    nodes: dict[str, ReducedNode], graph: dict, save_nodes: list[str]
+) -> tuple[str, ...]:
+    """The nodes behind *save_nodes* that take the prompt themselves.
+
+    A paid node turns words into a picture in one step, with no encoder and no
+    sampler: its prompt is an input of its own. What writes that prompt, such
+    as a language model, has a prompt too, but not the picture's, so the walk
+    does not go up the link that feeds one.
+    """
+    found = set()
+    seen = set()
+    stack = list(save_nodes)
+    while stack:
+        key = stack.pop()
+        if key in seen or key not in nodes:
+            continue
+        seen.add(key)
+        if prompt_field(graph.get(key, {}).get("inputs") or {}, _OWN_PROMPT_FIELDS):
+            found.add(key)
+        stack.extend(
+            source
+            for name, source, _slot in nodes[key].inputs
+            if name not in PROMPT_FIELDS and name not in NEGATIVE_FIELDS
+        )
+    return tuple(sorted(found))
 
 
 def _one_prompt(

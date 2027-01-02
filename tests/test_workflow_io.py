@@ -2657,6 +2657,72 @@ def test_a_writer_fills_every_encoder_of_one_prompt_and_keeps_it_one():
     assert found.ambiguities == ()
 
 
+def _paid_graph(**inputs):
+    """A paid node: words in, picture out, no encoder and no sampler."""
+    return {
+        "1": {"class_type": "GeminiNanoBanana2V2", "inputs": inputs},
+        "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "negative_field"),
+    [("prompt", "negative_prompt"), ("model.prompt", "model.negative_prompt")],
+)
+def test_a_node_that_makes_the_picture_itself_takes_the_prompt(field, negative_field):
+    graph = _paid_graph(**{field: "a cat", negative_field: "blur", "model": "pro"})
+    found = detect_workflow_io(graph)
+    assert found.positive_prompts == found.negative_prompts == ("1",)
+    assert found.positive_one_prompt and found.ambiguities == ()
+
+    report = run_service.apply_prompts(graph, "a dog", "noise")
+    assert report["unplaced"] == []
+    assert graph["1"]["inputs"] == {
+        field: "a dog",
+        negative_field: "noise",
+        "model": "pro",
+    }
+
+
+def test_a_node_without_a_negative_prompt_has_none():
+    found = detect_workflow_io(_paid_graph(**{"model.prompt": "a cat"}))
+    assert (found.positive_prompts, found.negative_prompts) == (("1",), ())
+
+
+def test_the_prompt_of_a_model_that_writes_the_prompt_is_not_the_pictures():
+    graph = _paid_graph(prompt=["3", 0], image=["4", 0])
+    graph["3"] = {"class_type": "ClaudeNode", "inputs": {"prompt": "Describe a cat"}}
+    graph["4"] = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
+    assert detect_workflow_io(graph).positive_prompts == ("1",)
+
+
+def test_two_steps_with_a_prompt_each_are_left_alone():
+    """A picture node and the video node after it. A run fills every prompt it
+    finds, so finding both would put one text in two different steps."""
+    graph = _paid_graph(prompt="make it move", image=["3", 0])
+    graph["3"] = {"class_type": "FluxProNode", "inputs": {"prompt": "a cat"}}
+    found = detect_workflow_io(graph)
+    assert found.positive_prompts == found.negative_prompts == ()
+    assert found.ambiguities == ("2 nodes hold a different prompt: 1, 3",)
+
+    graph["3"]["inputs"]["prompt"] = "make it move"
+    assert detect_workflow_io(graph).positive_prompts == ("1", "3")
+
+
+def test_a_samplers_prompt_comes_before_a_nodes_own():
+    """The words a sampler reads are the picture's; the detector's are not."""
+    graph = {
+        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "a cat"}},
+        "2": {"class_type": "KSampler", "inputs": {"positive": ["1", 0]}},
+        "3": {
+            "class_type": "GroundingDinoSAMSegment",
+            "inputs": {"prompt": "face", "image": ["2", 0]},
+        },
+        "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0]}},
+    }
+    assert detect_workflow_io(graph).positive_prompts == ("1",)
+
+
 def test_a_built_in_t2i_run_keeps_its_one_prompt_after_it_is_written():
     """Step 1 (blank picture) and steps 2 to 6 (text only) share one prompt."""
     graph = _load(BUILT_IN / "MiniMax H3 Image T2I (PixlStash).json")

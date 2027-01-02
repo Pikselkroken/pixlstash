@@ -60,14 +60,16 @@ _SAMPLER_CLASSES = {
 }
 # The input a prompt node keeps its text in, first found: ``text`` on core's
 # encoders, ``prompt`` on the edit and video ones, ``value`` on a primitive
-# feeding one. One rule for the run, the bindings (#1832) and the recipe.
+# feeding one, ``model.prompt`` on the paid nodes that offer several models
+# (ComfyUI names an input of the chosen option after the choice). One rule for
+# the run, the bindings (#1832) and the recipe.
 # ponytail: one field per node. An encoder with a field per model (SDXL's
 # ``text_g``/``text_l``, Flux's ``clip_l``/``t5xxl``) has no place for a run's
 # prompt, and the Run popup says so; write every field when that is wanted.
-PROMPT_FIELDS = ("text", "prompt", "value")
+PROMPT_FIELDS = ("text", "prompt", "model.prompt", "value")
 # Where an encoder that makes both sides (``TextEncodeBooguEdit``) keeps the
 # negative. Never ``PROMPT_FIELDS`` for it: that is its positive.
-NEGATIVE_FIELDS = ("negative_prompt", "negative")
+NEGATIVE_FIELDS = ("negative_prompt", "model.negative_prompt", "negative")
 # Nodes whose output is zeroed conditioning: the prompt on their input is not
 # what reaches the sampler. A model with no negative prompt is wired through
 # one (its guider's negative takes the zeroed positive), so a walk up the
