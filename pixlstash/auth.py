@@ -813,11 +813,13 @@ class LiveSession:
         token_public_id: The token that signed in, None for a password login
             and the desktop session.
         library_uuid: The library the session is pinned to, if any.
+        expires_at: When the token that signed in expires, if it does.
     """
 
     user_id: int
     token_public_id: Optional[str] = None
     library_uuid: Optional[str] = None
+    expires_at: Optional[datetime] = None
 
 
 # A token check that misses the cache runs bcrypt and reads the hub, so the
@@ -1501,9 +1503,9 @@ class AuthService:
         session is forgotten here, which also closes any socket it opened that
         its expiry timer has not.
 
-        The session and its limits are read once, together. The middleware
-        records them when it lets the request in, and later checks use that
-        record.
+        The session and its limits are read once, together. The middleware and
+        the WebSocket handshake record them when they let the caller in, and
+        later checks use that record.
         """
         if not session_id:
             return None
@@ -1515,7 +1517,7 @@ class AuthService:
         if user_id is None:
             return None
         if expires_at is None or expires_at > datetime.now(timezone.utc):
-            return LiveSession(user_id, token_public_id, library_uuid)
+            return LiveSession(user_id, token_public_id, library_uuid, expires_at)
         self._logger.info(
             "Session from token %s ended: the token expired at %s.",
             token_public_id,
@@ -2663,14 +2665,14 @@ class AuthService:
         # handshake, same-origin).
         session_id = websocket.cookies.get("session_id")
         if session_id:
-            user_id = self._session_user_id(session_id)
+            live_session = self._live_session(session_id)
             # Mirror the HTTP path's fail-closed backstop: the seeded desktop
             # owner session is loopback-only and must never authenticate a
             # WebSocket arriving on the optional external listener. Without this,
             # a non-browser LAN client presenting the desktop session token as a
             # session_id cookie would be authenticated as full owner on /ws/*.
             if (
-                user_id is not None
+                live_session is not None
                 and session_id == self._desktop_session_token
                 and not is_loopback_ip(self._get_real_client_ip_ws(websocket))
             ):
@@ -2678,21 +2680,18 @@ class AuthService:
                     "Rejected desktop owner WebSocket session from non-loopback IP %s.",
                     self._get_real_client_ip_ws(websocket),
                 )
-                user_id = None
-            if user_id is not None:
-                library_uuid = self._library_uuid_by_session.get(session_id)
-                if library_uuid not in (None, self.active_library_uuid()):
+                live_session = None
+            if live_session is not None:
+                if live_session.library_uuid not in (None, self.active_library_uuid()):
                     return None
                 # A session made from an expiring token closes its socket
                 # when the token expires, as the token's own socket does.
-                with self._session_lock:
-                    expires_at = self._expires_at_by_session.get(session_id)
                 return WebSocketAuth(
-                    user_id=user_id,
+                    user_id=live_session.user_id,
                     is_owner=True,
-                    library_uuid=library_uuid,
+                    library_uuid=live_session.library_uuid,
                     session_id=session_id,
-                    expires_at=expires_at,
+                    expires_at=live_session.expires_at,
                 )
 
         matched: Optional[UserToken] = None

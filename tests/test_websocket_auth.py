@@ -894,6 +894,66 @@ def test_token_derived_cookie_websocket_keeps_library_pin(server):
         server.auth._forget_session("token-cookie")
 
 
+def _sign_out_after_the_next_read(monkeypatch, auth, session_id):
+    """End *session_id* when the session lock is next released.
+
+    In a handshake that is right after the session was read.
+    """
+    lock = auth._session_lock
+
+    @contextlib.contextmanager
+    def _read_then_sign_out():
+        with lock:
+            yield
+        auth._session_lock = lock
+        auth._forget_session(session_id)
+
+    monkeypatch.setattr(auth, "_session_lock", _read_then_sign_out())
+
+
+@pytest.mark.parametrize(
+    "active_library, ends",
+    [("library-a", False), ("library-a", True), ("library-b", True)],
+    ids=["live", "ends-mid-handshake", "ends-mid-handshake-other-library"],
+)
+def test_a_token_session_opens_a_socket_with_all_its_limits(
+    server, monkeypatch, active_library, ends
+):
+    """Whose session it is, its library limit and its expiry come from one
+    read. If the session ends right after it, registration refuses the socket
+    (test_a_handshake_checked_across_a_sign_out_is_refused). A session that has
+    already ended is refused here."""
+    user = server.auth.get_user()
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    handshake = _FakeHandshake(cookies={"session_id": "token-cookie"})
+    monkeypatch.setattr(server.auth, "library_uuid_provider", lambda: active_library)
+    server.auth._register_session(
+        "token-cookie",
+        user.id,
+        token_public_id="public-token",
+        token_library_uuid="library-a",
+        token_expires_at=expires_at,
+    )
+    try:
+        if ends:
+            _sign_out_after_the_next_read(monkeypatch, server.auth, "token-cookie")
+        auth = server.auth.authenticate_websocket(handshake)
+        assert ("token-cookie" in server.auth.active_session_ids) is not ends
+        if active_library == "library-a":
+            assert auth == WebSocketAuth(
+                user_id=user.id,
+                is_owner=True,
+                library_uuid="library-a",
+                session_id="token-cookie",
+                expires_at=expires_at,
+            )
+        else:
+            assert auth is None
+    finally:
+        server.auth._forget_session("token-cookie")
+    assert server.auth.authenticate_websocket(handshake) is None
+
+
 def test_origin_check(server):
     origins = ["https://app.example"]
     rx = r"^https?://(localhost)(:\d+)?$"

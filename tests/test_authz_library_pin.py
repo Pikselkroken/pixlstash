@@ -820,6 +820,7 @@ class TestATokenThatCoversEveryLibrary:
             assert _cover(elsewhere, token_id, False).status_code == 401
             assert _token_row(server).all_libraries is True
         finally:
+            server.auth._forget_session(server.auth._desktop_session_token)
             server.auth._desktop_session_token = None
 
     def test_the_library_limit_check_refuses_a_request_without_a_record(self, server):
