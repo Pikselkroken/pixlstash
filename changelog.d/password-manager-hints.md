@@ -1,0 +1,1 @@
+- Fixed: a password manager now offers a new password on the registration screen, and tells the current password from the new one in Settings → Account.

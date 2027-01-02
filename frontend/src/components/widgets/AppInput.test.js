@@ -21,6 +21,13 @@ describe("AppInput", () => {
     );
   });
 
+  it("puts the password manager hint on the input itself", async () => {
+    const w = mount(AppInput);
+    expect(w.find("input").attributes("autocomplete")).toBeUndefined();
+    await w.setProps({ autocomplete: "new-password" });
+    expect(w.find("input").attributes("autocomplete")).toBe("new-password");
+  });
+
   it("takes the mono face only when asked", async () => {
     const w = mount(AppInput);
     expect(w.find(".app-input__wrap--mono").exists()).toBe(false);

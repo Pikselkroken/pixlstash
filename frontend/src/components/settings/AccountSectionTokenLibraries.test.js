@@ -271,6 +271,19 @@ describe("a read-only share made from Settings", () => {
   });
 });
 
+// A password manager reads these hints to fill the saved password and to offer
+// a new one.
+describe("the password fields' hints", () => {
+  it("tell the saved password from the new one", async () => {
+    const wrapper = await table();
+    const hint = (label) =>
+      wrapper.find(`app-input-stub[label="${label}"]`).attributes("autocomplete");
+
+    expect(hint("Current password")).toBe("current-password");
+    expect(hint("New password")).toBe("new-password");
+  });
+});
+
 // The date field gives a bare day, and the server reads a bare day as UTC.
 it("ends a token at the end of the chosen day on this device", async () => {
   vi.stubEnv("TZ", "America/New_York");

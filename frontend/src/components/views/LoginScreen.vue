@@ -33,10 +33,10 @@
         <input
           class="password-input"
           v-model="password"
-          name="current-password"
+          :name="passwordHint"
           :type="showPassword ? 'text' : 'password'"
           placeholder="Enter password"
-          autocomplete="current-password"
+          :autocomplete="passwordHint"
         />
         <button
           class="password-toggle"
@@ -71,7 +71,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { checkLoginStatus, login } from "../../utils/apiClient";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
 import WordmarkLogo from "../WordmarkLogo.vue";
@@ -86,6 +86,11 @@ const password = ref("");
 const error = ref(null);
 const needsRegistration = ref(false);
 const showPassword = ref(false);
+
+// A password manager offers a new password or fills a saved one by this hint.
+const passwordHint = computed(() =>
+  needsRegistration.value ? "new-password" : "current-password",
+);
 
 onMounted(async () => {
   try {

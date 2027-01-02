@@ -20,6 +20,7 @@
         :disabled="disabled"
         :readonly="readonly"
         :autofocus="autofocus"
+        :autocomplete="autocomplete || undefined"
         :min="min === '' ? undefined : min"
         :max="max === '' ? undefined : max"
         :aria-label="ariaLabel || undefined"
@@ -60,6 +61,8 @@ const props = defineProps({
   // With autofocus, also select the value, so typing replaces it: a rename
   // field that opens on the current name.
   autoselect: { type: Boolean, default: false },
+  // The native hint for password managers, such as "new-password".
+  autocomplete: { type: String, default: "" },
   // A path, hash, port or id is read character by character, so it takes the
   // mono face. The height never changes with the kind of value.
   mono: { type: Boolean, default: false },

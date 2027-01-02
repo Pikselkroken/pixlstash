@@ -451,12 +451,14 @@ watch(
           v-model="currentPassword"
           label="Current password"
           type="password"
+          autocomplete="current-password"
           :disabled="settingsLoading"
         />
         <AppInput
           v-model="newPassword"
           label="New password"
           :type="showNewPassword ? 'text' : 'password'"
+          autocomplete="new-password"
           :disabled="settingsLoading"
           @enter="submitPasswordChange"
         />
