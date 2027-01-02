@@ -1179,7 +1179,8 @@ def create_router(server) -> APIRouter:
                             if face.picture_id is not None
                         ]
                         for pic_id in character_pic_ids:
-                            pic = session.get(Picture, pic_id)
+                            with session.no_autoflush:
+                                pic = session.get(Picture, pic_id)
                             if pic:
                                 pic.text_embedding = None
                                 session.add(pic)

@@ -877,7 +877,8 @@ def _set_source_picture_ids_on_new_outputs(
 
     def update(session: Session):
         for out_id, src_id in pairs:
-            pic = session.get(Picture, out_id)
+            with session.no_autoflush:
+                pic = session.get(Picture, out_id)
             if pic is not None:
                 pic.source_picture_id = src_id
                 session.add(pic)
