@@ -106,8 +106,8 @@ def test_authentication_with_valid_password(server):
         assert response.json()["message"] == "You are authenticated!"
 
 
-def test_authentication_with_invalid_password(server):
-    """Test logging in with an incorrect password."""
+def test_authentication_with_invalid_password(server, monkeypatch):
+    """Test logging in with an incorrect password or username."""
     with TestClient(server.api) as client1:
         # First login to set the password
         response = client1.post(
@@ -124,7 +124,24 @@ def test_authentication_with_invalid_password(server):
             json={"username": "testuser", "password": "wrongpassword"},
         )
         assert response.status_code == 401
-        assert response.json()["detail"] == "Invalid password"
+        assert response.json()["detail"] == "Invalid username or password"
+
+        # A wrong username gets the same answer, after the same password check.
+        verify_calls = []
+        real_verify = auth_module.bcrypt.verify
+
+        def counting_verify(secret, hashed):
+            verify_calls.append(secret)
+            return real_verify(secret, hashed)
+
+        monkeypatch.setattr(auth_module.bcrypt, "verify", counting_verify)
+        response = client2.post(
+            f"{API_PREFIX}/login",
+            json={"username": "someoneelse", "password": "testpassword"},
+        )
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Invalid username or password"
+        assert verify_calls == ["testpassword"]
 
         # Access a protected endpoint
         response = client2.get(f"{API_PREFIX}/protected")

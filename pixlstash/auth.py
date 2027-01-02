@@ -3936,11 +3936,15 @@ class AuthService:
                     content={"message": "Username and password set successfully."}
                 )
             else:
-                if request.username != user.username:
-                    raise HTTPException(status_code=401, detail="Invalid username")
                 self._validate_bcrypt_password_length(request.password)
-                if not bcrypt.verify(request.password, user.password_hash):
-                    raise HTTPException(status_code=401, detail="Invalid password")
+                # Check the password whatever the username, and answer both
+                # mistakes alike, so neither the reply nor its timing says
+                # whether the username was right.
+                password_ok = bcrypt.verify(request.password, user.password_hash)
+                if not password_ok or request.username != user.username:
+                    raise HTTPException(
+                        status_code=401, detail="Invalid username or password"
+                    )
                 response = JSONResponse(content={"message": "Login successful."})
 
         session_id = str(uuid.uuid4())
