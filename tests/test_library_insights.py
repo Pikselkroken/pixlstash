@@ -488,6 +488,16 @@ def test_the_same_digest_at_a_different_size_is_not_a_copy(server):
     assert _findings(server)["overlapping_folders"]["state"] == "clear"
 
 
+def test_an_overlap_short_of_every_picture_never_reads_100_percent(server):
+    """199 of 200 is 99.5%, which rounds to 100. "100% of selects" says every
+    picture is a copy, and the evidence below it says one is not."""
+    _seed(server, _copies("selects", "final", shared=199, extra_left=1, extra_right=1))
+
+    overlap = _findings(server)["overlapping_folders"]
+    assert overlap["title"].startswith("99% of ")
+    assert "199 of the 200" in overlap["evidence"]
+
+
 # ── 4. captions, tags and faces ──────────────────────────────────────────────
 
 
@@ -501,6 +511,41 @@ def test_uncaptioned_and_untagged_each_offer_the_pane_that_switches_one_on(serve
         assert found[key]["state"] == "todo", key
         assert found[key]["action"]["kind"] == "settings", key
         assert found[key]["action"]["tab"] == "behaviour", key
+
+
+def test_a_fully_described_and_tagged_library_says_all_not_almost_all(server):
+    """The clear rows fire from `MOSTLY` up, so one sentence covers 30 of 30
+    and 29 of 30. "Almost all" on 30 of 30 reads as a miscount."""
+    _seed(server, _tidy())
+
+    found = _findings(server)
+    assert "30 of 30" in found["uncaptioned"]["evidence"]
+    assert "reaches all of them" in found["uncaptioned"]["evidence"]
+    assert "30 of 30" in found["untagged"]["evidence"]
+    assert "reaches all of them" in found["untagged"]["evidence"]
+
+
+def test_a_nearly_described_and_tagged_library_says_almost_all(server):
+    _seed(server, _tidy(count=29) + [{"folder": "Mira", "in_set": "selects"}])
+
+    found = _findings(server)
+    assert found["uncaptioned"]["state"] == "clear"
+    assert "29 of 30" in found["uncaptioned"]["evidence"]
+    assert "reaches almost all of them" in found["uncaptioned"]["evidence"]
+    assert found["untagged"]["state"] == "clear"
+    assert "29 of 30" in found["untagged"]["evidence"]
+    assert "reaches almost all of them" in found["untagged"]["evidence"]
+
+
+def test_captions_all_in_one_folder_say_all_under_it(server):
+    _seed(
+        server,
+        _tidy(folder="described", count=10)
+        + [{"folder": "dump", "in_set": "selects"} for _ in range(20)],
+    )
+
+    evidence = _findings(server)["uncaptioned"]["evidence"]
+    assert "The 10 that do are all under described." in evidence
 
 
 def test_a_face_nobody_has_named_is_a_finding_and_a_named_one_is_not(server, client):
@@ -812,16 +857,26 @@ def test_a_vault_only_library_has_no_folder_names_to_read(server):
     payload = insights.build_insights(server.vault)
     assert payload["folders"] == 0
     assert payload["folder_pictures"] == 0
-    found = {f["id"]: f for f in payload["findings"]}
-    for key in ("unsorted_pile", "overlapping_folders"):
-        assert found[key]["state"] == "clear", key
-        assert "reference folder" in found[key]["evidence"], key
+    # Both folder checks have this one answer, so it is one row. Two identical
+    # rows was two identical cards, and the screen's lede counted both.
+    titles = [f["title"] for f in payload["findings"]]
+    assert len(titles) == len(set(titles)), titles
+    assert [f["id"] for f in payload["findings"]] == [
+        "unsorted_pile",
+        "uncaptioned",
+        "unnamed_faces",
+        "untagged",
+    ]
+    folder_row = payload["findings"][0]
+    assert folder_row["state"] == "clear"
+    assert "reference folder" in folder_row["evidence"]
 
 
 def test_an_empty_library_answers_without_dividing_by_zero(server):
     payload = insights.build_insights(server.vault)
     assert payload["total_pictures"] == 0
-    assert len(payload["findings"]) == 5
+    # The two folder checks share one row here too: there is no folder tree.
+    assert len(payload["findings"]) == 4
     assert all(f["state"] == "clear" for f in payload["findings"])
     # And it says the library is empty rather than "all 0 pictures live in the
     # vault", which is true and reads as a bug.
@@ -910,7 +965,8 @@ def test_insights_is_owner_only_in_both_directions(server, client):
     # POSITIVE: the owner reads the findings.
     reading = client.get(f"{API}/insights")
     assert reading.status_code == 200, reading.text
-    assert len(reading.json()["findings"]) == 5
+    # The library is empty here, so both folder checks answer in one row.
+    assert len(reading.json()["findings"]) == 4
 
     # NEGATIVE: a resource-scoped share token does not. The numbers ARE the
     # vault-wide aggregate, so a narrowed answer would either leak that
