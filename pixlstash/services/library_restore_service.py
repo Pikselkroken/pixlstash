@@ -231,7 +231,9 @@ def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
     # module, so the refusal is proved on Linux too.
     if any(os.path.splitdrive(part)[0] for part in name.split("/")):
         raise RestoreError(
-            f"Refusing archive member with a drive-qualified name: {member.name}"
+            f"Refusing archive member with a drive-qualified name: {member.name}. "
+            "Windows cannot store a name with a colon. Restore this backup on "
+            "Linux or macOS instead."
         )
 
     if member.isdir():
@@ -323,6 +325,16 @@ def _extract(archive: str, scratch: str) -> int:
                     bar.update(max(0, min(handle.tell(), archive_size) - bar.n))
                     if target is None:
                         continue
+                    # The plan was read from the first copy of a name, and
+                    # writing every copy would install the last. The disk is
+                    # asked, so names that only this system takes for one file
+                    # (`A.png` and `a.png`) are refused too.
+                    if os.path.lexists(target):
+                        raise RestoreError(
+                            f"Refusing {member.name}: {archive} holds two files "
+                            "with this name, or with names that are the same on "
+                            "this system. It is not clear which one to restore."
+                        )
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     if member.islnk():
                         # PixlStash 2.1.1 and older stored a file's second name
