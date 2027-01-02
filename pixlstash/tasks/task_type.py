@@ -41,6 +41,7 @@ class TaskType(str, Enum):
     MODEL_FOLDER_SCAN = "ModelFolderScanTask"
     DOWNLOADS_INTAKE = "DownloadsIntakeTask"
     LAYOUT_MOVE = "LayoutMoveTask"
+    UNDO_EXPIRY = "UndoExpiryTask"
     GHOST_CASCADE = "GhostCascadeTask"
     WORKFLOW_CARD_BACKFILL = "WorkflowCardBackfillTask"
     SAVED_RECIPE_CONVERT = "SavedRecipeConvertTask"

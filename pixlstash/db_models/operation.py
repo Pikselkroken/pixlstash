@@ -6,12 +6,17 @@ it, and where it came from (the WebSocket envelope's ``source`` /
 ``origin_client_id`` discipline, §15). Undo restores ``before_state``; redo
 re-applies ``after_state``.
 
-**Append-only.** Recorded content (``op_type`` / ``target_ids`` /
-``before_state`` / ``after_state`` / ``actor`` / ``source`` / ``created_at``) is
-written once and never rewritten - that is what makes this table usable as the
-audit log and, later, the Studio activity feed (DAM roadmap §4.3). The only
-mutable columns are the lifecycle markers ``status`` / ``undone_at``, which
-*append* the fact that the operation was later reverted rather than erasing it.
+**Append-only.** No row is ever deleted, and what a row says happened
+(``op_type`` / ``target_ids`` / ``actor`` / ``source`` / ``created_at`` /
+``summary``) is written once and never rewritten - that is what makes this table
+usable as the audit log and, later, the Studio activity feed (DAM roadmap §4.3).
+The lifecycle markers ``status`` / ``undone_at`` *append* the fact that the
+operation was later reverted rather than erasing it.
+
+**Undo has a limit.** ``before_state`` / ``after_state`` exist for undo and redo
+only, and they are most of this table's size. Once a step is older than
+``UNDO_LIMIT_DAYS`` the states are emptied and ``undoable`` turns ``False``; see
+:func:`pixlstash.services.operation_log_service.expire_undo_in_session`.
 
 **Batch id from day one.** ``batch_id`` groups several rows into one
 user-visible action, so a bulk job (the v1.9 near-duplicate sweep, a future
@@ -30,8 +35,7 @@ from .library import LibraryScoped
 
 # Lifecycle of a recorded operation. ``APPLIED`` is live; ``UNDONE`` sits on the
 # redo stack; ``SUPERSEDED`` is an undone operation whose redo was invalidated by
-# a newer operation (the classic linear undo history). Only the marker moves -
-# the recorded content never changes.
+# a newer operation (the classic linear undo history).
 STATUS_APPLIED = "applied"
 STATUS_UNDONE = "undone"
 STATUS_SUPERSEDED = "superseded"
@@ -70,13 +74,17 @@ class Operation(LibraryScoped, table=True):
             aggregate without parsing every payload.
         before_state: JSON ``{"<target_id>": {facet: value}}`` holding ONLY the
             facets this operation changed, as they were *before* it ran.
+            ``None`` once the operation is past the undo limit, except that a
+            ``dedup.stack`` row keeps its ``stack`` facet: clearing the
+            duplicate decision reads it.
         after_state: The same shape, as the facets are *after* it ran.
         source: WS-envelope source (``"ui"`` / ``"external"``), carried
             explicitly from the request - never read from a contextvar.
         origin_client_id: WS-envelope per-tab origin, same discipline.
         undoable: ``True`` only for the metadata scope DAM 1.2 defines. A
             file-mutating operation is *recorded* (audit) but not reversible
-            until copy-on-write versions exist, and is stored with ``False``.
+            until copy-on-write versions exist, and is stored with ``False``. An
+            operation past the undo limit turns ``False`` too.
         status: One of :data:`VALID_STATUSES`.
         undone_at: UTC timestamp of the undo, when it happened.
         summary: Short human sentence for the activity feed / undo toast.

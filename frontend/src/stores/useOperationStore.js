@@ -511,11 +511,12 @@ export const useOperationStore = defineStore("operation", () => {
   /**
    * The undo stack, newest first, capped at `HISTORY_LIMIT`. Only `applied`
    * rows: an `undone` row belongs to the redo side and a `superseded` one was
-   * cleared by a later action and can never come back.
+   * cleared by a later action and can never come back. A step past the server's
+   * undo limit stays `applied` with `undoable: false`, so it is no step either.
    */
   const past = computed(() =>
     appliedOperations.value
-      .filter((op) => op?.status === "applied")
+      .filter((op) => op?.status === "applied" && op.undoable !== false)
       .slice(0, HISTORY_LIMIT),
   );
 

@@ -23,6 +23,7 @@ import re
 import sqlite3
 import tempfile
 import threading
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -2443,12 +2444,16 @@ def test_clearing_a_stacked_decision_returns_the_group_to_the_queue(server):
     assert _stacks(server) == []
 
 
-def test_clearing_a_stacked_decision_restores_a_folded_stack(server):
+@pytest.mark.parametrize("past_the_undo_limit", [False, True])
+def test_clearing_a_stacked_decision_restores_a_folded_stack(
+    server, past_the_undo_limit
+):
     """The true inverse: a pre-existing stack the verdict folded in comes back.
 
     The verdict's operation row recorded the pre-verdict stack state, so a
     clear restores the pair's own stack rather than flattening everything the
-    verdict touched.
+    verdict touched. A decision can be cleared at any age, so the undo limit
+    leaves that part of the row alone.
     """
     ids = _seed(
         server,
@@ -2478,6 +2483,18 @@ def test_clearing_a_stacked_decision_restores_a_folded_stack(server):
     # Cover is the loner, so the pair's stack is folded into a new/cover unit.
     _run(server, verdicts.apply_stack_verdict_in_session, signature, ids[2], [], None)
     assert len({_picture(server, pid).stack_id for pid in ids}) == 1
+
+    if past_the_undo_limit:
+        later = datetime.now(timezone.utc) + timedelta(
+            days=operation_log_service.UNDO_LIMIT_DAYS, hours=1
+        )
+        assert _run(server, operation_log_service.expire_undo_in_session, later) == 1
+        (row,) = _operations(server)
+        assert (row.undoable, row.after_state) == (False, None)
+        assert all(
+            set(facets) == {operation_log_service.FACET_STACK}
+            for facets in json.loads(row.before_state).values()
+        )
 
     _run(server, verdicts.reopen_verdict_in_session, signature)
     # The pair is back in ITS stack; the loner is a loner again.

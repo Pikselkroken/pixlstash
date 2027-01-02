@@ -24,6 +24,8 @@ Covers the three things the design rests on:
    these tests exist to prevent.
 6. **Read cost** - the history lookups build only the row they act on, so undo,
    redo and the undo state do not grow with the length of the history.
+7. **The undo limit** - a step older than 30 days keeps its row and loses the
+   recorded states, and no undo that is still allowed notices.
 """
 
 import gc
@@ -35,7 +37,7 @@ import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +63,7 @@ from pixlstash.server import Server
 from pixlstash.services import operation_log_service, tag_prediction_service
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.tasks.undo_expiry_finder import UndoExpiryFinder
 from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
 
 API = "/api/v1"
@@ -2292,6 +2295,188 @@ def test_log_is_append_only_across_undo_and_redo(client, server):
     assert server.vault.db.run_task(snapshot) == recorded
 
 
+# ---------------------------------------------------------------------------
+# The undo limit
+# ---------------------------------------------------------------------------
+
+
+def _age(server, days, *operation_ids):
+    """Record the given operations as if they had happened ``days`` ago."""
+
+    def _write(session):
+        session.exec(
+            update(Operation)
+            .where(Operation.id.in_(operation_ids))
+            .values(created_at=datetime.now(timezone.utc) - timedelta(days=days))
+        )
+        session.commit()
+
+    server.vault.db.run_task(_write)
+
+
+def _expire(server, **kwargs):
+    """Run one write of the undo limit; how many operations it emptied."""
+    return server.vault.db.run_task(
+        operation_log_service.expire_undo_in_session,
+        datetime.now(timezone.utc),
+        **kwargs,
+    )
+
+
+def _add_tag(client, server, picture_id, tag):
+    """Add a tag through the API and return the operation it recorded."""
+    resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": tag})
+    assert resp.status_code == 200, resp.text
+    return _operations(server)[0]["id"]
+
+
+def _undoable(server):
+    """The ids that still hold what undo needs, oldest first.
+
+    Fails when a row is only half expired: undoable without its states, or
+    holding states nothing can use any more.
+    """
+    rows = server.vault.db.run_task(
+        lambda session: session.exec(
+            select(
+                Operation.id,
+                Operation.undoable,
+                Operation.before_state,
+                Operation.after_state,
+            ).order_by(Operation.id)
+        ).all()
+    )
+    for _, undoable, before, after in rows:
+        assert (before is not None, after is not None) == (undoable, undoable)
+    return [operation_id for operation_id, undoable, _, _ in rows if undoable]
+
+
+def test_a_step_past_the_undo_limit_stays_in_the_history(client, server):
+    """The row is the library's history. Only what undo needs is emptied."""
+    picture_id = _upload(client)
+    old = _add_tag(client, server, picture_id, "old")
+    young = _add_tag(client, server, picture_id, "young")
+    _age(server, 31, old)
+    _age(server, 29, young)
+
+    def history():
+        return [
+            {
+                key: row[key]
+                for key in (
+                    "id",
+                    "created_at",
+                    "actor",
+                    "op_type",
+                    "target_ids",
+                    "source",
+                    "status",
+                    "summary",
+                )
+            }
+            for row in _operations(server)
+        ]
+
+    recorded = history()
+    assert _expire(server) == 1
+    assert history() == recorded
+    assert _undoable(server) == [young]
+    assert _expire(server) == 0
+
+    # The young step is undone as ever, and the old one is no longer offered.
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, picture_id) == ["old"]
+    state = client.get(f"{API}/operations/undo-state").json()
+    assert (state["can_undo"], state["can_redo"]) == (False, True)
+    assert client.post(f"{API}/operations/{old}/undo").status_code == 409
+    assert _tags(server, picture_id) == ["old"]
+
+
+def test_a_superseded_step_past_the_undo_limit_is_emptied_too(client, server):
+    """Nothing can bring it back, so its states are only weight."""
+    picture_id = _upload(client)
+    superseded = _add_tag(client, server, picture_id, "first")
+    client.post(f"{API}/operations/undo")
+    applied = _add_tag(client, server, picture_id, "second")
+    _age(server, 31, superseded, applied)
+
+    assert _expire(server) == 2
+    assert _undoable(server) == []
+
+
+def test_the_undo_limit_never_splits_a_batch(client, server):
+    """A batch is one undo step, so it expires whole or not at all."""
+    picture_id = _upload(client)
+    first = _add_tag(client, server, picture_id, "first")
+    second = _add_tag(client, server, picture_id, "second")
+    third = _add_tag(client, server, picture_id, "third")
+    for operation_id in (first, second):
+        _split_batch(server, operation_id, "one-gesture")
+
+    # One of its rows is young: nothing of the batch goes.
+    _age(server, 31, first)
+    assert _expire(server) == 0
+    assert _undoable(server) == [first, second, third]
+
+    # All of it is old: a write with room for one row takes both.
+    _age(server, 31, second, third)
+    assert _expire(server, limit=1) == 2
+    assert _undoable(server) == [third]
+    assert _expire(server, limit=1) == 1
+    assert _undoable(server) == []
+
+
+def test_an_undone_step_can_be_redone_past_the_undo_limit(client, server):
+    """Undoing it was a decision, and Redo is the only way back from that."""
+    picture_id = _upload(client)
+    kept = _add_tag(client, server, picture_id, "kept")
+    undone = _add_tag(client, server, picture_id, "undone")
+    client.post(f"{API}/operations/undo")
+    _age(server, 31, kept, undone)
+
+    assert _expire(server) == 1
+    assert _undoable(server) == [undone]
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _tags(server, picture_id) == ["kept", "undone"]
+
+
+def test_an_old_step_after_a_young_one_keeps_its_states(client, server):
+    """Undoing the young step reads every later one, whatever its date says."""
+    picture_id = _upload(client)
+    young = _add_tag(client, server, picture_id, "young")
+    misdated = _add_tag(client, server, picture_id, "misdated")
+    _age(server, 31, misdated)
+
+    assert _expire(server) == 0
+    assert _undoable(server) == [young, misdated]
+
+
+def test_the_planner_drains_the_steps_past_the_undo_limit(monkeypatch, client, server):
+    """The finder is registered, stays quiet without work, and drains it all."""
+    registered = server.vault._work_planner.registered_finder_names()
+    assert "UndoExpiryFinder" in registered
+
+    picture_id = _upload(client)
+    operation_ids = [
+        _add_tag(client, server, picture_id, tag) for tag in ("a", "b", "c")
+    ]
+    assert UndoExpiryFinder(server.vault.db).find_task() is None
+
+    _age(server, 31, *operation_ids)
+    finder = UndoExpiryFinder(server.vault.db)
+    task = finder.find_task()
+    monkeypatch.setattr(
+        operation_log_service.expire_undo_in_session, "__defaults__", (1,)
+    )
+    assert task.run() == {"expired": 3}
+    assert _undoable(server) == []
+
+    # There is a new step to drain, but this finder looks only once an hour.
+    _age(server, 31, _add_tag(client, server, picture_id, "d"))
+    assert finder.find_task() is None
+    assert UndoExpiryFinder(server.vault.db).find_task() is not None
+
+
 def test_undo_refuses_to_write_a_picture_frozen_by_a_locked_set(client, server):
     """A locked set is a hard freeze; undo must not be the way around it."""
     picture_id = _upload(client)
@@ -2544,6 +2729,16 @@ def test_operation_pictures_counts_only_what_went_to_the_scrapheap(client, serve
     body = client.get(f"{API}/operations/{moved['id']}/pictures").json()
     assert body["picture_count"] == 1
     assert body["picture_ids"] == [leader]
+
+    # Past the undo limit the row keeps which picture left, and nothing else.
+    _age(server, 31, stacked["id"], moved["id"])
+    assert _expire(server) == 2
+    assert client.get(f"{API}/operations/{moved['id']}/pictures").json() == body
+    row = client.get(f"{API}/operations/{moved['id']}").json()
+    assert row["before"] == {}
+    assert row["after"] == {
+        str(leader): {"deleted": row["after"][str(leader)]["deleted"]}
+    }
 
 
 def test_operation_pictures_counts_a_picture_once_across_a_batch(client, server):

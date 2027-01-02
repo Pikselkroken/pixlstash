@@ -54,11 +54,11 @@ import json
 import os
 import uuid
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Union
 
 from fastapi import HTTPException
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, update
 from sqlalchemy import event as sa_event
 from sqlmodel import Session, select
 
@@ -227,6 +227,18 @@ OP_TAGS_REJECT = "pictures.tags.reject"
 # stores the resulting orientation absolutely, which is what makes undo
 # idempotent and lets it converge on a file something else has since turned.
 OP_PICTURES_ROTATE = "pictures.rotate"
+
+# Stacking a duplicate group. Clearing that decision reads the stacks back from
+# this operation however old it is, so :func:`expire_undo_in_session` keeps them.
+OP_DEDUP_STACK = "dedup.stack"
+
+# How long a step can be undone. Older rows stay in the log as history; only the
+# recorded states, which nothing but undo and redo needs, are emptied.
+UNDO_LIMIT_DAYS = 30
+
+# How many operations one :func:`expire_undo_in_session` transaction empties. A
+# batch is never split, so a transaction can take more.
+UNDO_EXPIRY_CHUNK = 200
 
 # HTTP status for "an undo target was permanently purged and cannot come back".
 # 410 Gone, not 404: the picture demonstrably existed and was destroyed, and the
@@ -1030,7 +1042,9 @@ def _latest_undoable(session: Session) -> Optional[Operation]:
     """The newest applied undoable operation, or ``None`` when there is none."""
     return session.exec(
         select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
+        # The hint picks the index on ``undoable``. Most rows are applied, and
+        # past the undo limit none of them is undoable.
+        .where(func.likely(Operation.status == STATUS_APPLIED))
         .where(Operation.undoable.is_(True))
         .order_by(Operation.id.desc())
         .limit(1)
@@ -1110,7 +1124,7 @@ def _append_operation_row(
         enforce_batch_is_latest(session, batch_id)
     # A new operation invalidates the redo stack: anything previously undone can
     # no longer be replayed onto a history that has moved on. The rows stay -
-    # this is an append-only audit log - only their status marker advances.
+    # no row ever leaves this log - only their status marker advances.
     superseded = session.exec(
         select(Operation).where(Operation.status == STATUS_UNDONE)
     ).all()
@@ -3603,6 +3617,152 @@ def undo_state_in_session(session: Session) -> dict:
         "next_undo": serialize(next_undo) if next_undo is not None else None,
         "next_redo": serialize(next_redo) if next_redo is not None else None,
     }
+
+
+def undo_expiry_boundary_in_session(session: Session, now: datetime) -> Optional[int]:
+    """The id below which every operation is past :data:`UNDO_LIMIT_DAYS`.
+
+    Always a clean cut through history. An undo looks at every later step to
+    keep what they changed, so a step may only lose its states when all the
+    steps before it do. Three things hold the cut back:
+
+    - the first operation that is still young enough,
+    - an undone operation, which Redo may still replay at any age,
+    - a batch with a row above the cut, because it is undone as one step.
+
+    Args:
+        session: Active session.
+        now: The current time, in UTC.
+
+    Returns:
+        The boundary, or ``None`` when no operation below it can be undone any
+        more, so there is nothing to expire.
+    """
+    kept = [
+        session.exec(
+            select(func.min(Operation.id)).where(
+                # Without the hint SQLite walks every old row, on every call.
+                func.unlikely(
+                    Operation.created_at >= now - timedelta(days=UNDO_LIMIT_DAYS)
+                )
+            )
+        ).one(),
+        session.exec(
+            select(func.min(Operation.id)).where(Operation.status == STATUS_UNDONE)
+        ).one(),
+    ]
+    kept = [operation_id for operation_id in kept if operation_id is not None]
+    if kept:
+        boundary = min(kept)
+        while True:
+            batches_above = (
+                select(Operation.batch_id)
+                .where(Operation.id >= boundary)
+                .where(Operation.batch_id.is_not(None))
+            )
+            split = session.exec(
+                select(func.min(Operation.id))
+                .where(Operation.id < boundary)
+                .where(Operation.batch_id.in_(batches_above))
+            ).one()
+            if split is None:
+                break
+            boundary = split
+    else:
+        newest = session.exec(select(func.max(Operation.id))).one()
+        boundary = (newest or 0) + 1
+    outstanding = session.exec(
+        select(Operation.id)
+        .where(Operation.undoable.is_(True))
+        .where(Operation.id < boundary)
+        .limit(1)
+    ).first()
+    return None if outstanding is None else boundary
+
+
+def _only_facet(state: Optional[str], facet: str) -> str:
+    """Return the recorded *state* with nothing but *facet* left in it."""
+    return json.dumps(
+        {
+            picture_id: {facet: facets[facet]}
+            for picture_id, facets in _loads(state, {}).items()
+            if facet in facets
+        }
+    )
+
+
+def expire_undo_in_session(
+    session: Session, now: datetime, limit: int = UNDO_EXPIRY_CHUNK
+) -> int:
+    """Empty the recorded states of the oldest operations past the undo limit.
+
+    The rows stay: what was done, to which pictures, by whom and when is the
+    library's history. They only stop being undoable. The boundary is read in
+    the same transaction as the write, so a step undone a moment ago is safe.
+
+    Args:
+        session: Pre-opened DB session, inside a writer task.
+        now: The current time, in UTC.
+        limit: About how many operations to empty. The batches they belong to
+            are emptied with them, so no batch is ever half undoable.
+
+    Returns:
+        How many operations were emptied; ``0`` when none is left.
+    """
+    boundary = undo_expiry_boundary_in_session(session, now)
+    if boundary is None:
+        return 0
+    oldest = session.exec(
+        select(Operation.id, Operation.batch_id)
+        .where(Operation.undoable.is_(True))
+        .where(Operation.id < boundary)
+        .order_by(Operation.id)
+        .limit(limit)
+    ).all()
+    expiring = {operation_id for operation_id, _ in oldest}
+    expiring.update(
+        operation_id
+        for operation_id, undoable in session.exec(
+            select(Operation.id, Operation.undoable).where(
+                Operation.batch_id.in_({batch_id for _, batch_id in oldest if batch_id})
+            )
+        )
+        if undoable
+    )
+    kept_before: dict[int, str] = {}
+    kept_after: dict[int, str] = {}
+    for operation_id, op_type, status, before_state, after_state in session.exec(
+        select(
+            Operation.id,
+            Operation.op_type,
+            Operation.status,
+            Operation.before_state,
+            Operation.after_state,
+        )
+        .where(Operation.id.between(min(expiring), max(expiring)))
+        .where(Operation.op_type.in_((OP_DEDUP_STACK, *SCRAPHEAPING_OP_TYPES)))
+    ):
+        if operation_id not in expiring:
+            continue
+        if op_type != OP_DEDUP_STACK:
+            # ``operation_pictures_in_session`` counts the pictures that left.
+            kept_after[operation_id] = _only_facet(after_state, FACET_DELETED)
+        elif status == STATUS_APPLIED:
+            kept_before[operation_id] = _only_facet(before_state, FACET_STACK)
+    session.execute(
+        update(Operation),
+        [
+            {
+                "id": operation_id,
+                "undoable": False,
+                "before_state": kept_before.get(operation_id),
+                "after_state": kept_after.get(operation_id),
+            }
+            for operation_id in sorted(expiring)
+        ],
+    )
+    session.commit()
+    return len(expiring)
 
 
 # ---------------------------------------------------------------------------

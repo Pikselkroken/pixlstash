@@ -124,6 +124,7 @@ class WorkPlanner:
             MissingStackCohesionFinder,
         )
         from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
+        from pixlstash.tasks.undo_expiry_finder import UndoExpiryFinder
 
         from pixlstash.utils.path_mapper import PathMapper
 
@@ -240,6 +241,9 @@ class WorkPlanner:
             TaskType.LAYOUT_MOVE: LayoutMoveFinder(
                 database=database,
                 notifier=notifier,
+            ),
+            TaskType.UNDO_EXPIRY: UndoExpiryFinder(
+                database=database,
             ),
         }
 
