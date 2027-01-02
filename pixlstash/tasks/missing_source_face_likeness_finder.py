@@ -27,7 +27,10 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
         """The eligible pictures, as WHERE terms; the Tasks row counts the
         same ones."""
         return (
-            Picture.source_picture_id.is_not(None),
+            # ``> 0``, not ``IS NOT NULL``, which SQLite cannot look up in
+            # ix_picture_source_picture_id. Picture ids are positive, so both
+            # select the same rows.
+            Picture.source_picture_id > 0,
             sa_exists(
                 select(Face.id).where(
                     Face.picture_id == Picture.id,

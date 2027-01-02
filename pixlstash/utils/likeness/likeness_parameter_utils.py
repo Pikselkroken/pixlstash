@@ -85,7 +85,8 @@ class LikenessParameterUtils:
             .where(Picture.size_bin_index.is_(None))
             .where(Picture.width.is_not(None))
             .where(Picture.height.is_not(None))
-            .where(Picture.deleted.is_(False))
+            # Not ``IS 0``, which would outrank ix_picture_size_bin_index.
+            .where(Picture.deleted.is_not(True))
         )
         if suppressed_ids:
             stmt = stmt.where(

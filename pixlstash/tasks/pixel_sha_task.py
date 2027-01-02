@@ -110,7 +110,8 @@ class PixelShaTask(BaseTask):
         row counts the same ones."""
         return (
             Picture.pixel_sha.is_(None),
-            Picture.deleted.is_(False),
+            # Not ``IS 0``, which would outrank ix_picture_pixel_sha.
+            Picture.deleted.is_not(True),
             Picture.file_path.is_not(None),
         )
 

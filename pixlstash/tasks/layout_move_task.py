@@ -74,7 +74,8 @@ class LayoutMoveTask(BaseTask):
         return (
             Picture.layout_check_due_at.is_not(None),
             Picture.layout_check_due_at <= now,
-            Picture.deleted.is_(False),
+            # Not ``IS 0``, which would outrank ix_picture_layout_check_due_at.
+            Picture.deleted.is_not(True),
         )
 
     @staticmethod
