@@ -29,6 +29,13 @@ type LibraryListing = {
   importing_path?: string | null;
 };
 
+/** The server answered, but not with the listing. */
+class ListingRefused extends Error {
+  constructor(readonly status: number) {
+    super(`GET ${LIBRARIES_PATH} answered ${status}`);
+  }
+}
+
 /**
  * The folder of the active library, or null when the server has none to name.
  *
@@ -49,9 +56,19 @@ export async function activeLibraryFolder(
     headers: session ? { cookie: `session_id=${session.value}` } : {},
   });
   if (!response.ok) {
-    throw new Error(`GET ${LIBRARIES_PATH} answered ${response.status}`);
+    throw new ListingRefused(response.status);
   }
   const listing = (await response.json()) as LibraryListing;
   const active = listing.libraries?.find((library) => library.is_active);
   return active?.path || listing.importing_path || null;
+}
+
+/** What to tell the person when `activeLibraryFolder` threw *error*. */
+export function listingFailureText(error: unknown): string {
+  if (!(error instanceof ListingRefused)) return 'The PixlStash server could not be reached.';
+  if (error.status === 401 || error.status === 403) {
+    return 'This window is no longer signed in. Sign in and try again.';
+  }
+  // A restore, for one, answers 503 until it is done.
+  return 'The PixlStash server could not say which library is open. Try again in a moment.';
 }

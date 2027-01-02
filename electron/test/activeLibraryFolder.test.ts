@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { activeLibraryFolder } from '../src/backend/ActiveLibraryFolder';
+import { activeLibraryFolder, listingFailureText } from '../src/backend/ActiveLibraryFolder';
 
 function jsonResponse(body: unknown, ok = true, status = 200): Response {
   return { ok, status, json: async () => body } as unknown as Response;
@@ -81,5 +83,45 @@ describe('the folder "Open library folder" opens', () => {
     const fetcher = async () => jsonResponse({}, false, 503);
 
     await assert.rejects(activeLibraryFolder(fetcher, 'http://127.0.0.1:9999', cookieJar('s')), /503/);
+  });
+
+  it('says what stopped it: signed out, a server that refused, or no server', async () => {
+    const textFor = async (fetcher: () => Promise<Response>) => {
+      try {
+        await activeLibraryFolder(fetcher, 'http://127.0.0.1:9999', cookieJar('s'));
+      } catch (error) {
+        return listingFailureText(error);
+      }
+      return assert.fail('the listing was served');
+    };
+
+    assert.match(await textFor(async () => jsonResponse({}, false, 401)), /no longer signed in/);
+    assert.match(await textFor(async () => jsonResponse({}, false, 503)), /Try again in a moment/);
+    assert.match(
+      await textFor(async () => {
+        throw new TypeError('fetch failed');
+      }),
+      /could not be reached/,
+    );
+  });
+});
+
+/**
+ * Source text: `main.ts` boots Electron when imported, so `openLibraryFolder`
+ * cannot be called here (the same reason overlayFallback.test.ts reads it).
+ */
+describe('openLibraryFolder in main.ts', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+  const body = main.slice(main.indexOf('async function openLibraryFolder'), main.indexOf('shell.openPath(imageRoot)'));
+
+  it('shows the reason the listing failed', () => {
+    assert.match(body, /detail: listingFailureText\(e\),/);
+  });
+
+  it('keeps the first-run message for a server that names no folder', () => {
+    // A folder that is named but not there, as on an unplugged drive, is not
+    // a first run that was left unfinished.
+    assert.match(body, /if \(!imageRoot\) \{[^}]*No library folder yet/);
+    assert.match(body, /if \(!existsSync\(imageRoot\)\) \{[^}]*Could not open the library folder/);
   });
 });

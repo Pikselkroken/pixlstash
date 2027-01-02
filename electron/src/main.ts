@@ -101,7 +101,7 @@ import {
   writePrivateFileAtomically,
 } from './config';
 import { inspectFolder } from './setup/InspectFolder';
-import { activeLibraryFolder } from './backend/ActiveLibraryFolder';
+import { activeLibraryFolder, listingFailureText } from './backend/ActiveLibraryFolder';
 import { readLibraryFolder } from './setup/ReadLibraryFolder';
 import { overlayStateFor, runFirstRunSetup } from './setup/RunSetup';
 import { prepareLegacyIdentity } from './setup/LegacyIdentityPreparation';
@@ -576,16 +576,26 @@ async function openLibraryFolder(): Promise<void> {
       void dialog.showMessageBox({
         type: 'warning',
         message: 'Could not open the library folder',
-        detail: 'The PixlStash server could not be reached.',
+        detail: listingFailureText(e),
       });
       return;
     }
   }
-  if (!imageRoot || !existsSync(imageRoot)) {
+  if (!imageRoot) {
     void dialog.showMessageBox({
       type: 'info',
       message: 'No library folder yet',
       detail: 'Finish first-run setup to choose your library folder.',
+    });
+    return;
+  }
+  if (!existsSync(imageRoot)) {
+    void dialog.showMessageBox({
+      type: 'warning',
+      message: 'Could not open the library folder',
+      detail:
+        `${imageRoot} is not there. It may have been deleted, moved or renamed, ` +
+        'or it is on a drive that is not connected right now.',
     });
     return;
   }
