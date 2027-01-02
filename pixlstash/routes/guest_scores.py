@@ -116,7 +116,9 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=403, detail="Requires a READ-scoped token")
 
         response = JSONResponse({"ok": True})
-        is_https = request.url.scheme == "https"
+        is_https = request.url.scheme == "https" or bool(
+            server._server_config.get("cookie_secure", False)
+        )
         cookie_kwargs = {"samesite": "lax", **({"secure": True} if is_https else {})}
         response.delete_cookie("guest_session", httponly=True, **cookie_kwargs)
         response.delete_cookie("guest_session_active", httponly=False, **cookie_kwargs)
@@ -337,8 +339,11 @@ def create_router(server) -> APIRouter:
         response = JSONResponse({"ok": True})
 
         if set_cookie:
-            # Secure flag: set when HTTPS; omit for plain HTTP (local dev)
-            is_https = request.url.scheme == "https"
+            # Secure flag: set when HTTPS or cookie_secure (a TLS proxy uvicorn
+            # does not trust shows up as plain http); omit for local dev.
+            is_https = request.url.scheme == "https" or bool(
+                server._server_config.get("cookie_secure", False)
+            )
             logger.info(
                 "[guest-scores] Setting cookies for session=%r is_https=%r",
                 session_id,

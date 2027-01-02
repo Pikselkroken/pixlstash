@@ -499,6 +499,26 @@ def test_cookies_set_when_requested():
             assert r.cookies["guest_session"] != _SID
             assert len(r.cookies["guest_session"]) > 0
             assert r.cookies["guest_session_active"] == "1"
+            assert not any(
+                "secure" in c.lower().split("; ")
+                for c in r.headers.get_list("set-cookie")
+            ), "plain http without cookie_secure leaves the cookies without Secure"
+
+            # cookie_secure covers a TLS proxy that shows up here as plain http.
+            server._server_config["cookie_secure"] = True
+            r = rc.post(
+                f"{API}/pictures/guest-scores",
+                json={"session_id": _SID, "set_cookie": True, "scores": {}},
+            )
+            assert r.status_code == 200, r.text
+            cleared = rc.delete(f"{API}/pictures/guest-scores/session")
+            assert cleared.status_code == 200, cleared.text
+            set_cookies = r.headers.get_list("set-cookie") + cleared.headers.get_list(
+                "set-cookie"
+            )
+            assert len(set_cookies) == 4, set_cookies
+            for set_cookie in set_cookies:
+                assert "secure" in set_cookie.lower().split("; "), set_cookie
         finally:
             server.__exit__(None, None, None)
 
