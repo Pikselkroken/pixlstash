@@ -10,7 +10,7 @@ import tempfile
 
 import numpy as np
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageCms
 
 from pixlstash.db_models import Face, Picture
 from pixlstash.routes.characters import _face_thumbnail_crop_box
@@ -562,6 +562,48 @@ def test_the_automatic_thumbnail_is_cut_from_the_best_picture():
             Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
         )
         assert g > 200 and r < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_the_face_thumbnail_keeps_the_pictures_colour_profile():
+    """Untagged, a browser reads the crop as sRGB and a wide-gamut photo's
+    colours dull."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        Image.new("RGB", (80, 80), (200, 30, 40)).save(
+            os.path.join(server.vault.image_root, "profiled.png"), icc_profile=profile
+        )
+        char_id = client.post("/characters", json={"name": "Profiled"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="profiled.png", format="png", width=80, height=80
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[0, 0, 32, 32],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        with Image.open(io.BytesIO(resp.content)) as thumbnail:
+            assert thumbnail.info.get("icc_profile") == profile
     finally:
         server.close()
         temp_dir.cleanup()

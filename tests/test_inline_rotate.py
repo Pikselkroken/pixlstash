@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 from passlib.hash import bcrypt
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageCms, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import event
 from sqlmodel import delete, select
@@ -1003,6 +1003,26 @@ def test_the_thumbnail_route_regenerates_a_turned_bitmap_on_the_next_request(
         f"the pre-rotate bitmap. The grid paints that until the background sweep "
         f"gets round to the picture, which is the wrong-then-right refresh."
     )
+
+
+def test_the_thumbnail_route_keeps_the_colour_profile_when_it_remakes_one(
+    client, server
+):
+    """The route remakes a turned picture's bitmap from a decoded array."""
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (200, 30, 40)).save(buf, "JPEG", icc_profile=profile)
+    result = upload_pictures_and_wait(
+        client, [("file", ("profiled.jpg", buf.getvalue(), "image/jpeg"))]
+    )
+    picture_id = result["results"][0]["picture_id"]
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+
+    resp = client.get(f"{API}/pictures/thumbnails/{picture_id}.webp")
+    assert resp.status_code == 200, resp.text
+    with Image.open(io.BytesIO(resp.content)) as bitmap:
+        assert bitmap.height > bitmap.width  # remade after the turn
+        assert bitmap.info.get("icc_profile") == profile
 
 
 def test_the_thumbnail_route_keeps_no_lock_for_a_build_that_has_finished(

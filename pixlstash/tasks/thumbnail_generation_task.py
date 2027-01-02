@@ -135,6 +135,7 @@ class ThumbnailGenerationTask(BaseTask):
         self._db.unprocessable_images.read_succeeded(pic.id)
         if not isinstance(img, Image.Image):
             img = Image.fromarray(img)
+        img.info["icc_profile"] = ImageUtils.read_icc_profile(resolved)
 
         rendered = ImageUtils.render_thumbnail(img, face_bboxes=self._face_bboxes(pic))
         if rendered is None:
