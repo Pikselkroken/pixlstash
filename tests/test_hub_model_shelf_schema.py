@@ -1652,6 +1652,30 @@ class TestTrainingRunStore:
         listed = training_runs.list_runs(store, "lib-a")
         assert [row["id"] for row in listed] == [mine]
 
+    def test_a_listing_leaves_out_the_curve_config_and_log(self, store):
+        """The runs view lists every run each 5 s while one trains, and a long
+        run's loss curve alone is hundreds of KB. The list shows none of it."""
+        _new_run(store, "lib-a", "run-a")
+        training_runs.update_run(
+            store,
+            "run-a",
+            loss_curve='[{"step": 1, "loss": 0.5}]',
+            rendered_config="{}",
+            dataset_picture_ids="[1, 2]",
+            sample_image_paths="[]",
+            log_tail="step 1",
+        )
+
+        (listed,) = training_runs.list_runs(store, "lib-a")
+        large = {
+            "loss_curve",
+            "rendered_config",
+            "dataset_picture_ids",
+            "sample_image_paths",
+            "log_tail",
+        }
+        assert not large & listed.keys()
+
     def test_the_worker_claims_its_libraries_oldest_queued_run(self, store):
         _new_run(store, "lib-b", "other")  # older, but not this library's
         first = _new_run(store, "lib-a", "first")

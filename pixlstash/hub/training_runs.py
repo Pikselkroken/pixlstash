@@ -139,6 +139,17 @@ def get_run_by_uuid(hub: HubDatabase, run_uuid: str) -> Optional[dict]:
     return dict(row) if row is not None else None
 
 
+# The columns the runs list shows, its folder name and phase included. It is
+# read every few seconds while a run trains, and a long run's loss curve alone
+# is hundreds of KB. The list reads some columns with ``dict.get``, so one left
+# out here reads as None there, not as an error.
+_LISTED_COLUMNS = (
+    "id, uuid, name, status, set_id, character_id, base_model, trigger_word, "
+    "training_folder, pid, step, total_steps, error, created_at, started_at, "
+    "completed_at, phase_log, dataset_snapshot_id, trainer"
+)
+
+
 def list_runs(
     hub: HubDatabase,
     library_uuid: str,
@@ -146,7 +157,11 @@ def list_runs(
     set_id: Optional[int] = None,
     character_id: Optional[int] = None,
 ) -> list[dict]:
-    """The library's runs, newest first, optionally for one set or character."""
+    """The library's runs, newest first, optionally for one set or character.
+
+    Each row holds only ``_LISTED_COLUMNS``. One run's full row is read with
+    :func:`get_run`.
+    """
     clauses = ["library_uuid = ?"]
     params: list = [library_uuid]
     if set_id is not None:
@@ -156,7 +171,7 @@ def list_runs(
         clauses.append("character_id = ?")
         params.append(character_id)
     rows = hub.fetchall(
-        "SELECT * FROM training_run WHERE "
+        f"SELECT {_LISTED_COLUMNS} FROM training_run WHERE "
         + " AND ".join(clauses)
         + " ORDER BY created_at DESC, id DESC",
         tuple(params),
