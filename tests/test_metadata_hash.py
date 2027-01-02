@@ -29,6 +29,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     Project,
+    ReferenceFolder,
 )
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.snapshot import Snapshot
@@ -540,6 +541,20 @@ def _clear_tags(session, pic_id):
     return "DELETE", f"/pictures/{pic_id}/tags", None
 
 
+def _remove_folder_of_source_picture(session, pic_id):
+    folder = ReferenceFolder(folder="/tmp/pixlstash-hash-source", label="source")
+    session.add(folder)
+    session.flush()
+    source = Picture(
+        file_path=f"{folder.folder}/source.jpg", reference_folder_id=folder.id
+    )
+    session.add(source)
+    session.flush()
+    session.get(Picture, pic_id).source_picture_id = source.id
+    session.commit()
+    return "DELETE", f"/reference-folders/{folder.id}", None
+
+
 def _changed_since_snapshot(server, pic_id, change) -> bool:
     """Snapshot the library, run ``change``, and ask the snapshot compare.
 
@@ -564,6 +579,7 @@ def _changed_since_snapshot(server, pic_id, change) -> bool:
         _delete_second_project,
         _delete_pending_character,
         _delete_set,
+        _remove_folder_of_source_picture,
     ],
 )
 def test_core_write_does_not_leave_the_old_hash(server, client, prepare):
