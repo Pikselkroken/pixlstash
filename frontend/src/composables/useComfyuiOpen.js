@@ -11,7 +11,7 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
 
 import { getPixlstashNode } from "../api/comfyui";
-import { bringCloudCopyBack, openCloudCopy } from "../api/workflows";
+import { bringCloudCopyBack, getWorkflowCard, openCloudCopy } from "../api/workflows";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { onSessionReset } from "../utils/apiClient";
@@ -36,13 +36,14 @@ function desktopBridge() {
  *
  * @param {string} id
  * @param {boolean} [original] - the workflow's own nodes, not PixlStash's.
+ * @param {string} [name] - what a message about it calls it.
  */
-export function openWorkflowInComfyui(id, original = false) {
+export function openWorkflowInComfyui(id, original = false, name = "") {
   const filterStore = useFilterStore();
   const notices = useNoticeStore();
   if (!id || !filterStore.comfyuiUrl) return;
   if (isComfyCloud(filterStore.comfyuiUrl)) {
-    void openOnComfyCloud(id);
+    void openOnComfyCloud(id, name);
     return;
   }
   const url = comfyuiLink(filterStore.comfyuiUrl, {
@@ -173,11 +174,33 @@ const needsCare = (back) =>
   back?.kept_apart ||
   Boolean(back?.not_saved?.length || back?.left_out || back?.replaced_newer);
 
-/** The workflows opened on Comfy Cloud from this window. */
-const onCloud = new Set();
+/** The workflows opened on Comfy Cloud from this window, each with its name. */
+const onCloud = new Map();
 let bringingBack = false;
 // Another account's from here on, or nobody's.
 onSessionReset(() => onCloud.clear());
+
+/**
+ * Say `text` about workflow `id`. Each workflow has a notice of its own, so one
+ * never takes the place of another's. `name` is given when there are several.
+ */
+function sayOfCloud(id, level, text, name) {
+  useNoticeStore().push({
+    level,
+    text: name ? `${name}: ${text}` : text,
+    key: `workflow-from-comfy-cloud-${id}`,
+  });
+}
+
+/** What workflow `id` is called, or "" when that cannot be read. */
+async function nameOf(id) {
+  try {
+    return (await getWorkflowCard(id)).card.name;
+  } catch (err) {
+    console.warn(`[workflows] could not read the name of ${id}`, err);
+    return "";
+  }
+}
 
 /**
  * Store what was saved on Comfy Cloud meanwhile. Asked when the window is
@@ -186,34 +209,33 @@ onSessionReset(() => onCloud.clear());
 async function bringBackFromCloud() {
   if (bringingBack) return;
   bringingBack = true;
-  const notices = useNoticeStore();
+  const several = onCloud.size > 1;
   try {
-    for (const id of [...onCloud]) {
+    for (const [id, name] of [...onCloud]) {
       if (!isComfyCloud(useFilterStore().comfyuiUrl)) break;
       if (!onCloud.has(id)) continue;
       try {
         const back = await bringCloudCopyBack(id);
         if (!onCloud.has(id)) continue;
         if (back.workflow_id !== id) {
+          const newName = await nameOf(back.workflow_id);
+          if (!onCloud.has(id)) continue;
           onCloud.delete(id);
-          onCloud.add(back.workflow_id);
+          onCloud.set(back.workflow_id, newName);
         }
         if (back.state === "gone") onCloud.delete(id);
         const text = saidOfCopy(back);
         if (!text) continue;
-        notices.push({
-          level: needsCare(back) ? "warning" : "success",
-          text,
-          key: "workflow-from-comfy-cloud",
-        });
+        sayOfCloud(id, needsCare(back) ? "warning" : "success", text, several && name);
       } catch (err) {
         if (!onCloud.has(id)) continue;
         console.warn(`[workflows] nothing came back from Comfy Cloud for ${id}`, err);
-        notices.push({
-          level: "warning",
-          text: errorMessage(err, "Could not read the workflow back from Comfy Cloud."),
-          key: "workflow-from-comfy-cloud",
-        });
+        sayOfCloud(
+          id,
+          "warning",
+          errorMessage(err, "Could not read the workflow back from Comfy Cloud."),
+          several && name,
+        );
       }
     }
   } finally {
@@ -222,7 +244,7 @@ async function bringBackFromCloud() {
 }
 
 /** Open workflow `id` on Comfy Cloud: a copy saved there, which comes back. */
-async function openOnComfyCloud(id) {
+async function openOnComfyCloud(id, name) {
   let copy = null;
   const opened = await openHeldInComfyui(
     async () => {
@@ -233,7 +255,7 @@ async function openOnComfyCloud(id) {
     (held) => ({ workflows: held.folder }),
   );
   if (!opened) return;
-  onCloud.add(id);
+  onCloud.set(id, name);
   // The same listener each time, so once however many are opened.
   window.addEventListener("focus", bringBackFromCloud);
   const said = [
@@ -247,13 +269,13 @@ async function openOnComfyCloud(id) {
   ]
     .filter(Boolean)
     .join(" ");
-  useNoticeStore().push({
-    level: copy.unread || copy.new_copy || needsCare(copy.back) ? "warning" : "info",
-    text:
-      said ||
+  sayOfCloud(
+    id,
+    copy.unread || copy.new_copy || needsCare(copy.back) ? "warning" : "info",
+    said ||
       "Opened on Comfy Cloud. Save it there, then come back here: the changes come with you.",
-    key: "workflow-from-comfy-cloud",
-  });
+    onCloud.size > 1 && name,
+  );
 }
 
 /**

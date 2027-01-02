@@ -32,6 +32,8 @@ const getWorkflowChanges = vi.fn();
 const saveWorkflow = vi.fn();
 const saveWorkflowAsNew = vi.fn();
 const openWorkflowRun = vi.fn();
+const openCloudCopy = vi.fn();
+const bringCloudCopyBack = vi.fn();
 const getPixlstashNode = vi.fn();
 const uploadCloudLora = vi.fn();
 
@@ -54,6 +56,8 @@ vi.mock("../../api/workflows", () => ({
   saveWorkflow: (...args) => saveWorkflow(...args),
   saveWorkflowAsNew: (...args) => saveWorkflowAsNew(...args),
   openWorkflowRun: (...args) => openWorkflowRun(...args),
+  openCloudCopy: (...args) => openCloudCopy(...args),
+  bringCloudCopyBack: (...args) => bringCloudCopyBack(...args),
   workflowCoverUrl: (cover) => (cover?.url ? `/api/v1${cover.url}` : ""),
 }));
 // No operation chosen for: each menu lists PixlStash's own that fit.
@@ -126,7 +130,9 @@ vi.mock("vuetify/components", async () => {
 });
 
 import RunDialog from "./RunDialog.vue";
+import { openWorkflowInComfyui } from "../../composables/useComfyuiOpen";
 import { useFilterStore } from "../../stores/useFilterStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { notifySessionReset } from "../../utils/apiClient";
@@ -6982,6 +6988,21 @@ describe("Open in ComfyUI", () => {
     const wrapper = await mountRun(fromCard);
     expect(openButton(wrapper).exists()).toBe(false);
     expect(getPixlstashNode).not.toHaveBeenCalled();
+  });
+
+  it("names the workflow when a second one is open on Comfy Cloud", async () => {
+    useFilterStore().comfyuiUrl = "https://cloud.comfy.org/";
+    openCloudCopy.mockResolvedValue({ folder: "PixlStash-0a1b2c3d", unread: null });
+    bringCloudCopyBack.mockResolvedValue({ state: "none", workflow_id: KEY });
+    openWorkflowInComfyui("other", false, "Landscape");
+    await flushPromises();
+    const wrapper = await mountRun(fromCard);
+    await wrapper.find('[data-testid="rund-open-cloud"]').trigger("click");
+    await flushPromises();
+    expect(useNoticeStore().notices.at(-1).text).toMatch(
+      new RegExp(`^${card().name}: Opened on Comfy Cloud`),
+    );
+    notifySessionReset("login");
   });
 
   it("holds the run the form would send, and sends a new tab to it", async () => {

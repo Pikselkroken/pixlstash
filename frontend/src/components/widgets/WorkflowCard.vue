@@ -27,7 +27,7 @@
         size="sm"
         tabindex="-1"
         data-testid="wf-card-finish"
-        @click.stop="openWorkflowInComfyui(card.id)"
+        @click.stop="openWorkflowInComfyui(card.id, false, card.name)"
       >
         <template #icon="{ size }"><ComfyuiIcon :size="size" /></template>
         Finish in ComfyUI…

@@ -121,6 +121,7 @@ import { notifySessionReset } from "../../utils/apiClient";
 import {
   COMFYUI_RECHECK_MAX_MS,
   COMFYUI_RECHECK_MS,
+  openWorkflowInComfyui,
 } from "../../composables/useComfyuiOpen";
 
 /** Called with the workflow id when *Change model set…* is opened from outside. */
@@ -3649,6 +3650,65 @@ describe("Open in ComfyUI", () => {
     bringCloudCopyBack.mockClear();
     window.dispatchEvent(new Event("focus"));
     expect(bringCloudCopyBack).not.toHaveBeenCalled();
+  });
+
+  it("says what came back for each of two workflows on Comfy Cloud", async () => {
+    configure("https://cloud.comfy.org/");
+    open.mockReturnValue({ opener: {}, location: { replace: vi.fn() }, close: vi.fn() });
+    openCloudCopy.mockResolvedValue({ folder: "PixlStash-0a1b2c3d", unread: null });
+    const { wrapper } = await mountWith([ID], [card({ id: ID, name: "Portrait" })]);
+    await wrapper.find('[data-testid="wftab-edit-on-cloud"]').trigger("click");
+    await flush(wrapper);
+    // From Run…, which reads a workflow the list here does not hold.
+    openWorkflowInComfyui(OTHER, false, "Landscape");
+    await flush(wrapper);
+    bringCloudCopyBack.mockImplementation(async (id) => ({
+      state: id === ID ? "gone" : "saved",
+      workflow_id: id,
+    }));
+
+    window.dispatchEvent(new Event("focus"));
+    await flush(wrapper);
+
+    const said = useNoticeStore().notices.map(({ level, text }) => [level, text]);
+    expect(said).toEqual([
+      ["warning", expect.stringMatching(/^Portrait: .* renamed or deleted/)],
+      ["success", "Landscape: Your Comfy Cloud changes are saved in this workflow."],
+    ]);
+    notifySessionReset("login");
+  });
+
+  it("names the new workflow once Comfy Cloud changes became one", async () => {
+    configure("https://cloud.comfy.org/");
+    open.mockReturnValue({ opener: {}, location: { replace: vi.fn() }, close: vi.fn() });
+    openCloudCopy.mockResolvedValue({ folder: "PixlStash-0a1b2c3d", unread: null });
+    const { wrapper } = await mountWith([ID], [card({ id: ID, name: "Portrait" })]);
+    openWorkflowInComfyui(ID, false, "Portrait");
+    openWorkflowInComfyui(OTHER, false, "Landscape");
+    await flush(wrapper);
+    const MADE = "made-of-portrait";
+    bringCloudCopyBack.mockImplementation(async (id) => ({
+      state: id === OTHER ? "unchanged" : "saved",
+      workflow_id: id === ID ? MADE : id,
+      new_workflow: id === ID,
+      kept_apart: id === ID,
+    }));
+    getWorkflowCard.mockImplementation(async (id) =>
+      detail({ card: card({ id, name: id === MADE ? "Portrait (Comfy Cloud)" : "?" }) }),
+    );
+
+    // The save that makes it, then the next one.
+    for (let saves = 0; saves < 2; saves += 1) {
+      window.dispatchEvent(new Event("focus"));
+      await flush(wrapper);
+    }
+
+    const said = useNoticeStore().notices.map(({ text }) => text);
+    expect(said).toContainEqual(expect.stringMatching(/^Portrait: .* as a new workflow/));
+    expect(said.at(-1)).toBe(
+      "Portrait (Comfy Cloud): Your Comfy Cloud changes are saved in this workflow.",
+    );
+    notifySessionReset("login");
   });
 
   it("asks for no copy of the account that was signed in before", async () => {
