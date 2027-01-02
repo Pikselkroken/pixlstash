@@ -16,6 +16,7 @@ from pixlstash.utils.service.picture_stats import (
     clear_stats_cache,
     get_cached_picture_stats,
 )
+from pixlstash.db_models import Face
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
@@ -389,6 +390,63 @@ def test_stats_cache_expires_after_ttl(monkeypatch):
         assert resp2.json()["total"] == 2, (
             "Stats should be recomputed after TTL expires"
         )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_stats_count_the_pictures_the_unassigned_views_list():
+    """No character, In no set and both, in the library and in a project, where
+    only the project's own people and sets assign a picture."""
+    temp_dir, client, server = _setup()
+    try:
+        named = _upload_picture(client, "Bad1.png")
+        in_set = _upload_picture(client, "Bad2.png")
+        _upload_picture(client, "Changed1.png")
+        person = client.post("/characters", json={"name": "Someone"}).json()
+        new_set = client.post("/picture_sets", json={"name": "Some set"}).json()
+
+        def add_face(session):
+            session.add(
+                Face(
+                    picture_id=named,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=person["character"]["id"],
+                    bbox=[0, 0, 16, 16],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(add_face)
+        member = client.post(
+            f"/picture_sets/{new_set['picture_set']['id']}/members/{in_set}"
+        )
+        assert member.status_code == 200, member.text
+        project = client.post("/projects", json={"name": "Some project"}).json()
+        moved = client.patch(
+            "/pictures/project",
+            json={"picture_ids": [named, in_set], "project_id": project["id"]},
+        )
+        assert moved.status_code == 200, moved.text
+
+        # Neither the person nor the set is the project's, so both its pictures
+        # are unassigned there.
+        for params, expected in (
+            ({}, 1),
+            ({"unassigned_by": "character"}, 2),
+            ({"unassigned_by": "set"}, 2),
+            ({"unassigned_by": "set", "inbox": "all"}, 1),
+            ({"project_id": project["id"]}, 2),
+        ):
+            params = {"character_id": "UNASSIGNED", **params}
+            clear_stats_cache()
+            stats = client.get("/pictures/stats", params=params)
+            count = client.get("/pictures/count", params=params)
+            assert (stats.status_code, count.status_code) == (200, 200), params
+            totals = (stats.json()["total"], count.json()["count"])
+            assert totals == (expected, expected), params
     finally:
         server.close()
         temp_dir.cleanup()

@@ -81,6 +81,8 @@ class PictureStatsParams:
     imported_since: datetime | None = None
     created_from: datetime | None = None
     created_before: datetime | None = None
+    # One half of the unassigned rule, "character" or "set"; None for both.
+    unassigned_by: str | None = None
 
 
 def _empty_stats() -> dict:
@@ -116,8 +118,15 @@ def _unassigned_conditions(session: Session, params: PictureStatsParams) -> list
     """
     if params.character_id_raw != "UNASSIGNED":
         return []
+    # In a project only its own people and sets count, as in the listing.
+    in_no_project = params.project_id_raw == "UNASSIGNED"
     return Picture.build_unassigned_conditions(
         enforce_stack_assignment=True,
+        assignment_project_id=(
+            None if in_no_project else numeric_id(params.project_id_raw or "")
+        ),
+        assignment_unassigned_project=in_no_project,
+        unassigned_by=params.unassigned_by,
         session=session,
         assignment_scope=params.assignment_scope,
     )

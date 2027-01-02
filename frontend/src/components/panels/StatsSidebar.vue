@@ -51,6 +51,7 @@ import {
 import {
   ALL_PICTURES_ID,
   SCRAPHEAP_PICTURES_ID,
+  UNASSIGNED_PICTURES_ID,
 } from "../../stores/useViewStore";
 
 // Store-direct (Phase 3): the panel reads the same filter/selection state the
@@ -535,16 +536,24 @@ function buildQueryParams() {
         );
       }
     }
-  } else if (
-    selectionStore.selectedCharacter === ALL_PICTURES_ID &&
-    projectStore.projectViewMode === "project"
-  ) {
-    params.append(
-      "project_id",
-      projectStore.selectedProjectId != null
-        ? projectStore.selectedProjectId
-        : "UNASSIGNED",
-    );
+  } else if (selectionStore.selectedCharacter === ALL_PICTURES_ID) {
+    // "No character" and "In no set", as the grid sends them: both on is the
+    // whole unassigned view, one on is that half of it.
+    const { noCharacterFilter, noSetFilter } = filterStore;
+    if (noCharacterFilter || noSetFilter) {
+      params.append("character_id", UNASSIGNED_PICTURES_ID);
+      if (!(noCharacterFilter && noSetFilter)) {
+        params.append("unassigned_by", noCharacterFilter ? "character" : "set");
+      }
+    }
+    if (projectStore.projectViewMode === "project") {
+      params.append(
+        "project_id",
+        projectStore.selectedProjectId != null
+          ? projectStore.selectedProjectId
+          : "UNASSIGNED",
+      );
+    }
   }
 
   if (filterStore.mediaTypeFilter === "images") {
