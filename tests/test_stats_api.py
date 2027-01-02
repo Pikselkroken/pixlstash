@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 
 import pixlstash.routes.pictures as pictures_module  # noqa: F401  (kept for backward compat with other tests)
+from pixlstash import db_models
 from pixlstash.utils.service import picture_stats as picture_stats_module
 from pixlstash.utils.service.picture_stats import (
     STATS_TTL,
@@ -270,6 +271,104 @@ def test_unscored_histogram_bucket_matches_what_the_unscored_filter_returns():
         # the grid rather than the whole library.
         clear_stats_cache()
         assert client.get("/pictures/stats?unscored=1").json()["total"] == 2
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_stats_count_what_the_grid_shows_under_its_filters():
+    """The model, LoRA, Impossible-tags, Shared and hidden-tag filters narrow the
+    stats as they narrow the grid."""
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        # A pixel_sha keeps the hashing task off rows that have no file.
+        def create(session):
+            flux = db_models.Picture(
+                file_path="made/flux.png",
+                pixel_sha="flux",
+                comfyui_models=json.dumps(["flux.safetensors"]),
+                comfyui_loras=json.dumps(["detail.safetensors"]),
+            )
+            sdxl = db_models.Picture(
+                file_path="made/sdxl.png",
+                pixel_sha="sdxl",
+                comfyui_models=json.dumps(["sdxl.safetensors"]),
+            )
+            faceless = db_models.Picture(
+                file_path="made/faceless.png", pixel_sha="faceless"
+            )
+            private = db_models.Picture(
+                file_path="made/private.png", pixel_sha="private"
+            )
+            session.add_all([flux, sdxl, faceless, private])
+            session.flush()
+            session.add(db_models.Tag(picture_id=private.id, tag="private"))
+            # The extractor's row for "looked and found no face".
+            session.add(db_models.Face(picture_id=faceless.id, face_index=-1))
+            session.add(db_models.Tag(picture_id=faceless.id, tag="face"))
+            session.commit()
+            return flux.id, sdxl.id, faceless.id
+
+        flux, sdxl, faceless = server.vault.db.run_task(create)
+
+        def make_token(**fields):
+            resp = client.post(
+                "/users/me/token",
+                json={"description": "stats", "scope": "READ", **fields},
+            )
+            assert resp.status_code == 200, resp.text
+            return resp.json()["token"]
+
+        def hide(*tags):
+            resp = client.patch("/users/me/config", json={"hidden_tags": list(tags)})
+            assert resp.status_code == 200, resp.text
+
+        make_token(resource_type="picture", resource_id=flux)
+        hide("private")
+        queries = (
+            "comfyui_model=flux.safetensors",
+            "comfyui_model=flux.safetensors&comfyui_model=sdxl.safetensors",
+            "comfyui_lora=detail.safetensors",
+            "impossible_tag_source=no_face",
+            "shared_only=true",
+            "apply_tag_filter=true",
+        )
+
+        shown = {
+            q: {p["id"] for p in client.get(f"/pictures?{q}&limit=100").json()}
+            for q in queries
+        }
+        assert shown == {
+            queries[0]: {flux},
+            queries[1]: {flux, sdxl},
+            queries[2]: {flux},
+            queries[3]: {faceless},
+            queries[4]: {flux},
+            queries[5]: {flux, sdxl, faceless},
+        }
+
+        clear_stats_cache()
+        totals = {
+            q: client.get(f"/pictures/stats?{q}").json()["total"] for q in queries
+        }
+        assert totals == {q: len(ids) for q, ids in shown.items()}
+
+        # These answers are now cached. Sharing a picture or hiding a tag still
+        # shows at once.
+        make_token(resource_type="picture", resource_id=sdxl)
+        hide("private", "face")
+        for q in ("shared_only=true", "apply_tag_filter=true"):
+            assert client.get(f"/pictures/stats?{q}").json()["total"] == 2, q
+
+        # A token learns neither what is shared nor which tags are hidden.
+        reader = TestClient(
+            server.api, headers={"Authorization": f"Bearer {make_token()}"}
+        )
+        for q, count in (("shared_only=true", 0), ("apply_tag_filter=true", 4)):
+            assert len(reader.get(f"/pictures?{q}&limit=100").json()) == count, q
+            assert reader.get(f"/pictures/stats?{q}").json()["total"] == count, q
     finally:
         server.close()
         temp_dir.cleanup()

@@ -1730,7 +1730,8 @@ workflow's pictures made with that checkpoint" - which is what a
 `recipe_values` entry is for - and `workflow_lora=<asset:…>` narrows it to one
 LoRA file. `workflow` is repeatable (#1797): `workflow=<a>&workflow=<b>` is the
 pictures of either, OR'd like `comfyui_model`; `workflow_lora` narrows only a
-single workflow and matches nothing beside several. **A workflow no picture was made with answers with an empty grid,
+single workflow and matches nothing beside several. `GET /pictures/stats` takes the
+same filters, and `shared_only` and `apply_tag_filter`, so the stats sidebar counts what the grid lists. **A workflow no picture was made with answers with an empty grid,
 never the whole library**; a client that treats "no results" as "filter
 ignored" would be reading it backwards. The id itself comes from a workflow
 read, or from `GET /api/v1/comfyui/pictures/{id}/recipe` (§11.2), which reports

@@ -54,6 +54,7 @@ from pixlstash.db_models.generation import Generation, GenerationInput
 from pixlstash.server import Server
 from pixlstash.services.model_shelf_service import shelf_uuid
 from pixlstash.services.workflow_identity import WORKFLOW_KEY_VERSION
+from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
 
@@ -895,6 +896,27 @@ class TestPictureListWorkflowFilters:
         assert self._ids(client, "?workflow=key-alpha") == set()
         # The old parameters are gone: neither filters anything any more.
         assert self._ids(client, "?workflow_key=key-alpha") == self._ids(client, "")
+
+    def test_the_stats_count_the_pictures_a_workflow_filter_lists(self, env):
+        """The stats sidebar describes the pictures the grid shows."""
+        server, client, pic_id = env
+        alpha, beta = self._two_carded_pictures(server, client, CORE_OTHER)
+        shared = auto_workflow_id(CORE_SHARED, "")
+        other = auto_workflow_id(CORE_OTHER, "")
+        for query, expected in (
+            ("", {pic_id, alpha, beta}),
+            (f"?workflow={shared}", {alpha}),
+            (f"?workflow={shared}&workflow={other}", {alpha, beta}),
+            (f"?workflow={other}&comfyui_lora=nobody.safetensors", set()),
+            (f"?workflow={shared}&workflow_lora=nobody", set()),
+            # Names no workflow, so it matches nothing, not everything.
+            ("?workflow=", set()),
+        ):
+            assert self._ids(client, query) == expected, query
+            clear_stats_cache()
+            r = client.get(f"{API}/pictures/stats{query}")
+            assert r.status_code == 200, r.text
+            assert r.json()["total"] == len(expected), query
 
 
 class TestTheReadOnlyWorkflowListing:

@@ -74,10 +74,19 @@ class PictureStatsParams:
     scoped_picture_ids: list[int] | None = None
     # The Likeness filter's face cluster of the one person; None without one.
     face_cluster_ids: set[int] | None = None
+    # The pictures the owner has shared by link; None without the Shared filter.
+    shared_picture_ids: set[int] | None = None
+    # The tags the owner hides, when the hidden-tag filter is on.
+    hidden_tags: list[str] | None = None
     # What the unassigned rule may count for a scoped token; None for the owner.
     assignment_scope: AssignmentScope | None = None
     favourite_only: bool = False
     colour_filter: list[str] | None = None
+    comfyui_models_filter: list[str] | None = None
+    comfyui_loras_filter: list[str] | None = None
+    impossible_sources: list[str] | None = None
+    # None is no workflow filter; an empty list matches nothing.
+    workflow_structural_hashes: list[str] | None = None
     imported_since: datetime | None = None
     created_from: datetime | None = None
     created_before: datetime | None = None
@@ -158,17 +167,15 @@ def _build_filtered_picture_subquery(
         if params.stack_state in ("stacked", "unstacked", "unresolved"):
             stack_scope = in_token_scope
 
-    # Like the grid, the cluster narrows the pictures but not the stack scope.
-    if params.face_cluster_ids is not None:
-        pic_q = pic_q.where(
-            Picture.id.in_(
-                scope_id_subquery(
-                    session,
-                    params.face_cluster_ids,
-                    name="_pixlstash_stats_cluster_ids",
-                )
+    # Like the grid, these narrow the pictures but not the stack scope.
+    for picture_ids, table in (
+        (params.face_cluster_ids, "_pixlstash_stats_cluster_ids"),
+        (params.shared_picture_ids, "_pixlstash_stats_shared_ids"),
+    ):
+        if picture_ids is not None:
+            pic_q = pic_q.where(
+                Picture.id.in_(scope_id_subquery(session, picture_ids, name=table))
             )
-        )
 
     if params.set_filter_ids:
         candidate_ids = fetch_set_candidate_ids(
@@ -270,7 +277,7 @@ def _build_filtered_picture_subquery(
     # Intrinsic-attribute predicates via the shared compiler.  The stats sidebar
     # uppercases formats and matches a file-path prefix as a whole sub-tree (not just
     # direct children).  The deleted lifecycle clause was already applied above, and
-    # this site never filters on import-excluded / unimported / comfyui / hidden tags.
+    # this site never filters on import-excluded / unimported.
     pic_q = PredicateFilter(
         format=[f.upper() for f in params.format_filter] or None,
         min_score=params.min_score,
@@ -288,12 +295,21 @@ def _build_filtered_picture_subquery(
         created_before=params.created_before,
         tags_filter=params.tags_filter or None,
         tags_rejected_filter=params.rejected_tags or None,
+        hidden_tags_filter=params.hidden_tags or None,
         tags_confidence_above_filter=params.confidence_above or None,
         tags_confidence_below_filter=params.confidence_below or None,
         face_filter=params.face_filter,
         stack_state=params.stack_state,
+        impossible_sources=params.impossible_sources,
+        workflow_structural_hashes=params.workflow_structural_hashes,
         apply_deleted_filter=False,
     ).apply(pic_q, stack_scope)
+    # The grid's ComfyUI clauses, which OR the names within a list.  No stack
+    # expansion: the stats count each picture, not one row per stack.
+    for clause in Picture.comfyui_filter_clauses(
+        params.comfyui_models_filter, params.comfyui_loras_filter, False, []
+    ):
+        pic_q = pic_q.where(clause)
 
     return pic_q.subquery()
 

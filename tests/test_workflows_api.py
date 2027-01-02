@@ -155,6 +155,7 @@ from pixlstash.services.workflow_run_service import (
 )
 from pixlstash.utils.comfyui_utilities import extract_generation_info
 from pixlstash.utils.known_base_models import family_of, fold, identify
+from pixlstash.utils.service.picture_stats import clear_stats_cache
 import pixlstash.routes.config as config_routes
 import pixlstash.routes.workflows as workflows_routes
 from pixlstash.routes.comfyui import MAX_RUNS_PER_REQUEST
@@ -10115,6 +10116,13 @@ def test_the_picture_grid_narrows_a_workflow_to_one_lora(workflow_env):
     assert ids(workflow=FLIP_WF) == a_ids | b_ids
     assert ids(workflow=FLIP_WF, workflow_lora=_ADA) == a_ids
     assert ids(workflow=FLIP_WF, workflow_lora=_BO) == b_ids
+    # The stats sidebar counts the same pictures.
+    clear_stats_cache()
+    r = owner.get(
+        f"{API}/pictures/stats", params={"workflow": FLIP_WF, "workflow_lora": _ADA}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == len(a_ids) < len(a_ids | b_ids)
     # Only ever a narrowing: alone, or malformed, it matches nothing rather
     # than parsing every stored graph for whoever asked.
     assert ids(workflow_lora=_ADA) == set()

@@ -73,8 +73,10 @@ from pixlstash.routes._helpers import open_picture_for
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
+    _get_hidden_tags_from_request,
     _narrow_stack_fields,
 )
+from ._listing import _resolve_workflow_filter
 
 
 logger = get_logger(__name__)
@@ -1371,12 +1373,28 @@ def register_routes(router, server):
             request.query_params.get("face_cluster"),
             request.query_params.get("face_cluster_threshold"),
         )
-        if face_cluster_ids is not None:
-            # A reference change renumbers the clusters and clears no stats
-            # cache, so the key names the cluster's pictures, not its number:
-            # a digest of their ids, since a cluster can hold thousands.
-            ids_digest = hashlib.sha256(str(sorted(face_cluster_ids)).encode())
-            cache_key += f"|face_cluster:{ids_digest.hexdigest()}"
+        shared_picture_ids: set[int] | None = None
+        if is_truthy_flag(request.query_params.get("shared_only")):
+            # What the owner has shared is not a token's to learn, so under any
+            # token the filter matches nothing, as in the grid.
+            shared_picture_ids = (
+                set(server.auth.get_shared_resource_ids(request, "picture")["ids"])
+                if token_scope is None
+                else set()
+            )
+        # A reference change renumbers the clusters, and sharing a picture
+        # changes what is shared; neither clears the stats cache. So the key
+        # names the pictures: a digest of their ids, as there can be thousands.
+        for name, picture_ids in (
+            ("face_cluster", face_cluster_ids),
+            ("shared", shared_picture_ids),
+        ):
+            if picture_ids is not None:
+                ids_digest = hashlib.sha256(str(sorted(picture_ids)).encode())
+                cache_key += f"|{name}:{ids_digest.hexdigest()}"
+        hidden_tags = _get_hidden_tags_from_request(server, request)
+        if hidden_tags:
+            cache_key += f"|hidden_tags:{sorted(hidden_tags)}"
         assignment_scope = (
             fetch_assignment_scope(server, request, scope_allowed)
             if character_id_raw == "UNASSIGNED"
@@ -1408,6 +1426,16 @@ def register_routes(router, server):
             rejected_tags=rejected_tags,
             face_filter=face_filter,
             stack_state=stack_state,
+            comfyui_models_filter=_predicate_filter.comfyui_models_filter,
+            comfyui_loras_filter=_predicate_filter.comfyui_loras_filter,
+            impossible_sources=_predicate_filter.impossible_sources,
+            workflow_structural_hashes=_resolve_workflow_filter(
+                server,
+                {
+                    "workflow": request.query_params.getlist("workflow") or None,
+                    "workflow_lora": request.query_params.get("workflow_lora"),
+                },
+            ),
             confidence_tag=confidence_tag,
             confidence_above=confidence_above,
             confidence_below=confidence_below,
@@ -1416,6 +1444,8 @@ def register_routes(router, server):
             penalised_cooc_both=penalised_cooc_both,
             scoped_picture_ids=scoped_picture_ids,
             face_cluster_ids=face_cluster_ids,
+            shared_picture_ids=shared_picture_ids,
+            hidden_tags=hidden_tags,
             assignment_scope=assignment_scope,
         )
         return get_cached_picture_stats(server.vault, params, cache_key)

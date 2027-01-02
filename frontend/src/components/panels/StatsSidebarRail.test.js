@@ -72,6 +72,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useWsStore } from "../../stores/useWsStore";
 import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
@@ -412,6 +413,37 @@ describe("the view's stats", () => {
     expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
       "favourite=1",
     ]);
+  });
+
+  it("count under the model, LoRA, Workflow, Impossible tags and Stacks filters, as the grid shows", async () => {
+    const filters = useFilterStore();
+    filters.comfyuiModelFilter = ["flux.safetensors", "sdxl.safetensors"];
+    filters.comfyuiLoraFilter = ["detail.safetensors"];
+    filters.workflowFilter = [{ id: "auto:x", lora: "lora-ref" }];
+    filters.impossibleSources = ["no_face"];
+    filters.stackStateFilter = "stacked";
+    mountRail();
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "comfyui_model=flux.safetensors&comfyui_model=sdxl.safetensors" +
+        "&comfyui_lora=detail.safetensors" +
+        "&workflow=auto%3Ax&workflow_lora=lora-ref" +
+        "&impossible_tag_source=no_face&stack_state=stacked",
+    ]);
+  });
+
+  it("count under the Shared and hidden-tag filters, and again when the hidden tags change", async () => {
+    const prefs = useUserPrefsStore();
+    useFilterStore().sharedOnlyFilter = true;
+    prefs.applyTagFilter = true;
+    prefs.hiddenTags = ["private"];
+    mountRail();
+    await flush();
+    const read = "shared_only=true&apply_tag_filter=true";
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([read]);
+    prefs.hiddenTags = ["private", "work"];
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([read, read]);
   });
 
   it("count one face cluster of the person, as the grid shows", async () => {
