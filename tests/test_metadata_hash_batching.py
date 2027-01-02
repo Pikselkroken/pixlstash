@@ -39,6 +39,7 @@ from sqlalchemy import event, inspect as sa_inspect, select as sa_select
 
 from pixlstash.database import (
     _HASH_SKIP_COLS,
+    CAPTION_MARK_COLUMNS,
     _compute_picture_metadata_hash,
     _compute_picture_metadata_hashes,
 )
@@ -77,7 +78,9 @@ def _legacy_compute_picture_metadata_hash(session, picture_id):
     col_vals: dict = {}
     for col_attr in sa_inspect(type(pic)).column_attrs:
         col = col_attr.key
-        if col in _HASH_SKIP_COLS:
+        # 0181 left the caption marks out of the digest but kept their keys. No
+        # picture here has caption files, so its digest must be the old one.
+        if col in _HASH_SKIP_COLS.difference(CAPTION_MARK_COLUMNS):
             continue
         val = getattr(pic, col, None)
         if isinstance(val, np.ndarray):
