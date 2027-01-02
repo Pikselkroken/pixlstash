@@ -44,11 +44,20 @@ export function useAppEntityActions({
   const filterStore = useFilterStore();
   const wsStore = useWsStore();
 
+  // Unassigned and the Inbox hold pictures with no person and no set, so one
+  // that is filed leaves them. The Inbox is a folder filter over "ALL".
+  function isUnfiledView() {
+    return (
+      !selectionStore.selectedSet &&
+      (selectionStore.selectedCharacter === UNASSIGNED_PICTURES_ID ||
+        Boolean(selectionStore.selectedFolderFilter?.inbox))
+    );
+  }
+
   async function handleImagesAssignedToCharacter({ characterId, imageIds }) {
     const current = selectionStore.selectedCharacter;
-    // Unassigned view: assigned pictures leave the unassigned bucket - drop their
-    // tiles from the grid immediately.
-    if (current === UNASSIGNED_PICTURES_ID && !selectionStore.selectedSet) {
+    // Drop the tiles from the grid immediately.
+    if (isUnfiledView()) {
       if (
         gridContainer.value &&
         typeof gridContainer.value.removeImagesById === "function"
@@ -80,12 +89,7 @@ export function useAppEntityActions({
       refreshSidebar();
       return;
     }
-    if (
-      selectionStore.selectedCharacter !== UNASSIGNED_PICTURES_ID ||
-      selectionStore.selectedSet
-    ) {
-      return;
-    }
+    if (!isUnfiledView()) return;
     if (
       gridContainer.value &&
       typeof gridContainer.value.removeImagesById === "function"

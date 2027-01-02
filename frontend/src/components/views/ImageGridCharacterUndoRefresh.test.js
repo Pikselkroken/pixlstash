@@ -378,6 +378,63 @@ describe("character assignment redo grid reconciliation", () => {
   });
 });
 
+describe("undo and redo in the views of unfiled pictures", () => {
+  // Unassigned and the Inbox hold pictures with no person and no set: undoing
+  // the move brings the picture back, redoing it takes the picture out again.
+  const VIEWS = [
+    ["Unassigned", "UNASSIGNED", null],
+    ["the Inbox", "ALL", { inbox: true, label: "Inbox" }],
+  ];
+  const OP_TYPES = [
+    "characters.assign",
+    "characters.unassign",
+    "picture_sets.members.add",
+    "picture_sets.members.remove",
+    "picture_sets.members.replace",
+  ];
+
+  it.each(
+    VIEWS.flatMap(([view, character, folder]) =>
+      OP_TYPES.map((opType) => [opType, view, character, folder]),
+    ),
+  )("reads the grid again for %s in %s", async (opType, _view, character, folder) => {
+    const op = { ...ASSIGNMENT, op_type: opType };
+    // What the view holds is the reverse of what the person's view holds.
+    let unfiled = false;
+    const get = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      characterHasPicture = unfiled;
+      return get(url);
+    });
+    apiPost.mockImplementation(async (url) => {
+      unfiled = String(url).includes("/operations/undo");
+      return {
+        data: {
+          operations: [{ ...op, status: unfiled ? "undone" : "applied" }],
+          picture_ids: [101],
+          picture_count: 1,
+        },
+      };
+    });
+    useSelectionStore().selectedFolderFilter = folder;
+    const store = primeUndo(op);
+    const wrapper = mountGrid(character);
+    const shown = () => wrapper.vm.allGridImages.map((picture) => picture.id);
+    await settleMount();
+    expect(shown()).toEqual([]);
+
+    await store.undo();
+    await flushPromises();
+    expect(shown()).toEqual([101]);
+
+    primeRedo(op);
+    await store.redo();
+    await flushPromises();
+    expect(shown()).toEqual([]);
+    wrapper.unmount();
+  });
+});
+
 describe("project, set and stack membership undo grid reconciliation", () => {
   // The same suppressed echo left a project view without the picture an undo
   // had just put back in the project, and a set view without the picture an

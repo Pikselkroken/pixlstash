@@ -7437,12 +7437,19 @@ const isCharacterScopedView = computed(() => {
 });
 
 // Operation type -> whether the active grid is scoped by what it changes.
+// Unassigned and the Inbox hold pictures with no person and no set, so both
+// changes move pictures there.
 // Adding pictures to a set that belongs to a project also puts them in that
 // project, so a set change can move pictures in a project view too. Stack
 // changes, including the duplicate-review verdicts that stack or unstack
 // pictures, fold or unfold cards in any view.
-const setOrProjectScopedView = () =>
-  hasSetSelection.value || isProjectScopedView.value;
+const isUnfiledView = () =>
+  selectionStore.selectedCharacter === UNASSIGNED_PICTURES_ID ||
+  isInboxView.value;
+const characterChangeInView = () =>
+  isCharacterScopedView.value || isUnfiledView();
+const setChangeInView = () =>
+  hasSetSelection.value || isProjectScopedView.value || isUnfiledView();
 const anyView = () => true;
 const MEMBERSHIP_OP_SCOPES = {
   "stacks.create": anyView,
@@ -7450,12 +7457,12 @@ const MEMBERSHIP_OP_SCOPES = {
   "dedup.stack": anyView,
   "dedup.split_stack": anyView,
   "dedup.reopen": anyView,
-  "characters.assign": () => isCharacterScopedView.value,
-  "characters.unassign": () => isCharacterScopedView.value,
+  "characters.assign": characterChangeInView,
+  "characters.unassign": characterChangeInView,
   "pictures.project": () => isProjectScopedView.value,
-  "picture_sets.members.add": setOrProjectScopedView,
-  "picture_sets.members.remove": setOrProjectScopedView,
-  "picture_sets.members.replace": setOrProjectScopedView,
+  "picture_sets.members.add": setChangeInView,
+  "picture_sets.members.remove": setChangeInView,
+  "picture_sets.members.replace": setChangeInView,
 };
 
 /** Operations a history action is about to touch, before its stack moves. */
