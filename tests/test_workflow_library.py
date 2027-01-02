@@ -136,6 +136,7 @@ from pixlstash.utils.comfyui_utilities import (
     find_comfy_workflow,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import _MAX_ELEMENTS
 from pixlstash.utils.known_base_models import KNOWN_BASE_MODELS
 from pixlstash.utils.query.predicate_filter import workflow_keys_predicate
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY
@@ -1659,12 +1660,13 @@ def _element(ident, *payload):
     return ident.to_bytes((ident.bit_length() + 7) // 8, "big") + size + body
 
 
-def mp4_bytes(tags=None, comment=None, faststart=False):
+def mp4_bytes(tags=None, comment=None, faststart=False, free=0):
     """An MP4, its ``moov`` after the media data unless ``faststart``.
 
     ``tags`` are written the way ffmpeg's ``use_metadata_tags`` does (ComfyUI's
     SaveVideo): a ``keys`` box naming them and an ``ilst`` numbering them.
     ``comment`` is the iTunes comment atom instead, VideoHelperSuite's.
+    ``free`` empty ``free`` boxes come first in the ``moov``.
     """
 
     def text(value):
@@ -1686,7 +1688,11 @@ def mp4_bytes(tags=None, comment=None, faststart=False):
         ]
     handler = _box(b"hdlr", bytes(8), b"mdta", bytes(13))
     media = _box(b"mdat", bytes(64))
-    moov = _box(b"moov", _box(b"udta", _box(b"meta", bytes(4), handler, *items)))
+    moov = _box(
+        b"moov",
+        _box(b"free") * free,
+        _box(b"udta", _box(b"meta", bytes(4), handler, *items)),
+    )
     return _box(b"ftyp", b"isom", b"\x00\x00\x02\x00", b"isom") + (
         moov + media if faststart else media + moov
     )
@@ -1707,8 +1713,11 @@ def mov_bytes(comment):
     )
 
 
-def webm_bytes(tags):
-    """A WebM whose ``Tags`` follow a cluster, names upper-cased as ffmpeg does."""
+def webm_bytes(tags, void=0):
+    """A WebM whose ``Tags`` follow a cluster, names upper-cased as ffmpeg does.
+
+    ``void`` empty Void elements come first in the segment.
+    """
     simple_tags = [
         _element(
             0x67C8,
@@ -1719,6 +1728,7 @@ def webm_bytes(tags):
     ]
     return _element(0x1A45DFA3, _element(0x4282, b"webm")) + _element(
         0x18538067,
+        _element(0xEC) * void,
         _element(0x1F43B675, bytes(64)),
         _element(0x1254C367, _element(0x7373, *simple_tags)),
     )
@@ -1833,6 +1843,26 @@ def test_a_comfyui_webp_is_filed_exactly_as_a_png_of_the_same_graph(store):
         ("cut-short.webm", webm_bytes({"prompt": "{}"})[:-9]),
         ("malformed.webm", b"\x1a\x45\xdf\xa3\x80" + bytes(8)),
         ("riff.avi", b"RIFF" + bytes(32)),
+        # A graph behind more container elements than one read visits.
+        (
+            "padded.mp4",
+            _box(b"free") * _MAX_ELEMENTS
+            + mp4_bytes(_video_tags(api_graph(TXT2IMG), ui_workflow(TXT2IMG))),
+        ),
+        (
+            "padded-moov.mp4",
+            mp4_bytes(
+                _video_tags(api_graph(TXT2IMG), ui_workflow(TXT2IMG)),
+                free=_MAX_ELEMENTS,
+            ),
+        ),
+        (
+            "padded.webm",
+            webm_bytes(
+                _video_tags(api_graph(TXT2IMG), ui_workflow(TXT2IMG)),
+                void=_MAX_ELEMENTS,
+            ),
+        ),
     ],
 )
 def test_a_video_with_no_readable_graph_is_scanned_as_carrying_none(
