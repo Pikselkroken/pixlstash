@@ -28,6 +28,7 @@ from pixlstash.db_models import (
     TaggerRun,
     UserToken,
 )
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.server import Server
@@ -232,9 +233,9 @@ def _upload_named(client):
     )["results"][0]["picture_id"]
 
 
-def _seed_tag(server, pic_id, tag=TAG):
+def _seed_tag(server, pic_id, tag=TAG, source=None):
     def insert(session):
-        session.add(Tag(picture_id=pic_id, tag=tag))
+        session.add(Tag(picture_id=pic_id, tag=tag, source=source))
         session.commit()
 
     server.vault.db.run_task(insert)
@@ -872,6 +873,182 @@ def test_review_wide_bulk_reopen_undoes_decided_but_not_skipped(client, server):
     # Abort leaves everything as-is (undo-then-abort is the caller's flow).
     assert client.post(f"{API}/reviews/{rid}/abort").status_code == 200
     assert _get_suggestion(server, skipped_sid).status == "SKIPPED"
+
+
+def _label(server, pic_id):
+    """``(source of the tag or "no tag", human verdict or None)`` of one picture."""
+
+    def read(session):
+        tag = session.exec(
+            select(Tag).where(Tag.picture_id == pic_id, Tag.tag == TAG)
+        ).first()
+        verdict = session.exec(
+            select(TagPrediction.label_state).where(
+                TagPrediction.picture_id == pic_id,
+                TagPrediction.tag == TAG,
+                TagPrediction.label_source == "human",
+            )
+        ).first()
+        return ("no tag" if tag is None else tag.source, verdict)
+
+    return server.vault.db.run_immediate_read_task(read)
+
+
+def _seed_card(server, picture_id, direction, twin_id=None, **fields):
+    """Insert one card of the near-neighbour scan and return its id."""
+
+    def insert(session):
+        card = TagSuggestion(
+            **{
+                "picture_id": picture_id,
+                "tag": TAG,
+                "direction": direction,
+                "source": "near_neighbor",
+                "score": 1.0,
+                "twin_picture_id": twin_id,
+                **fields,
+            }
+        )
+        session.add(card)
+        session.commit()
+        return card.id
+
+    return server.vault.db.run_task(insert)
+
+
+@pytest.mark.parametrize("undone", ["first", "second", "review"])
+def test_undo_keeps_a_tag_that_another_answer_also_gave(client, server, undone):
+    """Two tagged pictures often share their nearest untagged picture."""
+    one, two, shared = (_upload_named(client) for _ in range(3))
+    # Enough similar untagged pictures to call the two tags into question, and
+    # enough rightly tagged ones elsewhere to keep the tag itself plausible.
+    similar = [_upload_named(client) for _ in range(11)]
+    elsewhere = [_upload_named(client) for _ in range(6)]
+    offsets = {one: 0.02, two: 0.03, shared: 0.0}
+    offsets |= {pid: -0.2 - i / 100 for i, pid in enumerate(similar)}
+    for pid, offset in offsets.items():
+        vec = _axis_vec(0)
+        vec[1] = offset
+        _set_embedding(server, pid, vec)
+    for pid in elsewhere:
+        _set_embedding(server, pid, _axis_vec(5))
+    for pid in (one, two, *elsewhere):
+        _seed_tag(server, pid)
+
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    cards = {
+        card["picture_id"]: card
+        for card in client.get(f"{API}/reviews/{rid}/suggestions").json()
+        if card["direction"] == "remove"
+    }
+    assert {cards[pid]["twin_picture_id"] for pid in (one, two)} == {shared}
+    sids = [cards[pid]["id"] for pid in (one, two)]
+    for sid in sids:
+        assert client.post(f"/tag_suggestions/{sid}/fix-twin").status_code == 200
+    assert _label(server, shared) == ("human", POS)
+
+    if undone == "review":
+        client.post("/tag_suggestions/bulk-reopen", json={"review_id": rid})
+    else:
+        order = sids if undone == "first" else sids[::-1]
+        assert client.post(f"/tag_suggestions/{order[0]}/reopen").status_code == 200
+        assert _get_suggestion(server, order[0]).status == "PENDING"
+        assert _label(server, shared) == ("human", POS)
+        assert client.post(f"/tag_suggestions/{order[1]}/reopen").status_code == 200
+    assert _label(server, shared) == ("no tag", None)
+
+
+@pytest.mark.parametrize("undone_first", [0, 1])
+@pytest.mark.parametrize(
+    "answers",
+    [
+        # (suspect, direction, twin, answer); "S" is the picture both cards name.
+        pytest.param(
+            [("a", "add", "S", "fix-twin"), ("b", "add", "S", "fix-twin")],
+            id="untagged-as-twin-of-both",
+        ),
+        pytest.param(
+            [("a", "add", "S", "swap"), ("S", "remove", "b", "accept")],
+            id="untagged-by-swap-and-as-suspect",
+        ),
+        pytest.param(
+            [("a", "remove", "S", "swap"), ("S", "add", "b", "accept")],
+            id="tagged-by-swap-and-as-suspect",
+        ),
+        pytest.param(
+            [("S", "add", "a", "swap"), ("b", "remove", "S", "fix-twin")],
+            id="tagged-by-swap-as-suspect-and-as-twin",
+        ),
+        pytest.param(
+            [("S", "remove", "a", "swap"), ("b", "add", "S", "fix-twin")],
+            id="untagged-by-swap-as-suspect-and-as-twin",
+        ),
+    ],
+)
+def test_undo_leaves_a_label_until_the_last_answer_that_gave_it(
+    client, server, answers, undone_first
+):
+    pics = {name: _upload_named(client) for name in ("a", "b", "S")}
+    sids = []
+    tagged = set()
+    for suspect, direction, twin, _answer in answers:
+        sids.append(_seed_card(server, pics[suspect], direction, pics[twin]))
+        tagged.add(suspect if direction == "remove" else twin)
+    for name in tagged:
+        _seed_tag(server, pics[name], source="model")
+    before = {name: _label(server, pid) for name, pid in pics.items()}
+
+    for sid, (*_card, answer) in zip(sids, answers):
+        assert client.post(f"/tag_suggestions/{sid}/{answer}").status_code == 200
+    answered = _label(server, pics["S"])
+    assert answered == (("no tag", NEG) if "S" in tagged else ("human", POS))
+
+    order = [sids[undone_first], sids[1 - undone_first]]
+    assert client.post(f"/tag_suggestions/{order[0]}/reopen").status_code == 200
+    assert _label(server, pics["S"]) == answered
+    assert client.post(f"/tag_suggestions/{order[1]}/reopen").status_code == 200
+    # The tag that comes back is the tagger's again, whoever was undone last.
+    assert {name: _label(server, pid) for name, pid in pics.items()} == before
+
+
+def test_undo_takes_a_tag_back_when_no_other_answer_gave_it(client, server):
+    """Cards that name the picture without having tagged it do not hold the tag."""
+    tagged, shared, *others = (_upload_named(client) for _ in range(5))
+    _seed_tag(server, tagged)
+    sid = _seed_card(server, tagged, "remove", shared)
+    for i, fields in enumerate(
+        (
+            {"direction": "add", "status": "PENDING"},
+            {"direction": "add", "status": "DISMISSED"},
+            {"direction": "remove", "status": "ACCEPTED"},
+            {"direction": "add", "status": "ACCEPTED", "tag": "extra digit"},
+            {"direction": "add", "status": "ACCEPTED", "control_state": POS},
+        )
+    ):
+        _seed_card(server, shared, source=f"scan {i}", **fields)
+    for pid, direction, status in zip(
+        others, ("remove", "add", "remove"), ("ACCEPTED", "TWIN_FIXED", "PENDING")
+    ):
+        _seed_card(server, pid, direction, shared, status=status)
+
+    assert client.post(f"/tag_suggestions/{sid}/fix-twin").status_code == 200
+    assert _label(server, shared) == ("human", POS)
+    assert client.post(f"/tag_suggestions/{sid}/reopen").status_code == 200
+    assert _label(server, shared) == ("no tag", None)
+
+
+@pytest.mark.parametrize("answer", ["accept", "swap"])
+def test_undo_does_not_cancel_a_retag_asked_for_meanwhile(client, server, answer):
+    tagged, untagged = _make_pair(client, server)
+    sid = _seed_card(server, tagged, "remove", untagged)
+    assert client.post(f"/tag_suggestions/{sid}/{answer}").status_code == 200
+    # An uploaded picture still waits for the tagger here, as after "Retag".
+    assert _has_tag(server, tagged, TAG_PENDING_SENTINEL)
+
+    assert client.post(f"/tag_suggestions/{sid}/reopen").status_code == 200
+
+    assert _has_tag(server, tagged)
+    assert _has_tag(server, tagged, TAG_PENDING_SENTINEL)
 
 
 def test_preview_reports_scope_and_prev_reviewed(client, server):
