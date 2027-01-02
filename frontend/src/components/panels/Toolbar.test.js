@@ -802,3 +802,82 @@ describe("Toolbar - the Inbox's Added menu", () => {
     expect(useInboxStore().count).toBe(271);
   });
 });
+
+describe("Toolbar - the Size slider skips steps that change nothing", () => {
+  // The square grid caps a level's columns at what fits the width
+  // (`maxColumns`, floor((width - 8) / 72) from useViewportLayout). In a
+  // narrow window the small levels all draw the same grid, so the slider
+  // stops at the largest of them. The stored level is left alone.
+  async function openSize({ maxColumns, sizeLevel = 3, mode = "square" }) {
+    const { useGridStore } = await import("../../stores/useGridStore");
+    const gridStore = useGridStore();
+    gridStore.maxColumns = maxColumns;
+    gridStore.sizeLevel = sizeLevel;
+    gridStore.setThumbnailMode(mode);
+    const wrapper = mountToolbar();
+    await wrapper.find('button[aria-label="View options"]').trigger("click");
+    await flushPromises();
+    const slider = wrapper.find(".gb-columns-slider");
+    const tip = wrapper
+      .findAllComponents({ name: "Tooltip" })
+      .find((t) => t.props("text") === "Smallest that fits this window");
+    return { gridStore, wrapper, slider, tip };
+  }
+
+  it("stops at Large in a 500px grid, where Tiny to Large all draw 6", async () => {
+    const { gridStore, wrapper, slider, tip } = await openSize({
+      maxColumns: 6,
+    });
+    expect(slider.attributes("modelvalue")).toBe("4");
+    expect(wrapper.find(".gb-size-value").text()).toBe("Large");
+    expect(tip.props("disabled")).toBe(false);
+    expect(gridStore.sizeLevel).toBe(3);
+
+    await wrapper
+      .findComponent(".gb-columns-slider")
+      .vm.$emit("update:modelValue", 0);
+    await flushPromises();
+    expect(slider.attributes("modelvalue")).toBe("4");
+
+    await wrapper
+      .findComponent(".gb-columns-slider")
+      .vm.$emit("update:modelValue", 5);
+    await flushPromises();
+    expect(slider.attributes("modelvalue")).toBe("5");
+    expect(wrapper.find(".gb-size-value").text()).toBe("Very Large");
+    expect(tip.props("disabled")).toBe(true);
+    await wrapper.findComponent(".gb-columns-slider").vm.$emit("end");
+    expect(gridStore.sizeLevel).toBe(5);
+  });
+
+  it("keeps a stored Tiny while a narrow grid shows it at the stop", async () => {
+    const { gridStore, slider } = await openSize({
+      maxColumns: 6,
+      sizeLevel: 0,
+    });
+    expect(slider.attributes("modelvalue")).toBe("4");
+    expect(gridStore.sizeLevel).toBe(0);
+    expect(gridStore.columns).toBe(gridStore.columnsForLevel(4));
+  });
+
+  it("offers every step in a 1400px grid, where each draws its own count", async () => {
+    const { wrapper, slider, tip } = await openSize({ maxColumns: 19 });
+    expect(slider.attributes("modelvalue")).toBe("3");
+    await wrapper
+      .findComponent(".gb-columns-slider")
+      .vm.$emit("update:modelValue", 0);
+    await flushPromises();
+    expect(slider.attributes("modelvalue")).toBe("0");
+    expect(wrapper.find(".gb-size-value").text()).toBe("Tiny");
+    expect(tip.props("disabled")).toBe(true);
+  });
+
+  it("offers every step in the justified layout, whose rows use each level", async () => {
+    const { slider } = await openSize({
+      maxColumns: 6,
+      sizeLevel: 0,
+      mode: "justified",
+    });
+    expect(slider.attributes("modelvalue")).toBe("0");
+  });
+});

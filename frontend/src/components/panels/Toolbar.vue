@@ -276,10 +276,15 @@
 
             <div class="tbm-section gb-size-section">
               <div class="gb-size-controls">
+                <Tooltip
+                  text="Smallest that fits this window"
+                  activator="parent"
+                  :disabled="!gbSizeAtFloor"
+                />
                 <span class="gb-columns-label">Size</span>
                 <v-slider
                   class="gb-columns-slider"
-                  v-model="gbPendingSize"
+                  v-model="gbSliderSize"
                   :min="0"
                   :max="gbMaxSizeLevel"
                   :step="1"
@@ -833,7 +838,33 @@ const filterChipCount = computed(
 const gbViewMenuOpen = ref(false);
 const gbMaxSizeLevel = MAX_THUMBNAIL_SIZE_LEVEL;
 const gbPendingSize = ref(gridStore.sizeLevel ?? DEFAULT_THUMBNAIL_SIZE_LEVEL);
-const gbSizeLabel = computed(() => sizeLabelForLevel(gbPendingSize.value));
+// The square grid clamps a level's columns to what fits the width, so in a
+// narrow window the smallest levels all draw the same grid. The slider stops
+// at the largest of them and the steps below it are off. Only what the slider
+// shows is raised: the stored level stays, and a wider window brings it back.
+// The grid only lowers a level's columns, so the steps run together at the
+// small end alone. Justified rows take their height from every level.
+const gbSizeFloor = computed(() => {
+  if (gridStore.thumbnailMode !== "square") return 0;
+  const densest = gridStore.columnsForLevel(0);
+  let floor = 0;
+  while (
+    floor < gbMaxSizeLevel &&
+    gridStore.columnsForLevel(floor + 1) === densest
+  )
+    floor++;
+  return floor;
+});
+const gbSliderSize = computed({
+  get: () => Math.max(gbPendingSize.value, gbSizeFloor.value),
+  set: (v) => {
+    gbPendingSize.value = Math.max(v, gbSizeFloor.value);
+  },
+});
+const gbSizeAtFloor = computed(
+  () => gbSizeFloor.value > 0 && gbSliderSize.value === gbSizeFloor.value,
+);
+const gbSizeLabel = computed(() => sizeLabelForLevel(gbSliderSize.value));
 
 watch(
   () => gridStore.sizeLevel,

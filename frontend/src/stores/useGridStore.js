@@ -54,10 +54,13 @@ export const useGridStore = defineStore("grid", () => {
   // levels intentionally mean few columns / big tiles, even past the 384px
   // source width. Read-only - change `sizeLevel` to resize. Kept as a getter
   // named `columns` so every existing square-grid consumer works unchanged.
-  const columns = computed(() => {
-    const desired = columnsForSizeLevel(sizeLevel.value);
+  // `columnsForLevel` is the same count for any level at the current width, so
+  // the size control can tell which levels draw the same grid.
+  function columnsForLevel(level) {
+    const desired = columnsForSizeLevel(level);
     return Math.max(1, Math.min(maxColumns.value, desired));
-  });
+  }
+  const columns = computed(() => columnsForLevel(sizeLevel.value));
 
   // Both modes render from the same stored bitmap - justified shows it whole,
   // square crops it to the stored rectangle - so a valid change applies at once
@@ -76,6 +79,7 @@ export const useGridStore = defineStore("grid", () => {
   return {
     setThumbnailMode,
     columns,
+    columnsForLevel,
     sizeLevel,
     thumbnailSize,
     thumbnailMode,
