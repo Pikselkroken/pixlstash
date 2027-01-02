@@ -3,6 +3,7 @@
 // origin-stamped tags_changed event, and refetches only when a tag filter can
 // change what it shows: the filter strip's tags, or the hidden-tag filter.
 // A descriptions_changed event re-reads only a few cards, never a bulk batch.
+// The group "Remove from …" names is also checked here, on the same mount.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -10,6 +11,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { useWsStore } from "../../stores/useWsStore.js";
 
@@ -268,5 +270,36 @@ describe("a descriptions_changed event", () => {
 
   it("re-reads no card when it names more than fifty", async () => {
     expect(await metadataReadsAfter(ids(51))).toBe(0);
+  });
+});
+
+// "Remove from Ada" over another person's pictures names a group the removal
+// does not touch.
+describe("the group a removal names", () => {
+  it("is the one on screen when an older answer lands late", async () => {
+    const answers = {};
+    const fallback = { data: { pictures: [], count: 0, total: 0 } };
+    apiGet.mockImplementation((url) => {
+      const id = /^\/characters\/(\d+)$/.exec(String(url ?? ""))?.[1];
+      if (!id) return Promise.resolve(fallback);
+      return new Promise((resolve) => {
+        answers[id] = (name) => resolve({ data: { id: Number(id), name } });
+      });
+    });
+    const wrapper = mountGrid();
+    const selection = useSelectionStore();
+    selection.selectedCharacter = "1";
+    await vi.advanceTimersByTimeAsync(10);
+    selection.selectedCharacter = "2";
+    await vi.advanceTimersByTimeAsync(10);
+
+    answers["2"]("Bo");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(wrapper.vm.selectedGroupName).toBe("Bo");
+    answers["1"]("Ada");
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(wrapper.vm.selectedGroupName).toBe("Bo");
+    wrapper.unmount();
   });
 });

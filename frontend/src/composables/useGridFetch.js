@@ -1904,7 +1904,12 @@ export function useGridFetch(
     return { success: fetchSucceeded, fetchMode, error: fetchError };
   }
 
+  // Only the newest read writes the category's count, or a slow answer for
+  // the last place counts this one's pictures.
+  let categoryCountRead = 0;
+
   async function fetchAllPicturesCount() {
+    const read = ++categoryCountRead;
     try {
       const data = await getCharacterSummary(
         ALL_PICTURES_ID,
@@ -1951,6 +1956,7 @@ export function useGridFetch(
               return String(item?.id) === String(selectedSetId);
             })
           : null;
+        if (read !== categoryCountRead) return;
         totalCurrentCategoryCount.value =
           Number(selectedSet?.picture_count) || 0;
         return;
@@ -1990,9 +1996,11 @@ export function useGridFetch(
               summaryId,
               hasParams ? summaryParams : undefined,
             );
+      if (read !== categoryCountRead) return;
       totalCurrentCategoryCount.value = Number(scopedData.image_count) || 0;
     } catch (e) {
       console.warn("[ImageGrid.vue] Failed to fetch scoped category count:", e);
+      if (read !== categoryCountRead) return;
       totalCurrentCategoryCount.value = 0;
     }
   }

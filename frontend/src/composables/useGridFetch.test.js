@@ -17,6 +17,12 @@ import {
   searchPictures,
   streamPictures,
 } from "../api/pictures";
+import { getCharacterSummary } from "../api/characters";
+
+vi.mock("../api/characters", async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCharacterSummary: vi.fn(),
+}));
 
 // Mock the pictures API module so streaming-path tests can control the count
 // and stream responses. The lightbox-defer test below returns before any
@@ -1195,5 +1201,57 @@ describe("useGridFetch: a refetch that keeps the place on a large library (#3417
     expect(result.success).toBe(false);
     expect(swapImages).not.toHaveBeenCalled();
     expect(refs.allGridImages.value).toEqual([]);
+  });
+});
+
+// The count behind "whole category selected" belongs to the place on screen. A
+// person with many pictures can answer after the next person does.
+describe("useGridFetch: the category count follows the newest place", () => {
+  function openAndHoldAnswers() {
+    const { grid } = makeHarness();
+    const answers = {};
+    getCharacterSummary.mockImplementation((id) =>
+      id === "ALL"
+        ? Promise.resolve({ image_count: 900 })
+        : new Promise((resolve, reject) => {
+            answers[id] = { resolve, reject };
+          }),
+    );
+    const open = (id) => {
+      useSelectionStore().selectedCharacter = id;
+      return grid.fetchAllPicturesCount();
+    };
+    return { grid, answers, open };
+  }
+
+  it("ignores a count that lands after the next place's", async () => {
+    const { grid, answers, open } = openAndHoldAnswers();
+    const first = open("1");
+    await vi.waitFor(() => expect(answers["1"]).toBeDefined());
+    const second = open("2");
+    await vi.waitFor(() => expect(answers["2"]).toBeDefined());
+
+    answers["2"].resolve({ image_count: 20 });
+    await second;
+    answers["1"].resolve({ image_count: 500 });
+    await first;
+
+    expect(grid.totalCurrentCategoryCount.value).toBe(20);
+  });
+
+  it("ignores a late failure too", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { grid, answers, open } = openAndHoldAnswers();
+    const first = open("1");
+    await vi.waitFor(() => expect(answers["1"]).toBeDefined());
+    const second = open("2");
+    await vi.waitFor(() => expect(answers["2"]).toBeDefined());
+
+    answers["2"].resolve({ image_count: 20 });
+    await second;
+    answers["1"].reject(new Error("down"));
+    await first;
+
+    expect(grid.totalCurrentCategoryCount.value).toBe(20);
   });
 });
