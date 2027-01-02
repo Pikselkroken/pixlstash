@@ -1388,20 +1388,27 @@ def _iter_output_nodes(
     prompt_id: str,
     output_node_ids: list[str] | None,
 ):
-    """Yield the ``outputs`` payload of each history node in scope."""
-    outputs = {}
-    if isinstance(history_payload, dict):
-        if "outputs" in history_payload:
-            outputs = history_payload.get("outputs") or {}
-        elif prompt_id in history_payload:
-            outputs = history_payload.get(prompt_id, {}).get("outputs") or {}
+    """Yield the ``outputs`` payload of each history node in scope.
 
+    In the order ComfyUI ran them, so a loop's outputs come in the order of its
+    turns.
+    """
+    entry = _extract_history_entry(history_payload, prompt_id)
+    outputs = entry.get("outputs")
     if not isinstance(outputs, dict):
         return
 
+    meta = entry.get("meta") or {}
     node_filter = set(output_node_ids or [])
     for node_id, node_payload in outputs.items():
-        if node_filter and str(node_id) not in node_filter:
+        graph_node = str(node_id)
+        if "." in graph_node:
+            # A node in a loop runs as one copy per turn, each filed under an id
+            # of its own (`1.0.0.0_9`); `meta` names the node of the graph. Not
+            # read for a plain id: one ComfyUI took from its cache can carry the
+            # `meta` of another graph's node.
+            graph_node = str((meta.get(node_id) or {}).get("display_node", node_id))
+        if node_filter and graph_node not in node_filter:
             continue
         if not isinstance(node_payload, dict):
             continue

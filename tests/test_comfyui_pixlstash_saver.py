@@ -788,6 +788,49 @@ class TestHistoryExtraction:
         )
         assert [img["filename"] for img in images] == ["out_00001.png"]
 
+    @staticmethod
+    def _meta(node_id, display_node):
+        return {
+            "node_id": node_id,
+            "display_node": display_node,
+            "parent_node": None,
+            "real_node_id": "1",
+        }
+
+    def test_a_saver_inside_a_loop_is_collected_in_the_order_of_its_turns(self):
+        """ComfyUI runs a node between Start Loop and End Loop as one copy per
+        turn, files each under an id of its own and names the node of the graph
+        in ``meta``."""
+        outputs, meta = {}, {}
+        for turn in range(11):
+            for node, kind in (("8", "temp"), ("9", "output")):
+                copy = f"1.0.0.{turn}_{node}"
+                name = f"{kind}_{turn:05}_.png"
+                outputs[copy] = {"images": [{"filename": name, "type": kind}]}
+                meta[copy] = self._meta(copy, node)
+        # A node ComfyUI took from its cache can carry the `meta` of a node of
+        # another graph: its own id is what says it is not the saver.
+        outputs["7"] = {"images": [{"filename": "cached.png", "type": "temp"}]}
+        meta["7"] = self._meta("9", "9")
+        payload = _history(outputs)
+        payload["prompt-1"]["meta"] = meta
+        images = comfyui_service._extract_comfyui_output_images(
+            payload, "prompt-1", ["9"]
+        )
+        assert [img["filename"] for img in images] == [
+            f"output_{turn:05}_.png" for turn in range(11)
+        ]
+
+    def test_a_pixlstash_saver_inside_a_loop_reports_every_turns_picture(self):
+        copies = {f"1.0.0.{turn}_9": str(41 + turn) for turn in range(2)}
+        payload = _history(
+            {copy: {"picture_ids": [picture]} for copy, picture in copies.items()}
+        )
+        payload["prompt-1"]["meta"] = {copy: self._meta(copy, "9") for copy in copies}
+        assert comfyui_service._extract_pixlstash_picture_ids(
+            payload, "prompt-1", ["9"]
+        ) == [41, 42]
+
 
 class _FakeVault:
     def __init__(self):
