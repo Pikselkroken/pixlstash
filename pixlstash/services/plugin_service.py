@@ -45,7 +45,7 @@ def list_plugins(vault: "Vault") -> dict:
         Dict with the single key ``plugins``.
     """
     manager = get_image_plugin_manager()
-    manager.reload()
+    manager.refresh()
     return {"plugins": manager.list_plugins()}
 
 

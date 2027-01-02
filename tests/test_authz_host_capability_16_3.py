@@ -612,6 +612,12 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     105 = 84 + 21 with ``GET`` and ``PUT /training/output-folder`` (#4581):
     the host folder trained LoRAs land in, read like ``ai-toolkit/status``
     and set like a model folder.
+    107 = 86 + 21 with ``POST`` and ``GET /plugins/install`` (#3297). The
+    POST runs pip and writes a plugin the server imports, the figures
+    install's class, but local rather than loopback, as the accepted design
+    for Settings > Plugins settled: it takes a catalogue name and nothing
+    else, so what can land is the reviewed repository at main. The GET is
+    its progress, kept on its tier.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -626,7 +632,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 21, sorted(loopback)
-    assert len(local) == 84, sorted(local)
+    assert len(local) == 86, sorted(local)
 
 
 # ===========================================================================
