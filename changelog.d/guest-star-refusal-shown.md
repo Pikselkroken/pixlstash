@@ -1,0 +1,1 @@
+- Fixed: When a star rating by a visitor on a share link cannot be saved, a message now says so and the old rating comes back.
