@@ -31,7 +31,7 @@ from pixlstash.services.workflow_hash import (
     reduce_api_graph,
 )
 from pixlstash.services.workflow_identity import reduced_workflow_type
-from pixlstash.services.workflow_io import is_picture_loader
+from pixlstash.services.workflow_io import is_picture_loader, resize_picture_input
 
 CROP_CLASS = "InpaintCropImproved"
 STITCH_CLASS = "InpaintStitchImproved"
@@ -65,7 +65,6 @@ CROP_WIDGETS = {
 DEFAULT_TARGET = 1024
 
 _SAMPLERS = frozenset({"KSampler", "KSamplerAdvanced", "SamplerCustomAdvanced"})
-_RESIZE_RE = re.compile(r"^ImageScale")
 _EMPTY_LATENT_RE = re.compile(r"Empty.*Latent")
 _SAVE_PREFIX = "Inpaint-"
 # Loaders known to put the picture on output 0 and its alpha as a MASK on 1,
@@ -373,16 +372,15 @@ def _saved_decode(nodes: dict, sampler_id: str) -> str:
 
 
 def _resizers_of(nodes: dict, loader: str) -> set[str]:
-    """``ImageScale*`` nodes the picture reaches through resize nodes alone."""
+    """The resize nodes the picture reaches through resize nodes alone."""
     found: set[str] = set()
     grew = True
     while grew:
         grew = False
         for node_id, node in nodes.items():
-            image = node["inputs"].get("image")
+            image = _resized(node)
             if (
                 node_id not in found
-                and _RESIZE_RE.search(node["class_type"])
                 and is_link(image)
                 and image[1] == 0
                 and (image[0] == loader or image[0] in found)
@@ -392,31 +390,36 @@ def _resizers_of(nodes: dict, loader: str) -> set[str]:
     return found
 
 
+def _resized(node: dict):
+    """What a resize node takes its picture from; ``None`` for another node."""
+    name = resize_picture_input(node["class_type"])
+    return node["inputs"].get(name) if name else None
+
+
 def _target_size(nodes: dict, resizers: set[str], empty: str | None) -> tuple[int, int]:
     """The working resolution the graph already asks for.
 
-    A resize of the picture says it (``ImageScaleToTotalPixels``' megapixels,
-    an ``ImageScale*``'s literal width and height), else the empty latent's
-    literal size. A graph that says neither gets 1024 x 1024. In a chain of
-    resizes the last one (no other resize reads it) is asked first, since it is
-    the size the graph works at.
+    A resize of the picture says it (the megapixels of
+    ``ImageScaleToTotalPixels`` or ``ResizeImageMaskNode``, or a resize's
+    literal width and height), else the empty latent's literal size. A graph
+    that says neither gets 1024 x 1024. In a chain of resizes the last one (no
+    other resize reads it) is asked first, since it is the size the graph works
+    at.
     """
-    fed = {
-        nodes[node_id]["inputs"]["image"][0]
-        for node_id in resizers
-        if is_link(nodes[node_id]["inputs"].get("image"))
-    }
+    fed = {_resized(nodes[node_id])[0] for node_id in resizers}
     for node_id in sorted(resizers, key=lambda node_id: (node_id in fed, node_id)):
-        inputs = nodes[node_id]["inputs"]
-        megapixels = inputs.get("megapixels")
-        if nodes[node_id]["class_type"] == "ImageScaleToTotalPixels" and isinstance(
+        cls, inputs = nodes[node_id]["class_type"], nodes[node_id]["inputs"]
+        # This node names each value after the input that chooses its mode.
+        prefix = "resize_type." if cls == "ResizeImageMaskNode" else ""
+        megapixels = inputs.get(f"{prefix}megapixels")
+        if (prefix or cls == "ImageScaleToTotalPixels") and isinstance(
             megapixels, (int, float)
         ):
             steps = inputs.get("resolution_steps")
             steps = steps if isinstance(steps, int) and steps > 0 else 1
             side = max(steps, round(math.sqrt(megapixels) * 1024 / steps) * steps)
             return side, side
-        width, height = inputs.get("width"), inputs.get("height")
+        width, height = inputs.get(f"{prefix}width"), inputs.get(f"{prefix}height")
         if isinstance(width, int) and isinstance(height, int) and width > 0 < height:
             return width, height
     if empty is not None:
