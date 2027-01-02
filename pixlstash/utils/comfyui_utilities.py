@@ -644,16 +644,21 @@ def _seed_api(inputs: dict, workflow: dict) -> int | None:
     return None
 
 
-def _text_source(value: Any, workflow: dict) -> dict:
-    """The node a text comes from, before any that hand it on. ``{}`` if none."""
+def _text_source_id(value: Any, workflow: dict) -> str | None:
+    """The node a text comes from, before any that hand it on."""
     for _ in range(_MAX_FOLLOW_DEPTH):
         node = workflow.get(str(value[0])) if _is_api_ref(value) else None
         if not isinstance(node, dict):
             break
         if node.get("class_type") not in _TEXT_HANDED_ON:
-            return node
+            return str(value[0])
         value = (node.get("inputs") or {}).get(_TEXT_HANDED_ON[node["class_type"]])
-    return {}
+    return None
+
+
+def _text_source(value: Any, workflow: dict) -> dict:
+    """The node :func:`_text_source_id` names. ``{}`` if none."""
+    return workflow.get(_text_source_id(value, workflow)) or {}
 
 
 def _is_model_text(value: Any, workflow: dict, depth: int = 0) -> bool:
@@ -668,6 +673,16 @@ def _is_model_text(value: Any, workflow: dict, depth: int = 0) -> bool:
     return node.get("class_type") in ("TextGenerate", "TextGenerateV2")
 
 
+def _switch_is_on(inputs: dict, workflow: dict) -> bool | None:
+    """A switch's own boolean or the one wired in; ``None`` if not in the graph."""
+    switch = inputs.get("switch")
+    if _is_api_ref(switch):
+        node = workflow.get(str(switch[0]))
+        if isinstance(node, dict) and node.get("class_type") == "PrimitiveBoolean":
+            switch = (node.get("inputs") or {}).get("value")
+    return switch if isinstance(switch, bool) else None
+
+
 def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
     """The text a switch with *inputs* hands on.
 
@@ -679,11 +694,6 @@ def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
     adds or replaces. A switch whose boolean is not in the graph answers where
     both sides agree.
     """
-    switch = inputs.get("switch")
-    if _is_api_ref(switch):
-        node = workflow.get(str(switch[0]))
-        if isinstance(node, dict) and node.get("class_type") == "PrimitiveBoolean":
-            switch = (node.get("inputs") or {}).get("value")
 
     def side(on: bool) -> str | None:
         picked, other = inputs.get("on_true"), inputs.get("on_false")
@@ -697,27 +707,34 @@ def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
                 return words
         return _resolve_text_api(picked, workflow, depth)
 
-    if isinstance(switch, bool):
+    switch = _switch_is_on(inputs, workflow)
+    if switch is not None:
         return side(switch)
     text = side(True)
     return text if text == side(False) else None
 
 
-def _is_made_from(text: str, value: list, workflow: dict) -> bool:
-    """Whether a node upstream of the link *value* holds *text* as its own."""
+def upstream_nodes(value: Any, workflow: dict) -> set[str]:
+    """The ids of every node behind the link *value*, its own included."""
     waiting, seen = [value], set()
     while waiting:
-        node_id = str(waiting.pop()[0])
-        node = workflow.get(node_id)
-        if node_id in seen or not isinstance(node, dict):
+        value = waiting.pop()
+        if not _is_api_ref(value) or str(value[0]) in seen:
             continue
-        seen.add(node_id)
-        for held in (node.get("inputs") or {}).values():
-            if held == text:
-                return True
-            if _is_api_ref(held):
-                waiting.append(held)
-    return False
+        node = workflow.get(str(value[0]))
+        if not isinstance(node, dict):
+            continue
+        seen.add(str(value[0]))
+        waiting.extend((node.get("inputs") or {}).values())
+    return seen
+
+
+def _is_made_from(text: str, value: list, workflow: dict) -> bool:
+    """Whether a node upstream of the link *value* holds *text* as its own."""
+    return any(
+        text in (workflow[node_id].get("inputs") or {}).values()
+        for node_id in upstream_nodes(value, workflow)
+    )
 
 
 def rewritten_prompt_input(workflow: dict, node_id: str, field: str) -> tuple[str, str]:
@@ -727,10 +744,15 @@ def rewritten_prompt_input(workflow: dict, node_id: str, field: str) -> tuple[st
     ``TextGenerate`` call, and a ``StringReplace`` that puts the words into its
     instructions (``replace``, when ``find`` is in a literal ``string``). Those
     words are the prompt: what reaches the encoder is the model's rewrite.
-    ``(node_id, field)`` itself unless the walk passes a ``TextGenerate``.
+    An enhancer that a switch turned on has them on the switch's other side.
+    ``(node_id, field)`` itself when no enhancer is on the way.
     """
     value = ((workflow.get(str(node_id)) or {}).get("inputs") or {}).get(field)
-    return _behind_enhancer(workflow, value) or (str(node_id), field)
+    return (
+        _behind_enhancer(workflow, value)
+        or _switched_enhancer(workflow, value)
+        or (str(node_id), field)
+    )
 
 
 def _behind_enhancer(workflow: dict, value: Any) -> tuple[str, str] | None:
@@ -758,6 +780,32 @@ def _behind_enhancer(workflow: dict, value: Any) -> tuple[str, str] | None:
             break
         value = inputs.get(at[1])
     return at if rewritten else None
+
+
+def _switched_enhancer(workflow: dict, value: Any) -> tuple[str, str] | None:
+    """The input of a switch with the words that its picked side rewrites.
+
+    Both sides start at the same node: the one hands the owner's words on, the
+    other rewrites them. Which node does the rewriting does not matter. A side
+    that only puts texts together is not one (:func:`_switched_text`), and
+    ``None`` is also the answer when the switch's boolean is not in the graph.
+    """
+    switch_id = _text_source_id(value, workflow)
+    switch = workflow.get(switch_id) or {}
+    inputs = switch.get("inputs") or {}
+    on = _switch_is_on(inputs, workflow)
+    if switch.get("class_type") not in _SWITCH_CLASSES or on is None:
+        return None
+    picked, other = ("on_true", "on_false") if on else ("on_false", "on_true")
+    rewriter = _text_source_id(inputs.get(picked), workflow)
+    words = _text_source_id(inputs.get(other), workflow)
+    if (
+        rewriter in (None, words)
+        or workflow[rewriter].get("class_type") in _SWITCH_CLASSES | _TEXT_BUILD_CLASSES
+        or words not in upstream_nodes(inputs[picked], workflow)
+    ):
+        return None
+    return switch_id, other
 
 
 def _is_image_input(name: Any) -> bool:

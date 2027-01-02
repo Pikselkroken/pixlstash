@@ -18140,7 +18140,7 @@ def test_an_untouched_run_keeps_the_prompt_builder_wired():
 
 def test_an_untouched_run_keeps_the_prompt_enhancer_behind_a_switch():
     """ComfyUI's templates switch their enhancer on in front of a preview. The
-    recipe shows the words behind it, and sending those back is no new prompt."""
+    recipe shows the words behind it, so the same words or new ones go there."""
     graph = {
         "1": make_node("PrimitiveStringMultiline", value="a red bicycle"),
         "2": make_node("TextGenerateV2", prompt=["1", 0], clip=["9", 1]),
@@ -18150,12 +18150,14 @@ def test_an_untouched_run_keeps_the_prompt_enhancer_behind_a_switch():
         "4": make_node("PreviewAny", source=["3", 0]),
         "91": make_node("CLIPTextEncode", text=["4", 0]),
     }
-    assert prompt_text_target(graph, "91", "a red bicycle") is None
-    assert prompt_text_target(graph, "91", "a blue car") == ("91", "text")
-    # Asked to leave the enhancer out, the words go to the encoder as they are.
+    for prompt in ("a red bicycle", "a blue car"):
+        assert prompt_text_target(graph, "91", prompt) == ("1", "value")
+    # Asked to leave the enhancer out, the encoder reads the words as they are.
     graph["5"] = make_node("KSampler", positive=["91", 0])
     run_service.apply_prompts(graph, "a red bicycle", None, enhance=False)
-    assert graph["91"]["inputs"]["text"] == "a red bicycle"
+    assert graph["91"]["inputs"]["text"] == ["1", 0]
+    assert graph["1"]["inputs"]["value"] == "a red bicycle"
+    assert "2" not in graph
 
 
 def _encoder_graph(class_type: str, **texts) -> dict:
