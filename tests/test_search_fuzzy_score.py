@@ -12,7 +12,7 @@ import pytest
 from pixlstash import database
 from pixlstash.database import levenshtein_with_id
 
-# Scores recorded from the code before #3033; the rewrite must not move them.
+# Recorded scores. A change that is not meant to move the ranking keeps them.
 GOLDEN = [
     (
         "woman beach sunset ocean blonde smiling",
@@ -25,17 +25,60 @@ GOLDEN = [
         "a portrait of the sea",
         0.41718252631679004,
     ),
-    ("dog park grass running tree sky clouds", "dgo", 0.8251976853057585),
-    ("Red CAR street night rain city", "of", 1.15),
-    ("Café naïve résumé tag five", "cafe resume", 0.3510821731137636),
-    ("", "cat", 1.15),
-    ("cat dog bird fish frog", "", 1.15),
+    # Two swapped letters are one typing mistake.
+    ("dog park grass running tree sky clouds", "dgo", 0.4893313037136219),
+    # One word starts the other: still a match for the search.
+    ("standing tree window light outdoors", "stand", 0.5227192787667395),
+    ("stand tree window light outdoors", "standing", 0.5255352777553064),
+    # Shared letters alone are no match.
+    ("scarf hat street night rain city", "car", 1.0),
+    ("Red CAR street night rain city", "of", 1.0),
+    # Accents do not count.
+    ("Café naïve résumé tag five", "cafe resume", 0.048636472205935415),
+    ("", "cat", 1.0),
+    ("cat dog bird fish frog", "", 1.0),
 ]
 
 
 @pytest.mark.parametrize("tags,query,expected", GOLDEN)
 def test_score_is_unchanged(tags, query, expected):
     assert levenshtein_with_id(tags, query, 1) == expected
+
+
+@pytest.mark.parametrize(
+    ("tag", "word", "found"),
+    [
+        # One mistake from four letters, two from eight.
+        ("grey hair", "gray", True),
+        ("necklace", "nekclase", True),
+        ("bracelet", "brecelot", True),
+        ("jacket", "jeckot", False),
+        # In three letters another letter is another word; a swap is a mistake.
+        ("cat", "car", False),
+        ("cat", "cta", True),
+        # A wrong first letter counts twice, unless it is swapped.
+        ("goat", "coat", False),
+        ("goat", "ogat", True),
+        ("umbrella", "imbrella", True),
+        # A number is no typing mistake, and "girls" is in "2girls".
+        ("2024", "2023", False),
+        ("3girls", "2girls", False),
+        ("2girls", "girls", True),
+        ("1girl", "girl", True),
+        # Accents and brackets do not count.
+        ("résumé", "resume", True),
+        ("ete", "été", True),
+        ("saber (fate)", "fate", True),
+        ("saber(fate)", "saber(fate", True),
+        ("ガラス", "カラス", False),
+        # The small words of a tag do not start a search word.
+        ("hand on hip", "oni", False),
+    ],
+)
+def test_which_words_find_a_tag(tag, word, found):
+    """A typing mistake still finds its tag; another word does not."""
+    match = 1 - levenshtein_with_id(f"{tag} sky tree window light table", word, 1)
+    assert (match >= database.SEARCH_MATCH_FLOORS["tags"]) is found
 
 
 def test_repeated_query_word_still_counts_twice():

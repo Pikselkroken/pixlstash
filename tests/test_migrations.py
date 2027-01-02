@@ -19,6 +19,7 @@ import pytest
 from PIL import Image
 from sqlmodel import text
 
+from pixlstash.search.changes import TRIGGERS
 from tests.utils import MIGRATIONS_DIR, insert_minimal_row, run_alembic
 
 
@@ -37,6 +38,12 @@ def test_alembic_upgrade_head_fresh_db():
         assert os.path.isfile(db_path), "Database file was not created"
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert _rowid_tables_without_autoincrement(conn) == []
+            triggers = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+            )
+            # The copies the text search keeps rest on these. A migration that
+            # rebuilds ``picture`` drops them, and has to make them again.
+            assert set(TRIGGERS) <= {name for (name,) in triggers}
 
 
 def test_alembic_downgrade_and_reupgrade_multi_library_lane():
@@ -3866,7 +3873,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3882,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():

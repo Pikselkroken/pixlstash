@@ -33,7 +33,7 @@ from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, select, Session
 from fastapi import HTTPException
 from rapidfuzz import process
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz.distance import Levenshtein, OSA
 
 import numpy as np
 
@@ -682,6 +682,45 @@ LEVENSHTEIN_STOPWORDS = {
     "with",
 }
 
+# The most of a tag word's letters that can differ for `_is_mistyped` to accept it.
+TAG_WORD_MAX_DISTANCE = 1 / 3
+
+
+def _match_words(text) -> list[str]:
+    """The words of *text* in lower case, without accents and brackets.
+
+    "Café" is "cafe", and "fate" is a word of "saber (fate)".
+    """
+    text = str(text).lower().replace("(", " ").replace(")", " ")
+    if not text.isascii():
+        letters = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFD", text))
+        text = unicodedata.normalize("NFC", letters)
+    return text.split()
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_mistyped(word: str, tag_word: str) -> bool:
+    """Whether the search word *word* is *tag_word* with a typing mistake.
+
+    One mistake from four letters, two from eight; two swapped letters are one.
+    In a shorter word another letter is mostly another word ("car", "cat"), so
+    there only a swap counts. A wrong first letter counts twice for the same
+    reason ("coat", "goat"). A number is never mistyped: "2023" is not "2024",
+    but "girls" is in "2girls".
+    """
+    numbers, tag_numbers = re.findall(r"\d+", word), re.findall(r"\d+", tag_word)
+    if numbers and tag_numbers:
+        if numbers != tag_numbers:
+            return False
+    elif numbers or tag_numbers:
+        word, tag_word = re.sub(r"\d", "", word), re.sub(r"\d", "", tag_word)
+    mistakes = OSA.distance(word, tag_word)
+    is_swap = mistakes == 1 and sorted(word) == sorted(tag_word)
+    if mistakes and not is_swap and word[:1] != tag_word[:1]:
+        mistakes += 1
+    allowed = 2 if len(word) >= 8 else 1 if len(word) >= 4 or is_swap else 0
+    return mistakes <= allowed
+
 
 def softmin(distances, beta=1.0):
     if not distances:
@@ -694,14 +733,8 @@ def softmin(distances, beta=1.0):
 
 
 def _levenshtein_internal(concatenated_tags, query, picture_id=None):
-    # Split the concatenated tags into tags
-    tags = (
-        concatenated_tags.split()
-        if isinstance(concatenated_tags, str)
-        else [concatenated_tags]
-    )
-    query_words = query.split() if isinstance(query, str) else [query]
-    d_query_words = [str(word).lower() for word in query_words]
+    d_tags = [] if concatenated_tags is None else _match_words(concatenated_tags)
+    d_query_words = _match_words(query)
     filtered_query_words = [
         word
         for word in d_query_words
@@ -710,20 +743,43 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     if filtered_query_words:
         d_query_words = filtered_query_words
 
-    d_tags = [str(tag).lower() for tag in tags if tag is not None]
-
     # One tags x words matrix in a single C call; both minima below read it.
     # Per-pair Python calls, twice over, were most of a search's cost (#3033).
     matrix = process.cdist(
-        d_tags, d_query_words, scorer=Levenshtein.normalized_distance, dtype=np.float64
+        d_tags, d_query_words, scorer=OSA.normalized_distance, dtype=np.float64
     ).tolist()
-    tag_dists = [min([1.0, *row]) for row in matrix]
     # One entry per query word, repeats included: a repeated word counts twice.
     query_dists = [
         min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
     ]
 
-    tag_dists = sorted(tag_dists)
+    # A tag word answers a search word when it is that word, mistyped or not, or
+    # when one starts the other ("run", "running"). The letters "car" shares
+    # with "scarf" are no match. Most pictures of a library end here.
+    nearest = min([1.0, *query_dists])
+    if nearest > TAG_WORD_MAX_DISTANCE or (
+        nearest > 0
+        and not any(
+            row[j] <= TAG_WORD_MAX_DISTANCE and _is_mistyped(word, tag)
+            for j, word in enumerate(d_query_words)
+            if query_dists[j] <= TAG_WORD_MAX_DISTANCE
+            for tag, row in zip(d_tags, matrix)
+        )
+    ):
+        tag_text = " " + " ".join(d_tags)
+        tag_starts = tuple(d_tags)
+        if not any(
+            f" {word}" in tag_text
+            # The small words of a tag count for nothing: "on" is not "oni".
+            or (
+                word.startswith(tag_starts)
+                and word.startswith(tuple(set(d_tags) - LEVENSHTEIN_STOPWORDS))
+            )
+            for word in d_query_words
+        ):
+            return 1.0
+
+    tag_dists = sorted(min([1.0, *row]) for row in matrix)
     best_k = min(5, len(tag_dists))
     best_dists = tag_dists[:best_k]
     softmin_value = softmin(best_dists, 2.5) if best_dists else 1.0
@@ -743,7 +799,7 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
             best_dists,
             picture_id,
             best_k,
-            len(tags),
+            len(d_tags),
             mean_best,
             mean_query,
             softmin_value,
@@ -771,8 +827,8 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
 
     # Apply a mild penalty for very few tags so single-tag matches don't dominate.
     min_tags = 5
-    if len(tags) < min_tags and len(tags) > 0:
-        scarcity_penalty = min_tags / float(len(tags))
+    if len(d_tags) < min_tags and len(d_tags) > 0:
+        scarcity_penalty = min_tags / float(len(d_tags))
         base_score = min(1.0, base_score * scarcity_penalty)
 
     return base_score
@@ -827,7 +883,17 @@ def ocr_query_terms(query: str) -> tuple[str, ...]:
     return significant or words
 
 
-def _ocr_term_matches_token(term: str, token: str) -> bool:
+def ocr_words(ocr_text: str | None) -> set[str]:
+    """Return the words of the text in a picture, as a query is matched with."""
+    return set(re.findall(r"\w+", (ocr_text or "").lower()))
+
+
+def ocr_edits(term: str) -> int:
+    """Return how many letters of ``term`` may have been misread."""
+    return 0 if len(term) < 5 else 1 if len(term) < 9 else 2
+
+
+def ocr_term_matches_token(term: str, token: str) -> bool:
     """Whether one lower-cased alphanumeric token matches one query term.
 
     No edits below five letters, one below nine, two beyond, and never on the
@@ -836,7 +902,7 @@ def _ocr_term_matches_token(term: str, token: str) -> bool:
     """
     if token == term:
         return True
-    budget = 0 if len(term) < 5 else 1 if len(term) < 9 else 2
+    budget = ocr_edits(term)
     return (
         budget > 0
         and token[:1] == term[:1]
@@ -853,10 +919,10 @@ def ocr_word_matches(term: str, word: str) -> bool:
 
     Returns:
         True when any alphanumeric run in *word* matches, by
-        :func:`_ocr_term_matches_token`.
+        :func:`ocr_term_matches_token`.
     """
     return any(
-        _ocr_term_matches_token(term, token)
+        ocr_term_matches_token(term, token)
         for token in re.findall(r"\w+", word.lower())
     )
 
@@ -881,9 +947,9 @@ def ocr_text_match(ocr_text, query) -> float:
     terms = ocr_query_terms(query)
     if not terms:
         return 0.0
-    tokens = set(re.findall(r"\w+", ocr_text.lower()))
+    tokens = ocr_words(ocr_text)
     matched = all(
-        term in tokens or any(_ocr_term_matches_token(term, token) for token in tokens)
+        term in tokens or any(ocr_term_matches_token(term, token) for token in tokens)
         for term in terms
     )
     return 1.0 if matched else 0.0
@@ -895,15 +961,23 @@ def _folded(text) -> str:
     return unicodedata.normalize("NFC", str(text or "")).casefold().replace("_", " ")
 
 
-def _holds_query_words(text, query) -> bool:
-    """Whether every significant word of *query* is a whole word of *text*.
+def text_query_terms(query: str) -> tuple[str, ...]:
+    """Return the words of a query that a description or a prompt must hold.
 
     "the" is in nearly every text, so a query without a significant word is
-    held by none. Each word is looked up in place: an ordinary prompt word is
-    in most prompts, so splitting every text that holds it is slow.
+    held by none.
     """
-    text = _folded(text)
-    terms = _query_words(_folded(query))[1]
+    return _query_words(_folded(query))[1]
+
+
+def _holds_query_words(text: str, query: str) -> bool:
+    """Whether every significant word of *query* is a whole word of *text*.
+
+    *text* is folded already. Each word is looked up in place: an ordinary
+    prompt word is in most prompts, so splitting every text that holds it is
+    slow.
+    """
+    terms = text_query_terms(query)
     return bool(terms) and all(_has_word(text, term) for term in terms)
 
 
@@ -933,7 +1007,17 @@ def description_text_match(description, query) -> float:
     Returns:
         1.0 on a match, else 0.0.
     """
-    return float(_holds_query_words(description_caption_content(description), query))
+    return float(_holds_query_words(folded_description(description), query))
+
+
+def folded_description(description: str | None) -> str:
+    """Return a description as a query is compared with it."""
+    return _folded(description_caption_content(description))
+
+
+def description_words(description: str | None) -> set[str]:
+    """Return the words that :func:`description_text_match` finds."""
+    return set(re.findall(r"\w+", folded_description(description)))
 
 
 # The parts of a prompt that name a file: an extra network, "<lora:name:0.8>",
@@ -957,9 +1041,17 @@ def prompt_text_match(prompt, query) -> float:
     Returns:
         1.0 on a match, else 0.0.
     """
+    return float(_holds_query_words(_folded_prompt(prompt), query))
+
+
+def _folded_prompt(prompt) -> str:
     text = _PROMPT_NETWORK_RE.sub(" ", str(prompt or ""))
-    text = _PROMPT_EMBEDDING_RE.sub(" ", text)
-    return float(_holds_query_words(text, query))
+    return _folded(_PROMPT_EMBEDDING_RE.sub(" ", text))
+
+
+def prompt_words(prompt: str | None) -> set[str]:
+    """Return the words that :func:`prompt_text_match` finds."""
+    return set(re.findall(r"\w+", _folded_prompt(prompt)))
 
 
 def character_face_likeness(candidate_blob: bytes, refs_blob: bytes) -> float:

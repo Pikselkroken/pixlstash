@@ -18,6 +18,9 @@ from pixlstash.db_models import (
 )
 from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.pixl_logging import get_logger
+from pixlstash.search.engine import SearchRequest, search_page
+from pixlstash.search.query import parse_query
+from pixlstash.search.settings import search_settings
 from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
@@ -43,6 +46,7 @@ from ._helpers import (
     MAX_LISTING_PAGINATION,
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
+    _get_hidden_tags_from_request,
     _narrow_stack_fields,
     _token_scope_clause,
 )
@@ -500,10 +504,22 @@ def find_pictures_by_text(
     if candidate_ids is not None and not candidate_ids:
         return []
 
+    settings = search_settings()
+    parsed = parse_query(query) if settings.enabled and query.strip() else None
+    read_prompts = not request_requires_metadata_strip(request)
+
     # Encoded here, never inside the database task: the DB writer is one
     # thread, and an encode there holds every write for a model call.
     try:
-        search_arguments = text_search_arguments(server.vault, query)
+        if parsed is not None:
+            # The stored SBERT vectors are made from the prompts too.
+            sbert, clip = server.vault.query_vectors(
+                parsed.text,
+                sentence=read_prompts,
+                link=getattr(request.state, "token_public_id", None),
+            )
+        else:
+            search_arguments = text_search_arguments(server.vault, query)
     except CpuQueryEncodersNotReadyError as exc:
         # 503 rather than a 500: nothing is wrong with the request; the
         # CPU query encoders failed to load at start-up.
@@ -512,6 +528,51 @@ def find_pictures_by_text(
             status_code=503,
             detail=str(exc),
         ) from exc
+
+    if parsed is not None:
+        return server.vault.db.run_immediate_read_task(
+            search_page,
+            SearchRequest(
+                query=parsed,
+                sbert=sbert,
+                clip=clip,
+                read_prompts=read_prompts,
+                filters=PredicateFilter(
+                    format=format,
+                    min_score=min_score,
+                    max_score=max_score,
+                    unscored=unscored,
+                    favourite_only=favourite_only,
+                    colour_filter=colour_filter or None,
+                    created_from=created_from,
+                    created_before=created_before,
+                    smart_score_bucket=smart_score_bucket,
+                    resolution_bucket=resolution_bucket,
+                    comfyui_models_filter=comfyui_models or None,
+                    comfyui_loras_filter=comfyui_loras or None,
+                    tags_filter=tags_filter or None,
+                    tags_rejected_filter=tags_rejected_filter or None,
+                    hidden_tags_filter=_get_hidden_tags_from_request(server, request),
+                    stack_state=stack_state,
+                    only_deleted=only_deleted,
+                ),
+                stack_scope=stack_scope,
+                candidate_ids=candidate_ids,
+                threshold=threshold,
+                guard=settings.guard,
+                counts=settings.counts,
+                vector_cache=server.vault.vector_cache
+                if settings.cache in ("vectors", "both")
+                else None,
+                cache_mb=settings.cache_mb,
+                keep_words=settings.cache in ("words", "both"),
+                index=settings.index,
+            ),
+            sort_mech=sort_mech,
+            offset=offset,
+            limit=limit,
+            select_fields=select_fields,
+        )
 
     def find_by_text(session, query, offset, limit):
         # Split on whitespace, as the tag match splits the tags, and on the
@@ -571,7 +632,7 @@ def find_pictures_by_text(
             query,
             words,
             **search_arguments,
-            match_prompts=not request_requires_metadata_strip(request),
+            match_prompts=read_prompts,
             offset=semantic_offset,
             limit=semantic_limit,
             threshold=threshold,
@@ -696,11 +757,12 @@ def register_routes(router, server):
             only_deleted=only_deleted,
         )
         rows = [Picture.serialize_with_likeness(r) for r in results]
+        text = parse_query(query).text if search_settings().enabled else query
         # Per row, whether the picture's own text matched: the result pill counts
         # and narrows on this without a second search (#1197).
         text_matched_ids = (
             server.vault.db.run_immediate_read_task(
-                Picture.ids_matching_text, query, [row.get("id") for row in rows]
+                Picture.ids_matching_text, text, [row.get("id") for row in rows]
             )
             if rows
             else set()

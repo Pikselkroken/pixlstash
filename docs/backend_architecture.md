@@ -38,6 +38,7 @@
 25. [Model Shelf](#25-model-shelf), incl. [25.1 The shelf's five verbs (shelf plan F3)](#251-the-shelfs-five-verbs-shelf-plan-f3), [25.2 The built-in model folder: declared, never scanned](#252-the-built-in-model-folder-declared-never-scanned), [25.3 The other two roots: InsightFace packs and the HuggingFace cache](#253-the-other-two-roots-insightface-packs-and-the-huggingface-cache), [25.4 What a cached model is FOR: the feature classifier and `model_capability`](#254-what-a-cached-model-is-for-the-feature-classifier-and-model_capability), [25.5 The managed model store (shelf plan B7)](#255-the-managed-model-store-shelf-plan-b7), [25.6 `Add file`: one loose model onto the shelf (shelf plan F6)](#256-add-file-one-loose-model-onto-the-shelf-shelf-plan-f6), [25.7 A trained model's previews: `<stem>_samples/`](#257-a-trained-models-previews-stem_samples), [25.8 `Delete`: models off the shelf and off the disk (#933)](#258-delete-models-off-the-shelf-and-off-the-disk-933), [25.9 `Keep one copy`: merging duplicate models (#1439)](#259-keep-one-copy-merging-duplicate-models-1439), [25.10 The Downloads folder and the default folder](#2510-the-downloads-folder-and-the-default-folder), [25.11 The kind a workflow loads a model as (#1962)](#2511-the-kind-a-workflow-loads-a-model-as-1962), [25.12 Downloading a model a workflow is missing](#2512-downloading-a-model-a-workflow-is-missing), [25.13 Folders scan themselves, and picking up a model before they do (#1985)](#2513-folders-scan-themselves-and-picking-up-a-model-before-they-do-1985), [25.14 Training runs: the record a trained model names](#2514-training-runs-the-record-a-trained-model-names), [25.15 The ai-toolkit install: find, check, and where runs land](#2515-the-ai-toolkit-install-find-check-and-where-runs-land), [25.16 Training recipes and the memory-profile resolver (#2116)](#2516-training-recipes-and-the-memory-profile-resolver-2116), [25.17 Sample prompts written from the dataset (#2117)](#2517-sample-prompts-written-from-the-dataset-2117), [25.18 Watching a run live (#2118)](#2518-watching-a-run-live-2118), [25.19 The Train dialog's preview: dataset checks and resolve (#2119)](#2519-the-train-dialogs-preview-dataset-checks-and-resolve-2119), [25.20 Checking memory and speed, and learning from runs (#2120)](#2520-checking-memory-and-speed-and-learning-from-runs-2120), [25.21 Recipe updates from pixlstash.dev (#2122)](#2521-recipe-updates-from-pixlstashdev-2122), [25.22 Dataset snapshots: what a LoRA was trained on (#2123)](#2522-dataset-snapshots-what-a-lora-was-trained-on-2123), [25.23 Browsing a model folder by directory (#2203)](#2523-browsing-a-model-folder-by-directory-2203), [25.24 Moving into a subfolder, and when a file is already there (#2204)](#2524-moving-into-a-subfolder-and-when-a-file-is-already-there-2204), [25.25 Where ComfyUI loads each kind from (#2205)](#2525-where-comfyui-loads-each-kind-from-2205), [25.26 Creating, renaming and moving a folder inside a model folder (#2206)](#2526-creating-renaming-and-moving-a-folder-inside-a-model-folder-2206), [25.27 Removing a folder inside a model folder (#2207)](#2527-removing-a-folder-inside-a-model-folder-2207), [25.28 Training set picker](#2528-training-set-picker), [25.29 Character sheets: drawing a training set](#2529-character-sheets-drawing-a-training-set), [25.30 Face clusters and the reference cluster](#2530-face-clusters-and-the-reference-cluster), [25.31 The prompt assist: curated prompt text per model family](#2531-the-prompt-assist-curated-prompt-text-per-model-family), [25.32 Training computers: this one or a rented GPU on Vast.ai (#4581)](#2532-training-computers-this-one-or-a-rented-gpu-on-vastai-4581)
 26. [Prompt match](#26-prompt-match)
 27. [The Studio](#27-the-studio)
+28. [Text search](#28-text-search)
 
 ---
 
@@ -151,6 +152,7 @@ pixlstash/
 │   ├── vram_budget.py                # VRAM budgeting
 │   └── workflows/                    # tagging, description, text/clip/face embedding
 │
+├── search/                           # Opt-in text search (§28)
 ├── scoring/                          # Picture scoring (formerly picture_scoring.py)
 │   ├── smart_score.py                # Anchor-based smart-score heuristic + anomaly penalty
 │   └── character_likeness.py         # Face↔reference likeness scoring
@@ -409,6 +411,7 @@ way to tell whether the source had sound.
 | [pixlstash/task_runner.py](../pixlstash/task_runner.py) | Threaded executor with separate CPU and GPU pools. Monitors VRAM, gates GPU-heavy tasks, drains queues at shutdown. |
 | [pixlstash/work_planner.py](../pixlstash/work_planner.py) | Registers all `BaseTaskFinder`s, polls them in round-robin, enforces inflight limits and adaptive backoff. |
 | [pixlstash/scoring/](../pixlstash/scoring/) | Smart-score computation (anchor-based heuristic combining image embedding, CLIP anchors, a CLIP-IQA objective quality probe, and a calibrated anomaly penalty: per-tag severity × confidence × precision, where confidence is graded *relative to that tag's acceptance threshold* (normalised onto `[threshold, 1]` before the `CONF_POWER` exponent, so a barely-accepted detection costs `EVIDENCE_FLOOR` of full severity for every tag regardless of where its gate sits, and full confidence is unchanged), noisy-OR over merge-alias duplicates only, then rank-decayed accumulation across distinct defects so defect *count* escalates the penalty; the raw score is soft-compressed rather than hard-clipped at the bottom so heavily penalised pictures stay ordered instead of tying at 1.0. Per-tag severity comes from the **user's** `User.smart_score_penalised_tags` (resolved from the **hub** by `resolve_penalised_tag_weights`, which takes the auth service rather than the scoring session — identity never lives in a vault, so resolving it from the scoring session found no user row on every call and silently scored with the seed; `DEFAULT_SMART_SCORE_PENALIZED_TAGS` is only the seed/fallback, and a tag absent from the user's table is not penalised at all), and a **model** prediction is charged only when the defect is genuinely visible in the picture's tag list: it must clear the tagger's per-label acceptance threshold **and** have a matching `Tag` row. The threshold alone used to stand in for both, but `TagPredictionBackfillTask` writes predictions against a picture's *existing* tag set and deliberately never writes a `Tag` row, and a stale-model prediction re-graded against a newer meta.json's lower threshold can clear a gate it never cleared when it was written; either way the picture was penalised for a defect that appears nowhere in the UI. Human POS/NEG decisions are honoured regardless of confidence *and* of tag membership: a human POS counts with no `Tag` row, a human NEG suppresses while the tag is still applied. The applied-tag check is applied unconditionally rather than inside the threshold branch, which is what puts tag membership into `anomaly_state_signature` (it reads with `apply_thresholds=None`) and so makes adding or removing an anomaly tag invalidate the cached score. See [`utils/quality/anomaly_penalty.py`](../pixlstash/utils/quality/anomaly_penalty.py), [`utils/service/anomaly_thresholds.py`](../pixlstash/utils/service/anomaly_thresholds.py) and [`docs/reviews/2026-06-smart-score-calibrated-anomaly-plan.md`](reviews/2026-06-smart-score-calibrated-anomaly-plan.md). The resolution term scores a picture that has a face box on its largest face's pixels (`fetch_main_face_mpx`, the stored box shrunk back by the 1.25 extraction widening, full credit at ~0.15 MP) rather than the file's, so a face crop and its source score alike; a picture with no face keeps the file's megapixels. Because faces are an input, a flush that adds, removes or moves a face box NULLs that picture's stored score (`database._before_flush_face_box_tracker`), and `SmartScoreTask`'s compare-and-swap signature covers the main face as well as the anomaly state) and character likeness scoring (face↔reference similarity via InsightFace embeddings). These two distinct features are split into `scoring/smart_score.py` and `scoring/character_likeness.py`; import the public names from `pixlstash.scoring`. |
+| [pixlstash/search/](../pixlstash/search/) | The opt-in text search (`PIXLSTASH_SEARCH_V2`): query parsing, tag scoring, embeddings, texts, caches. `Picture.semantic_search` is the default path. See §28. |
 | [pixlstash/worker_config.py](../pixlstash/worker_config.py) | Global constants — `NUM_WORKERS`, per-task `*_MAX_INFLIGHT`, batch sizes. |
 | [pixlstash/startup_checks.py](../pixlstash/startup_checks.py) | Preflight: disk space, VRAM, CUDA, SSL. May force CPU mode. |
 | [pixlstash/event_types.py](../pixlstash/event_types.py) | `EventType` enum used by WebSocket event bus. |
@@ -1601,6 +1604,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `SCRAPHEAP_RETENTION_PURGE` | CPU | `ScrapheapRetentionPurgeFinder` | Scrapheap auto-purge. Every 15 minutes, selects UNPROTECTED, UNLOCKED soft-deleted pictures whose deadline has passed and permanently destroys them through the ONE destruction path, `scrapheap_service.purge_scrapheap_pictures(..., include_protected=False)`. **Deadline = `max(deleted_at + scrapheap_retention_days, scrapheap_retention_reduced_at + 1 day)`** — the second term is a FLOOR measured from the last window *lowering*, not a per-picture extension, so after a reduction nothing is purgeable for a day regardless of age. (Measuring the grace from `deleted_at` would only help the `[days, days+1)` band, leaving `Never -> 30` free to wipe a long-lived scrapheap on the next sweep.) The deadline and the locked-set freeze are enforced **twice** — in the finder's candidate query and again by a `RetentionGuard` inside `build_purge_plan`, which re-derives them from the row's current `deleted_at` (the task runs at LOW priority, so a restore/re-delete in between is a real TOCTOU). Locked-set members (directly, or via a live stack sibling) are skipped and reported, never raised — on **every** path: `build_purge_plan` enforces the freeze unconditionally, so the manual `DELETE /pictures/scrapheap` cannot destroy one either, at either `include_protected` value (returned as `skipped_locked`). `POST /pictures/scrapheap/delete-preview` reports `locked_count` / `protected_count` / `unprotected_count` as three DISJOINT buckets summing to `total_count`, keyed on which action destroys the row — locked classified FIRST (the opposite of `auto_purge_exempt_reason`, where protected wins) because the preview answers "what will this button destroy?" and must lead with the binding blocker, while the badge answers "why is this kept?" and leads with the permanent reason. The candidate query evaluates the deadline in SQL — `deleted = TRUE AND deleted_at <= now - retention_days`, keyset-paginated on `(deleted_at, id)` so `ix_picture_deleted_at` is actually used (ordering by `id` instead made SQLite walk every scrapheap row via `ix_picture_deleted`: 1.23 ms/page vs 0.08 ms/page on a 200k library with a 20k scrapheap) — and returns early without scanning at all while `now < reduced_at + grace`, since no row can be due inside the floor. The lock lookup is chunked; the lock lookup is chunked to `LOCK_QUERY_CHUNK` ids so a large scrapheap cannot hit the 999-variable limit of SQLite < 3.32 and silently disable the sweep. The scrapheap listing applies the SAME two exemptions through the same helpers, exposing `purge_at` / `auto_purge_exempt` / `auto_purge_exempt_reason` (`"protected"` | `"locked"` | `null`; protected wins when both apply), so the countdown the UI renders can never disagree with what the sweep will do. Full restore and per-resource restore both re-stamp `deleted_at = now()` on restored scrapheap rows, so restoring an old snapshot cannot hand the sweep an already-expired deadline. Protected reference-folder originals (`allow_delete_file=False`) are exempt from any timer and are excluded from the candidate query — only the consent-gated manual delete-forever (`include_protected=true`) can destroy them. `scrapheap_retention_days=null` ("Never") disables the finder entirely, and a config save NEVER purges synchronously. **`null` is the DEFAULT (`scrapheap_service.DEFAULT_RETENTION_DAYS`): auto-purge is opt-in.** An unattended path that removes files from disk must be one the user switched on, so an install that has never saved a window — a fresh install, or one upgraded from a release without the setting — is never on the clock; an unparseable stored value also resolves to Never rather than to a window. The server-config key is written *only* by `apply_retention_config` (i.e. by an explicit PATCH), so "key absent" reliably means "never chosen" and an existing explicit choice, including an explicit `30`, survives the upgrade untouched. Because the default is Never (an infinite window), **turning auto-purge on is a *reduction*** and therefore earns both the grace floor and the `/impact` confirm — the switch-on is the one change that can expose an entire long-lived scrapheap at once. Registered in `vault.py`. |
 | `TAG_HEALTH_AUTO_REBUILD` | CPU | `TagHealthAutoRebuildFinder` | Checks `tag_health_service.is_stale` at most every 5 minutes (`AUTO_REBUILD_CHECK_INTERVAL_S`); when stale and no rebuild is running, dispatches through the same idempotent `start_rebuild` path `POST /tag_health/rebuild` uses. Closes the loop so `GET /tag_health`'s `stale` flag (new pictures / `TaggerRun`s / reviewed `TagSuggestion`s since the cache's `computed_at`) self-heals without a manual click. |
 | `GHOST_CASCADE` | CPU | `GhostCascadeFinder` | Picture ghosts (B4). Hub-attached vaults only. Every 10 s, drains `pending_ghost_cascade`, which the `picture` delete/re-hash triggers fill, through the covered-ghost cascade (see *Picture ghosts* below) |
+| `TEXT_INDEX` | CPU | `TextIndexFinder` | Keeps the full-text tables of the new text search (§28.5), or removes them. Does nothing unless `PIXLSTASH_SEARCH_V2_INDEX` asks for them. Looks every 15 s, writes 500 pictures per transaction at the lowest priority. Registered in `vault.py`. |
 | `WORKFLOW_CARD_BACKFILL` | CPU | `WorkflowCardBackfillFinder` | Workflow cards (v1.12 B2). Hub-attached vaults only, and hub-only in the strongest sense: every input is a stored `workflow_recipe_graph.document`, so it reads no picture and keys the recipes of libraries that are not attached. Hands out variants with no card or with one keyed by a superseded `WORKFLOW_KEY_VERSION` / `CORE_VERSION`, which is the whole of the backfill's once-only-ness; a document that will not reduce is deferred for the life of the process, since it cannot change by itself, while a busy hub (`sqlite3.OperationalError`) leaves its batch eligible — deriving a card is cheap to retry, unlike the 24 GB read the checkpoint hasher this is modelled on defers for. LOW priority, 50 variants per task, and counted over the hub's recipes rather than the library's pictures (`workflows_carded`) so the row does not read as finished from the first second |
 | `CHECKPOINT_HASH` | CPU | `MissingCheckpointHashFinder` | Model shelf (v1.10). The **only finder that works on the hub rather than on the vault**, because a model folder is a fact about the machine: `ModelFolderScanner` (`services/model_folder_scanner.py`) registers a checkpoint the instant it sees it as a `model` row with `file_kind = 'checkpoint'` and `sha256` NULL — it may be 24 GB and the shelf must not stall behind it — and this fills the digest in, which is what `model.hashed_at` was always for. **A changed file at a known path forks onto a new `model` row rather than editing the old one in place.** A `model` row is per *content* and legitimately holds many `model_file` rows, so clearing `sha256` by id stripped the digest off copies in other folders that nobody had touched, and it was rejected outright by `CHECK (file_kind <> 'adapter' OR sha256 IS NOT NULL)` when an adapter had been replaced by a checkpoint at that path, rolling the whole write batch back and aborting the scan before its missing and unreachable sweeps ran. The stored row is reused only when it is that path's sole location and its `file_kind` still matches, which is the case where the entry is the same and only the hash is stale. Adapters are not in this lane; they are hashed on sight by the scan, and `CHECK (file_kind <> 'adapter' OR sha256 IS NOT NULL)` is what makes that a schema fact. The queue is `sha256 IS NULL` joined to a `model_file` row in state `present`, matching the partial index `ix_model_hash_queue`. **A `sha256 UNIQUE` collision is a MERGE inside the task, never a raise**: two rows legitimately reach one digest, because an unhashed checkpoint is identified by the location it was found at, so one file in two registered folders is two rows (as is the duplicate the move invariant's crash window is *designed* to leave). The lower id survives, **every `model_file` row the dropped id held is repointed at it**, and it fills any column only the dropped row had. The merge can delete the stack a running import is filling, so it waits for `SHELF_IO_LOCK`, outside any hub transaction, and stops waiting when the task is cancelled. That location move is what stops a checkpoint present at two paths being re-hashed and re-merged once per scan cycle forever. A row whose file cannot be read, or no longer has the size and mtime the scan recorded (it is read through the descriptor those were compared on), is deferred until a re-scan records a different size or mtime for it, otherwise for the life of the process, or one broken path would make the planner submit a doomed task every cycle. The deferral follows the recorded size and mtime rather than the id because a re-scan keeps the id of a file rewritten in place. Registered in `vault.py` only when the vault was opened through a hub registration (`RegisteredVaultPath`), so a Vault built without a hub — CLI tools, most tests — simply does not have this lane. |
 | `TRAINING_PREVIEW_FACES` | CPU | `TrainingPreviewFacesFinder` | Training runs (§25.18, #2522). Hub-attached vaults only, registered in `vault.py`. Every 5 s lists the sample folders of the open library's runs filed under a character and hands out previews unchanged for 2 s that `<work_dir>/preview_faces.json` does not hold yet, one run per task. The task embeds them with the **CPU** InsightFace app (the trainer holds the GPU while they land); a video model's MP4 clip is read on the frames `FACE_EXTRACTION` samples (`_read_video_frames`) and keeps every face they hold; an unreadable preview is stored as such, never as "no face". A run that has ended with every preview embedded, or whose task failed, is not listed again until a restart. Counted over previews (`training_previews_scored`). |
@@ -16241,6 +16245,166 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   overview reads only `ITEM_KINDS`.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the
   design proposes): a shot is one run of one workflow.
+
+## 28. Text search
+
+`GET /pictures/search` has two implementations. `Picture.semantic_search` is
+the default. `pixlstash/search/` is a second one that is switched on per
+server, so the two can be compared on a real library. Both take the same
+request and return the same rows; only order, membership and the values of
+`search_score` differ.
+
+### 28.1 Switches
+
+Read from the environment on every request (`search/settings.py`). An unknown
+value logs a warning and counts as the default.
+
+| Variable | Values | Default | What it does |
+|---|---|---|---|
+| `PIXLSTASH_SEARCH_V2` | `1`, `true`, `yes`, `on` | off | Answers with the new search |
+| `PIXLSTASH_SEARCH_V2_GUARD` | `soft`, `subject`, `numeric`, `guarded` | `guarded` | Which tag checks run (§28.2) |
+| `PIXLSTASH_SEARCH_V2_COUNTS` | `off`, `tags`, `descriptions`, `both` | `off` | Where "two dogs" also finds "2dogs" or "a pair of dogs" |
+| `PIXLSTASH_SEARCH_V2_CACHE` | `off`, `vectors`, `words`, `both` | `off` | What stays in memory between searches (§28.4) |
+| `PIXLSTASH_SEARCH_V2_CACHE_MB` | whole number | `256` | The most the embeddings may take |
+| `PIXLSTASH_SEARCH_V2_INDEX` | `legacy`, `shadow`, `indexed` | `legacy` | How texts are searched (§28.5) |
+
+Unset `PIXLSTASH_SEARCH_V2` to go back. Of all this only the text index is
+stored, and `TextIndexTask` removes it when it is no longer asked for.
+
+### 28.2 One score
+
+`engine.rank` returns ids and scores, best first and then by id.
+`engine.search_page` loads one page of them.
+
+- **Who comes first.** The scope of the token, the filters and the hidden tags
+  choose the pictures before anything is scored (`PredicateFilter.apply`,
+  `candidate_ids`). How rare a word is, is counted among those pictures only. A
+  picture outside the scope can therefore not change a score.
+- **A picture answers** when a tag matches, when a text holds the query
+  (`ocr_text_match`, `description_text_match`, `prompt_text_match`), or when a
+  cosine reaches its floor in `SEARCH_MATCH_FLOORS`. The floors decide only
+  that. They are not part of the score.
+- **The score** is `0.50 * tags ** 1.5`, plus
+  `0.50 * sqrt(max(0, sbert + 1.25 * clip))`, plus `OCR_TEXT_MATCH_WEIGHT` for
+  a text match. The threshold applies to it before paging.
+- **The tag score** (`tag_scorer.py`) is half how much of the query the tags
+  cover and half how often they repeat it (Okapi BM25 weights). It knows tag
+  aliases, spaces and underscores, and typing mistakes. A mistake counts only
+  if the word is at least 20 times rarer than the word it stands for.
+- **The guards** (`guards.py`) take the tag score away from a picture that
+  misses the point of a query. A short colour search ("red car") needs a tag
+  for the car. A number needs that number: "2girls" is not "1girl". The
+  picture can still answer through its texts and embeddings.
+- **Quotes and exclusions** (`query.py`): `"red car"` asks for that complete
+  label, `-hat` and `-"black hat"` exclude one. They are conditions on the
+  whole result, whichever part of the search found the picture. A quote
+  without its partner matches nothing, since it must not widen a search.
+- **Counts** (`counts.py`) only add. A label or description that says the same
+  number of the same thing gets the tag score of an exact label. A different
+  number never removes a picture: a wrong or partial description is common.
+
+Shares that strip metadata pass `read_prompts=False` and no SBERT vector,
+because the text embedding is made from the prompt too.
+
+### 28.3 One state of the library
+
+`rank` holds one read transaction (`changes.hold_snapshot`) from the first
+statement to the last, so an import in between cannot show up in half of a
+search. The driver opens no transaction for a `SELECT` by itself.
+
+**`picture_change`** (migration `0181`) is a journal with one row per changed
+picture, written by three triggers on `picture`. A change to an embedding, a
+description, the text read from the picture or the prompt gives the picture a
+new `seq`, and so do an insert, a delete and a new id. Other columns write
+nothing. Triggers see every writer: tasks, routes, migrations, a second
+process and a restore.
+
+- A copy of picture data made at change N is right for every picture that is
+  not in `changed_since(session, N)`. That is the only rule the cache relies
+  on.
+- **A migration that rebuilds `picture` takes the triggers away**
+  (`batch_alter_table`). It has to create them again. Until then `latest_change`
+  returns None, the search logs a warning and reads everything from the vault.
+- Never empty the table. `seq` is `AUTOINCREMENT`, so a number is not used
+  twice, but a copy could look current when the row that says otherwise is
+  gone.
+
+### 28.4 What stays in memory
+
+The results are the same with every setting of `PIXLSTASH_SEARCH_V2_CACHE`, bit
+for bit (`tests/test_search_v2.py` compares them after random writes).
+
+- **`vectors`** (`vector_cache.py`): the FP32 embeddings of the whole library,
+  about 3.6 MB per 1,000 pictures. The cache holds no permissions. A search
+  first asks the database which pictures it may see, then takes the cosines of
+  those. Pictures changed since the cache was filled are read from the
+  database.
+- A thread of its own fills and renews it. No request waits for that: it reads
+  the vault until the cache is there. Renewal starts at 512 changed pictures
+  and reads only those. A new state replaces the old one in one assignment.
+- It is not used for another database engine (a restore swaps the engine), for
+  a search that began before the cache was filled, for vectors of another
+  length, or for a library over the limit. The last case logs one warning.
+- **`words`** (`tag_terms.kept_vocabulary`): how the last list of tag names
+  splits into words. The list itself is read by every search, and is the key.
+- `Vault.stop` waits for the thread before it closes the database.
+- With every setting, the 128 latest query vectors are kept
+  (`TextEmbeddingWorkflow.query_vectors`). A text has two, so that is about 64
+  texts for all callers together. A kept text answers sooner, so each token has
+  its own: a link cannot tell what somebody else has searched for.
+- There is no cache of results or of permissions.
+
+### 28.5 The text index
+
+Without it a search reads the texts of every picture in its scope. The index
+(`text_index.py`) answers the same question from three FTS5 tables. It decides
+only which pictures hold the query. It has no part in their order, and no BM25
+score is used.
+
+| Mode | Answers from | Use |
+|---|---|---|
+| `legacy` | the texts | the default |
+| `shadow` | the texts | also asks the index, and logs how many pictures it is wrong about and what it took |
+| `indexed` | the index | reads the texts whenever the index cannot answer |
+
+- **One table per text:** `search_index_ocr`, `search_index_description` and
+  `search_index_prompt`. A search that may not read prompts never opens the last
+  one.
+- **A row holds the words the matchers compare**, made by the same functions of
+  `database.py` (`ocr_words`, `description_words`, `prompt_words`). Change what
+  a matcher compares and the index has to be made again: raise
+  `text_index.FORMAT`.
+- **Misread words.** Text read from a picture may be off by a letter or two
+  (`C0FFEE`). The words of the index with the same first letter and nearly the
+  same length go through the matcher, and those that pass are looked up. The
+  spellings come from the whole library, so a hidden picture can add one, but
+  only pictures in the scope that hold it can answer.
+- **Nothing from the query is FTS5 syntax.** Each word is quoted and bound, and
+  a word holds only letters, digits and `_`.
+- **`TextIndexTask`** keeps it. `TextIndexFinder` looks every 15 s and compares
+  the last `seq` in the index with the journal (§28.3). A batch is 500 pictures
+  in one transaction, in which the index and its `seq` change together. A stop
+  loses only the batch at hand.
+- **A search is never behind.** Pictures changed after the `seq` of the index
+  are read from the library.
+- **It reads the texts instead** for up to 200 pictures (`FEW_PICTURES`, faster
+  that way), a query over 1,024 letters, more than 4,096 changed pictures, more
+  than 40,000 words to compare, more than 512 spellings of one word, no index,
+  or a damaged one. The last case logs a warning.
+- **Any change to the tables of the library ends it.** The index stores
+  SQLite's `schema_version`. A migration or a `VACUUM` changes that number, and
+  a snapshot or backup is a file with another one. The task then makes the
+  index again (1.4 s for 20,000 pictures).
+- **Without FTS5** in SQLite, or without the triggers of the journal, there is
+  no index. The log says so once.
+- **Damage** shows as an SQLite error in a search, and the first look after a
+  start runs FTS5's own check. A damaged index is dropped and made again. Until
+  then `PRAGMA integrity_check` fails for the whole file, and so does a library
+  backup.
+
+To take it back, unset the variable. The task removes the tables within
+15 seconds. An older version of the app ignores the tables, and its writes are
+still recorded, because the triggers are in the database.
 
 ---
 

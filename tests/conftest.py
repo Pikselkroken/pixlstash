@@ -25,8 +25,11 @@ import pytest
 from _pytest.config.exceptions import UsageError
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 import pixlstash.startup_checks as startup_checks
 from pixlstash.hub.db import HubDatabase
+from pixlstash.search import text_index
+from pixlstash.search.engine import search_page
 from pixlstash.server import Server, _log_install_detection_once
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
@@ -1179,3 +1182,27 @@ def pytest_unconfigure(config):
     for the evidence and for the environment variable that overrides it.
     """
     exit_if_enabled(config)
+
+
+@pytest.fixture(
+    params=["old-search", "new-search", "new-search-in-memory", "new-search-by-index"]
+)
+def both_searches(request, monkeypatch):
+    """Run the test with each text search, the new one also with its caches and
+    with a text index that knows every change."""
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", str(request.param != "old-search"))
+    if request.param == "new-search-in-memory":
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2_CACHE", "both")
+    if request.param == "new-search-by-index":
+        monkeypatch.setenv("PIXLSTASH_SEARCH_V2_INDEX", "indexed")
+        monkeypatch.setattr("pixlstash.search.engine.FEW_PICTURES", 0)
+
+        def update_first(session, *args, **kwargs):
+            with Session(session.get_bind()) as writer:
+                while text_index.update(writer):
+                    pass
+            return search_page(session, *args, **kwargs)
+
+        monkeypatch.setattr(
+            "pixlstash.routes.pictures._search.search_page", update_first
+        )

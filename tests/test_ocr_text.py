@@ -24,6 +24,7 @@ from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.quality import Quality
 from pixlstash.db_models.tag import make_description_sentinel
 from pixlstash.inference.engine import InferenceEngine
+from pixlstash.search.dense import Vectors
 from pixlstash.server import Server
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS
 from pixlstash.tagger_plugins.sbert import SBERT_MODEL_NAME
@@ -412,6 +413,21 @@ def test_search_flags_text_matches_and_counts_them_in_the_score(
     )
 
 
+def test_an_excluded_tag_does_not_hide_a_text_match(
+    server, client, pictures, monkeypatch
+):
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "1")
+    monkeypatch.setattr(server.vault, "query_vectors", lambda q, **_: (None, None))
+    matched = {pictures["receipt"]: True, pictures["menu"]: True}
+
+    def flags(query):
+        return {pid: row["text_match"] for pid, row in _search(client, query).items()}
+
+    assert flags("coffee") == {**matched, pictures["photo"]: False}
+    assert flags("coffee -zebra") == flags("coffee")
+    assert flags("coffee -coffee") == matched
+
+
 @pytest.mark.parametrize("query", ["sunset beach", "cart", "notification bell"])
 def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     server, client, pictures, query
@@ -515,6 +531,7 @@ def described(server, pictures, engine, monkeypatch):
     monkeypatch.setattr(
         server.vault, "generate_clip_text_embedding", workflow.encode_clip_query
     )
+    monkeypatch.setattr(server.vault, "query_vectors", workflow.query_vectors)
     good = Path(__file__).parent.parent / "pictures" / "good"
     rows = {
         "flamingo": (good / "Good4.jpg", None, []),
@@ -603,6 +620,7 @@ def described(server, pictures, engine, monkeypatch):
         ("submarine", set()),
     ],
 )
+@pytest.mark.usefixtures("both_searches")
 def test_search_returns_the_pictures_that_answer_the_query(
     server, client, pictures, described, query, expected
 ):
@@ -617,6 +635,16 @@ def test_search_returns_the_pictures_that_answer_the_query(
     names = {id_: name for name, id_ in {**pictures, **described}.items()}
     found = {names[row["id"]] for row in response.json() if row["id"] in names}
     assert found == expected
+
+
+def test_the_next_search_reads_no_embeddings(server, client, described, monkeypatch):
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2", "1")
+    monkeypatch.setenv("PIXLSTASH_SEARCH_V2_CACHE", "vectors")
+    first = client.get("/pictures/search", params={"query": "lion"}).json()
+    server.vault.vector_cache.renew((384, 512), 256)
+    monkeypatch.setattr(Vectors, "from_blobs", None)
+    assert client.get("/pictures/search", params={"query": "lion"}).json() == first
+    assert described["lion"] in [row["id"] for row in first]
 
 
 @pytest.mark.parametrize(

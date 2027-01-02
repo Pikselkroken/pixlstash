@@ -1,6 +1,7 @@
 """Tests for the picture export (async ZIP) and project export (streaming ZIP) APIs."""
 
 import gc
+import itertools
 import json
 import os
 import sys
@@ -1414,6 +1415,7 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         monkeypatch.setattr(
             server.vault, "generate_clip_text_embedding", lambda q: None
         )
+        monkeypatch.setattr(server.vault, "query_vectors", lambda q, **_: (None, None))
         files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
         ids = [_upload_picture(client, name) for name in files]
         # The background smart scorer would fill in the smart scores the
@@ -1526,7 +1528,11 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
                 [in_person],
             ),
         }
-        for name, (view, expected) in views.items():
+        for search_v2, (name, (view, expected)) in itertools.product(
+            ("0", "1"), views.items()
+        ):
+            monkeypatch.setenv("PIXLSTASH_SEARCH_V2", search_v2)
+            name = (name, search_v2)
             params = [("query", "lighthouse")] + view
             resp = client.get("/pictures/search", params=params)
             assert resp.status_code == 200, (name, resp.text)
@@ -1561,6 +1567,7 @@ def test_a_search_in_a_large_set_stays_under_the_sqlite_variable_limit(monkeypat
         monkeypatch.setattr(
             server.vault, "generate_clip_text_embedding", lambda q: None
         )
+        monkeypatch.setattr(server.vault, "query_vectors", lambda q, **_: (None, None))
         lighthouse = _upload_picture(client, "Bad1.png")
         # No sweep may pick up the seeded rows, whose files do not exist.
         quiesce_background_work(server)
@@ -1596,14 +1603,17 @@ def test_a_search_in_a_large_set_stays_under_the_sqlite_variable_limit(monkeypat
         sa_event.listen(engine, "connect", _set_limit)
         engine.dispose()
         try:
-            resp = client.get(
-                "/pictures/search", params={"query": "lighthouse", "set_id": set_id}
-            )
+            for search_v2 in ("0", "1"):
+                monkeypatch.setenv("PIXLSTASH_SEARCH_V2", search_v2)
+                resp = client.get(
+                    "/pictures/search",
+                    params={"query": "lighthouse", "set_id": set_id},
+                )
+                assert resp.status_code == 200, resp.text
+                assert [row["id"] for row in resp.json()] == [lighthouse], search_v2
         finally:
             sa_event.remove(engine, "connect", _set_limit)
             engine.dispose()
-        assert resp.status_code == 200, resp.text
-        assert [row["id"] for row in resp.json()] == [lighthouse]
     finally:
         server.close()
         temp_dir.cleanup()

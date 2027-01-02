@@ -129,6 +129,7 @@ from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
 from pixlstash.tasks.model_folder_scan_finder import ModelFolderScanFinder
 from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
+from pixlstash.search.vector_cache import VectorCache
 
 
 logger = get_logger(__name__)
@@ -455,6 +456,7 @@ class Vault:
             )
         else:
             self.db = VaultDatabase(self._db_path)
+        self.vector_cache = VectorCache(self.db.run_immediate_read_task)
         self.set_description(description or "")
 
         self.snapshot_service = SnapshotService(self)
@@ -655,6 +657,11 @@ class Vault:
         self._planner_work_finders[TaskType.PENDING_SCORE_INVALIDATION] = (
             PendingScoreInvalidationFinder(vault=self)
         )
+        # Registered with the search switched off too: it is also what takes the
+        # text index out of a library again.
+        from pixlstash.tasks.text_index_finder import TextIndexFinder
+
+        self._planner_work_finders[TaskType.TEXT_INDEX] = TextIndexFinder(vault=self)
         self._model_folder_watcher = None
         # The one finder here that works on the HUB rather than on this vault:
         # a model folder is a fact about the machine, so the checkpoints it
@@ -1917,6 +1924,7 @@ class Vault:
                     self._engine.close()
                 del self._engine
                 self._engine = None
+        self.vector_cache.close()
         if self.db:
             self.db.close()
             del self.db
@@ -2805,6 +2813,16 @@ class Vault:
         if self._engine is None:
             return None
         return self._engine.text_embedding_workflow.encode_clip_query(query)
+
+    def query_vectors(
+        self, query: str, *, sentence: bool = True, link: Optional[str] = None
+    ) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """Return the SBERT (if ``sentence``) and the CLIP vector of a search text."""
+        if self._engine is None:
+            return None, None
+        return self._engine.text_embedding_workflow.query_vectors(
+            query, sentence=sentence, link=link
+        )
 
     def set_description(self, description: str):
         def op(session: Session):
