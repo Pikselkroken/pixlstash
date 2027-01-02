@@ -25,6 +25,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from types import SimpleNamespace
@@ -2556,6 +2557,60 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
     assert _poll_until(lambda: _job_status(hub, job["uuid"]).status == "stopped")
     assert asked.acquire_count == 0
     assert _poll_until(lambda: adopted.release_count == 1)
+
+
+def test_stop_waits_for_the_thread_of_a_re_attached_run(hub, repo_dir, monkeypatch):
+    """A re-attached run's thread may be importing a run that ended in its last
+    poll, and the vault closes its database right after stop() returns."""
+    service = TrainingService(
+        hub,
+        _LIBRARY_UUID,
+        os.path.dirname(hub.path),
+        request_gpu=StubLease().request,
+        import_run=_RecordingImport(),
+        settle_cover=_no_settle,
+        notify=_CapturingNotify(),
+        config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
+        dataset_builder=_make_dataset_builder(),
+        backend_factory=lambda repo_path, python: SimpleNamespace(
+            is_alive=lambda handle: True
+        ),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="survivor",
+        base_model="m",
+        trigger_word="t",
+        template_path="unused.json",
+        resolution=_RESOLUTION,
+    )
+    training_runs.update_run(
+        hub, job["uuid"], status="running", pid=os.getpid(), training_folder=repo_dir
+    )
+    importing, release, imported = (threading.Event() for _ in range(3))
+
+    def poll_and_import(*args):
+        importing.set()
+        release.wait(10)
+        imported.set()
+
+    monkeypatch.setattr(service, "_poll_and_finalize_reattached", poll_and_import)
+    service.reconcile_on_startup()
+    assert importing.wait(10), "the live run was not re-attached"
+
+    returned = []
+
+    def stop():
+        service.stop()
+        returned.append(imported.is_set())
+
+    stopping = threading.Thread(target=stop)
+    stopping.start()
+    # Long enough for a stop() that does not wait to return first.
+    stopping.join(0.5)
+    release.set()
+    stopping.join(10)
+    assert returned == [True], "stop() returned while a re-attached run was importing"
 
 
 def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_dir):
