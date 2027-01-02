@@ -326,11 +326,13 @@ away from it first.
 
 Managing libraries is available on the machine running PixlStash, or over your
 local network or Tailscale, because it points the server at folders on that
-machine. A session from further away can **see** the list — the names, and which
-one is open — and nothing more: switching is on that same footing as adding and
-removing, because it reloads every connected client and takes the outgoing
-library's share links offline. It also sees no folder paths. Set
-`allow_remote_host_ops` in server settings to lift all of it at once.
+machine. (Signing in over Tailscale needs a setting first, see
+[Sharing and remote access](#sharing-and-remote-access).) A session from
+further away can **see** the list — the names, and which one is open — and
+nothing more: switching is on that same footing as adding and removing, because
+it reloads every connected client and takes the outgoing library's share links
+offline. It also sees no folder paths. Set `allow_remote_host_ops` in server
+settings to lift all of it at once.
 
 ### The library command line
 
@@ -510,7 +512,7 @@ Edit the file and restart the server to apply changes.
 | `port`         | `9537`        | TCP port the server listens on.                                                                                                                           |
 | `cors_origins` | `[]`          | Extra origins allowed to make credentialed cross-origin requests. `localhost`, `127.0.0.1`, and the server's own LAN IP are always permitted on any port. |
 | `require_local_for_write` | `true` | When `true`, full login (username/password and ALL-scope tokens) is only permitted from local network addresses (RFC 1918 / loopback). READ-only share tokens are always accepted from any IP. Set to `false` to allow full login from any IP. |
-| `trusted_proxies` | `[]` | List of proxy IP addresses whose `X-Forwarded-For` header should be trusted for real-client-IP detection. See [Sharing and remote access](#sharing-and-remote-access) below. |
+| `trusted_proxies` | `[]` | List of proxy IP addresses or networks (such as `203.0.113.0/24`) whose `X-Forwarded-For` header should be trusted for real-client-IP detection. See [Sharing and remote access](#sharing-and-remote-access) below. |
 
 At startup the server detects its own LAN IP and automatically allows it on any port. This means the Vite dev server works over LAN (`http://<lan-ip>:5173` → `http://<lan-ip>:9537`) without any extra configuration, as long as network access is enabled via `host` and the dev server is started with `npm run dev -- --host` (it listens on localhost only by default).
 
@@ -523,40 +525,181 @@ a specific picture, picture set, character, or project without exposing your ful
 account. To safely share over the internet while keeping your login protected:
 
 1. **Expose the server** — set `"host": "0.0.0.0"` and open/forward the port.
+   If you use a reverse proxy, never forward this port. Forward only the HTTPS
+   port of the proxy. A tunnel needs no forwarded port at all. The
+   [section on reverse proxies](#if-you-run-a-reverse-proxy-nginx-caddy-cloudflare-tunnel)
+   says which `host` to use.
 2. **Enable HTTPS** — set `"require_ssl": true` (strongly recommended whenever
-   the server is internet-facing; see [SSL / HTTPS](#ssl--https) below).
+   the server is internet-facing; see [SSL / HTTPS](#ssl--https) below). If a
+   reverse proxy handles HTTPS for you, leave it at `false` and follow the
+   section on reverse proxies instead.
 3. **Keep `require_local_for_write: true`** (the default) — this ensures that
-   full login is only possible from your local network or VPN. Share tokens
-   (READ-only) continue to work from any IP.
+   full login is only possible from your local network. Share tokens
+   (READ-only) continue to work from any IP. See
+   [below](#signing-in-over-a-vpn-or-tailscale) for a VPN.
 4. **Create a share token** — in the PixlStash settings UI, create a READ-only
    token scoped to the resource you want to share. Copy the generated URL and
    send it to your guests.
 
+#### Signing in over a VPN or Tailscale
+
+A VPN counts as your local network when PixlStash sees a private address from
+it (`10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`). Tailscale gives each
+device an address in `100.64.0.0/10` instead. That one does not count, so
+PixlStash refuses to sign you in with "Full access is restricted to local
+network connections". Share links work over Tailscale.
+
+To sign in over Tailscale, set `"require_local_for_write": false`. This allows
+signing in from every address that can reach the server. Only do it when the
+server cannot be reached from the internet: no forwarded port and no public
+proxy or tunnel.
+
 #### If you run a reverse proxy (nginx, Caddy, Cloudflare Tunnel…)
 
-When a proxy sits in front of PixlStash, `require_local_for_write` sees the
-proxy's IP instead of the real client IP. You must tell PixlStash which proxy
-addresses to trust so it reads the real IP from the `X-Forwarded-For` header:
+When a proxy sits in front of PixlStash, every request reaches PixlStash from
+the proxy's address. That is often a private address, so visitors from the
+internet would count as local and `require_local_for_write` would not stop
+them. Two things prevent this, and you need both:
+
+1. **The proxy sends the visitor's address in the `X-Forwarded-For` header.**
+   If the visitor already sent this header, the proxy must replace it or add
+   the address it saw itself at the end. It must not pass the header on
+   unchanged.
+2. **`trusted_proxies` contains the address that PixlStash sees for the
+   proxy.** PixlStash reads the header only from these addresses and from the
+   machine it runs on.
 
 | Scenario | `trusted_proxies` value |
 |---|---|
-| nginx/Caddy on the same machine | `["127.0.0.1"]` |
-| Cloudflare Tunnel (cloudflared on same machine) | `["127.0.0.1"]` |
+| nginx/Caddy on the same machine, PixlStash not in Docker | `["127.0.0.1"]` |
+| Cloudflare Tunnel (cloudflared on same machine), PixlStash not in Docker | `["127.0.0.1"]` |
 | Proxy on a different LAN machine | `["192.168.1.x"]` (the proxy's LAN IP) |
+| PixlStash in Docker | `["<gateway>"]` if the proxy runs on the host, `["<subnet>"]` if it runs in another container (see [PixlStash in Docker behind a proxy](#pixlstash-in-docker-behind-a-proxy)) |
 
-Example:
+Example for a proxy on the same machine that handles HTTPS:
 ```json
 {
-  "host": "0.0.0.0",
-  "require_ssl": true,
+  "host": "localhost",
+  "require_ssl": false,
   "require_local_for_write": true,
   "trusted_proxies": ["127.0.0.1"]
 }
 ```
 
+`require_ssl` is `false` because the proxy talks plain HTTP to PixlStash, as in
+all proxy examples in this file. With `"host": "localhost"` only the proxy can
+reach PixlStash. Use `"0.0.0.0"` if the proxy runs on another machine, if
+PixlStash runs in Docker, or if devices on your network connect directly.
+
 > **Warning:** Only add addresses you control to `trusted_proxies`. Trusting an
 > untrusted address allows that host to spoof any client IP, bypassing the local
 > network restriction entirely.
+
+Choose your username and password before you put the site online. If the proxy
+is set up wrongly, a stranger could otherwise create the account and own the
+library.
+
+**Check the setup** after you restart PixlStash, with `require_local_for_write`
+at `true`. Open the site from outside your network, for example on a phone with
+Wi-Fi turned off, and try to sign in with a made-up password of at least 8
+characters. PixlStash must refuse with "Full access is restricted to local
+network connections". If you see any other answer, it does not see the visitor's
+address. Take the site offline and check both points above. If both are right,
+the proxy itself does not see the visitor's address. This can happen when the
+proxy runs in Docker Desktop or rootless Docker, or behind another proxy or
+tunnel.
+
+##### PixlStash in Docker behind a proxy
+
+`["127.0.0.1"]` is the wrong value here, because a container does not see its
+host as `127.0.0.1`. The address it sees depends on your Docker setup. Look at
+the network of the container:
+
+```bash
+docker network ls                 # lists the names of the networks
+docker network inspect bridge     # the network that `docker run` uses by default
+```
+
+Docker Compose makes a network of its own, usually named `<project>_default`.
+
+- **The proxy runs on the Docker host:** put the `Gateway` value from the output
+  into `trusted_proxies`.
+- **The proxy runs in another container:** give both a network of their own and
+  use its `Subnet` value. Every container on that network can then pretend to be
+  any visitor, so do not use the default `bridge` network for this.
+
+Restart the container and check the setup as described above. If the check
+fails, open the site once through the proxy and look at `docker logs
+<container>`. Each line shows the address that PixlStash uses. If it is the
+address of the proxy, put that address into `trusted_proxies`. Check again
+whenever you create the network anew, because Docker may give it other
+addresses.
+
+If the proxy runs on the Docker host, publish the port to the host only:
+`-p 127.0.0.1:9537:9537`, or `"127.0.0.1:9537:9537"` in a Compose file. If the
+proxy runs in another container on the same network, you do not need to publish
+the port at all. Otherwise people can reach PixlStash without the proxy. They
+may then arrive from a trusted address and could send a false
+`X-Forwarded-For` header. A firewall such as `ufw` does not prevent this,
+because Docker's rules for published ports come first. Use Docker 28 or newer:
+with older versions, other devices on the same network can still reach a port
+that is published to the host only.
+
+##### nginx
+
+Put this in a file under `/etc/nginx/conf.d/` and use your own domain and
+certificate:
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name pixlstash.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/pixlstash.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/pixlstash.example.com/privkey.pem;
+
+    client_max_body_size 2g;    # must be larger than 100 of your files together
+    proxy_read_timeout   600s;  # some actions take minutes, see below
+
+    location / {
+        proxy_pass http://127.0.0.1:9537;
+        proxy_http_version 1.1;
+
+        # Write "$host:$server_port" if the site does not use port 443.
+        proxy_set_header Host              $host;
+        # Replaces whatever the visitor sent in this header.
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Live updates use a WebSocket.
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $connection_upgrade;
+    }
+}
+```
+
+Without the `Host`, `Upgrade` and `Connection` lines the pictures still load,
+but the page does not update by itself.
+
+##### Upload size, time limits and live updates
+
+- **nginx** allows 1 MB per request by default. An import then fails with
+  status 413. Set `client_max_body_size` as above.
+- **Cloudflare** allows 100 MB per request on the Free and Pro plans. Check the
+  current limit in Cloudflare's documentation. PixlStash sends up to 100 files
+  in one request, so an import of many small pictures can reach the limit too.
+  Import over your local network instead, or a few files at a time.
+- **Traefik** gives one request 60 seconds by default, upload included. Raise
+  `transport.respondingTimeouts.readTimeout` of the entry point if large
+  uploads stop.
+- **The proxy of a NAS** may need an extra setting for WebSocket connections
+  and has its own limits. Check with its manual if the page does not update by
+  itself or if uploads fail.
 
 Emptying or restoring the Scrapheap and restoring a snapshot answer only when
 the work is done, which can take minutes. Set the proxy's read timeout to allow
@@ -572,7 +715,7 @@ work; refresh the page to see the result.
 | `ssl_keyfile`     | `<config_dir>/ssl/key.pem`  | Path to the SSL private key file.                                             |
 | `ssl_certfile`    | `<config_dir>/ssl/cert.pem` | Path to the SSL certificate file.                                             |
 | `cookie_samesite` | `"Lax"`                     | `SameSite` attribute for session cookies (`"Lax"`, `"Strict"`, or `"None"`).  |
-| `cookie_secure`   | `false`                     | Set the `Secure` flag on session cookies. Enable when serving over HTTPS.     |
+| `cookie_secure`   | `false`                     | Always set the `Secure` flag on session cookies. A login over HTTPS gets it in any case. With `true`, browsers refuse the login cookie on plain HTTP addresses. |
 
 When `require_ssl` is enabled and no certificate files exist at the configured
 paths, PixlStash generates a **self-signed certificate** automatically. Browsers
@@ -629,10 +772,14 @@ management required.
    ```
 3. `sudo systemctl reload caddy`
 
+Caddy sets the `X-Forwarded-For` header itself and passes live updates on, so
+the Caddyfile needs no further lines.
+
 PixlStash itself can stay on plain HTTP (`require_ssl: false`); Caddy terminates
 TLS externally. Set `"trusted_proxies": ["127.0.0.1"]` in `server-config.json`
-so that `require_local_for_write` correctly identifies the real client IP (see
-[Sharing and remote access](#sharing-and-remote-access)).
+so that `require_local_for_write` correctly identifies the real client IP. If
+PixlStash runs in Docker, it needs another value; see
+[PixlStash in Docker behind a proxy](#pixlstash-in-docker-behind-a-proxy).
 
 #### Option C — Cloudflare Tunnel (no open port, no domain purchase required)
 
@@ -647,7 +794,9 @@ cloudflared tunnel --url http://localhost:9537
 ```
 
 Cloudflare terminates TLS; PixlStash runs plain HTTP internally. As with Caddy,
-set `"trusted_proxies": ["127.0.0.1"]` so local-write restrictions work correctly.
+set `"trusted_proxies": ["127.0.0.1"]` so local-write restrictions work correctly,
+or the value for [Docker](#pixlstash-in-docker-behind-a-proxy) if PixlStash runs
+in a container.
 
 ### Storage
 
@@ -1322,7 +1471,8 @@ Because Docker containers have an isolated filesystem, folders on your host mach
 2. For an import folder, open **Settings › Libraries & imports** and choose **Add import folder…**. Enter the container path as **Folder** and the path on your machine as **Folder on the host**.
 3. To read a folder of pictures in place, choose **Add a library…** in the title bar's library picker and enter the container path. Reference folders added before 2.0 keep working as they are.
 
-**Example**: mounting a folder into an existing GPU container:
+**Example**: mounting a folder into an existing GPU container. Create the data
+folder first with `mkdir -p ~/Pictures/pixlstash`, or Docker may create it as root.
 
 ```bash
 docker rm -f pixlstash-gpu 2>/dev/null || true
@@ -1330,6 +1480,8 @@ docker run -d \
   --gpus all \
   -e HOME=/home/pixlstash \
   -e PIXLSTASH_HOST=0.0.0.0 \
+  -e TZ=Europe/Oslo \
+  --user "$(id -u):$(id -g)" \
   -p 9537:9537 \
   -v ~/Pictures/pixlstash:/home/pixlstash \
   -v '/home/you/Photos:/data/ref/pictures-001' \
@@ -1338,3 +1490,6 @@ docker run -d \
 ```
 
 Replace `/home/you/Photos` with your actual host path and adjust the container path index if you have multiple folders.
+
+- **`--user`:** the image runs as user 10001 by default. On Linux that user cannot write to a folder in your home, and the container stops with "Permission denied". `--user` runs it as you instead. If it still stops, the folder may belong to root from an earlier run. Fix that with `sudo chown -R "$(id -u):$(id -g)" ~/Pictures/pixlstash`.
+- **`TZ`:** set it to your own time zone. Many cameras save the time of a photo without a zone. PixlStash reads such a time in the zone of the container, which is UTC unless you set `TZ`. It applies to pictures you import from then on.
