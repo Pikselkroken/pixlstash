@@ -22,7 +22,7 @@ import AppSelect from "../widgets/AppSelect.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import SettingsSection from "./SettingsSection.vue";
 import ConnectAgentDialog from "./ConnectAgentDialog.vue";
-import { errorDetail } from "../../utils/apiError";
+import { errorDetail, errorMessage } from "../../utils/apiError";
 import { expiryDayError, expiryTime } from "../../utils/expiryDay";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -168,9 +168,17 @@ async function copyToken() {
   }
 }
 
+// Only the newest read writes the list. An id means nothing without its type,
+// so a late list of sets under "Character" would share another thing than the
+// name that was picked.
+let shareResourceRead = 0;
+
 async function loadShareResourceOptions(type) {
+  const read = ++shareResourceRead;
+  shareResourceOptions.value = [];
+  tokensError.value = "";
   if (!type) {
-    shareResourceOptions.value = [];
+    shareResourceLoading.value = false;
     return;
   }
   shareResourceLoading.value = true;
@@ -186,11 +194,13 @@ async function loadShareResourceOptions(type) {
       const rows = await listProjects();
       items = (rows || []).map((p) => ({ id: p.id, label: p.name }));
     }
-    shareResourceOptions.value = items;
-  } catch {
-    shareResourceOptions.value = [];
+    if (read === shareResourceRead) shareResourceOptions.value = items;
+  } catch (e) {
+    console.warn(`Failed to list what a ${type} share link can cover`, e);
+    if (read !== shareResourceRead) return;
+    tokensError.value = `Couldn't read the list to choose from. ${errorMessage(e, "Please try again.")}`;
   } finally {
-    shareResourceLoading.value = false;
+    if (read === shareResourceRead) shareResourceLoading.value = false;
   }
 }
 

@@ -8,7 +8,7 @@
 // showing as made.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick, reactive } from "vue";
 
 vi.mock("../../utils/apiClient", async () => {
@@ -69,6 +69,8 @@ vi.mock("vuetify/components", () => ({
 import AccountSection from "./AccountSection.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { createToken, getAuthState } from "../../api/users";
+import { listCharacters } from "../../api/characters";
+import { listPictureSets } from "../../api/pictureSets";
 
 const stubs = {
   VIcon: true,
@@ -268,6 +270,60 @@ describe("a read-only share made from Settings", () => {
     expect((await createShare({ type: "project", id: 2 })).url).toBe(
       `${window.location.origin}/project/2?token=example-token`,
     );
+  });
+});
+
+// The form sends a resource type and an id. A slow list of sets that lands
+// after "Character" was chosen would pair a set's name with a person's id.
+describe("the list of what a share link can cover", () => {
+  async function openForm() {
+    const wrapper = mount(AccountSection, {
+      props: { open: true },
+      global: {
+        stubs: { ...stubs, AppDialog: { template: "<div><slot /></div>" } },
+      },
+    });
+    for (let i = 0; i < 4; i += 1) await nextTick();
+    wrapper.vm.tokenScope = "READ";
+    await nextTick();
+    return wrapper;
+  }
+
+  it("keeps the newest type's list when an older one lands late", async () => {
+    let landSets;
+    listPictureSets.mockReturnValueOnce(
+      new Promise((resolve) => {
+        landSets = resolve;
+      }),
+    );
+    listCharacters.mockResolvedValueOnce([{ id: 3, name: "Ada" }]);
+    const wrapper = await openForm();
+
+    wrapper.vm.tokenResourceType = "picture_set";
+    await nextTick();
+    wrapper.vm.tokenResourceType = "character";
+    await flushPromises();
+    expect(wrapper.vm.shareResourceOptions).toEqual([{ id: 3, label: "Ada" }]);
+
+    landSets([{ id: 3, name: "Holiday" }]);
+    await flushPromises();
+    expect(wrapper.vm.shareResourceOptions).toEqual([{ id: 3, label: "Ada" }]);
+    expect(wrapper.vm.shareResourceLoading).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("says why when the list cannot be read", async () => {
+    listPictureSets.mockRejectedValueOnce({
+      response: { status: 500, data: { detail: "The library is busy" } },
+    });
+    const wrapper = await openForm();
+
+    wrapper.vm.tokenResourceType = "picture_set";
+    await flushPromises();
+
+    expect(wrapper.vm.shareResourceOptions).toEqual([]);
+    expect(wrapper.vm.tokensError).toMatch(/Couldn't read the list.*library is busy/);
+    wrapper.unmount();
   });
 });
 
