@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { mount } from "@vue/test-utils";
+import { parse, compileStyle } from "@vue/compiler-sfc";
 import { setActivePinia, createPinia } from "pinia";
 
 import DedupGroupRow from "./DedupGroupRow.vue";
@@ -889,6 +890,106 @@ describe("DedupGroupRow: the verdict button names its outcome", () => {
       selectionCount: 4,
     });
     expect(labelOf(wrapper)).toEqual(["Stack 4 groups"]);
+  });
+});
+
+// #4169: below a 600px row the choice buttons drop their labels. jsdom runs
+// no container queries, so the names are pinned on the buttons here and the
+// fold itself is read from the compiled, scoped style.
+describe("DedupGroupRow: the narrow row's icon-only buttons", () => {
+  const names = (wrapper) =>
+    ["dedup-stack", "dedup-keep-separate", "dedup-compare"].map((id) =>
+      wrapper.find(`[data-testid="${id}"]`).attributes("aria-label"),
+    );
+
+  it("names each choice button by its full verb, so the icon-only fold keeps it", () => {
+    expect(names(mountRow())).toEqual([
+      "Stack 3",
+      "Keep separate",
+      "Compare all 3",
+    ]);
+    // The full outcome, not the short form the label degrades to first.
+    expect(names(mountRow({ group: stackedGroup(), coverId: 501 }))).toEqual([
+      "Add 2 to stack of 4",
+      "Keep separate",
+      "Compare all 3",
+    ]);
+    expect(
+      names(
+        mountRow({
+          group: stackedGroup(),
+          coverId: 501,
+          selected: true,
+          selectionCount: 4,
+        }),
+      ),
+    ).toEqual(["Stack 4 groups", "Keep 4 separate", "Compare all 3"]);
+  });
+
+  // An icon-only button needs a tip for the mouse (design manual, Tooltips).
+  // Stack and Keep separate already had one; Compare gets its own.
+  it("gives every choice button a tooltip", () => {
+    const wrapper = mountRow();
+    for (const id of ["dedup-stack", "dedup-keep-separate", "dedup-compare"]) {
+      expect(
+        wrapper.find(`[data-testid="${id}"] .tip`).attributes("data-tip"),
+      ).toBeTruthy();
+    }
+  });
+
+  it("folds only the undecided row's buttons below a 600px row, over lane floors", () => {
+    const file = readFileSync(
+      `${process.cwd()}/src/components/widgets/DedupGroupRow.vue`,
+      "utf8",
+    );
+    const { descriptor } = parse(file);
+    const style = descriptor.styles.find((s) => s.scoped);
+    const { code, errors } = compileStyle({
+      source: style.content,
+      filename: "DedupGroupRow.vue",
+      id: "data-v-row",
+      scoped: true,
+    });
+    expect(errors).toEqual([]);
+    const css = code.replace(/\/\*[\s\S]*?\*\//g, "");
+    const start = css.indexOf("@container grow (max-width: 600px)");
+    expect(start).toBeGreaterThan(
+      css.indexOf("@container grow (max-width: 720px)"),
+    );
+    const ruleIn = (text, selector) => {
+      const at = text.indexOf(`${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      return text.slice(at, text.indexOf("}", at));
+    };
+    const step = css.slice(start);
+    const rule = (selector) => ruleIn(step, selector);
+    const wide = css.slice(0, start);
+    // The label and the key chips go; the button turns square.
+    expect(
+      rule(
+        ".gact--choose[data-v-row] .app-btn__label,\n  .gact--choose[data-v-row] .app-btn__keys",
+      ),
+    ).toContain("display: none");
+    expect(rule(".gact--choose > button[data-v-row]")).toContain(
+      "width: var(--control-h)",
+    );
+    // The info column gives back everything above its 150px floor.
+    expect(rule(".glanes[data-v-row]")).toContain(
+      "min-width: calc(100cqi - 150px - var(--control-h) - 2 * var(--space-5))",
+    );
+    // A floor under every lane at every width, reserved in the grid.
+    expect(ruleIn(wide, ".glane[data-v-row]")).toContain("min-width: 96px");
+    expect(ruleIn(wide, ".glanes[data-v-row]")).toContain(
+      "min-width: calc(2 * 96px + var(--space-5))",
+    );
+    // The middle track must honour that floor rather than clamp it to 0.
+    expect(css).toContain(
+      "grid-template-columns: minmax(150px, 190px) minmax(auto, 1fr) auto",
+    );
+    // The decided row keeps its labelled Clear button.
+    const decided = mountRow({ verdict: "stacked" });
+    expect(decided.find(".gact").classes()).not.toContain("gact--choose");
+    expect(mountRow().find(".gact").classes()).toContain("gact--choose");
   });
 });
 
