@@ -631,9 +631,10 @@ class _WholePictureBoxProcessor:
         return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
 
 
-def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
-    """Detection reads a photo stored on its side upright, and measures its
-    boxes in the upright picture's pixels, as face boxes are."""
+@pytest.mark.parametrize("ask", ["detect_objects", "describe_regions"])
+def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path, ask):
+    """Detection and region captions read a photo stored on its side upright,
+    and measure their boxes in the upright picture's pixels, as face boxes are."""
     path = str(tmp_path / "sideways.jpg")
     exif = Image.Exif()
     exif[0x0112] = 6  # stored landscape, shown portrait
@@ -642,7 +643,7 @@ def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
     florence._processor = processor = _WholePictureBoxProcessor()
     florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
 
-    boxes = florence.detect_objects([path])
+    boxes = getattr(florence, ask)([path])
 
     assert (processor.fed, boxes) == (
         [(768, 1024)],

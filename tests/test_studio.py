@@ -1850,6 +1850,38 @@ def test_a_describer_that_fails_is_a_refusal_not_a_crash(tmp_path):
         location_angles.things_in_picture(server, 7)
 
 
+def test_a_photo_stored_on_its_side_is_described_and_checked_as_shown(tmp_path):
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    noise = np.random.default_rng(3).random((2, 72, 128, 3)) * 255
+    stored, frame = (Image.fromarray(n.astype(np.uint8)) for n in noise)
+    stored.save(tmp_path / "1.png", exif=exif)
+    frame.save(tmp_path / "2.png")
+    stored.rotate(-90, expand=True).save(tmp_path / "3.png")
+    # The describer's boxes are in the picture as shown, 72 wide and 128 high.
+    fireplace = [("brick fireplace", [50, 0, 72, 60], None)]
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            library_picture_path=lambda stored: str(tmp_path / stored),
+            db=SimpleNamespace(
+                run_immediate_read_task=lambda _fn, ids: [
+                    SimpleNamespace(id=pid, file_path=f"{pid}.png") for pid in ids
+                ]
+            ),
+            _engine=SimpleNamespace(
+                describe_regions=lambda paths: {path: fireplace for path in paths}
+            ),
+        )
+    )
+
+    assert location_angles.things_in_picture(server, 1) == [
+        "the brick fireplace on the right"
+    ]
+    # The restored view is the original as shown, so it is no new view.
+    [checked] = location_angles.check_restored(server, 1, [(2, 3)])
+    assert "original" in checked["reason"]
+
+
 def test_a_restore_that_turns_back_into_the_original_is_refused():
     rng = np.random.default_rng(3)
     frame = Image.fromarray((rng.random((72, 128, 3)) * 255).astype(np.uint8))

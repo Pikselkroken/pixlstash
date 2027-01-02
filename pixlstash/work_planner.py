@@ -8,6 +8,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.utils.model_utils import loaded_module
+from pixlstash.utils.vram_utils import is_vram_oom
 
 if TYPE_CHECKING:
     from pixlstash.tasks.task_type import TaskType
@@ -49,6 +50,10 @@ class WorkPlanner:
     # for the tagger, which waits for the engine's model lock while another
     # task loads the captioner. That took 15-20 s on a CPU CI runner (#3802).
     DETACH_WAIT_S = 60.0
+    # How long a finder gets no turn after a task of its ran out of graphics
+    # memory on every attempt. Its pictures are free again by then, so the
+    # next sweep would hand the same batch to a card that is still full.
+    VRAM_OOM_REST_S = 60.0
     # How long a restarted loop waits for the thread before it until the log
     # says so. It goes on waiting, and is_running() is True all that time.
     RESTART_WARN_S = 60.0
@@ -289,6 +294,9 @@ class WorkPlanner:
         # how long the stall actually was - the warning above only marks its
         # start, and "may be idle" is not a number anyone can act on.
         self._stalled_since: dict[str, float] = {}
+        # When a finder resting after VRAM_OOM_REST_S gets its next turn
+        # (monotonic).
+        self._rests_until: dict[str, float] = {}
         self._gpu_util_unavailable = False
         self._gpu_util_torch_missing_logged = False
         # Who holds the planner, and until when (monotonic; ``inf`` for a hold
@@ -477,6 +485,10 @@ class WorkPlanner:
                 inflight_count = int(self._inflight_by_finder.get(finder_name, 0))
                 new_inflight = max(0, inflight_count - 1)
                 self._inflight_by_finder[finder_name] = new_inflight
+                if error is not None and is_vram_oom(error):
+                    self._rests_until[finder_name] = (
+                        time.monotonic() + self.VRAM_OOM_REST_S
+                    )
                 is_exhausted = self._finder_exhausted.get(finder_name, False)
                 stats = self._pass_stats.get(finder_name)
                 if stats is not None:
@@ -653,6 +665,8 @@ class WorkPlanner:
                 # The cycle walks a snapshot, which still holds a finder that
                 # detach_finders() has since removed.
                 if inflight_count >= max_inflight or finder not in self._task_finders:
+                    break
+                if self._rests_until.get(finder_name, 0.0) > time.monotonic():
                     break
                 self._finding.append(finder_name)
             try:

@@ -35,6 +35,7 @@ from pixlstash.services.character_sheet import (
     pictures_in_session,
     unlink_from_sheet_in_session,
 )
+from pixlstash.services.edit_selection import upright_size
 from pixlstash.studio_figures import shoot as figure_shoot
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.pixel_depth import eight_bit
@@ -361,7 +362,7 @@ def check_restored(
             raise SheetUnreadable(f"Picture {pid} can't be read as an image.")
         try:
             with Image.open(path) as image:
-                return eight_bit(image).convert("RGB")
+                return eight_bit(exif_transposed(image)).convert("RGB")
         except (OSError, TypeError) as exc:
             logger.warning(
                 "Couldn't read picture %s at %s to check it: %s", pid, path, exc
@@ -427,8 +428,7 @@ def things_in_picture(server, picture_id: int) -> list[str]:
     if engine is None:
         raise SheetUnreadable("The picture describer is not running.")
     try:
-        with Image.open(path) as image:
-            width, height = image.size
+        width, height = upright_size(path)
     except (OSError, TypeError) as exc:
         logger.warning(
             "Couldn't read picture %s at %s to describe it: %s", picture_id, path, exc

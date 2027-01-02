@@ -211,6 +211,22 @@ class LikenessUtils:
             id_to_idx=id_to_idx,
         )
 
+    @staticmethod
+    def arrays_match_batch(
+        bulk: "BulkCandidateArrays", work_items: List[Tuple]
+    ) -> bool:
+        """Whether *bulk* holds every picture of a ``get_next_work_batch`` batch,
+        with the embedding it has now."""
+        if any(int(item[0]) not in bulk.id_to_idx for item in work_items):
+            return False
+        batch = LikenessUtils._decode_bulk_rows(
+            [(item[0], item[7], item[9], item[3]) for item in work_items]
+        )
+        if batch is None:
+            return True
+        rows = [bulk.id_to_idx[pid] for pid in batch.id_to_idx]
+        return np.allclose(bulk.emb_norm[rows], batch.emb_norm)
+
     def compute_bulk_likeness(
         self,
         queued_ids: List[int],
