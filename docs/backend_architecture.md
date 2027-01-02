@@ -8243,8 +8243,9 @@ primes its own targets first — a target still `NULL` at capture time would rec
 v2.1.0 they were stored in the frame of the file's pixels. Migration `0164`
 turned them to the shown frame, but could not do so for a picture whose
 orientation was not known yet. So `store_first_orientation`
-(`tasks/orientation_task.py`) turns them as it fills the column, for the backfill
-and for the endpoint. `DetectionTask` stores the orientation together with its
+(`tasks/orientation_task.py`) turns them as it fills the column, for the
+backfill, for the endpoint and for an undo or redo (`apply_orientation`).
+`DetectionTask` stores the orientation together with its
 new boxes, which are as shown already. Any new code that fills an empty
 `orientation` must keep to this.
 
@@ -16193,7 +16194,8 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   their face in it the detection nearest the centre of the first of their
   stored face boxes (a character sheet can show them twice) with one in it,
   none when the detector finds nothing there (in a group picture the biggest
-  face can be someone else's; `swap.own_face`, also for the gender vote);
+  face can be someone else's; `swap.own_face`, also for the gender vote), and
+  the stored box itself when it finds them in none of the pictures;
   the location frame cut to `camera.aspect`, long side 2560; the room read
   once per frame and cached under the user cache dir (`room`: vanishing-point
   horizon with the camera centre at the frame centre, ADE20K floor with

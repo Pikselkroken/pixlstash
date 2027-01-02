@@ -502,6 +502,37 @@ def test_old_segment_boxes_are_turned_with_the_first_orientation(client, server)
     assert _detection_bbox(server, detection_id) == [height - 4, 0, height, 8]
 
 
+def test_an_undo_that_fills_the_orientation_turns_old_segment_boxes(client, server):
+    """An undo or redo can meet a photo whose orientation is not stored (yet).
+    It fills it in the way rotate does: the Segment boxes are turned first."""
+    picture_id = _upload(client)
+    path = _file_path(server, picture_id)
+    row = _picture_row(server, picture_id)
+    old_box = [0, 0, 8, 4]
+    shown = [row["height"] - 4, 0, row["height"], 8]
+    detection_id = _seed_detection(server, picture_id, old_box)
+
+    def _apply(session, orientation):
+        picture = session.get(Picture, picture_id)
+        picture.orientation = None
+        detection = session.get(Detection, detection_id)
+        detection.bbox = old_box
+        session.add_all([picture, detection])
+        session.flush()
+        operation_log_service.apply_orientation(
+            session, picture_id, orientation, image_root=server.vault.image_root
+        )
+        session.commit()
+
+    # The file is there already; then it is turned back to 1, where the way it
+    # is shown is the file's own frame again.
+    for orientation, expected in ((6, shown), (1, old_box)):
+        write_orientation(path, 6)
+        server.vault.db.run_task(_apply, orientation)
+        assert _picture_row(server, picture_id)["orientation"] == orientation
+        assert _detection_bbox(server, detection_id) == expected, orientation
+
+
 def test_detail_face_reads_the_turned_box_without_detecting(
     client, server, monkeypatch
 ):

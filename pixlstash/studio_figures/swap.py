@@ -110,24 +110,26 @@ def biggest_face(im: Image.Image) -> list[float] | None:
     return None if f is None else [float(v) for v in f.bbox[:4]]
 
 
-def head_picture(
-    path: Path, side: int = HEAD_SIDE, *, near: list[list[float]] | None
-) -> Image.Image:
-    """The person's head from their reference picture: a square 2.6 faces
-    wide, a little above the face's centre, at *side* px. Their face is the
-    one at their stored boxes *near* (:func:`own_face`).
+def _reference_image(path: Path) -> Image.Image:
+    """A reference picture as shown."""
+    return opaque_rgb(exif_transposed(Image.open(path)), source=str(path))
 
-    Raises:
-        ValueError: no face in the picture.
-    """
-    im = opaque_rgb(exif_transposed(Image.open(path)), source=str(path))
-    found = own_face(face_app().get(np.asarray(im)[:, :, ::-1].copy()), near)
-    if found is None:
-        raise ValueError(f"No face found in the reference picture {path}.")
-    f = [float(v) for v in found.bbox[:4]]
-    fh = f[3] - f[1]
+
+def reference_face(path: Path, near: list[list[float]] | None) -> list[float] | None:
+    """The box of the person's face in their reference picture, the one at
+    their stored boxes *near* (:func:`own_face`), or None."""
+    im = _reference_image(path)
+    f = own_face(face_app().get(np.asarray(im)[:, :, ::-1].copy()), near)
+    return None if f is None else [float(v) for v in f.bbox[:4]]
+
+
+def head_picture(path: Path, face: list[float], side: int = HEAD_SIDE) -> Image.Image:
+    """The person's head from their reference picture: a square 2.6 faces
+    wide, a little above the centre of their *face* box, at *side* px."""
+    im = _reference_image(path)
+    fh = face[3] - face[1]
     crop = min(2.6 * fh, im.width, im.height)
-    cx, cy = (f[0] + f[2]) / 2, (f[1] + f[3]) / 2 - 0.25 * fh
+    cx, cy = (face[0] + face[2]) / 2, (face[1] + face[3]) / 2 - 0.25 * fh
     x0 = min(max(0, cx - crop / 2), im.width - crop)
     y0 = min(max(0, cy - crop / 2), im.height - crop)
     head = im.crop((round(x0), round(y0), round(x0 + crop), round(y0 + crop)))

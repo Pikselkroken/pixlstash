@@ -2129,6 +2129,11 @@ def apply_orientation(
     # external edit, a rolled-back transaction whose file write survived) would
     # otherwise make this compute the turn from a lie.
     current = read_orientation(file_path)
+    if picture.orientation is None:
+        # Here, not at the top: `pixlstash.tasks` imports this module.
+        from pixlstash.tasks.orientation_task import store_first_orientation
+
+        store_first_orientation(session, picture, current)
     if current == int(orientation):
         if picture.orientation != current:
             picture.orientation = current

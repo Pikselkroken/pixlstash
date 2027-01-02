@@ -270,6 +270,30 @@ def test_watermark(server):
     assert resp.content[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+def test_a_watermark_photo_stored_on_its_side_is_kept_upright(server):
+    """A JPEG watermark stored on its side is kept as it is shown: the stored
+    PNG carries no orientation, so nothing later can turn it."""
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = BytesIO()
+    Image.new("RGB", (40, 20), (200, 30, 30)).save(buf, format="JPEG", exif=exif)
+    try:
+        resp = client.post(
+            "/api/v1/users/me/watermark",
+            files={"file": ("mark.jpg", buf.getvalue(), "image/jpeg")},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = client.get("/api/v1/users/me/watermark")
+        assert Image.open(BytesIO(resp.content)).size == (20, 40)
+    finally:
+        client.delete("/api/v1/users/me/watermark")
+
+
 def test_pictures_likeness_groups(server):
     """Test /pictures/likeness-groups endpoint returns 200 and valid structure."""
     client = TestClient(server.api)

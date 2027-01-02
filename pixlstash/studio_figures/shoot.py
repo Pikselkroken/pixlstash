@@ -546,10 +546,9 @@ def _shoot(
         def upload_file(path: Path | None, what: str) -> str | None:
             return upload(_reference_picture(path), what) if path else None
 
-        heads = []
-        for i, m in enumerate(plan.cast):
-            near = m.face_boxes.get(faces[i])
-            heads.append(upload(swap.head_picture(faces[i], near=near), f"head{i}"))
+        heads = [
+            upload(swap.head_picture(*face), f"head{i}") for i, face in enumerate(faces)
+        ]
         graph = graphs.render_graph(
             render_base,
             canvas=upload(canvas, "canvas"),
@@ -583,9 +582,7 @@ def _shoot(
                 )
                 continue
             crop = swap.crop_box(face, *size)
-            ref = swap.head_picture(
-                faces[i], swap.REF_SIDE, near=m.face_boxes.get(faces[i])
-            )
+            ref = swap.head_picture(*faces[i], swap.REF_SIDE)
             graph = graphs.face_graph(
                 face_base,
                 crop=upload(swap.close_crop(render, crop), f"crop{i}"),
@@ -663,19 +660,23 @@ def check_feet(cast: list[CastPlan], height: int, horizon_row: float) -> None:
             )
 
 
-def _face_reference(member: CastPlan) -> Path:
-    """The first of the person's reference pictures with a face in it.
+def _face_reference(member: CastPlan) -> tuple[Path, list[float]]:
+    """The first of the person's reference pictures the detector finds their
+    face in, and the face's box. With none, the first with a stored face box
+    (drawn by hand, or found at a lower threshold), and that box.
 
     Raises:
-        RuntimeError: none of them has one.
+        RuntimeError: none of them has either.
     """
     for path in member.reference_paths:
-        try:
-            swap.head_picture(path, near=member.face_boxes.get(path))
-        except ValueError as exc:
-            logger.info("Skipping reference picture %s: %s", path, exc)
-            continue
-        return path
+        face = swap.reference_face(path, member.face_boxes.get(path))
+        if face is not None:
+            return path, face
+        logger.info("No face was found in reference picture %s", path)
+    for path in member.reference_paths:
+        if boxes := member.face_boxes.get(path):
+            logger.info("Using the stored face box in reference picture %s", path)
+            return path, boxes[0]
     raise RuntimeError(
         f"No face was found in any of {member.name}'s reference pictures. "
         "Give them a reference picture with a clear face."
