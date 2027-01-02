@@ -231,6 +231,9 @@ class ScrapheapPurgePlan:
     # Target path -> the paths of remaining rows that differ from it only in
     # capitals. On a disk that ignores capitals they name the same file.
     other_spellings: dict[str, list[str]] = field(default_factory=dict)
+    # Target path -> when its picture was put in the scrapheap. Another file may
+    # have been saved under the name since.
+    binned_at: dict[str, datetime] = field(default_factory=dict)
 
 
 @dataclass
@@ -1409,6 +1412,8 @@ def build_purge_plan(
             plan.removal_targets.append(
                 (row.id, row.file_path, was_reference_protected, row.pixel_sha)
             )
+            if row.deleted_at is not None:
+                plan.binned_at[row.file_path] = row.deleted_at
     return plan
 
 
@@ -1976,6 +1981,36 @@ def file_is_the_row_picture(file_path: str, pixel_sha: Optional[str]) -> bool:
         return False
 
 
+def _was_saved_over(
+    file_path: str, pixel_sha: Optional[str], binned_at: Optional[datetime]
+) -> bool:
+    """Whether another file took the name of a picture after it was binned.
+
+    A binned picture keeps its path, so a file the owner saves there later is not
+    a picture of the library yet and would go with the row. Both signs are
+    needed: a backup tool can write to the file without changing the picture,
+    and a stored hash can be out of date. ``False`` when either is unknown.
+    """
+    if not pixel_sha or binned_at is None:
+        return False
+    try:
+        info = os.stat(file_path)
+        # A file copied or moved there keeps its own older st_mtime.
+        if max(info.st_mtime, info.st_ctime) <= _as_utc(binned_at).timestamp():
+            return False
+        return ImageUtils.calculate_hash_from_file_path(file_path) != pixel_sha
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Delete-forever: cannot tell whether %s was saved over after its "
+            "picture was put in the scrapheap at %s; it is treated as that "
+            "picture's file: %s",
+            file_path,
+            binned_at,
+            exc,
+        )
+        return False
+
+
 def _same_directory_entry(left: str, right: str) -> bool:
     """Whether two paths are one name in one folder, so removing one removes both.
 
@@ -2013,6 +2048,7 @@ def remove_picture_files(
     mount_points: tuple[str, ...] = (),
     keep: Optional[Callable[[str], bool]] = None,
     other_spellings: Optional[dict[str, list[str]]] = None,
+    binned_at: Optional[dict[str, datetime]] = None,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -2039,6 +2075,9 @@ def remove_picture_files(
             it answers ``True`` for is a picture and stays.
         other_spellings: :attr:`ScrapheapPurgePlan.other_spellings`. A file one
             of these names belongs to a remaining picture and stays.
+        binned_at: :attr:`ScrapheapPurgePlan.binned_at`. A file saved under the
+            name of a binned picture since then is another picture and stays. It
+            is not reported: the deleted picture's own file is gone.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -2088,8 +2127,12 @@ def remove_picture_files(
             continue
         # Asked once, so the check and the removal below act on one answer.
         on_disk = bool(file_path) and os.path.isfile(file_path)
+        saved_over = on_disk and _was_saved_over(
+            file_path, pixel_sha, (binned_at or {}).get(rel_path)
+        )
         if (
             on_disk
+            and not saved_over
             and not path_is_within(file_path, image_root)
             and not file_is_the_row_picture(file_path, pixel_sha)
         ):
@@ -2126,6 +2169,14 @@ def remove_picture_files(
                 shared_with,
             )
             _unconfirmed(rel_path)
+        elif saved_over:
+            logger.warning(
+                "Delete-forever: keeping the file at %s. It was saved there after "
+                "picture id=%s was put in the scrapheap and has other content, so "
+                "it is not that picture.",
+                file_path,
+                pic_id,
+            )
         elif on_disk:
             logger.info(
                 "Delete-forever: destroying file for picture id=%s "
@@ -2268,6 +2319,7 @@ def remove_picture_files_and_reconcile_ledger(
     targets,
     owned_path_shas: set[str],
     other_spellings: Optional[dict[str, list[str]]] = None,
+    binned_at: Optional[dict[str, datetime]] = None,
 ) -> None:
     """Remove the files, then correct the ledger for anything not confirmed gone.
 
@@ -2276,8 +2328,8 @@ def remove_picture_files_and_reconcile_ledger(
     ledger permanently asserting a deletion that did not happen.
 
     ``owned_path_shas`` comes from the :func:`purge_rows_in_session` call that
-    wrote those rows, and bounds the correction to them. ``other_spellings`` is
-    the plan's, passed on to :func:`remove_picture_files`.
+    wrote those rows, and bounds the correction to them. ``other_spellings`` and
+    ``binned_at`` are the plan's, passed on to :func:`remove_picture_files`.
     """
     try:
         reference_roots = vault.reference_folder_roots()
@@ -2324,6 +2376,7 @@ def remove_picture_files_and_reconcile_ledger(
         mount_points,
         lambda stored: pictures is None or stored.casefold() in pictures,
         other_spellings=other_spellings,
+        binned_at=binned_at,
     )
     if unconfirmed:
         vault.db.run_task(
@@ -2391,7 +2444,7 @@ def purge_scrapheap_pictures(
             destroyed too; only an explicit human confirmation sets this.
         schedule_file_removal: Optional deferral hook, called as
             ``schedule_file_removal(remove_picture_files_and_reconcile_ledger,
-            vault, targets, owned_path_shas, other_spellings)`` - the HTTP
+            vault, targets, owned_path_shas, other_spellings, binned_at)`` - the HTTP
             handler passes ``BackgroundTasks.add_task`` so files are removed
             after the response is sent. ``None`` removes them inline (the
             background-task path, which is already off the event loop). Either
@@ -2501,10 +2554,15 @@ def purge_scrapheap_pictures(
             removal_targets,
             owned_path_shas,
             plan.other_spellings,
+            plan.binned_at,
         )
     else:
         remove_picture_files_and_reconcile_ledger(
-            vault, removal_targets, owned_path_shas, plan.other_spellings
+            vault,
+            removal_targets,
+            owned_path_shas,
+            plan.other_spellings,
+            plan.binned_at,
         )
     logger.info(
         "Delete-forever: purged %d, skipped %d protected, skipped %d locked, "
