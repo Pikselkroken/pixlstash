@@ -533,4 +533,60 @@ describe("Lightbox filmstrip thumbnails", () => {
       "http://test/pictures/thumbnails/2.webp?v=r2",
     );
   });
+
+  it("shows a rotated thumb at once, also one the row brought from the grid", async () => {
+    version = "r1";
+    apiClient.post.mockImplementation(thumbsAnswer);
+    const wrapper = await openLightboxOn(1, [
+      // The snapshot taken on open keeps this URL; the grid's new row is not it.
+      { id: 1, tags: [], thumbnail: "/pictures/thumbnails/1.webp?v=g1" },
+      { id: 2, tags: [] },
+    ]);
+    await flush();
+    apiClient.post.mockClear();
+
+    version = "r2";
+    wrapper.vm.forgetFilmstripThumbs([1, 99]);
+    await flush();
+    await flush();
+    expect(thumbSrcs(wrapper)[0]).toBe(
+      "http://test/pictures/thumbnails/1.webp?v=r2",
+    );
+    // Only the id in the strip is read.
+    expect(apiClient.post).toHaveBeenCalledWith("/pictures/thumbnails", {
+      ids: ["1"],
+    });
+  });
+
+  it("keeps the newest thumb when an older read lands last", async () => {
+    version = "r1";
+    apiClient.post.mockImplementation(thumbsAnswer);
+    const wrapper = await openLightboxOn(1, [
+      { id: 1, tags: [], thumbnail: "/pictures/thumbnails/1.webp?v=g1" },
+    ]);
+    await flush();
+
+    // Turned twice: the first read is held back until after the second.
+    let releaseFirst;
+    apiClient.post.mockImplementationOnce(
+      (url, body) =>
+        new Promise((resolve) => {
+          releaseFirst = () => {
+            version = "r2";
+            resolve(thumbsAnswer(url, body));
+          };
+        }),
+    );
+    wrapper.vm.forgetFilmstripThumbs([1]);
+    version = "r3";
+    wrapper.vm.forgetFilmstripThumbs([1]);
+    await flush();
+    await flush();
+    releaseFirst();
+    await flush();
+    await flush();
+    expect(thumbSrcs(wrapper)[0]).toBe(
+      "http://test/pictures/thumbnails/1.webp?v=r3",
+    );
+  });
 });
