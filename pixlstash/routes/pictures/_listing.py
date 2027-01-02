@@ -959,19 +959,8 @@ def select_pictures_for_listing(
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
         set_ids_values=set_ids_raw if isinstance(set_ids_raw, list) else None,
+        base_set_id_value=base_set_id_raw,
     )
-    if set_mode == "difference" and base_set_id_raw is not None:
-        try:
-            _base_id = int(base_set_id_raw)
-            if _base_id in set_filter_ids:
-                set_filter_ids = [_base_id] + [
-                    s for s in set_filter_ids if s != _base_id
-                ]
-        except (TypeError, ValueError):
-            logger.warning(
-                "Ignoring invalid base_set_id value %r in /pictures request",
-                base_set_id_raw,
-            )
 
     # Token scope enforcement: if a picture_set token is active, restrict to that set.
     if scope_set_id is not None:

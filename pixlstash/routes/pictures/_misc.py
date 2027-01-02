@@ -581,6 +581,7 @@ def register_routes(router, server):
         set_filter_ids = collect_set_filter_ids(
             set_id_value=set_id,
             set_ids_values=set_ids,
+            base_set_id_value=request.query_params.get("base_set_id"),
         )
         normalized_set_mode = normalize_set_mode(set_mode)
 
@@ -1343,6 +1344,7 @@ def register_routes(router, server):
         set_filter_ids = collect_set_filter_ids(
             set_id_value=set_id_raw,
             set_ids_values=set_ids_raw or None,
+            base_set_id_value=request.query_params.get("base_set_id"),
         )
         try:
             min_score = int(min_score_raw) if min_score_raw is not None else None

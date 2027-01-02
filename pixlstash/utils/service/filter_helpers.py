@@ -108,15 +108,19 @@ def collect_set_filter_ids(
     *,
     set_id_value: int | str | None,
     set_ids_values: list[int | str] | None,
+    base_set_id_value: int | str | None = None,
 ) -> list[int]:
-    """Merge the singular ``set_id`` and plural ``set_ids`` query params.
+    """Merge the ``set_id``, ``set_ids`` and ``base_set_id`` query params.
 
     Args:
         set_id_value: Optional single set id.
         set_ids_values: Optional list of set ids.
+        base_set_id_value: Optional base of a set difference. It names no
+            further set: it counts only when it is one of the others.
 
     Returns:
-        Deduplicated, ordered list of positive integer set ids.
+        Deduplicated list of positive integer set ids, the base set first: a
+        difference takes the other sets away from the first one.
     """
     raw_values: list[int | str] = []
     if set_id_value is not None and str(set_id_value).strip() != "":
@@ -135,6 +139,16 @@ def collect_set_filter_ids(
             continue
         seen.add(parsed)
         normalized.append(parsed)
+
+    if base_set_id_value is not None:
+        try:
+            base_id = int(base_set_id_value)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring invalid base_set_id value %r", base_set_id_value)
+        else:
+            if base_id in seen:
+                normalized.remove(base_id)
+                normalized.insert(0, base_id)
     return normalized
 
 
