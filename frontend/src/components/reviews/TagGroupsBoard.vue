@@ -403,6 +403,9 @@ let reqSeq = 0;
 // Picture counts of every tag a page has shown: the drop label reads them.
 // Plain, not reactive: it only changes as the pages do.
 const knownCounts = new Map();
+// The group of every tag a page has shown. The store's map cannot say it: an
+// imported tag that no picture carries is not in there.
+const knownGroups = new Map();
 
 const hasMore = computed(() => visibleTags.value.length < total.value);
 
@@ -420,7 +423,10 @@ async function readPage(offset) {
     });
     if (seq !== reqSeq) return;
     const rows = Array.isArray(page?.tags) ? page.tags : [];
-    for (const t of rows) knownCounts.set(t.tag, t.count);
+    for (const t of rows) {
+      knownCounts.set(t.tag, t.count);
+      knownGroups.set(t.tag, t.group_id ?? null);
+    }
     visibleTags.value = offset ? [...visibleTags.value, ...rows] : rows;
     total.value = Number(page?.total) || 0;
     loadError.value = "";
@@ -604,7 +610,7 @@ function onDragLeave(key, event) {
 // no wash, no label and no drop (the rail's group drop does the same).
 function alreadyThere(key) {
   const target = key === NONE ? null : key;
-  return dragging.value.every((n) => (tagGroups.groupFor(n)?.id ?? null) === target);
+  return dragging.value.every((n) => (knownGroups.get(n) ?? null) === target);
 }
 
 function onTagsDragOver(key, event) {

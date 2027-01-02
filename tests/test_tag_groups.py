@@ -46,6 +46,7 @@ from pixlstash.db_models import (
     Tag,
     TagGroup,
     TagGroupMember,
+    TagHealth,
 )
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
@@ -435,6 +436,28 @@ def test_undo_of_a_single_move_names_it_and_restores_ungrouped(client, server):
 
     assert client.post(f"{API}/operations/undo", json={}).status_code == 200
     assert _map(server)["tags"] == {"film grain": meta}
+
+
+def test_the_map_files_a_tag_the_health_board_lists_on_no_picture(client, server):
+    """The board narrows its rows by this map, and it lists tags the model
+    proposes before any picture carries them."""
+    flaws = _create(client, "Flaws")
+
+    def put(session):
+        session.add(TagHealth(tag="only proposed", est_missing=4))
+        session.commit()
+
+    def take(session):
+        session.exec(delete(TagHealth).where(TagHealth.tag == "only proposed"))
+        session.commit()
+
+    server.vault.db.run_task(put)
+    try:
+        resp = _assign(client, ["only proposed", "only filed"], flaws)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["tags"] == {"only proposed": flaws}
+    finally:
+        server.vault.db.run_task(take)
 
 
 def test_a_no_op_assign_records_no_operation(client, server):

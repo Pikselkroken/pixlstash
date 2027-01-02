@@ -26,10 +26,10 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
-from sqlalchemy import delete, desc, func, null, union_all, update
+from sqlalchemy import delete, desc, func, null, or_, union_all, update
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Picture, TagGroup, TagGroupMember
+from pixlstash.db_models import Picture, TagGroup, TagGroupMember, TagHealth
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.operation import TARGET_TAG_GROUP
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag, is_tag_sentinel
@@ -99,7 +99,9 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
 
     The vocabulary can run to hundreds of thousands of names, so only the filings
     of tags a picture carries travel here (``tags``), in the Scrapheap or not, as
-    the rail groups a binned picture's tags too. ``ungrouped_count`` counts the
+    the rail groups a binned picture's tags too, and those of the tags on the
+    health board, which lists a tag the model proposes before any picture carries
+    it. ``ungrouped_count`` counts the
     tags pictures outside the Scrapheap carry with no filing; ``all_count`` adds
     the filed tags. ``tag_count`` on each group counts every tag filed there.
     :func:`list_tags_in_session` pages through the rest.
@@ -116,7 +118,10 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
     )
     library_filings = session.exec(
         select(TagGroupMember.tag, TagGroupMember.group_id).where(
-            TagGroupMember.tag.in_(_library_tags_stmt())
+            or_(
+                TagGroupMember.tag.in_(_library_tags_stmt()),
+                TagGroupMember.tag.in_(select(TagHealth.tag)),
+            )
         )
     ).all()
     ungrouped = int(

@@ -86,9 +86,9 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
    * counts every tag filed in the group, known to the library or not. */
   const groups = ref([]);
   /**
-   * Tag name -> group id, for the tags on some picture in the library only. A
-   * tag missing here is Ungrouped, which is right for a library tag with no
-   * filing. A filed tag the library does not hold is not here; the Groups
+   * Tag name -> group id, for the tags on some picture in the library or on
+   * the health board only. A tag missing here is Ungrouped, which is right for
+   * one of those with no filing. Any other filed tag is not here; the Groups
    * board reads those from the server's paged list instead.
    */
   const groupOf = ref(new Map());

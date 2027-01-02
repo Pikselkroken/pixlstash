@@ -542,6 +542,14 @@ function inGroupScope(tag) {
 onMounted(() => {
   tagGroups.fetch();
 });
+// The map holds the groups of the tags on this board, so a rebuild that put new
+// tags here is a new map.
+watch(
+  () => store.healthBuilding,
+  (building, was) => {
+    if (was && !building) void tagGroups.fetch({ force: true });
+  },
+);
 
 const groupsRef = ref(null);
 

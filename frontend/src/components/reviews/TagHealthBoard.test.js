@@ -768,6 +768,18 @@ describe("TagHealthBoard: Group scope in Health", () => {
     expect(groupSelect(w).exists()).toBe(false);
   });
 
+  it("reads the groups again when a rebuild ends, as it can list new tags", async () => {
+    const tg = useTagGroupsStore();
+    mount(TagHealthBoard, { global: globalOpts });
+    const spy = vi.spyOn(tg, "fetch").mockResolvedValue();
+    store.healthBuilding = true;
+    await nextTick();
+    expect(spy).not.toHaveBeenCalled();
+    store.healthBuilding = false;
+    await nextTick();
+    expect(spy).toHaveBeenCalledWith({ force: true });
+  });
+
   it("Group: Any narrows rows to one group, to Ungrouped, and back", async () => {
     seedGroups();
     store.healthRows = [

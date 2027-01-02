@@ -2203,8 +2203,8 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 ```
 
 - `groups`: position order. `tag_count` counts every tag filed in the group, library or not.
-- `tags`: **only** tags some picture carries (sentinels excluded), name → group id. A
-  filed tag no picture carries is not here; read it from the listing.
+- `tags`: **only** tags some picture carries (sentinels excluded) and tags on the health
+  board, name → group id. Any other filed tag is not here; read it from the listing.
 - `ungrouped_count`: tags some picture outside the Scrapheap carries, with no filing.
   `all_count`: distinct known tags, filed or in the library.
 

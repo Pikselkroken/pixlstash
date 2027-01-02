@@ -539,6 +539,26 @@ describe("TagGroupsBoard: drag", () => {
     expect(tagGroupsApi.assignTagsToGroup).not.toHaveBeenCalled();
   });
 
+  it("a filed tag no picture carries can be dropped on Ungrouped, not on its own group", async () => {
+    // The map leaves it out; only the page says where it is filed.
+    tagGroupsApi.listGroupTags.mockResolvedValue({
+      total: 1,
+      tags: [{ tag: "arisel uwu", count: 0, group_id: 1 }],
+    });
+    const wrapper = await mountBoard();
+    await tagRow(wrapper, "arisel uwu").trigger("dragstart", {
+      dataTransfer: dataTransfer(),
+    });
+    await groupRow(wrapper, 1).trigger("dragover");
+    expect(groupRow(wrapper, 1).classes()).not.toContain("tgb-row--drop");
+    await wrapper.findAll(".tgb-groups > .tgb-row")[1].trigger("drop");
+    await flushPromises();
+    expect(tagGroupsApi.assignTagsToGroup).toHaveBeenCalledWith(
+      ["arisel uwu"],
+      null,
+    );
+  });
+
   it("All tags is not a drop target", async () => {
     const wrapper = await mountBoard();
     await tagRow(wrapper, "moss").trigger("dragstart", {
