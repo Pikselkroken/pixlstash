@@ -542,10 +542,17 @@ class TestForget:
                     "INSERT INTO model_hidden (library_uuid, model_id) VALUES (?, 1)",
                     (library.uuid,),
                 )
+                conn.execute(
+                    "INSERT INTO identity_migration_operation (library_uuid, "
+                    "source_path, payload_digest, state) "
+                    "VALUES (?, 'vault.db', 'digest', 'pending')",
+                    (library.uuid,),
+                )
 
         registry.forget(gone.id)
 
         for table in (
+            "identity_migration_operation",
             "workflow_picture_ghost",
             "workflow_recipe_instance",
             "workflow_picture_input",
@@ -557,6 +564,45 @@ class TestForget:
                 f"SELECT library_uuid FROM {table}"
             ).fetchall()
             assert [row[0] for row in rows] == [kept.uuid], table
+
+    def test_its_tokens_go_except_one_that_covers_every_library(
+        self, hub, registry, tmp_path
+    ):
+        """A token names the library it was made in, and that row is going. One
+        set to cover every library still works in the others, so it moves to the
+        active one. A share link never does: its ids mean something else there."""
+        registry.attach(make_vault_folder(tmp_path, "first"))
+        active = registry.set_active(
+            registry.attach(make_vault_folder(tmp_path, "active")).id
+        )
+        gone = registry.attach(make_vault_folder(tmp_path, "gone"))
+        with hub.transaction() as conn:
+            conn.execute("INSERT INTO user (id, username) VALUES (1, 'owner')")
+            conn.executemany(
+                "INSERT INTO usertoken (user_id, library_uuid, token_hash, "
+                "description, scope, resource_type, bound_address, all_libraries, "
+                "created_at) VALUES (1, ?, 'example-hash', ?, ?, ?, ?, ?, "
+                "'2026-12-27')",
+                [
+                    (active.uuid, "of the active library", "ALL", None, None, 0),
+                    (gone.uuid, "pinned", "ALL", None, None, 0),
+                    (gone.uuid, "covers all", "ALL", None, None, 1),
+                    (gone.uuid, "link key", "COMFYUI", None, "127.0.0.1", 1),
+                    (gone.uuid, "old link key", "ALL", None, "127.0.0.1", 1),
+                    (gone.uuid, "share link", "READ", "picture_set", None, 1),
+                ],
+            )
+
+        registry.forget(gone.id)
+
+        rows = hub.connection.execute(
+            "SELECT description, library_uuid FROM usertoken ORDER BY id"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            ("of the active library", active.uuid),
+            ("covers all", active.uuid),
+            ("link key", active.uuid),
+        ]
 
 
 class TestLibraryIdentity:

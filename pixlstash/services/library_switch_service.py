@@ -758,7 +758,9 @@ class LibrarySwitchService:
                 "registration is dropped and the folder is left as it is.",
                 folder,
             )
-        self._server.library_registry.forget(library.id)
+        # Even with none to end: a token that moved to the active library is still
+        # remembered with the library it named before.
+        self._server.auth.end_tokens(self._server.library_registry.forget(library.id))
         logger.info(
             "Discarded the unfinished import into %s; %s is gone and the "
             "folder is as it was",

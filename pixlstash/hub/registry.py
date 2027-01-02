@@ -1048,13 +1048,21 @@ class LibraryRegistry:
         """
         return os.path.join(os.path.dirname(self.hub_path), "images")
 
-    def forget(self, name_or_id: str | int, *, allow_active: bool = False) -> None:
+    def forget(
+        self, name_or_id: str | int, *, allow_active: bool = False
+    ) -> tuple[str, ...]:
         """Delete a registration outright, for a library that never existed.
 
         The counterpart to :meth:`detach`, which keeps the row precisely so an
         attached-again folder revives its uuid and share links. There is
         nothing here to revive: a discarded first import was never a library,
-        holds no share links, and a revived row would come back still pending.
+        and a revived row would come back still pending.
+
+        It can hold tokens and the record of an identity import all the same:
+        a token can be made while a first import runs, and a restore forgets
+        the other libraries of the archived hub. They go too. The owner may
+        have revoked an archived token since the backup was made. A token that
+        covers every library stays, moved to one that is still registered.
 
         The uuid is not reused - ``library_uuid_issued`` keeps every one this
         hub ever minted - so a later library in the same folder gets a new
@@ -1066,6 +1074,10 @@ class LibraryRegistry:
                 and where the active row is exactly what needs forgetting,
                 because the desktop's first run makes the folder it asked about
                 the active library before the owner has answered.
+
+        Returns:
+            The ``public_id`` of each token that went with it. A running server
+            hands them to ``AuthService.end_tokens``.
 
         Raises:
             ActiveLibraryError: It is the active library and *allow_active* is
@@ -1109,8 +1121,41 @@ class LibraryRegistry:
                 "DELETE FROM model_hidden WHERE library_uuid = ?",
                 (library.uuid,),
             )
+            # And its tokens. One that covers every library still works in the
+            # others, so it moves to the active one. The conditions are those of
+            # `auth.token_follows_active_library`: a share link carrying the flag
+            # must not be widened to a library its ids were not made for.
+            heir = conn.execute(
+                "SELECT uuid FROM library WHERE id != ? "
+                "ORDER BY is_active DESC, id LIMIT 1",
+                (library.id,),
+            ).fetchone()
+            if heir is not None:
+                conn.execute(
+                    "UPDATE usertoken SET library_uuid = ? "
+                    "WHERE library_uuid = ? AND all_libraries = 1 "
+                    "AND resource_type IS NULL "
+                    "AND (bound_address IS NULL OR scope = 'COMFYUI')",
+                    (heir["uuid"], library.uuid),
+                )
+            ended = tuple(
+                row["public_id"]
+                for row in conn.execute(
+                    "SELECT public_id FROM usertoken "
+                    "WHERE library_uuid = ? AND public_id IS NOT NULL",
+                    (library.uuid,),
+                )
+            )
+            conn.execute(
+                "DELETE FROM usertoken WHERE library_uuid = ?", (library.uuid,)
+            )
+            conn.execute(
+                "DELETE FROM identity_migration_operation WHERE library_uuid = ?",
+                (library.uuid,),
+            )
             conn.execute("DELETE FROM library WHERE id = ?", (library.id,))
         logger.info("Forgot the registration for %s at %s", library.name, library.path)
+        return ended
 
     def set_active(self, name_or_id: str | int) -> Library:
         """Mark a library active and every other inactive, atomically.

@@ -1488,6 +1488,35 @@ class TestDiscardingAFirstImport:
         assert again.pending_import_at is not None
         server.library_registry.forget(again.id)
 
+    def test_a_key_made_during_the_import_ends_with_it(self, server, pending_library):
+        """And at once: not when the remembered check of it runs out."""
+        from fastapi.testclient import TestClient
+
+        owner = TestShareLinksStayInTheirLibrary._owner(server)
+        r = owner.post(
+            "/api/v1/users/me/token",
+            json={"description": "import key", "scope": "ALL"},
+        )
+        assert r.status_code == 200, r.text
+        key = r.json()["token"]
+        signed_in = TestClient(server.api)
+        r = signed_in.post("/api/v1/login", json={"token": key})
+        assert r.status_code == 200, r.text
+
+        def answers():
+            path = "/api/v1/libraries"
+            return (
+                TestTheOneTimeSetAndPersonLinkReset._status(server, key, path),
+                signed_in.get(path).status_code,
+                owner.get(path).status_code,
+            )
+
+        assert answers() == (200, 200, 200)
+
+        server.library_switch.discard_pending_library(pending_library)
+
+        assert answers() == (401, 401, 200)
+
 
 class TestShareLinksStayInTheirLibrary:
     """Ids repeat across libraries: project 1 here is not project 1 there.

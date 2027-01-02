@@ -212,6 +212,26 @@ class TestTheStartupSweep:
         assert sorted(p.name for p in folder.iterdir()) == ["beach.jpg"]
         assert registry.by_uuid(library.uuid) is None
 
+    def test_a_token_made_during_the_only_import_does_not_stop_the_start(
+        self, registry, tmp_path
+    ):
+        """No other library is left to move it to, so it goes as well."""
+        folder = tmp_path / "folder-of-pictures"
+        folder.mkdir()
+        library = registry.create(str(folder), "Holiday", pending_import=True)
+        with registry._hub.transaction() as conn:
+            conn.execute("INSERT INTO user (id, username) VALUES (1, 'owner')")
+            conn.execute(
+                "INSERT INTO usertoken (user_id, library_uuid, token_hash, "
+                "description, scope, all_libraries, created_at) VALUES "
+                "(1, ?, 'example-hash', 'covers all', 'ALL', 1, '2026-12-27')",
+                (library.uuid,),
+            )
+
+        _sweep_unfinished_imports(registry)
+
+        assert registry.by_uuid(library.uuid) is None
+
     def test_an_unfinished_row_naming_someone_elses_folder_deletes_nothing(
         self, registry, tmp_path
     ):

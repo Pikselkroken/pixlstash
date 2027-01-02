@@ -292,6 +292,36 @@ def test_a_restored_hub_runs_the_set_and_person_link_reset_again(temp_root, caps
         engine.close()
 
 
+def test_a_backup_that_carries_another_librarys_link_is_restored(temp_root, capsys):
+    """The archive holds the whole hub, so it also holds the links of every other
+    library. They pointed at the rows a restore leaves out and stopped it."""
+    source = _install(temp_root, "two-libraries")
+    other_dir = os.path.join(temp_root, "two-libraries", "other")
+    _make_library(other_dir, pictures=1, revision=_current_revision())
+    hub = HubDatabase(source["hub_path"])
+    try:
+        other_uuid = LibraryRegistry(hub).attach(other_dir, "Other").uuid
+    finally:
+        hub.close()
+    library_uuid = _active_library(source["hub_path"]).uuid
+    _share_a_set(source["hub_path"], library_uuid)
+    _share_a_set(source["hub_path"], other_uuid)
+    archive = os.path.join(temp_root, "two-libraries.tar.zst")
+    assert _backup(source, archive) == 0
+
+    restored = os.path.join(temp_root, "two-libraries-restored")
+    assert _restore(source, archive, restored) == 0, capsys.readouterr().err
+
+    assert _active_library(source["hub_path"]).path == restored
+    hub = HubDatabase(source["hub_path"])
+    try:
+        assert LibraryRegistry(hub).by_uuid(other_uuid).path == other_dir
+        links = hub.connection.execute("SELECT library_uuid FROM usertoken").fetchall()
+    finally:
+        hub.close()
+    assert [row[0] for row in links] == [library_uuid]
+
+
 class _FakeTerminal(io.StringIO):
     """A stderr that claims to be a terminal, so the bar is not auto-suppressed."""
 
