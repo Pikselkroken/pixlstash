@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, text
 from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.guest_score import GuestScore
@@ -208,7 +209,14 @@ def create_router(server) -> APIRouter:
 
         # Scope guard (BOLA): a READ-scoped share token may only score pictures
         # within its granted resource.  None == owner / unscoped == no filter.
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        # Only the pictures scored here are read: many guests of one large share
+        # score at the same moment, and each would read the whole share.
+        scope_allowed = await run_in_threadpool(
+            fetch_scope_allowed_picture_ids,
+            server,
+            request,
+            among=validated_scores.keys(),
+        )
         if scope_allowed is not None:
             validated_scores = {
                 pid: score
@@ -317,15 +325,15 @@ def create_router(server) -> APIRouter:
         def _run(session: Session) -> tuple[str, str | None]:
             written = handle_session(session)
             session.commit()
+            # Counted before the writer takes another guest's write, so a new
+            # session arriving meanwhile sees this one against the cap.
+            server.auth.record_guest_activity(written[0], token_public_id)
             return written
 
         # From here on, the session the scores went into and its cookie.
-        session_id, cookie_token = server.vault.db.run_task(
-            _run, priority=DBPriority.IMMEDIATE
+        session_id, cookie_token = await run_in_threadpool(
+            server.vault.db.run_task, _run, priority=DBPriority.IMMEDIATE
         )
-
-        # Update in-memory active-session tracker
-        server.auth.record_guest_activity(session_id, token_public_id)
 
         logger.info(
             "[guest-scores] POST session=%r set_cookie=%r scores=%r",
