@@ -122,6 +122,8 @@ VIDEO_COPY_DIR = os.path.join(THUMBNAIL_DIR_NAME, "video-copies")
 #: A finished copy's file name. Nothing else in the folder is ever deleted as
 #: a copy, so a stray file the owner put there is left alone.
 VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
+#: Modes Pillow saves as PNG as they are; see :meth:`ImageUtils.png_writable`.
+PNG_WRITABLE_MODES = {"1", "L", "LA", "I;16", "I;16B", "P", "RGB", "RGBA"}
 # The picture route caches a watermarked or turned render of a picture in the
 # vault beside its original, as ``{stem}{suffix}{ext}``. A cached render is
 # valid by mtime alone, so a cache takes a new name whenever what its renders
@@ -476,6 +478,18 @@ class ImageUtils:
         require_regular_file(file_path)
         with open(file_path, "rb") as handle:
             handle.read(1)
+
+    @staticmethod
+    def png_writable(img: Image.Image, *, source: str | None = None) -> Image.Image:
+        """*img*, or its RGB(A) version when its mode does not fit in a PNG.
+
+        A CMYK TIFF is converted through its own colour profile, say; alpha is
+        kept. *source* names the file in the log when that profile is broken.
+        """
+        if img.mode in PNG_WRITABLE_MODES:
+            return img
+        mode = "RGBA" if "A" in img.getbands() else "RGB"
+        return convert_for_display(img, mode, source=source)
 
     @staticmethod
     def _hashed_thumbnail_name(file_path: str) -> str:
