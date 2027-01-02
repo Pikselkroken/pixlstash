@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import bindparam as sa_bindparam, func, update as sa_update
-from sqlmodel import delete, select
+from sqlmodel import Session, delete, select
 
 from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
 from pixlstash.db_models import (
@@ -34,6 +34,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.portable_identity import sanitize_vault_file
+from pixlstash.services.skin_detail_service import MAP_REMOVAL_LOCK
 from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
@@ -66,9 +67,10 @@ OPPORTUNISTIC_MIN_HOURS: float = 1.0
 # The vault folder holding the skin-detail freckle maps (see services/skin_detail_service.py).
 SKIN_DETAIL_DIR = "skin_detail"
 
-# Pictures per call when the manifest hashes rows whose ``metadata_hash`` is
-# NULL. The batched helper holds every picture it was asked for (embedding
-# blobs included) until it returns, so the batch bounds that memory.
+# Pictures per call when a snapshot hashes rows whose ``metadata_hash`` is NULL.
+# The batched helper holds every picture it was asked for (embedding blobs
+# included) until it returns, so the batch bounds that memory. It also bounds
+# how long another write waits for one batch to be stored.
 _NULL_HASH_BATCH = 500
 
 # What create_snapshot names its files: one uuid, then one of these endings.
@@ -233,6 +235,9 @@ class SnapshotService:
         Raises:
             RuntimeError: If the vault database engine is unavailable.
         """
+        # Imported here: the restore package imports this module.
+        from pixlstash.services.restore.schema_upgrade import snapshot_engine
+
         vault_root = self._vault.image_root
         db = self._vault.db
 
@@ -253,16 +258,12 @@ class SnapshotService:
         rel_hashes = os.path.join(rel_dir, f"{snapshot_uuid}.hashes.json")
         abs_hashes = os.path.join(vault_root, rel_hashes)
 
-        # --- Copy + manifest on the writer, archive here, then the row --------
-        # The VACUUM INTO, the manifest read (resource counts) and the
-        # skin-detail map copy run in a single writer-thread task so they
-        # describe one consistent point-in-time: no other write can interleave
-        # between the snapshot file and the manifest and maps it is paired
-        # with.  ``_vacuum_into`` uses its own dedicated connection (see its
-        # docstring) but still runs inside that task.  Stripping, scrubbing and
-        # compressing touch only the private scratch copy, so they run on this
-        # thread while other writes carry on, and a second writer task records
-        # the Snapshot row.
+        # --- Copy, manifest and archive here, then the row on the writer -----
+        # ``VACUUM INTO`` reads the live database on a connection of its own,
+        # so other writes carry on while it copies. The manifest is read from
+        # that copy, so it describes the same point in time as the archive.
+        # Stripping, scrubbing and compressing touch only the scratch copy, and
+        # a writer task records the Snapshot row.
         logger.info(
             "SnapshotService: creating %s snapshot → %s",
             kind,
@@ -281,17 +282,17 @@ class SnapshotService:
         )
         tmp_sqlite = os.path.join(tmp_dir, "snapshot.sqlite")
 
-        def _copy_and_read(session):
-            self._vacuum_into(tmp_sqlite)
-            manifest, picture_hashes = self._build_manifest(session)
-            # Saves the hashes the manifest computed for rows that had none.
-            session.commit()
-            # The skin-detail freckle maps are files, not rows, so the snapshot
-            # carries its own copy of them beside the database archive.
-            _copy_skin_detail_maps(
-                vault_root, self._skin_detail_relative_path(rel_manifest)
-            )
-            return manifest, picture_hashes
+        def _copy(_session):
+            # Run as a read task, whose read lock holds a full restore's
+            # database swap off the live file until the copy is done; the
+            # session is not used.
+            with MAP_REMOVAL_LOCK:
+                self._vacuum_into(tmp_sqlite)
+                # The skin-detail freckle maps are files, not rows, so the
+                # snapshot carries its own copy of them beside the archive.
+                _copy_skin_detail_maps(
+                    vault_root, self._skin_detail_relative_path(rel_manifest)
+                )
 
         def _discard_files():
             # No Snapshot row was committed, so nothing would ever remove the
@@ -352,9 +353,15 @@ class SnapshotService:
         with self._create_lock:
             try:
                 try:
-                    manifest, picture_hashes = db.run_task(
-                        _copy_and_read, priority=DBPriority.IMMEDIATE
-                    )
+                    # Before the copy, so the archive carries the hashes too.
+                    self._store_missing_hashes()
+                    db.run_immediate_read_task(_copy)
+                    copy_engine = snapshot_engine(tmp_sqlite)
+                    try:
+                        with Session(copy_engine) as session:
+                            manifest, picture_hashes = self._build_manifest(session)
+                    finally:
+                        copy_engine.dispose()
                     self._prepare_snapshot_for_archive(tmp_sqlite)
                     sanitize_vault_file(tmp_sqlite)
                     byte_size = compress_snapshot(tmp_sqlite, abs_snapshot)
@@ -904,6 +911,42 @@ class SnapshotService:
     # Private helpers
     # ------------------------------------------------------------------
 
+    def _store_missing_hashes(self) -> None:
+        """Compute and store the hash of every picture that has none.
+
+        Bulk edits and upgrades leave ``metadata_hash`` NULL. Storing the
+        hashes lets later snapshots and restore previews read them instead of
+        hashing the same pictures again. One writer task per batch, so other
+        writes run in between. A hash is computed and stored in the same task,
+        so it always belongs to the row as it is then.
+        """
+        db = self._vault.db
+        null_ids = db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(Picture.id).where(Picture.metadata_hash.is_(None))
+            ).all()
+        )
+
+        def _store_batch(session, picture_ids):
+            computed = _compute_picture_metadata_hashes(session, picture_ids)
+            if not computed:
+                return
+            table = Picture.__table__
+            session.execute(
+                sa_update(table)
+                .where(table.c.id == sa_bindparam("_pid"))
+                .values(metadata_hash=sa_bindparam("_hash")),
+                [{"_pid": pid, "_hash": h} for pid, h in computed.items()],
+            )
+            session.commit()
+
+        for start in range(0, len(null_ids), _NULL_HASH_BATCH):
+            db.run_task(
+                _store_batch,
+                null_ids[start : start + _NULL_HASH_BATCH],
+                priority=DBPriority.IMMEDIATE,
+            )
+
     def _vacuum_into(self, abs_snapshot: str) -> None:
         """Write a clean copy of the live DB to *abs_snapshot* via ``VACUUM INTO``.
 
@@ -919,9 +962,8 @@ class SnapshotService:
         bit Windows.  A dedicated connection releases the handle immediately on
         ``close()``.
 
-        The caller already runs this inside the single-threaded writer task, so
-        reading the live DB on a second connection cannot race a concurrent
-        write, and WAL mode lets that read observe all committed rows.
+        WAL mode lets the copy read every row committed before it starts while
+        other connections keep writing; rows committed later are not in it.
 
         Args:
             abs_snapshot: Absolute path of the snapshot file to create.
@@ -1041,8 +1083,8 @@ class SnapshotService:
         """Build the manifest dict and the per-picture hash map.
 
         Args:
-            session: The writer task's session. The hashes computed for NULL
-                rows are stored through it; the caller's commit saves them.
+            session: A session on the scratch copy the archive is made from, so
+                the manifest describes the same point in time as the archive.
 
         Returns:
             ``(manifest, picture_hashes)``. The manifest holds resource counts
@@ -1055,9 +1097,9 @@ class SnapshotService:
 
         # Pull id + metadata_hash together. The hash map lets the interactive
         # restore preview and hash-compare read hashes from the sidecar and
-        # never decompress the snapshot archive. NULL hashes (legacy rows the
-        # after_flush hook hasn't stamped yet) are computed on the spot, in
-        # batches, so the map is complete.
+        # never decompress the snapshot archive. A row whose hash is still NULL
+        # in the copy (edited after ``_store_missing_hashes`` read it) is
+        # hashed on the spot, in batches, so the map is complete.
         hash_rows = session.exec(select(Picture.id, Picture.metadata_hash)).all()
         picture_ids: list[int] = [row[0] for row in hash_rows]
         null_ids = [pid for pid, h in hash_rows if h is None]
@@ -1067,16 +1109,6 @@ class SnapshotService:
                 _compute_picture_metadata_hashes(
                     session, null_ids[start : start + _NULL_HASH_BATCH]
                 )
-            )
-        if computed:
-            # Stored so later snapshots and restore previews read them instead
-            # of hashing these pictures again.
-            table = Picture.__table__
-            session.execute(
-                sa_update(table)
-                .where(table.c.id == sa_bindparam("_pid"))
-                .values(metadata_hash=sa_bindparam("_hash")),
-                [{"_pid": pid, "_hash": h} for pid, h in computed.items()],
             )
         picture_hashes: dict[str, str] = {}
         for pid, h in hash_rows:

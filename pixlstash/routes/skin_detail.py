@@ -762,8 +762,10 @@ def create_router(server) -> APIRouter:
     )
     def copy_layer(character_id: int, layer_id: int, body: LayerCopy, request: Request):
         image_root = server.vault.image_root
+        new_file = None
 
         def write(session: Session):
+            nonlocal new_file
             _require_character(session, character_id)
             src = _own_layer(session, character_id, layer_id)
             replaced = None
@@ -781,7 +783,6 @@ def create_router(server) -> APIRouter:
                     raise _unprocessable(
                         ValueError("That layer is not in the set to copy into.")
                     )
-            new_file = None
             if src.map_file:
                 try:
                     new_file = S.copy_map_file(image_root, src.map_file, character_id)
@@ -797,43 +798,44 @@ def create_router(server) -> APIRouter:
                             "This freckle layer's map is missing from the vault, so it cannot be copied."
                         )
                     ) from exc
-            try:
-                now = _now()
-                row = SkinDetailLayer(
-                    character_id=character_id,
-                    name=body.name or src.name,
-                    kind=src.kind,
-                    layer_json=src.layer_json,
-                    map_file=new_file,
-                    created_at=now,
-                    updated_at=now,
-                )
-                session.add(row)
+            now = _now()
+            row = SkinDetailLayer(
+                character_id=character_id,
+                name=body.name or src.name,
+                kind=src.kind,
+                layer_json=src.layer_json,
+                map_file=new_file,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            session.flush()
+            if replaced is not None:
+                session.delete(replaced)
                 session.flush()
-                if replaced is not None:
-                    session.delete(replaced)
-                    session.flush()
-                    session.add(
-                        SkinDetailSetLayer(
-                            set_id=body.replace_in_set,
-                            layer_id=row.id,
-                            position=replaced.position,
-                            strength=replaced.strength,
-                        )
+                session.add(
+                    SkinDetailSetLayer(
+                        set_id=body.replace_in_set,
+                        layer_id=row.id,
+                        position=replaced.position,
+                        strength=replaced.strength,
                     )
-                view = S.layer_view(
-                    row,
-                    S.load_layer_json(row),
-                    [body.replace_in_set] if replaced is not None else [],
                 )
-                session.commit()
-            except BaseException:
-                session.rollback()
-                S.remove_map_file(image_root, new_file)
-                raise
+            view = S.layer_view(
+                row,
+                S.load_layer_json(row),
+                [body.replace_in_set] if replaced is not None else [],
+            )
+            session.commit()
             return view
 
-        view = studio_db.run_write(server.vault, write)
+        try:
+            view = studio_db.run_write(server.vault, write)
+        except BaseException:
+            # Here and not in the write: a running snapshot holds up the removal,
+            # and the write would hold up every other write with it.
+            S.remove_map_file(image_root, new_file)
+            raise
         _changed(request)
         return JSONResponse(status_code=201, content=view)
 

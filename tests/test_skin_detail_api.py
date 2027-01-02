@@ -9,6 +9,8 @@ import gc
 import json
 import os
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from types import SimpleNamespace
 
 import cv2
@@ -23,6 +25,7 @@ from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.service import import_derived_outputs
 from pixlstash.server import Server
 from pixlstash.services import skin_detail_service as S
+from pixlstash.services import snapshot_service as SN
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
@@ -1022,6 +1025,96 @@ def test_a_snapshot_whose_maps_cannot_be_copied_leaves_no_files(env, monkeypatch
     after = {os.path.join(d, f) for d, _s, files in os.walk(root) for f in files}
     # The archive, manifest and hashes written before the failure are gone again.
     assert not {p for p in after - before if "snapshot" in p.lower()}
+
+
+def test_a_layer_deleted_while_a_snapshot_copies_keeps_its_map_in_the_snapshot(
+    env, monkeypatch
+):
+    lid = _freckle(env, env.Birch)
+    rel = _map_file(env, lid)
+    copy_maps = SN._copy_skin_detail_maps
+    remove_map_file = S.remove_map_file
+    held = []
+    copying = threading.Event()
+    removing = threading.Event()
+    release = threading.Event()
+
+    def held_copy(vault_root, dest_rel):
+        # The first snapshot to get here is held, whichever it is: a daily one
+        # may be running on the background workers.
+        if not held:
+            held.append(dest_rel)
+            copying.set()
+            release.wait(60)
+        copy_maps(vault_root, dest_rel)
+
+    def removal_after_the_row_is_gone(image_root, relpath):
+        removing.set()
+        remove_map_file(image_root, relpath)
+
+    monkeypatch.setattr(SN, "_copy_skin_detail_maps", held_copy)
+    monkeypatch.setattr(S, "remove_map_file", removal_after_the_row_is_gone)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        taken = pool.submit(env.server.vault.snapshot_service.create_snapshot, "MANUAL")
+        try:
+            # The held snapshot's database copy is done and holds the layer.
+            assert copying.wait(60)
+            deleted = pool.submit(env.client.delete, _url(env.Birch, f"/layers/{lid}"))
+            assert removing.wait(10), "the delete waited for the snapshot's copy"
+        finally:
+            release.set()
+        assert deleted.result(timeout=60).status_code == 204
+        taken.result(timeout=60)
+
+    kept = os.path.join(env.image_root, held[0], os.path.relpath(rel, S.MAP_DIR))
+    assert os.path.isfile(kept), "the snapshot holds the layer but not its map"
+    assert not os.path.exists(os.path.join(env.image_root, rel))
+
+
+def test_a_failed_layer_copy_holds_up_no_write_while_a_snapshot_copies(
+    env, monkeypatch
+):
+    """The map of a copy that cannot be saved is removed once the snapshot is
+    done. Other writes must not wait for that."""
+    lid = _freckle(env, env.Birch)
+    before = _map_files(env, env.Birch)
+    held = []
+    copying = threading.Event()
+    refused = threading.Event()
+    release = threading.Event()
+    copy_maps = SN._copy_skin_detail_maps
+
+    def held_copy(vault_root, dest_rel):
+        # The first snapshot to get here is held, whichever it is.
+        if not held:
+            held.append(dest_rel)
+            copying.set()
+            release.wait(60)
+        copy_maps(vault_root, dest_rel)
+
+    def refuse(*_args):
+        refused.set()
+        raise ValueError("the copied layer cannot be shown")
+
+    monkeypatch.setattr(SN, "_copy_skin_detail_maps", held_copy)
+    monkeypatch.setattr(S, "layer_view", refuse)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        taken = pool.submit(env.server.vault.snapshot_service.create_snapshot, "MANUAL")
+        try:
+            assert copying.wait(60)
+            copied = pool.submit(
+                env.client.post, _url(env.Birch, f"/layers/{lid}/copy"), json={}
+            )
+            assert refused.wait(10), "the copy did not reach its database write"
+            write = env.server.vault.db.submit_task(lambda session: "written")
+            done, _ = wait([write], timeout=5)
+            assert write in done, "a write waited for the snapshot's copy"
+        finally:
+            release.set()
+        with pytest.raises(ValueError):
+            copied.result(timeout=60)
+        taken.result(timeout=60)
+    assert _map_files(env, env.Birch) == before
 
 
 def test_the_face_map_reaches_only_people_on_the_picture(env):

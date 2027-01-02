@@ -69,6 +69,9 @@ logger = get_logger(__name__)
 
 # Under the vault: <image_root>/skin_detail/<character_id>/<uuid>.npz, one file per freckle layer.
 MAP_DIR = "skin_detail"
+# Held while a map file is removed, and by a snapshot from the start of its database copy until it has copied this
+# folder, so a layer row the copy holds still finds its map beside it.
+MAP_REMOVAL_LOCK = threading.Lock()
 # Not a core dial: how many blemishes a new blemish layer places when the request names no count.
 BLEMISH_COUNT_DEFAULT = 3
 # The size slider of one mole, mm: [min, max, default]. Moles judged natural were 1.7-4.0 mm across; the owner
@@ -122,7 +125,8 @@ def remove_map_file(image_root: str, relpath: Optional[str]) -> None:
         )
         return
     try:
-        os.remove(path)
+        with MAP_REMOVAL_LOCK:
+            os.remove(path)
     except FileNotFoundError:
         logger.info("Skin detail: map %s was already gone", path)
     except OSError as exc:
@@ -146,7 +150,8 @@ def remove_character_maps(image_root: str, character_id: int) -> None:
     if not os.path.isdir(folder):
         return
     try:
-        shutil.rmtree(folder)
+        with MAP_REMOVAL_LOCK:
+            shutil.rmtree(folder)
     except OSError as exc:
         logger.error(
             "Skin detail: could not delete the map folder %s of character %s: %s",

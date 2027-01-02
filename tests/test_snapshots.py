@@ -16,9 +16,10 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, text, update as sa_update
+from sqlalchemy.engine import Engine
 from sqlmodel import select
 
-from pixlstash.database import _compute_picture_metadata_hash
+from pixlstash.database import DBPriority, _compute_picture_metadata_hash
 from pixlstash.db_models import Picture, User
 from pixlstash.db_models.picture_likeness import (
     PictureLikeness,
@@ -192,10 +193,10 @@ def test_snapshot_picture_count_matches(server):
 
 def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
     """A library upgraded across the hash resets keeps NULL ``metadata_hash``
-    on untouched pictures until a snapshot hashes them on the writer
-    thread. 1,080 NULL rows (three batches of 500), interleaved with stored
-    ones, must cost a handful of statements, not five per picture, and the
-    sidecar must still hold the per-picture helper's digest for each one."""
+    on untouched pictures until a snapshot hashes them. 1,080 NULL rows (three
+    batches of 500), interleaved with stored ones, must cost a handful of
+    statements, not five per picture, and the sidecar must still hold the
+    per-picture helper's digest for each one."""
     _add_pictures(server, count=1200)
     table = Picture.__table__
 
@@ -218,12 +219,12 @@ def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
     def _record(_conn, _cursor, statement, _params, _context, _many):
         statements.append(statement)
 
-    engine = server.vault.db._engine
-    event.listen(engine, "before_cursor_execute", _record)
+    # Every engine: the manifest is read from the snapshot's copy, not the live one.
+    event.listen(Engine, "before_cursor_execute", _record)
     try:
         snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
     finally:
-        event.remove(engine, "before_cursor_execute", _record)
+        event.remove(Engine, "before_cursor_execute", _record)
 
     assert len(statements) <= 40, f"{len(statements)} statements for 1,080 NULLs"
     assert server.vault.snapshot_service.load_picture_hashes(snapshot.id) == expected
@@ -662,6 +663,119 @@ def test_a_write_lands_while_a_snapshot_compresses_and_stays_out_of_it(
         )
     assert snapshot.picture_count == manifest["picture_count"] == 2
     assert archived == sorted(manifest["picture_ids"])
+
+
+def test_a_write_lands_while_a_snapshot_copies_the_database_and_stays_out_of_it(
+    server, monkeypatch
+):
+    _add_pictures(server, count=2)
+    copied = threading.Event()
+    release = threading.Event()
+    vacuum_into = snapshot_service.SnapshotService._vacuum_into
+
+    def _held_vacuum_into(self, abs_snapshot):
+        vacuum_into(self, abs_snapshot)
+        copied.set()
+        release.wait(60)
+
+    def _add_late_picture(session):
+        session.add(Picture(file_path="late.jpg", filename="late.jpg"))
+        session.commit()
+
+    monkeypatch.setattr(
+        snapshot_service.SnapshotService, "_vacuum_into", _held_vacuum_into
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        taken = pool.submit(server.vault.snapshot_service.create_snapshot, "MANUAL")
+        try:
+            assert copied.wait(60)
+            write = server.vault.db.submit_task(_add_late_picture)
+            done, _ = wait([write], timeout=5)
+            assert write in done, "the write waited for the snapshot's copy"
+        finally:
+            release.set()
+        snapshot = taken.result(timeout=60)
+
+    with open(
+        os.path.join(server.vault.image_root, snapshot.manifest_relative_path)
+    ) as fh:
+        manifest = json.load(fh)
+    with _open_snapshot(server, snapshot) as connection:
+        archived = sorted(
+            row[0] for row in connection.execute("SELECT id FROM picture")
+        )
+    assert snapshot.picture_count == manifest["picture_count"] == 2
+    assert archived == sorted(manifest["picture_ids"])
+
+
+def test_a_write_lands_between_the_batches_that_store_missing_hashes(
+    server, monkeypatch
+):
+    """The hashes are stored before the copy, one short write per batch, so an
+    edit waits for one batch at most and the archive carries every hash."""
+    _add_pictures(server, count=4)
+
+    def _clear(session):
+        session.execute(sa_update(Picture.__table__).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_clear)
+    compute = snapshot_service._compute_picture_metadata_hashes
+    order = []
+    edits = []
+
+    def _recorded(session, picture_ids):
+        order.append(len(picture_ids))
+        if not edits:
+            edits.append(
+                server.vault.db.submit_task(
+                    lambda _session: order.append("edit"),
+                    priority=DBPriority.IMMEDIATE,
+                )
+            )
+        return compute(session, picture_ids)
+
+    monkeypatch.setattr(snapshot_service, "_NULL_HASH_BATCH", 2)
+    monkeypatch.setattr(snapshot_service, "_compute_picture_metadata_hashes", _recorded)
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    assert order == [2, "edit", 2]
+    with _open_snapshot(server, snapshot) as connection:
+        archived = connection.execute("SELECT metadata_hash FROM picture").fetchall()
+    assert len(archived) == 4
+    assert all(row[0] for row in archived)
+
+
+def test_a_restore_swap_waits_for_a_running_snapshot_copy(server, monkeypatch):
+    copying = threading.Event()
+    release = threading.Event()
+    vacuum_into = snapshot_service.SnapshotService._vacuum_into
+
+    def _held_vacuum_into(self, abs_snapshot):
+        copying.set()
+        release.wait(60)
+        vacuum_into(self, abs_snapshot)
+
+    def _swap():
+        # As ``_swap_database`` does: a control task that holds the engine
+        # exclusively while it replaces the live file.
+        with server.vault.db.exclusive_engine_access():
+            pass
+
+    monkeypatch.setattr(
+        snapshot_service.SnapshotService, "_vacuum_into", _held_vacuum_into
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        taken = pool.submit(server.vault.snapshot_service.create_snapshot, "MANUAL")
+        try:
+            assert copying.wait(60)
+            swap = server.vault.db.submit_control_task(_swap)
+            done, _ = wait([swap], timeout=1)
+            assert not done, "the swap ran while a snapshot copied the database"
+        finally:
+            release.set()
+        swap.result(timeout=60)
+        taken.result(timeout=60)
 
 
 def test_a_second_snapshot_returns_only_once_the_first_has_its_row(server, monkeypatch):
