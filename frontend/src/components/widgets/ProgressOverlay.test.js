@@ -152,6 +152,23 @@ describe("ProgressOverlay accessibility", () => {
     );
   });
 
+  it("reads the outcome once when the title already says it", async () => {
+    // The export titles its failed card "Export failed" and its cancelled one
+    // "Export cancelled."; a plugin with no message of its own is titled
+    // "<plugin>: failed". None of them is read as "Export failed: failed."
+    const w = mountOverlay({ status: "failed", message: "Export failed" });
+    expect(live(w)).toBe("Export failed.");
+    await w.setProps({ status: "cancelled", message: "Export cancelled." });
+    expect(live(w)).toBe("Export cancelled.");
+    await w.setProps({ status: "failed", message: "upscale: failed" });
+    expect(live(w)).toBe("upscale: failed.");
+    await w.setProps({ status: "completed", message: "upscale: completed" });
+    expect(live(w)).toBe("upscale: completed.");
+    // A title about something else still gets the outcome added.
+    await w.setProps({ status: "failed", message: "Finalizing download..." });
+    expect(live(w)).toBe("Finalizing download: failed.");
+  });
+
   it("shows no failure marker while running", () => {
     expect(
       mountOverlay({ percent: 5 }).find(".progress-overlay__failed").exists(),
