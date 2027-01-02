@@ -920,7 +920,7 @@ def test_the_read_and_the_local_import_agree_about_cached_renders(owner_env):
 
     owner, server = owner_env["owner"], owner_env["server"]
     root = os.path.join(server.vault.image_root, "render-parity")
-    _make_tree(root, {"Trip": ["a.jpg", "a_oriented-v2.jpg", "a_watermarked-v3.jpg"]})
+    _make_tree(root, {"Trip": ["a.jpg", "a_oriented-v4.jpg", "a_watermarked-v7.jpg"]})
 
     started = owner.post(_READ, json={"path": root})
     assert started.status_code == 200, started.text

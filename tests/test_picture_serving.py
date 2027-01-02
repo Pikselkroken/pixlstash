@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageCms
 
 from pixlstash.db_models import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
@@ -439,11 +439,14 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
 @pytest.mark.parametrize(
     "earlier",
     [
+        "_oriented-v3",
+        "_oriented-v2",
         "_oriented",
-        "_watermarked-v2",
-        "_watermarked-v3",
-        "_watermarked-v4",
+        "_watermarked-v6",
         "_watermarked-v5",
+        "_watermarked-v4",
+        "_watermarked-v3",
+        "_watermarked-v2",
     ],
 )
 def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
@@ -487,6 +490,85 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     else:
         current = ORIENTED_CACHE_SUFFIX
     assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt", "orientation", "watermark"),
+    [
+        ("heic", "HEIF", 1, False),
+        ("webp", "WEBP", 6, False),
+        ("jpg", "JPEG", 1, True),
+        ("webp", "WEBP", 1, True),
+        ("png", "PNG", 1, True),
+    ],
+)
+def test_a_picture_encoded_again_keeps_its_colour_profile(
+    server, tmp_path, ext, fmt, orientation, watermark
+):
+    """The browser gets a HEIC as a JPEG, and a turned or watermarked picture as
+    a new file. Without the source's profile a Display P3 photo, as every iPhone
+    HEIC is, shows duller colours."""
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    path = str(tmp_path / f"photo.{ext}")
+    Image.new("RGB", (64, 48), (200, 30, 40)).save(path, fmt, icc_profile=profile)
+    pic_id = _add_picture(server, path, _add_reference_folder(server, str(tmp_path)))
+
+    def _turn(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = orientation
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        client = owner
+        if watermark:
+            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
+        served = client.get(f"/pictures/{pic_id}.{ext}")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200, served.text
+    with Image.open(BytesIO(served.content)) as shown:
+        assert shown.info.get("icc_profile") == profile
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt", "mode", "space", "watermark"),
+    [("tiff", "TIFF", "CMYK", b"CMYK", False), ("png", "PNG", "L", b"GRAY", True)],
+)
+def test_an_rgb_copy_carries_no_profile_for_other_pixels(
+    server, tmp_path, ext, fmt, mode, space, watermark
+):
+    """A CMYK TIFF is shown as an RGB PNG, and a watermark turns a grey picture
+    into RGB. The source's profile would misdescribe those pixels."""
+    profile = b"\0" * 16 + space + b"\0" * 108
+    path = str(tmp_path / f"print.{ext}")
+    Image.new(mode, (64, 48)).save(path, fmt, icc_profile=profile)
+    pic_id = _add_picture(server, path, _add_reference_folder(server, str(tmp_path)))
+
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        client = owner
+        if watermark:
+            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
+        served = client.get(f"/pictures/{pic_id}.{ext}")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200, served.text
+    with Image.open(BytesIO(served.content)) as shown:
+        assert shown.mode in ("RGB", "RGBA")
+        assert shown.info.get("icc_profile") is None
 
 
 @pytest.mark.parametrize(

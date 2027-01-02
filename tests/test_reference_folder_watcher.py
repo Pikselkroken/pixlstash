@@ -155,7 +155,7 @@ def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
         "tmp/set_thumbnails/d.webp",
         "projects/3/attachments/0a1b.png",
         "training/0123456789abcdef0123456789abcdef/probe/samples/s.png",
-        "Mira/e_watermarked-v3.png",
+        "Mira/e_watermarked-v7.png",
         "Mira/.thumb-0a1b2c.png",  # an atomic write's temp file, before its rename
     ):
         root_handler.dispatch(

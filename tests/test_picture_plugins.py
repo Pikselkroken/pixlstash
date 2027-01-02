@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageCms
 from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
@@ -665,6 +665,39 @@ def test_plugin_output_keeps_jpeg_exif_description_fields():
             out_exif = out.getexif()
             assert out_exif.get(0x0110) == "PixlCam 9000"
             assert out_exif.get_ifd(0x8769).get(0x9003) == "2026:08:15 09:41:00"
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP", "TIFF"])
+def test_plugin_output_keeps_the_colour_profile(tmp_path, fmt):
+    """A filter works on the source's pixel values, so a copy without its
+    profile shows a Display P3 photo in duller colours."""
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    source = str(tmp_path / "photo")
+    Image.new("RGB", (24, 32), (200, 30, 40)).save(source, fmt, icc_profile=profile)
+
+    with Image.open(BytesIO(_rotate_output_bytes(source, fmt))) as out:
+        assert out.info.get("icc_profile") == profile
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "TIFF"])
+def test_plugin_output_leaves_out_a_profile_that_is_not_for_rgb(tmp_path, fmt):
+    """The output is always RGB, which a CMYK picture's profile misdescribes."""
+    from pixlstash.image_plugins.service import _save_output_images
+
+    cmyk = b"\0" * 16 + b"CMYK" + b"\0" * 108
+    source = str(tmp_path / "print.jpg")
+    Image.new("CMYK", (24, 32), (10, 200, 30, 0)).save(source, icc_profile=cmyk)
+
+    with Image.open(BytesIO(_rotate_output_bytes(source, fmt))) as out:
+        assert out.mode == "RGB"
+        assert out.info.get("icc_profile") is None
+
+    # A plugin can also return an image of its own with such a profile.
+    made = Image.new("CMYK", (24, 32))
+    made.info["icc_profile"] = cmyk
+    saved, _ext = _save_output_images(made, fmt, None)
+    with Image.open(BytesIO(saved)) as out:
+        assert out.info.get("icc_profile") is None
 
 
 def test_plugin_output_drops_exif_orientation_so_it_is_not_rotated_twice():
@@ -1663,6 +1696,36 @@ def test_a_filter_keeps_every_frame_of_an_animated_picture(monkeypatch, ext, fmt
     assert durations == [100, 200, 300]
     assert clear == [0, 0, 0]
     assert colours == [0, 1, 2]
+
+
+@pytest.mark.parametrize("ext", [".webp", ".png"])
+def test_a_filter_keeps_the_colour_profile_of_an_animated_picture(
+    monkeypatch, tmp_path, ext
+):
+    """Like a still: the frames hold the source's pixel values, so without the
+    profile the animation shows in duller colours. A profile that is not for
+    RGB is left out, since the frames written are RGB."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
+    grey = b"\0" * 16 + b"GRAY" + b"\0" * 108
+    rgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    frames = [Image.new("RGB", (24, 16), colour) for colour in ("red", "lime")]
+    for profile, kept in ((rgb, rgb), (grey, None)):
+        source = str(tmp_path / f"moving{ext}")
+        frames[0].save(
+            source,
+            save_all=True,
+            append_images=frames[1:],
+            duration=100,
+            icc_profile=profile,
+        )
+        _result, [(data, _ext)] = _run_on_files(
+            monkeypatch, plugin, [source], {"brightness": 0.5, "contrast": 1.0}
+        )
+        with Image.open(BytesIO(data)) as out:
+            assert out.n_frames == 2
+            assert out.info.get("icc_profile") == kept
 
 
 def test_a_filter_that_cannot_animate_refuses_an_animated_picture(monkeypatch):

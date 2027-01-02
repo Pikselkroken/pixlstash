@@ -14,11 +14,13 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import Annotated, Any, Literal, Optional
 
 import cv2
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from PIL import Image
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
@@ -31,6 +33,7 @@ from pixlstash.db_models.skin_detail import (
     SkinDetailSetLayer,
 )
 from pixlstash.event_types import EventType
+from pixlstash.image_plugins.service import _source_icc_profile
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import skin_detail_service as S
 from pixlstash.services import studio_db
@@ -900,7 +903,7 @@ def create_router(server) -> APIRouter:
     )
     def preview(picture_id: int, body: PreviewBody):
         try:
-            _pic, bgr = S.picture_bgr(server, picture_id)
+            pic, bgr = S.picture_bgr(server, picture_id)
         except LookupError as exc:
             raise _not_found(str(exc)) from exc
         except ValueError as exc:
@@ -911,13 +914,19 @@ def create_router(server) -> APIRouter:
             out, drawn, messages, _layer_ids = S.draw_people(bgr, people, spec)
         except ValueError as exc:
             raise _unprocessable(exc) from exc
-        ok, jpeg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        if not ok:
-            raise HTTPException(
-                status_code=500, detail="The picture could not be encoded."
-            )
+        # Drawn on the photo's own pixel values, so it needs the photo's colour
+        # profile to show the same colours.
+        jpeg = BytesIO()
+        Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB)).save(
+            jpeg,
+            format="JPEG",
+            quality=92,
+            icc_profile=_source_icc_profile(
+                server.vault.library_picture_path(pic.file_path)
+            ),
+        )
         return Response(
-            content=jpeg.tobytes(),
+            content=jpeg.getvalue(),
             media_type="image/jpeg",
             headers={
                 "X-Content-Type-Options": "nosniff",
