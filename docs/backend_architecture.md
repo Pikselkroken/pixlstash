@@ -1457,6 +1457,8 @@ made. A move (`assign`) and an import both write False.
   uploaded `.xlsx` or `.csv` off the writer and files it in one writer task. Every
   row with a category is filed, whether or not a picture carries its tag; the
   file is the vocabulary. A Character row also files its franchise under Copyright.
+  A `.csv` may use commas or semicolons, whichever its header row has more of:
+  Excel writes semicolons where the comma is the decimal sign.
   The `.xlsx` is read by `utils/xlsx_reader.py`, a stdlib reader over the first
   sheet only. Every part must be UTF-8 XML (a UTF-16/32 byte order mark, a NUL byte
   or another declared encoding is refused first), then each part is scanned for a
