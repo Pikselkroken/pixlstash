@@ -306,7 +306,7 @@ import {
 } from "../../utils/faceAssignment.js";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
-import { entityMenuWidth } from "../../utils/dom.js";
+import { entityMenuWidth, isTypingTarget } from "../../utils/dom.js";
 import { fixedFrame } from "../../utils/submenuFit.js";
 const props = defineProps({
   // 'set' | 'project' | 'character' | 'face'.
@@ -923,19 +923,17 @@ function onSearchEnter() {
 function toggleMenu() {
   if (props.disabled) return;
   if (props.placement === "right") {
-    // For flyout placement, click/keyboard can open (or close a click-opened menu).
-    // Hover-opened menus are not toggled by click to avoid accidental dismissal.
+    // A second click closes the flyout. The first one only opens or keeps it:
+    // with a mouse, hover has already opened it by the time of the click.
     if (menuOpen.value && flyoutClickedOpen.value) {
-      flyoutClickedOpen.value = false;
       closeMenu();
-    } else if (!menuOpen.value) {
-      flyoutClickedOpen.value = true;
-      openMenu();
+    } else {
+      if (!menuOpen.value) openMenu();
       // Deliberate activation (click, Enter, Space) puts the caret in the search
       // box, same as the default placement. Hover-open goes through
-      // onFlyoutMouseenter instead and never moves focus.
+      // onFlyoutMouseenter instead and moves focus only once a letter is typed.
+      pinFlyout();
       nextTick(() => searchInputRef.value?.focus());
-      document.addEventListener("pointerdown", handleOutsideClick, true);
     }
     return;
   }
@@ -945,6 +943,31 @@ function toggleMenu() {
   } else {
     closeMenu();
   }
+}
+
+/** Keep a flyout open until a click outside it, instead of until hover-out. */
+function pinFlyout() {
+  flyoutClickedOpen.value = true;
+  document.removeEventListener("keydown", onHoverTyping, true);
+  document.addEventListener("pointerdown", handleOutsideClick, true);
+}
+
+/**
+ * The first character typed over a flyout that hover opened goes to its search
+ * box, and the flyout stays open from then on (#4068). Opening by hover must
+ * not move focus itself: the pointer crosses these rows on its way elsewhere.
+ *
+ * Focus moves during keydown, so the browser enters the character in the box.
+ * It stops here, or the grid would also take the letter as a shortcut.
+ */
+function onHoverTyping(event) {
+  // Space is left out: it presses the focused row.
+  if (event.key.length !== 1 || event.key === " ") return;
+  if (event.ctrlKey || event.altKey || event.metaKey) return;
+  if (isTypingTarget(event.target)) return;
+  event.stopPropagation();
+  pinFlyout();
+  searchInputRef.value?.focus();
 }
 
 /**
@@ -1011,6 +1034,7 @@ function closeMenu() {
   searchQuery.value = "";
   window.removeEventListener("resize", sizeMenu);
   window.removeEventListener("scroll", sizeMenu, true);
+  document.removeEventListener("keydown", onHoverTyping, true);
   if (flyoutClickedOpen.value) {
     document.removeEventListener("pointerdown", handleOutsideClick, true);
     flyoutClickedOpen.value = false;
@@ -1105,6 +1129,7 @@ function onFlyoutMouseenter() {
     return;
   }
   openMenu();
+  document.addEventListener("keydown", onHoverTyping, true);
 }
 
 function onFlyoutMouseleave() {
@@ -1578,6 +1603,7 @@ async function addToLastSet() {
 onBeforeUnmount(() => {
   if (statusTimer) clearTimeout(statusTimer);
   document.removeEventListener("pointerdown", handleOutsideClick, true);
+  document.removeEventListener("keydown", onHoverTyping, true);
   window.removeEventListener("resize", sizeMenu);
   window.removeEventListener("scroll", sizeMenu, true);
 });
