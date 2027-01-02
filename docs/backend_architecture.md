@@ -14864,8 +14864,8 @@ arrow before it is asked.
   what the scanner recorded" would have hidden it. A missing path or a file is
   404. A directory that cannot be listed is logged with the folder id, the path
   and the error, and answers 409.
-- **What the tree offers.** Dot-names, symlinks and Windows junctions
-  (`DirEntry.is_junction`, Python 3.12+) are skipped, and non-directories too.
+- **What the tree offers.** Dot-names, symlinks and Windows junctions (told by
+  their reparse tag, so on Python 3.11 too) are skipped, and non-directories too.
   A bind mount is a plain directory to every API here and is offered, as the
   scanner walks it: it is the owner's own mount inside their own folder. Names sort case-insensitively. A `<stem>_samples` directory is
   hidden when a `present` model file directly in the same directory has the stem

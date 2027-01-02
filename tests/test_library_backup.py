@@ -395,6 +395,23 @@ class TestConsistencyAndSafety:
 
         assert not destination.exists()
 
+    def test_a_junction_in_the_library_is_refused(
+        self, registry, library, tmp_path, as_junction
+    ):
+        """A junction is refused like a symlink: the walk would archive the
+        folder it points at as part of the library."""
+        album = os.path.join(library.path, "album")
+        os.makedirs(album)
+        with open(os.path.join(album, "theirs.png"), "wb") as handle:
+            handle.write(b"not the library's")
+        as_junction(album)
+        destination = tmp_path / "junction-payload.tar.zst"
+
+        with pytest.raises(BackupError, match="symlinked library payload"):
+            create_backup(library, str(destination), registry.hub_path)
+
+        assert not destination.exists()
+
     def test_the_archived_database_is_readable_and_complete(
         self, registry, library, tmp_path
     ):

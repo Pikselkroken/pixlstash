@@ -6312,6 +6312,23 @@ def test_clearing_refuses_what_is_not_a_run(shelf_env, import_folders, run_trash
     assert _trash_run(shelf_env, import_folders, "Clementine").status_code == 200
 
 
+def test_clearing_refuses_a_junction_as_it_refuses_a_link(
+    shelf_env, import_folders, run_trash, as_junction
+):
+    """A junction is refused like the symlinks above: the trash would take
+    the folder it points at, not the entry the card was drawn from."""
+    mirror = import_folders.output_root / "Mirror"
+    mirror.mkdir()
+    _write_run_adapter(mirror / "Mirror.safetensors", b"m")
+    as_junction(mirror)
+
+    r = _trash_run(shelf_env, import_folders, "Mirror")
+    assert r.status_code == 409, r.text
+    assert (mirror / "Mirror.safetensors").exists()
+    assert list(run_trash.iterdir()) == []
+    assert _trash_run(shelf_env, import_folders, "Clementine").status_code == 200
+
+
 def test_clearing_refuses_a_run_a_job_still_writes_into(
     shelf_env, import_folders, run_trash
 ):
@@ -10430,6 +10447,53 @@ def test_a_symlinked_previews_directory_is_left_alone(
     assert (real_files / "alice_samples").is_symlink(), "the link itself was removed"
 
 
+def test_a_junction_previews_directory_is_left_alone(
+    shelf_env, real_files, fake_trash, as_junction
+):
+    """A junction is left alone like the symlink above, rather than handing
+    it to the trash or rmtree."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    samples = real_files / "alice_samples"
+    samples.mkdir()
+    (samples / "1712345678901__000000500_0.jpg").write_bytes(b"\xff\xd8\xff")
+    as_junction(samples)
+
+    r = _delete(shelf_env, [alice])
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"] == [alice]
+    assert (samples / "1712345678901__000000500_0.jpg").exists(), (
+        "the removal went through the junction"
+    )
+
+
+def test_a_previews_directory_that_cannot_be_inspected_does_not_fail_the_deletion(
+    shelf_env, real_files, fake_trash, monkeypatch
+):
+    """The link test reads ``lstat``; a previews directory that is gone or
+    unreadable by then leaves it in place and the deletion still completes."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    samples = real_files / "alice_samples"
+    samples.mkdir()
+    (samples / "1712345678901__000000500_0.jpg").write_bytes(b"\xff\xd8\xff")
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(samples):
+            raise FileNotFoundError(path)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    r = _delete(shelf_env, [alice])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["deleted"] == [alice], (
+        "an unreadable previews directory failed the delete"
+    )
+    assert body["refused"] == []
+    assert samples.is_dir()
+
+
 def test_previews_that_will_not_delete_do_not_fail_the_deletion(
     shelf_env, real_files, fake_trash, monkeypatch
 ):
@@ -12331,6 +12395,20 @@ def test_dot_dirs_symlinks_and_files_are_not_offered(shelf_env, tmp_path):
     assert [entry["name"] for entry in body["dirs"]] == ["real", "style"]
 
 
+def test_a_junction_is_not_offered(shelf_env, tmp_path, as_junction):
+    """A junction is skipped like the symlinks above; a plain folder beside it
+    is still offered."""
+    root = tmp_path / "loras"
+    (root / "style").mkdir(parents=True)
+    (root / "mirror").mkdir()
+    as_junction(root / "mirror")
+    _seeded_folder_at(shelf_env.server, str(root))
+    _set_copies(shelf_env, 1, [("style/a.safetensors", 4)])
+
+    body = _listing(shelf_env).json()
+    assert [entry["name"] for entry in body["dirs"]] == ["style"]
+
+
 def test_a_samples_directory_is_hidden_beside_its_model_and_shown_without_one(
     shelf_env, tmp_path
 ):
@@ -13216,6 +13294,22 @@ def test_a_folder_removal_through_a_link_is_refused(shelf_env, old_folder, tmp_p
         pytest.skip(f"cannot make a directory symlink here: {exc}")
     via_link = shelf_env.owner.post(_REMOVE, json={"path": "link", "dry_run": True})
     assert via_link.status_code == 400, via_link.text
+
+
+def test_a_folder_removal_through_a_junction_is_refused(
+    shelf_env, old_folder, as_junction
+):
+    """A junction is refused like the link above, even one that points inside
+    the folder; the plain folder beside it can still be removed."""
+    (old_folder / "mirror").mkdir()
+    (old_folder / "mirror" / "theirs.txt").write_bytes(b"t")
+    as_junction(old_folder / "mirror")
+
+    via_junction = shelf_env.owner.post(
+        _REMOVE, json={"path": "mirror", "dry_run": True}
+    )
+    assert via_junction.status_code == 400, via_junction.text
+    assert _plan_removal(shelf_env)["files"]
 
 
 def test_a_folder_removal_is_refused_where_a_folder_move_is(shelf_env, old_folder):

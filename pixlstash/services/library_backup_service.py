@@ -48,6 +48,7 @@ from pixlstash.utils.media_files import (
     is_cached_render,
     is_supported_media_file,
 )
+from pixlstash.utils.path_utils import is_junction
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
@@ -316,7 +317,7 @@ def _validate_regular_directory(path: str, *, label: str) -> None:
         info = os.lstat(path)
     except OSError as exc:
         raise BackupError(f"Could not inspect {label} {path}: {exc}") from exc
-    if stat.S_ISLNK(info.st_mode):
+    if stat.S_ISLNK(info.st_mode) or is_junction(path):
         raise BackupError(f"Refusing symlinked {label} {path}.")
     if not stat.S_ISDIR(info.st_mode):
         raise BackupError(f"Refusing non-directory {label} {path}.")

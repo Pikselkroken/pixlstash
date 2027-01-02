@@ -1116,7 +1116,17 @@ def _remove_samples(model_path: str, *, permanent: bool) -> bool:
     directory = samples_relpath(model_path)
     if not os.path.isdir(directory):
         return False
-    if os.path.islink(directory):
+    try:
+        linked = _is_link(directory)
+    except OSError as exc:
+        logger.warning(
+            "Could not read %s to decide whether it is a link: %s. Leaving it "
+            "in place, which is the answer that cannot destroy anything.",
+            directory,
+            exc,
+        )
+        return False
+    if linked:
         # ``isdir`` follows the link, so without this the removal is decided by
         # which branch runs: ``rmtree`` happens to refuse a symlinked root and
         # ``send2trash`` happens to move the link and spare its target. Neither

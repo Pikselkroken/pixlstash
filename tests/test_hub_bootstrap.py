@@ -2251,6 +2251,59 @@ class TestPortableIdentityScrub:
         live.close()
         assert outside.read_bytes() == original
 
+    def test_an_archive_behind_a_junction_is_refused(self, tmp_path, as_junction):
+        """A junction in the registered path is refused like a symlink: the
+        rewrite would land in the folder it points at."""
+        from pixlstash.services.portable_identity import (
+            PortableIdentityScrubError,
+            sanitize_historical_snapshots,
+        )
+
+        root = tmp_path / "library"
+        held = root / "snapshots" / "held"
+        held.mkdir(parents=True)
+        archive = held / "archive.sqlite"
+        _make_portable_identity_db(archive, "JUNCTION-ARCHIVE").close()
+        original = archive.read_bytes()
+        as_junction(held)
+        live = sqlite3.connect(root / "vault.db")
+        live.execute(
+            "CREATE TABLE snapshot (id INTEGER PRIMARY KEY, relative_path TEXT, "
+            "byte_size INTEGER)"
+        )
+        live.execute(
+            "INSERT INTO snapshot VALUES (1, ?, 0)",
+            (os.path.join("snapshots", "held", "archive.sqlite"),),
+        )
+        live.commit()
+
+        with pytest.raises(PortableIdentityScrubError, match="symlink"):
+            sanitize_historical_snapshots(live, str(root))
+        live.close()
+        assert archive.read_bytes() == original
+
+    def test_stale_scrub_cleanup_does_not_go_through_a_junction(
+        self, tmp_path, as_junction
+    ):
+        """A leftover scrub folder is removed; one reached through a junction
+        is not, since it is outside the library."""
+        from pixlstash.services.portable_identity import sanitize_historical_snapshots
+
+        root = tmp_path / "library"
+        snapshots = root / "snapshots"
+        gone = snapshots / ".pixlstash_identity_scrub_gone"
+        gone.mkdir(parents=True)
+        kept = snapshots / "elsewhere" / ".pixlstash_identity_scrub_kept"
+        kept.mkdir(parents=True)
+        (kept / "notes.txt").write_text("not the library's")
+        as_junction(snapshots / "elsewhere")
+        live = sqlite3.connect(root / "vault.db")
+
+        sanitize_historical_snapshots(live, str(root))
+        live.close()
+        assert not gone.exists()
+        assert (kept / "notes.txt").read_text() == "not the library's"
+
     def test_corrupt_recompression_preserves_original_archive(
         self, tmp_path, monkeypatch
     ):

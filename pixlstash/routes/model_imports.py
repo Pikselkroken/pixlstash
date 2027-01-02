@@ -64,7 +64,7 @@ from pixlstash.utils.training_run_folder import (
     read_run,
 )
 from pixlstash.utils.known_base_models import training_base_tile
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import is_junction, resolve_path_within
 from pixlstash.utils.system_utils import TRASH_NAME
 
 logger = get_logger(__name__)
@@ -503,7 +503,7 @@ def create_router(server) -> APIRouter:
                 status_code=400,
                 detail=f"{run_name!r} is not a run inside that folder.",
             ) from exc
-        if os.path.islink(joined):
+        if os.path.islink(joined) or (os.path.lexists(joined) and is_junction(joined)):
             # The trash would take the link and the listing reads its target:
             # what the card showed is not what would go.
             raise HTTPException(

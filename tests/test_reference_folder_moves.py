@@ -1074,6 +1074,21 @@ def test_a_dangling_folder_link_keeps_its_pictures(server, tmp_path):
     ) == [os.path.join("ext", "away.png"), "kept.png"]
 
 
+def test_a_junction_in_a_reference_folder_is_not_walked(server, tmp_path, as_junction):
+    """A junction is passed over like a folder symlink, which os.walk does not
+    descend: a picture behind it is not indexed as the folder's own."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _make_image(os.path.join(folder_dir, "mirror", "theirs.png"), (10, 20, 30))
+    as_junction(os.path.join(folder_dir, "mirror"))
+    _run_scan(server, folder_id, folder_dir)
+
+    assert [
+        os.path.relpath(p.file_path, folder_dir) for p in _pictures(server, folder_dir)
+    ] == ["kept.png"]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     """A named pipe named like a picture is not read: opening one waits for a

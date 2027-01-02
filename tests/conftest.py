@@ -18,6 +18,7 @@ import traceback
 import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pixlstash
@@ -31,6 +32,7 @@ from pixlstash.server import Server, _log_install_detection_once
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.path_utils import JUNCTION_TAG
 from tests.process_teardown import exit_if_enabled, remember_session
 
 # pytest appends the phase it is in to PYTEST_CURRENT_TEST.
@@ -493,6 +495,38 @@ def patch_runtime(monkeypatch):
         monkeypatch.setattr(startup_checks, "_ort_mod", ort_mod)
 
     return apply
+
+
+@pytest.fixture
+def as_junction(monkeypatch):
+    """Make ``os.lstat`` report a directory as a Windows junction.
+
+    No junction can be made off Windows, and on Windows ``islink``,
+    ``is_symlink`` and ``S_ISLNK`` are all False for one while ``os.walk``
+    and ``realpath`` go through it. Call the returned function with a real
+    directory: its ``lstat`` then carries the mount-point reparse tag that
+    ``path_utils.is_junction`` reads, and everything else still sees the
+    directory it is.
+    """
+    junctions: set[str] = set()
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) not in junctions:
+            return info
+        fields = {
+            name: getattr(info, name) for name in dir(info) if name.startswith("st_")
+        }
+        return SimpleNamespace(**{**fields, "st_reparse_tag": JUNCTION_TAG})
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    def mark(path):
+        junctions.add(os.fspath(path))
+        junctions.add(os.path.realpath(path))
+
+    return mark
 
 
 @pytest.fixture(autouse=True, scope="session")

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.path_utils import is_junction
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
@@ -455,7 +456,7 @@ def _registered_snapshot_path(
             raise PortableIdentityScrubError(
                 f"Registered snapshot is missing at {current}: {exc}"
             ) from exc
-        if stat.S_ISLNK(info.st_mode):
+        if stat.S_ISLNK(info.st_mode) or is_junction(current):
             raise PortableIdentityScrubError(
                 f"Registered snapshot path contains a symlink: {current}"
             )
@@ -480,7 +481,7 @@ def _cleanup_stale_snapshot_scrubs(vault_root: str) -> None:
         for name in list(subdirs):
             candidate = os.path.join(directory, name)
             info = os.lstat(candidate)
-            if stat.S_ISLNK(info.st_mode):
+            if stat.S_ISLNK(info.st_mode) or is_junction(candidate):
                 subdirs.remove(name)
                 if name.startswith(_SCRUB_PREFIX):
                     raise PortableIdentityScrubError(

@@ -81,7 +81,7 @@ from pixlstash.services.layout_move_service import (
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
-from pixlstash.utils.path_utils import open_resolved, path_is_within
+from pixlstash.utils.path_utils import is_junction, open_resolved, path_is_within
 from pixlstash.utils.reference_folder_validator import (
     folder_unreadable,
     open_reference_picture,
@@ -480,9 +480,12 @@ class ReferenceFolderScanTask(BaseTask):
                 ):
                     unscanned_roots.append(full)
                     continue
-                if os.path.islink(full):
+                if os.path.islink(full) or (
+                    os.path.lexists(full) and is_junction(full)
+                ):
                     # os.walk does not descend a directory symlink, so nothing
-                    # under it was looked at either.
+                    # under it was looked at either; it does descend a Windows
+                    # junction, which this prune stops.
                     unscanned_roots.append(full)
                     continue
                 if not self._is_root and os.path.ismount(full):
