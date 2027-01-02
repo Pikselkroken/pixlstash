@@ -384,6 +384,67 @@ class TestCatchingUpADormantLibrary:
         )
 
 
+def _scored_picture(server, file_path: str) -> int:
+    from pixlstash.db_models import Picture
+
+    def _add(session: Session):
+        picture = Picture(file_path=file_path, smart_score=2.7)
+        session.add(picture)
+        session.commit()
+        session.refresh(picture)
+        return picture.id
+
+    return server.vault.db.run_task(_add)
+
+
+def _smart_score(server, picture_id: int):
+    from pixlstash.db_models import Picture
+
+    return server.vault.db.run_immediate_read_task(
+        lambda session: session.get(Picture, picture_id).smart_score
+    )
+
+
+def _weigh_blurry(client, weight: int) -> None:
+    response = client.patch(
+        f"{API}/users/me/config",
+        json={"smart_score_penalised_tags": {"blurry": weight}},
+    )
+    assert response.status_code == 200, response.text
+
+
+class TestAChangeMadeWhileOpen:
+    """The PATCH repairs the open library at once, so its next open owes nothing."""
+
+    def test_the_next_open_keeps_scores_the_change_cannot_move(self, server):
+        client = _owner(server)
+        _weigh_blurry(client, 2)
+        # Line the fingerprint up with those weights, as opening the library does.
+        server.reconcile_library_settings(server.vault)
+        untouched = _scored_picture(server, "/tmp/while-open.png")
+
+        _weigh_blurry(client, 4)
+        server.reconcile_library_settings(server.vault)
+
+        assert _smart_score(server, untouched) == pytest.approx(2.7)
+
+    def test_a_repair_already_owed_is_still_made_at_the_next_open(self, server):
+        """A fingerprint of other weights is a debt the PATCH must not forgive."""
+        client = _owner(server)
+        _weigh_blurry(client, 2)
+        library = server.library_registry.active_library()
+        # The library last recorded weights the owner has since left behind.
+        library_settings_service.reconcile_settings_fingerprint(
+            server.vault.db, library.settings_salt, {"blurry": 5}
+        )
+        stale = _scored_picture(server, "/tmp/owed.png")
+
+        _weigh_blurry(client, 4)
+        server.reconcile_library_settings(server.vault)
+
+        assert _smart_score(server, stale) is None
+
+
 class TestRequestBody:
     """A config PATCH body that is not a JSON object answers 422."""
 

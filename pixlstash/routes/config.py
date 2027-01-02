@@ -11,7 +11,7 @@ from PIL import Image
 
 from pixlstash.auth import is_local_or_tailscale_ip
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, User
+from pixlstash.db_models import LibrarySettings, Picture, User
 from pixlstash.hub.workflows import (
     forget_model_ghosts,
     model_ghost_names,
@@ -819,13 +819,17 @@ def create_router(server) -> APIRouter:
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             if not would_update:
-                return set()
+                return set(), old_penalised_tags, old_penalised_tags
+            new_penalised_tags = _resolved_penalised_tags(
+                probe.smart_score_penalised_tags
+            )
             # Diff the *resolved* weight tables, not the raw JSON strings: a
             # reordered or reformatted payload with identical weights must not
             # trigger a re-score.
-            return changed_penalised_tags(
+            return (
+                changed_penalised_tags(old_penalised_tags, new_penalised_tags),
                 old_penalised_tags,
-                _resolved_penalised_tags(probe.smart_score_penalised_tags),
+                new_penalised_tags,
             )
 
         def update_user(session: Session, user_id: int):
@@ -882,7 +886,9 @@ def create_router(server) -> APIRouter:
             )
             return user, updated, install_id_turned_on
 
-        changed_tags = server.hub_engine.run_immediate_read_task(preview_patch, user_id)
+        changed_tags, old_penalised_tags, new_penalised_tags = (
+            server.hub_engine.run_immediate_read_task(preview_patch, user_id)
+        )
 
         # ``similarity_character`` belongs to the active library, not to the
         # user: it is a row id in that vault's character table, so the same
@@ -912,13 +918,29 @@ def create_router(server) -> APIRouter:
         # a recompute is owed, and a stale smart score is a plausible number, so
         # nothing would ever notice.
         if changed_tags:
-            server.vault.db.run_task(
-                lambda session: (
-                    record_pending_invalidation(session, changed_tags),
-                    session.commit(),
-                ),
-                priority=DBPriority.IMMEDIATE,
+            salt = server.library_registry.active_library().settings_salt
+            old_fingerprint = library_settings_service.compute_settings_fingerprint(
+                salt, old_penalised_tags
             )
+            new_fingerprint = library_settings_service.compute_settings_fingerprint(
+                salt, new_penalised_tags
+            )
+
+            def record(session: Session):
+                record_pending_invalidation(session, changed_tags)
+                # The record repairs this library, so its fingerprint moves with
+                # it, or the next open reads the old one as a change made while
+                # closed and clears every smart score. Only a fingerprint of the
+                # old weights moves; any other is a repair that open still owes.
+                # If the hub write below fails, that open clears every score:
+                # work, and nothing else.
+                settings = session.exec(select(LibrarySettings)).one()
+                if settings.settings_fingerprint == old_fingerprint:
+                    settings.settings_fingerprint = new_fingerprint
+                    session.add(settings)
+                session.commit()
+
+            server.vault.db.run_task(record, priority=DBPriority.IMMEDIATE)
 
         # The hub owns the user row. The five library-scoped fields (§5) still
         # ride along here rather than in the vault's library_settings row; see
