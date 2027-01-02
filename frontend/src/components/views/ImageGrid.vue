@@ -1489,6 +1489,7 @@ import {
   downloadExport,
   listPicturesByIds,
   rotatePictures,
+  MAX_SEARCH_RESULTS,
 } from "../../api/pictures";
 import {
   getStack,
@@ -5594,7 +5595,14 @@ const searchStatus = computed(() => {
   const scope = selectionStore.isAllPicturesActive
     ? ""
     : ` in ${props.activeCategoryLabel}`;
-  const noun = searchStore.textMatchesOnly ? "matches in text" : "matches";
+  const cached = textSearchResults.value;
+  // A full answer may have left matches out, so the pill says it is cut.
+  const cut =
+    query && cached?.query === query && cached.rows.length >= MAX_SEARCH_RESULTS
+      ? ` (first ${MAX_SEARCH_RESULTS.toLocaleString()} only)`
+      : "";
+  const noun =
+    (searchStore.textMatchesOnly ? "matches in text" : "matches") + cut;
   if (total === 0) {
     return { count: null, label: `No ${noun}${forQuery}${scope}` };
   }
@@ -10551,6 +10559,11 @@ async function exportCurrentViewToZip(options = {}) {
   if (options.includeStackMembers === true) {
     extraParams.append("include_stack_members", "true");
   }
+  // A search view holds the search's first MAX_SEARCH_RESULTS matches, so its
+  // export takes no more.
+  if (new URLSearchParams(selection.query).has("query")) {
+    extraParams.append("limit", String(MAX_SEARCH_RESULTS));
+  }
   if (resolution) {
     extraParams.append("resolution", resolution);
   }
@@ -10742,6 +10755,9 @@ async function exportCurrentViewToFolder(options = {}) {
   }
   if (options.includeStackMembers === true) {
     extraParams.append("include_stack_members", "true");
+  }
+  if (new URLSearchParams(selection.query).has("query")) {
+    extraParams.append("limit", String(MAX_SEARCH_RESULTS));
   }
   if (resolution) {
     extraParams.append("resolution", resolution);

@@ -249,6 +249,20 @@ describe("the search pill when the search itself failed", () => {
       label: 'No matches for "lion"',
     });
   });
+
+  it.each([
+    [10000, `matches (first ${(10000).toLocaleString()} only)`],
+    [9999, "matches"],
+  ])("says so when %i matches are all a search sends", async (count, noun) => {
+    const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1 }));
+    answerSearch(() => Promise.resolve({ data: rows }));
+    const wrapper = await settleSearch();
+
+    expect(wrapper.vm.searchStatus).toEqual({
+      count,
+      label: `${noun} for "lion"`,
+    });
+  });
 });
 
 describe("once the fetch has answered with nothing", () => {

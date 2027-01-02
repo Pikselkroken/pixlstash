@@ -1017,6 +1017,7 @@ class ExportUtils:
                     server,
                     request,
                     query,
+                    limit=background_data["limit"],
                     threshold=threshold,
                     unassigned_by=request.query_params.get("unassigned_by"),
                     only_deleted=only_deleted,
