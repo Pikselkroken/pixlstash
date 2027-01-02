@@ -3155,7 +3155,7 @@ def _mark_shelf_copies(groups: list[RunGroup], hub) -> None:
     """Mark ``on_shelf`` each missing model PixlStash's shelf has a copy of.
 
     Present only when true, like ``downloadable``: the shelf has it, but this
-    run cannot load it from there (ComfyUI on another computer, two shelf
+    run cannot load it from there (ComfyUI in Docker on this computer, two shelf
     files of that name). Without it the file is in neither PixlStash nor
     ComfyUI, and the Run popup says so. A model a loader names by digest is
     looked up by its digest; any other by name among shelf files of its

@@ -296,6 +296,18 @@ export async function getFaceClusters(id, threshold, centre = null, seeds = []) 
 }
 
 /**
+ * Link a picture set as who a person is; the reference then follows the set.
+ * @param {number|string} id
+ * @param {number|null} setId - `null` makes the references automatic.
+ * @returns {Promise<Object>} `{set_id}`.
+ */
+export async function setReferenceSet(id, setId) {
+  return unwrap(
+    apiClient.put(charactersUrl(`/${id}/reference-set`), { set_id: setId }),
+  );
+}
+
+/**
  * Store the pictures picked as who a person is; `[]` clears it.
  * @param {number|string} id
  * @param {number[]} pictureIds

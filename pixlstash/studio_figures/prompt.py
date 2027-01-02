@@ -37,8 +37,9 @@ BACKGROUND = (
     "exactly as they are in <Picture 1>."
 )
 # The face edit's words: <Picture 1> is the close crop of the render, <Picture
-# 2> the person's own head picture. Then the sentence added for a person who
-# does not wear glasses, so the edit does not keep a pair the render drew.
+# 2> the person's own head picture. Then the sentence added for a person whose
+# head picture shows no glasses, so the edit does not keep a pair the render
+# drew. It takes away a pair the head picture shows, so it is never a guess.
 FACE_EDIT = (
     "Give the person in <Picture 1> the face of the person in <Picture 2>. "
     "Keep the turn of the head, where the eyes look, the light and the "
@@ -188,8 +189,13 @@ def wears_glasses(person: Person) -> bool:
     return "glasses" in words or "spectacles" in words
 
 
-def face_edit_words(person: Person) -> str:
-    return FACE_EDIT if wears_glasses(person) else FACE_EDIT + NO_GLASSES
+def face_edit_words(person: Person, pictured_glasses: bool | None) -> str:
+    """The face edit's words. *pictured_glasses*: whether the head picture the
+    edit is given shows glasses, None when that is not known. Only a picture
+    seen without them, of a person whose words name none, says "no glasses"."""
+    if pictured_glasses is False and not wears_glasses(person):
+        return FACE_EDIT + NO_GLASSES
+    return FACE_EDIT
 
 
 def wears_headwear(person: Person) -> bool:
