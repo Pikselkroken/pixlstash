@@ -68,6 +68,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_count,
     open_search_image,
     open_picture_for,
+    picture_path_for,
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
@@ -1553,14 +1554,15 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 18: a transparent picture is laid over white. (16 is the 16-bit
-            # grey fix's, #3924, and 17 the CMYK fix's, #4252; 14 took a share
-            # link's crop only from a picture whose links stay inside the
-            # library; 12 cut a photo stored on its side as shown; 11 made the
-            # automatic crop the best-ranked picture's face; 10 tightened it to
-            # the detector's face box; 9 made it WebP; 8 added
+            # 20: the crop records the file it was cut from and that file's
+            # modification time. (18 laid a transparent picture over white; 16
+            # is the 16-bit grey fix's, #3924, and 17 the CMYK fix's, #4252; 14
+            # took a share link's crop only from a picture whose links stay
+            # inside the library; 12 cut a photo stored on its side as shown; 11
+            # made the automatic crop the best-ranked picture's face; 10
+            # tightened it to the detector's face box; 9 made it WebP; 8 added
             # ``pinned_picture_id``.)
-            thumbnail_cache_version = 18
+            thumbnail_cache_version = 20
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1643,6 +1645,12 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "r", encoding="utf-8") as handle:
                         meta = json.load(handle)
+                    cropped = server.vault.db.run_immediate_read_task(
+                        Picture.find,
+                        id=meta.get("cropped_picture_id"),
+                        select_fields=["file_path"],
+                        include_deleted=True,
+                    )
                     # The crop can come from a fallback picture rather than
                     # ``picture_id``, so a link also needs it still in its grant.
                     if (
@@ -1653,6 +1661,20 @@ def create_router(server) -> APIRouter:
                         and (
                             scope_allowed is None
                             or meta.get("cropped_picture_id") in scope_allowed
+                        )
+                        # The recorded file is the one that picture still lives
+                        # at (a layout move repoints the row); a rotate rewrites
+                        # it in place, and one that cannot be reached (an
+                        # offline drive) keeps the crop.
+                        and cropped
+                        and picture_path_for(
+                            server.vault, request, cropped[0].file_path
+                        )
+                        == meta["crop_path"]
+                        and (
+                            not os.path.exists(meta["crop_path"])
+                            or os.stat(meta["crop_path"]).st_mtime_ns
+                            == meta["crop_mtime_ns"]
                         )
                     ):
                         return conditional_file_response(
@@ -1766,6 +1788,7 @@ def create_router(server) -> APIRouter:
                 with open_picture_for(
                     server.vault, request, picture_path
                 ) as picture_file:
+                    crop_mtime_ns = os.fstat(picture_file.fileno()).st_mtime_ns
                     if VideoUtils.is_video_file(picture_path):
                         frame_bgr = VideoUtils.read_first_video_frame_bgr(
                             picture_path, picture_file
@@ -1824,6 +1847,10 @@ def create_router(server) -> APIRouter:
                         meta_payload = dict(best_picture)
                         meta_payload["cropped_picture_id"] = best_pic.id
                         meta_payload["version"] = thumbnail_cache_version
+                        meta_payload["crop_path"] = picture_path_for(
+                            server.vault, request, picture_path
+                        )
+                        meta_payload["crop_mtime_ns"] = crop_mtime_ns
                         json.dump(meta_payload, handle)
                 except Exception as exc:
                     logger.debug(

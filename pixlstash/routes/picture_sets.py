@@ -51,7 +51,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.routes._helpers import open_picture_for
+from pixlstash.routes._helpers import open_picture_for, picture_path_for
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
@@ -1190,10 +1190,11 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 24: a transparent picture is laid over white. (22 is the 16-bit grey
-        # fix's, #3924, and 23 the CMYK fix's, #4252; 20 left a picture whose
-        # links lead outside the library out of a share link's collage.)
-        thumbnail_cache_version = 24
+        # 25: the collage records its members' files and their modification
+        # times. (24 laid a transparent picture over white; 22 is the 16-bit
+        # grey fix's, #3924, and 23 the CMYK fix's, #4252; 20 left a picture
+        # whose links lead outside the library out of a share link's collage.)
+        thumbnail_cache_version = 25
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1250,19 +1251,6 @@ def create_router(server) -> APIRouter:
         if not top_ids:
             raise HTTPException(status_code=404, detail="No pictures found for set")
 
-        if os.path.exists(cache_path) and os.path.exists(meta_path):
-            try:
-                with open(meta_path, "r", encoding="utf-8") as handle:
-                    meta = json.load(handle)
-                if (
-                    meta.get("version") == thumbnail_cache_version
-                    and meta.get("picture_ids") == top_ids
-                    and meta.get("hidden_key") == hidden_key
-                ):
-                    return conditional_file_response(request, cache_path)
-            except Exception as exc:
-                logger.debug("Failed to read picture set thumbnail cache: %s", exc)
-
         def fetch_picture_paths(session: Session, picture_ids: list[int]):
             rows = session.exec(
                 select(Picture.id, Picture.file_path).where(Picture.id.in_(picture_ids))
@@ -1272,6 +1260,36 @@ def create_router(server) -> APIRouter:
         path_map = server.vault.db.run_immediate_read_task(
             fetch_picture_paths, picture_ids=top_ids
         )
+        resolved_paths = {
+            picture_id: picture_path_for(server.vault, request, file_path)
+            for picture_id, file_path in path_map.items()
+            if file_path
+        }
+
+        if os.path.exists(cache_path) and os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as handle:
+                    meta = json.load(handle)
+                if (
+                    meta.get("version") == thumbnail_cache_version
+                    and meta.get("picture_ids") == top_ids
+                    and meta.get("hidden_key") == hidden_key
+                    # A recorded file is one a member still lives at (a layout
+                    # move repoints the row); a rotate rewrites it in place, and
+                    # one that cannot be reached (an offline drive) keeps the cover.
+                    and all(
+                        path in resolved_paths.values()
+                        and (
+                            not os.path.exists(path)
+                            or os.stat(path).st_mtime_ns == mtime_ns
+                        )
+                        for path, mtime_ns in meta["sources"]
+                    )
+                ):
+                    return conditional_file_response(request, cache_path)
+            except Exception as exc:
+                logger.debug("Failed to read picture set thumbnail cache: %s", exc)
+
         # 256, not the 64 this fan was authored at: consumers outside the app
         # render it far larger than the in-app card. Every pixel constant below
         # is written as a multiple of `scale`, so the composite is *rendered*
@@ -1315,10 +1333,13 @@ def create_router(server) -> APIRouter:
             return card
 
         cards = []
+        sources = []
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             try:
                 with open_picture_for(server.vault, request, file_path) as picture_file:
+                    mtime_ns = os.fstat(picture_file.fileno()).st_mtime_ns
+                    sources.append((resolved_paths.get(picture_id), mtime_ns))
                     img = opaque_rgb(
                         exif_transposed(Image.open(picture_file)), source=file_path
                     )
@@ -1413,6 +1434,7 @@ def create_router(server) -> APIRouter:
                             "version": thumbnail_cache_version,
                             "picture_ids": top_ids,
                             "hidden_key": hidden_key,
+                            "sources": sources,
                         },
                         handle,
                     )
