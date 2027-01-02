@@ -1,5 +1,4 @@
 import ast
-import asyncio
 import json
 import os
 import random as _random
@@ -59,6 +58,7 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
 )
 from pixlstash.services.layout_move_service import rename_entity_folders
+from pixlstash.services.search_query_service import face_compare_worker
 from pixlstash.services.set_lock_service import enforce_set_not_locked
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
@@ -2173,7 +2173,7 @@ def create_router(server) -> APIRouter:
         ),
         response_model=list[CharacterLikenessResultResponse],
     )
-    async def search_by_character_likeness(
+    def search_by_character_likeness(
         request: Request,
         files: List[UploadFile] = File(
             ...,
@@ -2244,7 +2244,7 @@ def create_router(server) -> APIRouter:
                 )
 
             raw_bytes = check_search_upload_bytes(
-                await file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+                file.file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
             )
             if not raw_bytes:
                 raise HTTPException(
@@ -2269,11 +2269,8 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=503, detail="Task runner not available.")
 
         detection_task = FaceDetectionTask(engine, bgr_images)
-        loop = asyncio.get_event_loop()
         try:
-            all_face_results = await loop.run_in_executor(
-                None, task_runner.submit_and_wait, detection_task, 60.0
-            )
+            all_face_results = task_runner.submit_and_wait(detection_task, 60.0)
         except TimeoutError as exc:
             logger.error(
                 "characters/likeness-search: face detection timed out: %s", exc
@@ -2324,26 +2321,25 @@ def create_router(server) -> APIRouter:
                 detail="No face detected in any of the uploaded images.",
             )
 
-        # ── Fetch candidate character embeddings from DB ──────────────────
-        candidates = _fetch_character_candidate_embeddings(server, scope_allowed)
-        if not candidates:
-            return []
-
-        # ── Compute per-character, per-query similarity ───────────────────
-        char_ids = [cid for cid, _ in candidates]
-        char_ref_embs = [refs for _, refs in candidates]
-
-        # scores_matrix shape: (Q, N_chars)
-        scores_matrix = np.array(
-            [
+        def score_candidates() -> tuple[list[int], np.ndarray]:
+            # ── Fetch candidate character embeddings from DB ──────────────
+            candidates = _fetch_character_candidate_embeddings(server, scope_allowed)
+            # ── Compute per-character, per-query similarity ───────────────
+            # scores matrix shape: (Q, N_chars)
+            return [cid for cid, _ in candidates], np.array(
                 [
-                    _compute_character_query_likeness(q_emb, refs)
-                    for refs in char_ref_embs
-                ]
-                for q_emb in query_embeddings
-            ],
-            dtype=np.float32,
-        )
+                    [
+                        _compute_character_query_likeness(q_emb, refs)
+                        for _, refs in candidates
+                    ]
+                    for q_emb in query_embeddings
+                ],
+                dtype=np.float32,
+            )
+
+        char_ids, scores_matrix = face_compare_worker.submit(score_candidates).result()
+        if not char_ids:
+            return []
 
         # Combine across queries → (N_chars,)
         combined = combine_likeness_scores(scores_matrix, combine)

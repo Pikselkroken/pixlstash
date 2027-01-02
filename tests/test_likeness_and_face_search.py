@@ -2,6 +2,9 @@ import asyncio
 import json
 import tempfile
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -17,6 +20,8 @@ from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
 from pixlstash.db_models.tag import Tag
+from pixlstash.routes import characters as characters_routes
+from pixlstash.routes.pictures import _face_search as _face_search_module
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
 from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
@@ -1696,6 +1701,42 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     assert rows[0]["likeness"] == pytest.approx(1.0, abs=1e-3), rows[0]
 
 
+@pytest.mark.parametrize(
+    "path,form",
+    [
+        ("/pictures/face-search", None),
+        ("/pictures/score_character_likeness", {"reference_character_id": "1"}),
+        ("/characters/likeness-search", None),
+    ],
+)
+def test_face_detection_searches_run_off_the_event_loop(
+    set_env, monkeypatch, path, form
+):
+    """These handlers read the vault (token scope, reference faces, candidates)
+    around their face detection. As plain ``def`` handlers they run on a
+    threadpool worker, so a read waiting on the vault never stalls the loop.
+
+    The upload is not an image, so each request ends at decoding it, inside the
+    handler and before any model is needed.
+    """
+    client, _server, _ids, _sets = set_env
+    real_open = Image.open
+    on_loop = []
+
+    def spy_open(*args, **kwargs):
+        on_loop.append(_on_event_loop())
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", spy_open)
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        data=form,
+        files=[("files", ("q.png", b"x", "image/png"))],
+    )
+    assert resp.status_code == 400, resp.text
+    assert on_loop and not any(on_loop), f"{path} ran on the event loop"
+
+
 # ---------------------------------------------------------------------------
 # Upload caps on the READ-reachable similarity routes (DC-1)
 # ---------------------------------------------------------------------------
@@ -2325,6 +2366,77 @@ def test_person_search_finds_a_person_whose_faces_record_no_pack(
     assert r.status_code == 200, r.text
     found = {row["character_id"]: round(row["likeness"], 1) for row in r.json()}
     assert found.get(person) == 1.0
+
+
+@pytest.mark.parametrize(
+    "path,load,score",
+    [
+        (
+            "/pictures/face-search",
+            (search_query_service, "fetch_face_candidates"),
+            (_face_search_module, "_score_best_faces"),
+        ),
+        (
+            "/characters/likeness-search",
+            (characters_routes, "_fetch_character_candidate_embeddings"),
+            (characters_routes, "_compute_character_query_likeness"),
+        ),
+    ],
+)
+def test_searches_by_face_compare_the_stored_faces_one_search_at_a_time(
+    pack_env, legacy_person, monkeypatch, path, load, score
+):
+    """Each search loads every stored face it may compare with. Searches sent
+    together take turns until they have compared them, or each holds its own
+    copy of the faces in memory."""
+    client, server, _ids, _person = pack_env
+    face = SimpleNamespace(
+        bbox=[0, 0, 10, 10], embedding=np.asarray(_E5, dtype=np.float32)
+    )
+    monkeypatch.setattr(
+        server.vault._task_runner,
+        "submit_and_wait",
+        lambda task, _timeout: [[face] for _ in task._bgr_images],
+    )
+    real_load, real_score = getattr(*load), getattr(*score)
+    threads = set()
+    lock = threading.Lock()
+    loading = 0
+    most = 0
+
+    def slow_load(*args, **kwargs):
+        nonlocal loading, most
+        threads.add(threading.get_ident())
+        with lock:
+            loading += 1
+            most = max(most, loading)
+        try:
+            time.sleep(0.1)
+            return real_load(*args, **kwargs)
+        finally:
+            with lock:
+                loading -= 1
+
+    def spy_score(*args, **kwargs):
+        threads.add(threading.get_ident())
+        return real_score(*args, **kwargs)
+
+    monkeypatch.setattr(*load, slow_load)
+    monkeypatch.setattr(*score, spy_score)
+    upload = random_png(9)
+
+    def search(_n):
+        return client.post(
+            f"{API_PREFIX}{path}", files=[("files", ("q.png", upload, "image/png"))]
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(pool.map(search, range(4)))
+
+    assert [r.status_code for r in answers] == [200] * 4, answers[0].text
+    assert answers[0].json() and all(r.json() == answers[0].json() for r in answers)
+    assert most == 1, f"{most} searches loaded the stored faces side by side"
+    assert len(threads) == 1, "a search compared the faces after its turn"
 
 
 def test_faces_with_no_pack_do_not_stand_in_for_faces_of_another_pack(

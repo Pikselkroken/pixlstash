@@ -25,6 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.db_models import (
     Character,
@@ -155,6 +156,8 @@ def register_routes(router, server):
     copy_jobs: dict[tuple[str, int], _CopyJob] = {}
     # Makes "is one running? if not, start one" one step for concurrent POSTs.
     copy_jobs_lock = threading.Lock()
+    # Makes "is this cached file still old? then remove it" one step.
+    stale_removal_lock = threading.Lock()
 
     def clear_thumbnail_runtime_cache() -> None:
         # Keyed by picture id, and ids are reused across libraries.
@@ -237,23 +240,51 @@ def register_routes(router, server):
         back the pre-rotate bitmap, which is why a rotate used to paint the wrong
         way round and only correct itself on a second refresh.
 
+        Looks at both files, so the async routes call it on a worker thread.
+
         Args:
             picture_id: The picture, for the log.
             source_path: Where its original is read, from :func:`picture_file_path`.
             thumb_path: The cached bitmap.
 
         Returns:
-            Whether the thumbnail was stale (and has now been discarded).
+            Whether the cached file must not be served: it was stale and is now
+            discarded, or another request discarded it first.
         """
         # A picture whose folder is not here keeps its bitmap, unasked.
         if server.vault.in_missing_reference_folder(source_path) or not (
             os.path.exists(source_path)
         ):
             return False
+
+        def source_is_newer() -> bool:
+            return os.path.getmtime(source_path) > os.path.getmtime(thumb_path)
+
         try:
-            if os.path.getmtime(source_path) <= os.path.getmtime(thumb_path):
+            if not source_is_newer():
                 return False
+            # Two requests can find the same old file. The second look keeps the
+            # slower one from removing the new file the faster one made.
+            with stale_removal_lock:
+                if not source_is_newer():
+                    return False
+                logger.debug(
+                    "Thumbnail stale (source newer): id=%s source=%s",
+                    picture_id,
+                    source_path,
+                )
+                try:
+                    os.remove(thumb_path)
+                except OSError as exc:
+                    logger.warning(
+                        "Failed to remove stale thumbnail %s: %s", thumb_path, exc
+                    )
+                return True
         except OSError as exc:
+            if not os.path.exists(thumb_path):
+                # A concurrent check for the same picture removed it after the
+                # caller found it.
+                return True
             logger.debug(
                 "Could not compare thumbnail mtime for id=%s (%s); serving the "
                 "cached bitmap",
@@ -261,14 +292,6 @@ def register_routes(router, server):
                 exc,
             )
             return False
-        logger.debug(
-            "Thumbnail stale (source newer): id=%s source=%s", picture_id, source_path
-        )
-        try:
-            os.remove(thumb_path)
-        except OSError as exc:
-            logger.warning("Failed to remove stale thumbnail %s: %s", thumb_path, exc)
-        return True
 
     @router.get(
         "/pictures/thumbnails/{id}.webp",
@@ -282,7 +305,7 @@ def register_routes(router, server):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
 
-        file_path, source_path = picture_file_path(id, request)
+        file_path, source_path = await run_in_threadpool(picture_file_path, id, request)
 
         # Where the bitmap belongs, kept for the in-lock re-check below: a
         # concurrent request that generated it while this one waited writes
@@ -292,7 +315,9 @@ def register_routes(router, server):
         thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
         existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
         if existing:
-            if not discard_stale_thumbnail(id, source_path, existing):
+            if not await run_in_threadpool(
+                discard_stale_thumbnail, id, source_path, existing
+            ):
                 elapsed_ms = (
                     datetime.now(timezone.utc) - started_at
                 ).total_seconds() * 1000.0
@@ -313,7 +338,9 @@ def register_routes(router, server):
             if thumb_path and os.path.exists(thumb_path):
                 # Re-check staleness inside the lock: another request may have
                 # regenerated it while this one waited.
-                if not discard_stale_thumbnail(id, source_path, thumb_path):
+                if not await run_in_threadpool(
+                    discard_stale_thumbnail, id, source_path, thumb_path
+                ):
                     elapsed_ms = (
                         datetime.now(timezone.utc) - started_at
                     ).total_seconds() * 1000.0
@@ -440,7 +467,7 @@ def register_routes(router, server):
     async def get_storyboard(request: Request, id: int):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path, source_path = video_file_path(id, request)
+        file_path, source_path = await run_in_threadpool(video_file_path, id, request)
         cached = ImageUtils.derived_media_path(
             vault.image_root, file_path, "storyboard"
         )
@@ -452,7 +479,7 @@ def register_routes(router, server):
                 and not discard_stale_thumbnail(id, source_path, cached)
             )
 
-        if fresh_cache():
+        if await run_in_threadpool(fresh_cache):
             return FileResponse(
                 cached, media_type="image/webp", headers=_THUMBNAIL_CACHE_HEADERS
             )
@@ -460,7 +487,7 @@ def register_routes(router, server):
         lock = generation_lock(storyboard_generation_locks, id)
         async with lock:
             # Another request may have made it while this one waited.
-            if fresh_cache():
+            if await run_in_threadpool(fresh_cache):
                 return FileResponse(
                     cached, media_type="image/webp", headers=_THUMBNAIL_CACHE_HEADERS
                 )
@@ -516,7 +543,7 @@ def register_routes(router, server):
             )
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
-        file_path, source_path = video_file_path(id, request)
+        file_path, source_path = await run_in_threadpool(video_file_path, id, request)
         cached = ImageUtils.derived_media_path(vault.image_root, file_path, "waveform")
 
         def read_cached() -> Optional[dict]:
@@ -535,12 +562,12 @@ def register_routes(router, server):
                 )
                 return None
 
-        body = read_cached()
+        body = await run_in_threadpool(read_cached)
         if body is not None:
             return body
         lock = generation_lock(waveform_generation_locks, id)
         async with lock:
-            body = read_cached()
+            body = await run_in_threadpool(read_cached)
             if body is not None:
                 return body
 
