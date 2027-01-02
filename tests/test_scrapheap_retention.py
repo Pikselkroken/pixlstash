@@ -2593,6 +2593,24 @@ def test_startup_cleanup_keeps_a_picture_on_an_empty_mount_point(server, tmp_pat
     assert _get_picture(server, pic_id) is not None
 
 
+def test_a_picture_moved_to_icloud_is_not_a_deleted_one(server, tmp_path):
+    """iCloud Drive leaves a hidden ``.a.png.icloud`` where it took ``a.png``
+    off the disk. Neither the purge nor the start-up cleanup may read that as a
+    deletion, or record the file as removed."""
+    folder = tmp_path / "icloud"
+    pic_id, path = _make_reference_picture(
+        server, str(folder), "a.png", allow_delete=True
+    )
+    os.remove(path)
+    (folder / ".a.png.icloud").write_bytes(b"bplist00")
+
+    assert _purge(server, pic_id)["purged"] == 0
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, pic_id) is not None
+    assert _ledger_flags_for(server, path) == []
+
+
 def _picture_on_a_mounted_drive(server, tmp_path, monkeypatch):
     """A reference folder with a drive mounted at its ``archive`` subfolder.
 

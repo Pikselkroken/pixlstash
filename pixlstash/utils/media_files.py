@@ -180,6 +180,18 @@ def has_hidden_component(path: str, root: str) -> bool:
     return any(is_hidden_entry(part) for part in relative.split(os.sep))
 
 
+def has_icloud_placeholder(path: str) -> bool:
+    """True when iCloud Drive holds the file at *path* and left a placeholder.
+
+    Up to macOS 13, iCloud Drive frees space by removing ``a.png`` from the disk
+    and leaving a small hidden file ``.a.png.icloud`` beside it. The picture is
+    still in iCloud and comes back when it is opened, so its absence is no
+    deletion.
+    """
+    folder, name = os.path.split(path)
+    return os.path.isfile(os.path.join(folder, f".{name}.icloud"))
+
+
 def is_supported_media_file(name_or_path: str) -> bool:
     """True when *name_or_path* names an image or video PixlStash can index.
 

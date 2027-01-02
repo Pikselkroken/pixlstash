@@ -430,6 +430,31 @@ def test_a_file_deleted_from_the_root_drops_its_row(server):
     assert os.path.isfile(keeper)
 
 
+def test_a_picture_moved_to_icloud_keeps_its_row(server):
+    """Up to macOS 13, iCloud Drive frees space by replacing ``a.png`` with a
+    hidden ``.a.png.icloud``. Wrong if the scan removes the picture with its
+    tags, or adds it as a new one when the file is back."""
+    folder = os.path.join(server.vault.image_root, "icloud")
+    path = _make_image(os.path.join(folder, "a.png"), (14, 5, 6))
+    _make_image(os.path.join(folder, "keep.png"), (17, 7, 7))
+    _run_root_scan(server)
+    [picture] = _managed(server, "icloud/a.png")
+    _tag(server, picture.id, "beach")
+
+    offline = os.path.join(server.vault.image_root, os.pardir, "a-offline.png")
+    placeholder = os.path.join(folder, ".a.png.icloud")
+    os.rename(path, offline)
+    with open(placeholder, "wb") as fh:
+        fh.write(b"bplist00")
+    assert _run_root_scan(server)["removed_count"] == 0
+
+    os.remove(placeholder)
+    os.rename(offline, path)
+    _run_root_scan(server)
+    assert [p.id for p in _managed(server, "icloud/a.png")] == [picture.id]
+    assert "beach" in _tags(server, picture.id)
+
+
 def test_a_deletion_keeps_a_picture_renamed_to_its_render_name(server):
     """A file at a deleted picture's render name may be another picture,
     renamed there in the same pass."""

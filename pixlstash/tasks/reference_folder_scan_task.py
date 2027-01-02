@@ -65,6 +65,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_E
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import (
     has_hidden_component,
+    has_icloud_placeholder,
     in_library_data_folder,
     is_cached_render,
     is_hidden_entry,
@@ -677,6 +678,16 @@ class ReferenceFolderScanTask(BaseTask):
                 len(unlisted_kept),
             )
             removed_paths -= unlisted_kept
+        in_icloud = {p for p in removed_paths if has_icloud_placeholder(p)}
+        if in_icloud:
+            logger.info(
+                "Reference folder %s: %d indexed pictures are in iCloud and not "
+                "on this computer, so their records are kept rather than "
+                "removed.",
+                self._folder_path,
+                len(in_icloud),
+            )
+            removed_paths -= in_icloud
         if removed_paths and unscanned_roots:
             # A path under a subtree this walk did not enter was not looked
             # for, so its absence from disk_paths says nothing about whether
