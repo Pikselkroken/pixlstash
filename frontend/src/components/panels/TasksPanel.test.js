@@ -1382,6 +1382,33 @@ describe("the GPU queue in the task manager", () => {
     expect(tagRow.find(".visually-hidden").text()).toBe(", 2.0/s · 8 to go");
   });
 
+  it("names a running task by its kind, in the fold and in its tooltip", () => {
+    // A task's lease is labelled with its class name. The anomaly region task
+    // has no worker of its own, so its lease is a line of its own.
+    const tasksStore = setGpu(
+      gpuAnswer({
+        leases: [
+          gpuLease({ id: "a", label: "TagTask", worker_type: "TagTask", on_cpu: true }),
+          gpuLease({ id: "b", label: "AnomalyRegionTask", worker_type: "AnomalyRegionTask", held_mb: 800 }),
+        ],
+      }),
+    );
+    tasksStore.workerSnapshots = {
+      TagTask: { label: "pictures_tagged", current: 1, total: 9, running: true, active: true },
+    };
+    localStorage.setItem("pixlstash:tasks:pixlstash-fold", "1");
+    const wrapper = mount(TasksPanel, globalOpts);
+    const fold = wrapper.find('[data-testid="tm-pixlstash"]');
+    const rows = fold.findAll('[data-testid="tm-pixl-child"]');
+    expect(rows.map((row) => row.find(".tm-child-name").text())).toEqual([
+      "Tags 1 / 9",
+      "Anomaly Region",
+    ]);
+    expect(fold.find("tooltip-stub").attributes("text")).toBe(
+      "2 tasks, 0.8 GB of VRAM. Tags on the CPU",
+    );
+  });
+
   it("shows no figure by a task that reports no count", () => {
     // The file cleanup has nothing of its own to count and reports 0 of 0.
     const tasksStore = setGpu(gpuAnswer({ leases: [] }));

@@ -1179,7 +1179,7 @@ async function cancelWait(entry) {
 }
 
 function childLabel(child) {
-  return child.stopped && child.workerKey
+  return child.workerKey
     ? tmFallbackWorkerLabel(child.workerKey)
     : child.label;
 }
@@ -1236,7 +1236,7 @@ function childTip(child) {
 function foldTip(entry) {
   const unusual = entry.children
     .filter((child) => child.stopped || child.onCpu)
-    .map((child) => `${childLabel(child)} ${child.stopped ? "stopped" : "on the CPU"}`);
+    .map((child) => `${childName(child)} ${child.stopped ? "stopped" : "on the CPU"}`);
   return [
     `${entry.count} ${entry.count === 1 ? "task" : "tasks"}, ${formatGb(entry.mb)} of VRAM`,
     ...unusual,
