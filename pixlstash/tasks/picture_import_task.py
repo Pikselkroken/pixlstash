@@ -14,6 +14,7 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -84,8 +85,11 @@ class PictureImportTask(BaseTask):
     Live progress is exposed via ``_total_count`` / ``_processed_count`` and read
     by ``Vault._build_worker_progress_snapshot`` so the import surfaces as a task
     row in the frontend task manager, mirroring the detection / watch-folder
-    workers. Completion is announced by ``Vault._on_task_completed`` (a
-    ``CHANGED_PICTURES`` + ``PICTURE_IMPORTED`` broadcast).
+    workers. Each saved batch is announced with ``CHANGED_PICTURES`` as it
+    lands, so the grid shows it while the import runs. Completion is announced
+    by ``Vault._on_task_completed`` (a ``CHANGED_PICTURES`` +
+    ``PICTURE_IMPORTED`` broadcast naming every picture; the grid skips those
+    it already shows).
 
     Attributes:
         _vault: The ``Vault``; restoring a Scrapheap match records an undoable
@@ -616,6 +620,15 @@ class PictureImportTask(BaseTask):
             self._apply_project(ids)
             self._apply_set(ids)
             self._apply_character(ids)
+            self._vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": ids,
+                    "source": "ui" if self._origin_client_id else "external",
+                    "origin_client_id": self._origin_client_id,
+                    "change_kind": "added",
+                },
+            )
         return ids
 
     def _apply_project(self, imported_ids: list[int]) -> None:

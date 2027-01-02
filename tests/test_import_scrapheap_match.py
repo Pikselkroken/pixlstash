@@ -41,6 +41,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.database import _compute_picture_metadata_hash
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
@@ -1261,7 +1262,8 @@ def test_adopted_row_that_already_has_its_captions_is_rehashed(
 
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
     """Rows are saved while the import runs, so none waits out the scan's
-    settle window; the last partial batch is saved too."""
+    settle window; the last partial batch is saved too. Each saved batch is
+    announced, so the grid shows it before the import ends."""
     srv, client = owner_server
     monkeypatch.setattr(picture_import_task, "_INSERT_BATCH", 2)
     real = import_dedup_service.insert_or_adopt_in_session
@@ -1272,6 +1274,19 @@ def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
         return real(session, pictures)
 
     monkeypatch.setattr(import_dedup_service, "insert_or_adopt_in_session", counting)
+    announced: list[int] = []
+    real_notify = srv.vault.notify
+
+    def capture(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and data.get("change_kind") == "added"
+        ):
+            announced.append(len(data["picture_ids"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(srv.vault, "notify", capture)
 
     files = [(f"{i}.png", _png_bytes(color=(i, 2 * i, 3 * i))) for i in range(1, 6)]
     status = _staging_import(client, files)
@@ -1279,6 +1294,8 @@ def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
     assert status["imported_count"] == 5, status
     assert batch_sizes == [2, 2, 1], batch_sizes
     assert len(_picture_ids(srv)) == 5
+    # One announcement per saved batch, then the completion's for all five.
+    assert announced == [2, 2, 1, 5], announced
 
 
 # ---------------------------------------------------------------------------
