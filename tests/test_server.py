@@ -2594,7 +2594,7 @@ def test_semantic_search(server, client, request):
         )
 
     # Replace embedding futures: the originals may have resolved before
-    # character association (and clear_field) ran, so they could be stale.
+    # character association (which clears the embedding) ran, so they could be stale.
     # We need fresh futures that will only resolve after the re-embedding.
     embeddings_futures = [
         server.vault.get_worker_future(

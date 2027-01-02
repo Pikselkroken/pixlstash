@@ -393,6 +393,89 @@ def test_face_character_assignment_changes_hash(server):
     )
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "a face is named",
+        "a named face is deleted",
+        "a named face is copied",
+        "the person is deleted",
+        "a removal is undone",
+    ],
+)
+def test_a_change_of_people_clears_text_embedding(server, client, change):
+    """Search finds a person's pictures by name only through the text embedding,
+    so every way a face gains or loses a person must clear it."""
+    pic = _add_picture(server)
+    stored = b"\x03" * 16
+
+    def _seed(session):
+        person = Character(name="Alice")
+        session.add(person)
+        session.commit()
+        session.add(
+            Face(
+                picture_id=pic.id,
+                face_index=0,
+                bbox=[0, 0, 10, 10],
+                character_id=None if change == "a face is named" else person.id,
+            )
+        )
+        session.commit()
+        return person.id
+
+    def _change_face(session, act):
+        act(session, session.exec(select(Face)).one())
+        session.commit()
+
+    def _embedding():
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id).text_embedding
+        )
+
+    person_id = server.vault.db.run_task(_seed)
+    faces_url = f"{API}/characters/{person_id}/faces"
+    if change == "a removal is undone":
+        resp = client.request("DELETE", faces_url, json={"picture_ids": [pic.id]})
+        assert resp.status_code == 200, resp.text
+
+    def _embed(session):
+        session.get(Picture, pic.id).text_embedding = stored
+        session.commit()
+
+    server.vault.db.run_task(_embed)
+    server.vault.db.run_task(
+        _change_face, lambda _s, face: setattr(face, "bbox", [0, 0, 20, 20])
+    )
+    assert _embedding() == stored, "a moved box names nobody new"
+
+    if change == "a face is named":
+        server.vault.db.run_task(
+            _change_face, lambda _s, face: setattr(face, "character_id", person_id)
+        )
+    elif change == "a named face is deleted":
+        server.vault.db.run_task(_change_face, lambda s, face: s.delete(face))
+    elif change == "a named face is copied":
+        server.vault.db.run_task(
+            _change_face,
+            lambda s, _face: s.add(
+                Face(
+                    picture_id=pic.id,
+                    face_index=1,
+                    bbox=[30, 0, 40, 10],
+                    character_id=person_id,
+                )
+            ),
+        )
+    elif change == "the person is deleted":
+        resp = client.delete(f"{API}/characters/{person_id}")
+        assert resp.status_code == 200, resp.text
+    else:
+        resp = client.post(f"{API}/operations/undo", json={})
+        assert resp.status_code == 200, resp.text
+    assert _embedding() is None, change
+
+
 # ---------------------------------------------------------------------------
 # Which Picture columns the hash covers
 # ---------------------------------------------------------------------------

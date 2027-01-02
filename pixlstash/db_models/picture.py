@@ -1623,15 +1623,6 @@ class Picture(LibraryScoped, table=True):
         return d
 
     @classmethod
-    def clear_field(cls, session, picture_ids, field_name: str):
-        pictures = cls.find(session=session, id=picture_ids, select_fields=[field_name])
-        for pic in pictures:
-            if hasattr(pic, field_name):
-                setattr(pic, field_name, None)
-        session.add_all(pictures)
-        session.commit()
-
-    @classmethod
     def find_unassigned(
         cls,
         session,

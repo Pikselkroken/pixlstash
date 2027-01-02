@@ -565,11 +565,6 @@ def create_router(server) -> APIRouter:
                 "already_assigned_ids": existing_face_ids,
                 **outcome,
             }
-        server.vault.db.run_task(
-            Picture.clear_field,
-            [face["picture_id"] for face in faces],
-            "text_embedding",
-        )
         for face in faces:
             if face["character_id"] != character_id:
                 raise HTTPException(
@@ -662,9 +657,6 @@ def create_router(server) -> APIRouter:
             )
         )
 
-        server.vault.db.run_task(
-            Picture.clear_field, unassigned_picture_ids, "text_embedding"
-        )
         server.vault.notify(
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )

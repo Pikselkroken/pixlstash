@@ -485,46 +485,58 @@ def _after_flush_layout_marker(session, flush_context) -> None:
                 session.expire(cached, ["layout_check_due_at"])
 
 
-def _before_flush_face_box_tracker(session, flush_context, instances) -> None:
-    """Record pictures whose face boxes changed, so their smart score is redone.
+def _before_flush_face_tracker(session, flush_context, instances) -> None:
+    """Record pictures whose face boxes or people changed, for the reset below.
 
     The smart score's resolution term reads the main face's box
-    (``scoring.smart_score.fetch_main_face_mpx``), and faces are written by face
-    extraction, the model refresh, the face routes and a restore. A sentinel
-    (no box) changes nothing the scorer reads, so it does not count.
+    (``scoring.smart_score.fetch_main_face_mpx``), and the text embedding names
+    the people on the faces (``Picture.text_embedding_data``). Faces are written
+    by face extraction, the model refresh, the face and person routes, undo and
+    redo, ComfyUI runs, folder moves and a restore. A sentinel (no box, no
+    person) changes nothing either of them reads, so it does not count.
     """
-    dirty_pids: set = session.info.setdefault("_face_box_dirty_pids", set())
+    box_pids: set = session.info.setdefault("_face_box_dirty_pids", set())
+    person_pids: set = session.info.setdefault("_face_person_dirty_pids", set())
     dirty = session.dirty  # rebuilt on every access; once per flush, not per row
     for obj in itertools.chain(session.new, dirty, session.deleted):
         if not isinstance(obj, Face) or obj.picture_id is None:
             continue
         if obj in dirty:
-            changed = _attribute_changed(obj, "bbox_")
+            box_changed = _attribute_changed(obj, "bbox_")
+            person_changed = _attribute_changed(obj, "character_id")
         else:
-            changed = obj.bbox_ is not None
-        if changed:
-            dirty_pids.add(obj.picture_id)
+            box_changed = obj.bbox_ is not None
+            person_changed = obj.character_id is not None
+        if box_changed:
+            box_pids.add(obj.picture_id)
+        if person_changed:
+            person_pids.add(obj.picture_id)
 
 
-def _after_flush_smart_score_reset(session, flush_context) -> None:
-    """NULL the tracked pictures' smart score in the same txn; the finder redoes it."""
-    dirty_pids: set = session.info.pop("_face_box_dirty_pids", set())
-    if not dirty_pids:
-        return
-    with session.no_autoflush:
-        # Core UPDATE, as in the hooks above, so the flush cycle is not re-entered.
-        table = Picture.__table__
-        for chunk in chunked(sorted(dirty_pids)):
-            session.execute(
-                sa_update(table)
-                .where(table.c.id.in_(chunk))
-                .where(table.c.smart_score.is_not(None))
-                .values(smart_score=None)
-            )
-        for pid in dirty_pids:
-            cached = session.identity_map.get(identity_key(Picture, pid))
-            if cached is not None:
-                session.expire(cached, ["smart_score"])
+def _after_flush_face_resets(session, flush_context) -> None:
+    """NULL what the tracked faces fed, in the same txn; the finders redo it."""
+    for key, name in (
+        ("_face_box_dirty_pids", "smart_score"),
+        ("_face_person_dirty_pids", "text_embedding"),
+    ):
+        dirty_pids: set = session.info.pop(key, set())
+        if not dirty_pids:
+            continue
+        column = Picture.__table__.c[name]
+        with session.no_autoflush:
+            # Core UPDATE, as in the hooks above, so the flush cycle is not
+            # re-entered.
+            for chunk in chunked(sorted(dirty_pids)):
+                session.execute(
+                    sa_update(Picture.__table__)
+                    .where(Picture.__table__.c.id.in_(chunk))
+                    .where(column.is_not(None))
+                    .values({name: None})
+                )
+            for pid in dirty_pids:
+                cached = session.identity_map.get(identity_key(Picture, pid))
+                if cached is not None:
+                    session.expire(cached, [name])
 
 
 def _before_flush_text_embedding_reset(session, flush_context, instances) -> None:
@@ -545,20 +557,20 @@ def _attach_session_hooks(session: Session) -> None:
     """Attach per-session before_flush / after_flush event listeners.
 
     Three pairs: the metadata-hash hooks, the v1.11 layout tracker, and the
-    face-box tracker, plus the text-embedding reset. The writer thread runs
+    face tracker, plus the text-embedding reset. The writer thread runs
     every task inside a session with these listeners, so any picture mutation
     (or tag/face mutation that affects a picture) refreshes the
     ``metadata_hash`` column in the same transaction, any change to a picture's
     project / set / person membership stamps it as owing a layout check, any
     change to its face boxes clears its smart score, and any change to its
-    description clears its text embedding.
+    description or to the people on its faces clears its text embedding.
     """
     event.listen(session, "before_flush", _before_flush_hash_tracker)
     event.listen(session, "after_flush", _after_flush_hash_updater)
     event.listen(session, "before_flush", _before_flush_layout_tracker)
     event.listen(session, "after_flush", _after_flush_layout_marker)
-    event.listen(session, "before_flush", _before_flush_face_box_tracker)
-    event.listen(session, "after_flush", _after_flush_smart_score_reset)
+    event.listen(session, "before_flush", _before_flush_face_tracker)
+    event.listen(session, "after_flush", _after_flush_face_resets)
     event.listen(session, "before_flush", _before_flush_text_embedding_reset)
 
 
