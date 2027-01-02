@@ -1,0 +1,1 @@
+- Photos with a second image inside that are already in your library are now marked as JPEG. Those that were skipped are searched for faces and text once.
