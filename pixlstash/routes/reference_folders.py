@@ -68,6 +68,8 @@ from pixlstash.utils.caption_file_utils import (
     suffixes_collide,
     write_sidecar,
     writeback_path,
+    xmp_is_ambiguous,
+    xmp_sidecars,
 )
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.host_path_utils import is_absolute_host_path, normalize_host_path
@@ -728,6 +730,26 @@ def create_router(server) -> APIRouter:
                 source,
             )
         raise OSError(f"Could not remove {source} once it was copied.")
+
+    def _sidecars(record: dict) -> list[tuple]:
+        """``(field, path, suffix)`` for each file that moves along with the
+        picture in *record*. No row names an XMP file, so its field is ``None``."""
+        recorded = {key: record.get(key) for key in ("tags_file", "description_file")}
+        others = [
+            (None, path)
+            for path in record["xmp_files"]
+            if path not in recorded.values()
+        ]
+        found = []
+        for key, sidecar in [*recorded.items(), *others]:
+            if not sidecar or not os.path.isfile(sidecar):
+                continue
+            if not _is_within_path(sidecar, record["source_folder"]):
+                continue
+            suffix = _sidecar_suffix_for_move(record["source_path"], sidecar)
+            if suffix:
+                found.append((key, sidecar, suffix))
+        return found
 
     def _move_to_free_name(
         source_path: str,
@@ -1715,6 +1737,11 @@ def create_router(server) -> APIRouter:
 
         moved: list[dict] = []
         rollback_moves: list[tuple[str, str]] = []
+        xmp_moves: list[tuple[str, str, str]] = []
+        # Before the first picture leaves: its namesake may move with it.
+        listed: dict = {}
+        for record in records:
+            record["xmp_files"] = xmp_sidecars(record["source_path"], listed)
         opened: dict[int, tuple[str, str]] = {}
         before: dict[str, tuple | None] = {}
 
@@ -1732,24 +1759,11 @@ def create_router(server) -> APIRouter:
         try:
             for record in records:
                 source_path = record["source_path"]
-                source_sidecars = []
-                sidecar_suffixes = []
-                for key in ("tags_file", "description_file"):
-                    sidecar = record.get(key)
-                    if not sidecar or not os.path.isfile(sidecar):
-                        continue
-                    if not _is_within_path(sidecar, record["source_folder"]):
-                        continue
-                    suffix = _sidecar_suffix_for_move(source_path, sidecar)
-                    if not suffix:
-                        continue
-                    source_sidecars.append((key, sidecar, suffix))
-                    sidecar_suffixes.append(suffix)
-
+                sidecars = _sidecars(record)
                 destination_path = _move_to_free_name(
                     source_path,
                     destination_dir,
-                    sidecar_suffixes,
+                    [suffix for _, _, suffix in sidecars],
                     before_move=partial(
                         journal_move, record["picture_id"], source_path
                     ),
@@ -1757,10 +1771,15 @@ def create_router(server) -> APIRouter:
                 rollback_moves.append((destination_path, source_path))
 
                 moved_sidecars = {}
-                for key, sidecar, suffix in source_sidecars:
+                for key, sidecar, suffix in sidecars:
                     destination_sidecar = _sidecar_sibling_path(
                         destination_path, suffix
                     )
+                    if key is None:
+                        xmp_moves.append(
+                            (destination_path, sidecar, destination_sidecar)
+                        )
+                        continue
                     unpublished = []
                     try:
                         _move_file(sidecar, destination_sidecar, unpublished)
@@ -1793,6 +1812,26 @@ def create_router(server) -> APIRouter:
                         "description_file": moved_sidecars.get("description_file"),
                     }
                 )
+
+            # Last, when every picture has its new name.
+            listed = {}
+            for picture_path, sidecar, destination_sidecar in xmp_moves:
+                if xmp_is_ambiguous(destination_sidecar, picture_path, listed):
+                    continue
+                try:
+                    _move_file(sidecar, destination_sidecar)
+                except OSError as exc:
+                    # When its name was taken it gets no other: under that one
+                    # it could be read as the XMP file of another picture.
+                    logger.warning(
+                        "Moved %s but could not carry its XMP file %s to %s (%s).",
+                        picture_path,
+                        sidecar,
+                        destination_sidecar,
+                        exc,
+                    )
+                    continue
+                rollback_moves.append((destination_sidecar, sidecar))
 
             def apply_moves(session: Session, move_records: list[dict]):
                 destination_rf = session.get(ReferenceFolder, folder_id)

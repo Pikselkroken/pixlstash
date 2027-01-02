@@ -1,0 +1,1 @@
+- XMP files that other photo programs keep beside a picture now move with it, in the library and between reference folders. Undoing a move in the library brings them back.

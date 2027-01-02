@@ -88,6 +88,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
     restore_location,
     rollback_applied_moves,
+    stored_form,
 )
 from pixlstash.services.project_membership_service import (
     picture_fallback_project_id,
@@ -182,6 +183,9 @@ FACET_ORIENTATION = "orientation"
 # every operation, so a move made by any recorded route is undoable, not only
 # the engine's own.
 FACET_LOCATION = "location"
+# The XMP files of other photo programs that a recorded move carried, as stored
+# paths (:func:`add_xmp_files`). The location's applier takes these with it.
+FACET_XMP_FILES = "xmp_files"
 
 FACETS = (
     FACET_TAGS,
@@ -200,6 +204,7 @@ FACETS = (
     FACET_DELETED,
     FACET_ORIENTATION,
     FACET_LOCATION,
+    FACET_XMP_FILES,
 )
 
 # Operation types the scrapheap lifecycle records. Named constants because the
@@ -555,6 +560,21 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
         entry[FACET_PROJECTS].sort()
 
     return state
+
+
+def add_xmp_files(before: dict[str, dict], after: dict[str, dict], moves) -> None:
+    """Add the XMP files that each of *moves* carried to both snapshots, so an
+    undo or a redo takes these with the picture and no others."""
+    for move in moves:
+        key = str(move.picture_id)
+        carried = [
+            (stored_form(source, move.root), stored_form(destination, move.root))
+            for field, source, destination in move.sidecars
+            if field is None
+        ]
+        if carried and key in before and key in after:
+            before[key][FACET_XMP_FILES] = [old for old, _ in carried]
+            after[key][FACET_XMP_FILES] = [new for _, new in carried]
 
 
 def diff_states(
@@ -2596,6 +2616,7 @@ def apply_state_in_session(
                             value,
                             image_root=image_root,
                             applied=applied,
+                            xmp_files=facets.get(FACET_XMP_FILES) or (),
                         )
                     except (OSError, ValueError) as exc:
                         logger.error(
@@ -2610,6 +2631,8 @@ def apply_state_in_session(
                     if value is not None:
                         _apply_deleted(session, picture, value)
                         wrote = True
+                elif facet == FACET_XMP_FILES:
+                    continue  # Restored with the location above.
                 else:
                     logger.warning(
                         "operation_log: unknown facet %r on picture %d was recorded "

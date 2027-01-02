@@ -340,6 +340,83 @@ def resolve_typed_sidecar(
     return None
 
 
+def _has_namesake(path: str, listed: dict) -> bool:
+    """Whether a file beside *path* has its name with another extension.
+
+    That is another picture, or the raw file it was made from. Caption files and
+    XMP files do not count. The file system is asked for each name, so one that
+    ignores case finds ``PHOTO.CR2`` beside ``photo.jpg``.
+
+    *listed* keeps the extensions found in each folder, so a folder is listed once
+    for all its pictures. The caller starts with an empty dict, and with a new one
+    when files have moved. What cannot be looked at counts as a namesake.
+    """
+    folder = os.path.dirname(path)
+    if folder not in listed:
+        try:
+            listed[folder] = {os.path.splitext(n)[1] for n in os.listdir(folder)}
+        except OSError as exc:
+            logger.warning(
+                "Could not list %s (%s); an XMP file that may be about another "
+                "file than its picture stays where it is.",
+                folder,
+                exc,
+            )
+            listed[folder] = None
+    if listed[folder] is None:
+        return True
+    stem, own = os.path.splitext(path)
+    for ext in listed[folder]:
+        if ext == own or ext.lower() in ("", ".xmp", ".txt", ".caption"):
+            continue
+        if not os.path.lexists(stem + ext):
+            continue
+        if ext.lower() != own.lower():
+            return True
+        try:
+            # ``photo.JPG`` can be ``photo.jpg`` itself.
+            if not os.path.samefile(stem + ext, path):
+                return True
+        except OSError as exc:
+            logger.warning(
+                "Could not compare %s with %s (%s); they count as two files, so "
+                "the XMP file of that name stays where it is.",
+                stem + ext,
+                path,
+                exc,
+            )
+            return True
+    return False
+
+
+def xmp_files_beside(image_path: str) -> list[str]:
+    """The XMP files that other photo programs keep for *image_path*:
+    ``photo.jpg.xmp`` and ``photo.xmp``, as far as they exist."""
+    names = (f"{image_path}.xmp", f"{os.path.splitext(image_path)[0]}.xmp")
+    return [path for path in names if os.path.isfile(path)]
+
+
+def xmp_is_ambiguous(xmp_path: str, image_path: str, listed: dict) -> bool:
+    """Whether *xmp_path*, one of the two names of :func:`xmp_files_beside`,
+    could be about another file than *image_path*.
+
+    ``photo.jpg.xmp`` never is. ``photo.xmp`` is when the picture has a namesake
+    such as ``photo.cr2``. A move asks for the old names before the first picture
+    leaves, and for the new names once every picture has landed, each time with
+    its own *listed* (see :func:`_has_namesake`).
+    """
+    return xmp_path != f"{image_path}.xmp" and _has_namesake(image_path, listed)
+
+
+def xmp_sidecars(image_path: str, listed: dict) -> list[str]:
+    """The XMP files of other photo programs that are to move with a picture."""
+    return [
+        path
+        for path in xmp_files_beside(image_path)
+        if not xmp_is_ambiguous(path, image_path, listed)
+    ]
+
+
 def is_recorded_sidecar_shape(image_path: str, path: str | None) -> bool:
     """Whether *path* is a sidecar a legitimate row could have recorded: exactly
     the image stem plus a safe suffix (#776). One rule for every recorded path,
