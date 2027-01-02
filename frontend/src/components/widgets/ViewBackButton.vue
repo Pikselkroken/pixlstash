@@ -9,6 +9,7 @@
     aria-keyshortcuts="Escape"
     :aria-label="label"
     :tooltip="tooltip"
+    :on-dark="onDark"
   >
     <span class="view-back-label">{{ label }}</span>
     <kbd class="bar-btn-kbd" aria-hidden="true">Esc</kbd>
@@ -22,6 +23,9 @@ defineProps({
   // Where the button goes, named as that view names itself.
   label: { type: String, required: true },
   tooltip: { type: String, required: true },
+  // Declared, not left to fall through: Vue takes an undeclared `on-dark` for
+  // a listener and drops it.
+  onDark: { type: Boolean, default: false },
 });
 </script>
 
