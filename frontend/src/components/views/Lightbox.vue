@@ -1290,6 +1290,7 @@
         class="lightbox-sidebar"
         label="Picture details"
         lightbox
+        flush
         :open="inspectorShown"
         :tabs="sidebarTabs"
       >
@@ -1310,6 +1311,7 @@
             :picture-id="image.id"
             :card="image"
             :image="image"
+            :reading="image.description === undefined && !descriptionUnread"
             :score="shownScore(image)"
             :readonly="!!ratingBlock(image)"
             :favouritable="!isReadOnly && favouritable"
@@ -1418,10 +1420,7 @@
                immediately, with Undo on the receipt; greyed with the reason
                when the file cannot carry a turn every viewer agrees on. -->
           <template #quick-changes>
-            <div class="lightbox-quick" data-guide="edit-picture.quick-changes">
-              <div class="section-label section-label--on-dark">
-                Quick changes
-              </div>
+            <div class="lightbox-quick">
               <div class="lightbox-quick-actions">
                 <AppButton
                   size="sm"

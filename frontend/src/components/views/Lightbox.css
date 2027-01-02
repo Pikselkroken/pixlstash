@@ -835,24 +835,12 @@
   padding: var(--kbd-pad);
 }
 
-/* The Info tab's own column. The inspector's lightbox body is a fixed-height
-   flex column, so the group is that column's one growing child, and the one
-   that scrolls. */
+/* The Info tab's own column: the picture's pane fills it and fits itself. */
 .lightbox-sidebar-group {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
   flex: 1;
   min-height: 0;
-  /* Scrolls as one column, as the grid rail does. */
-  overflow-x: hidden;
-  overflow-y: auto;
-  /* A scroller clips at its padding box, and the face crop sits in the top
-     right corner: its ring (3px, RailPicture) needs room inside the clip. The
-     margin cancels the padding, so the content does not move (a scrollbar
-     sits 4px further right, in the pane's own padding). */
-  padding: var(--space-2);
-  margin: calc(-1 * var(--space-2));
 }
 
 /* The Edit tab's Quick changes (rendered into LightboxEditPanel's slot). */
@@ -860,19 +848,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  /* The space the tab's own section labels (`.edit-sec`) take above them. */
-  padding-top: var(--space-5);
-}
-
-.lightbox-quick:first-child {
-  padding-top: 0;
 }
 
 /* Under the Edit tab, as its own foot is (LightboxEditPanel's `.edit-foot`), and one foot with it: no second rule
    where that one shows the selection's undo, and none over nothing. */
 .lightbox-skin-foot {
   flex: none;
-  padding-top: var(--space-4);
+  padding: var(--space-4);
   border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
 }
 
