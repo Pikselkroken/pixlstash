@@ -1,0 +1,1 @@
+- Fixed: after Esc clears the selection, the arrow keys go on from the same picture. Before, they jumped back to the first picture.
