@@ -48,6 +48,7 @@ from pixlstash.services.comfyui_service import (
     SAVE_NODE_CLASSES,
     pixlstash_node_refusals,
 )
+from pixlstash.services.comfyui_ui_graph import with_chosen_options
 from pixlstash.services import node_packs
 from pixlstash.services.comfy_cloud_uploads import LORA_FOLDER, running_upload
 from pixlstash.services.face_passes import EXPRESSION_INPUT_KEY, expression_input
@@ -2892,6 +2893,8 @@ def form_inputs(
         ):
             continue
         class_type = str(node.get("class_type") or "")
+        declared = (object_info or {}).get(class_type)
+        info = {class_type: with_chosen_options(declared, inputs)}
         # The core address first: it is the one that survives another topology.
         # A node sharing its label with another has no row: a write could not
         # tell them apart, so none is offered.
@@ -2918,8 +2921,8 @@ def form_inputs(
             if address in seen:
                 continue
             seen.add(address)
-            spec = find_input_spec((object_info or {}).get(class_type), name)
-            options = listed_options(object_info, class_type, name)
+            spec = find_input_spec(info[class_type], name)
+            options = listed_options(info, class_type, name)
             if options:
                 kind = "choice"
             elif spec is None:

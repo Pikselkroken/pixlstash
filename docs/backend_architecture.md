@@ -4112,6 +4112,12 @@ variant is in (`RunGroup.workflow_id`); `workflow_key` is no longer a source.
   `core:` label where it has one, which survives another topology; a slot
   label on a non-core node goes stale when the graph's topology changes, as
   any slot-label default does.
+- **A setting behind a choice is looked up through the choice.** ComfyUI's
+  newer nodes declare a list (`COMFY_DYNAMICCOMBO_V3`) whose options each bring
+  their own inputs, and the graph names those `<list>.<input>`
+  (`model.seed`, `resize_type.multiplier`). `object_info` has no entry under
+  that name, so `with_chosen_options` adds the inputs of the option the node
+  holds. The seeds a run sets and `GET …/form-inputs` both read that.
 - **Merge and split are removed.** Workflows are automatic; a wrong grouping
   is fixed in the core rule, never by moving a topology by hand.
 - **Removed:** `PUT /workflows/{key}/slots`, `PUT /workflows/{key}/lora-promotion`,
