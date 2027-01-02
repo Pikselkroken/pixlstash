@@ -426,8 +426,8 @@ def _fake_vault_for_smart_score_completion(remaining_after_batch: int):
 
         @staticmethod
         def run_immediate_read_task(fn, *args, **kwargs):
-            assert fn.__name__ == "count_remaining"
-            return remaining_after_batch
+            assert fn.__name__ == "find_pictures_missing_smart_score"
+            return [object()] if remaining_after_batch else []
 
     vault.db = _DB()
     vault.interactive_rescore_registry = InteractiveRescoreRegistry()

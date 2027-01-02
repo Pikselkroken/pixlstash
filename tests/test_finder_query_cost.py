@@ -438,6 +438,71 @@ def test_unassigned_likeness_count_and_page_cost_is_linear_in_the_candidate_list
     )
 
 
+def test_a_scored_batch_checks_for_waiting_pictures_at_a_fixed_cost(tmp_path):
+    """After each scored batch the vault asks whether any picture still waits.
+
+    The answer only decides whether the drain-time ``CHANGED_PICTURES`` goes out,
+    so walking every waiting picture after each batch made a whole-library
+    rescore quadratic. 40x the waiting pictures must cost no more work.
+    """
+    from types import SimpleNamespace
+
+    from sqlalchemy import update
+
+    from pixlstash.event_types import EventType
+    from pixlstash.tasks.base_task import TaskStatus
+
+    def add_waiting(vault, start: int, count: int) -> None:
+        _add_rows(
+            vault,
+            [
+                Picture(
+                    file_path=f"w{index}.png",
+                    format="png",
+                    deleted=False,
+                    image_embedding=np.zeros(8, dtype=np.float32).tobytes(),
+                )
+                for index in range(start, start + count)
+            ],
+        )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        events = []
+        vault.notify = lambda event_type, data=None: events.append((event_type, data))
+
+        def finish_a_batch() -> int:
+            task = SimpleNamespace(
+                type="SmartScoreTask",
+                status=TaskStatus.COMPLETED,
+                result={"changed_count": 1},
+                params={"picture_ids": [1]},
+            )
+            with _ProgressTicks(vault.db._engine, _SMART_SCORE_PROBE) as ticks:
+                vault._on_task_completed(task, None)
+            assert ticks.statements, "the batch did not check for waiting pictures"
+            return ticks.ticks
+
+        add_waiting(vault, 0, 50)
+        few = finish_a_batch()
+        add_waiting(vault, 50, 1950)
+        many = finish_a_batch()
+        assert events == [], "the drain event went out while pictures still wait"
+
+        def score_all(session: Session):
+            session.exec(update(Picture).values(smart_score=0.5))
+            session.commit()
+
+        vault.db.run_task(score_all)
+        finish_a_batch()
+        assert [
+            (event, data["picture_ids"], data["fields"]) for event, data in events
+        ] == [(EventType.CHANGED_PICTURES, [1], ["smart_score"])]
+
+    assert many <= few, (
+        f"the check walked the waiting pictures: {few} -> {many} ticks for 40x as many"
+    )
+
+
 # ── column width ────────────────────────────────────────────────────────────
 
 
