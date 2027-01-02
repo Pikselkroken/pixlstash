@@ -24,12 +24,18 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Sequence
 
-from pixlstash.hub.cli_hint import desktop_windows_command
-from pixlstash.hub.db import HubDatabase, HubPermissionError, default_hub_path
+from pixlstash.hub.cli_hint import desktop_windows_command, running_in_docker
+from pixlstash.hub.db import (
+    HubDatabase,
+    HubPermissionError,
+    default_hub_path,
+    lock_out_other_connections,
+)
 from pixlstash.hub.registry import (
     Library,
     LibraryError,
@@ -231,7 +237,8 @@ def build_parser() -> argparse.ArgumentParser:
             "library keeps its identity, so its share links and API tokens "
             "keep working; detaching and attaching at the new path would mint "
             "a new identity and leave them inert. The new folder must hold "
-            "vault.db."
+            "vault.db. The active library is refused while PixlStash is "
+            "running, because the server has it open."
         ),
     )
     relocate_parser.add_argument("library", help=LIBRARY_ARG_HELP)
@@ -254,9 +261,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Make a library the active one: the one PixlStash opens when it "
             "starts. This is the way out when the active library's folder is "
             "gone and the server will not start, so Settings cannot be "
-            "reached. Run it with PixlStash stopped; while it is running, "
-            "switch in Settings › Libraries & imports instead, which also "
-            "reloads the open windows. A library whose folder or vault.db "
+            "reached. It is refused while PixlStash is running; switch in "
+            "Settings › Libraries & imports then, which also reloads the open "
+            "windows. A library whose folder or vault.db "
             "cannot be opened is refused, so this never swaps one dead end for "
             "another. Nothing on disk changes."
         ),
@@ -925,8 +932,47 @@ def _cmd_detach(registry: LibraryRegistry, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _refused_while_running(registry: LibraryRegistry, way_out: str) -> bool:
+    """Say no, and return True, while a server has the hub open.
+
+    A running server serves the library it opened. Once the registry names
+    another folder as the active one, it answers every request with 503 until
+    it is restarted.
+
+    Args:
+        registry: The registry the command is about to change.
+        way_out: What to do instead, as whole sentences for the message.
+    """
+    try:
+        lock_out_other_connections(registry._hub.connection)
+    except sqlite3.OperationalError as exc:
+        # The low byte of an extended SQLite code is the plain one.
+        if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+            raise
+    else:
+        return False
+    print(
+        f"error: PixlStash is running ({registry.hub_path} is in use). Nothing "
+        f"was changed. {way_out}",
+        file=sys.stderr,
+    )
+    if running_in_docker():
+        # `docker exec` needs the very container that has to be stopped.
+        print(
+            "In Docker, stop the container and use a one-off one in place of "
+            "`docker exec`. With Docker Compose:  docker compose run --rm "
+            "--entrypoint pixlstash-cli pixlstash libraries ...",
+            file=sys.stderr,
+        )
+    return True
+
+
 def _cmd_relocate(registry: LibraryRegistry, args: argparse.Namespace) -> int:
     """Move a registration to a new folder, keeping its identity."""
+    if registry.get(args.library).is_active and _refused_while_running(
+        registry, "Stop PixlStash (and close the desktop app), then run this again."
+    ):
+        return EXIT_REFUSED
     library = registry.relocate(
         args.library, args.folder, require_same_library=args.same_library
     )
@@ -980,6 +1026,12 @@ def _cmd_activate(registry: LibraryRegistry, args: argparse.Namespace) -> int:
         )
         return EXIT_REFUSED
 
+    if _refused_while_running(
+        registry,
+        "Switch in Settings › Libraries & imports instead, or stop PixlStash (and "
+        "close the desktop app) and run this again.",
+    ):
+        return EXIT_REFUSED
     library = registry.set_active(library.id)
     print(f'"{library.name}" at {library.path} is now the active library.')
     print("PixlStash opens it the next time it starts.")

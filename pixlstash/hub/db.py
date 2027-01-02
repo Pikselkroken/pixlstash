@@ -233,6 +233,25 @@ def check_file_mode(path: str, *, repair: bool) -> None:
     )
 
 
+def lock_out_other_connections(conn: sqlite3.Connection) -> None:
+    """Take the hub for *conn* alone, which fails while a server has it open.
+
+    An exclusive lock is the test: every open connection to a WAL database keeps
+    a shared lock on the file, so the lock is refused while the server has the
+    hub open, even when it is idle and holds no write lock. On success *conn*
+    keeps the lock until it closes, so a server cannot start in between.
+
+    Raises:
+        sqlite3.OperationalError: Another connection has the hub open
+            (``SQLITE_BUSY``), or the lock could not be taken at all.
+    """
+    # An idle server never lets go, so there is little to wait for.
+    conn.execute("PRAGMA busy_timeout=500")
+    conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+    conn.execute("BEGIN EXCLUSIVE")
+    conn.rollback()
+
+
 def now_iso() -> str:
     """The current UTC time as the ISO string the hub stores timestamps in."""
     return datetime.now(timezone.utc).isoformat()

@@ -46,6 +46,7 @@ from typing import Optional
 import zstandard
 from tqdm import tqdm
 
+from pixlstash.hub.db import lock_out_other_connections
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
@@ -458,23 +459,18 @@ def _assert_server_not_running(hub_path: str) -> None:
 
     The restore moves ``hub.db`` and its WAL sidecar. Doing that under a live
     server hands it a database that is no longer there, and loses whatever the
-    WAL had not yet checkpointed. An exclusive lock is the test: every open
-    connection to a WAL database keeps a shared lock on the file, so the lock
-    is refused while the server has the hub open, even when it is idle and
-    holds no write lock.
+    WAL had not yet checkpointed.
     """
     if not os.path.isfile(hub_path):
         return
     try:
-        conn = sqlite3.connect(hub_path, timeout=0.5)
+        conn = sqlite3.connect(hub_path)
     except sqlite3.Error as exc:
         raise RestoreError(
             f"Could not check whether {hub_path} is in use: {exc}"
         ) from exc
     try:
-        conn.execute("PRAGMA locking_mode=EXCLUSIVE")
-        conn.execute("BEGIN EXCLUSIVE")
-        conn.rollback()
+        lock_out_other_connections(conn)
     except sqlite3.OperationalError as exc:
         raise RestoreError(
             f"{hub_path} is locked, which means PixlStash is running. Stop the "

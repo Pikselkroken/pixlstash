@@ -363,8 +363,8 @@ pixlstash-cli libraries restore /path/to/backups/monday.tar.zst /path/to/new-lib
 | `create` | Creates the folder, starts an empty library in it, and registers it. |
 | `attach` | Registers a library folder that already exists on disk. |
 | `rename` | Changes the display name. Nothing on disk moves. |
-| `relocate` | Points an existing registration at a new path, keeping its identity and share links. `--same-library` refuses a folder holding any other library. |
-| `activate` | Makes a library the one PixlStash opens next time it starts. For when the active library is missing and the server will not start; run it with PixlStash stopped. |
+| `relocate` | Points an existing registration at a new path, keeping its identity and share links. `--same-library` refuses a folder holding any other library. Moving the active library is refused while PixlStash is running. |
+| `activate` | Makes a library the one PixlStash opens next time it starts. For when the active library is missing and the server will not start. Refused while PixlStash is running: switch in Settings › Libraries & imports instead. |
 | `detach` | Forgets a library. **No files are removed and nothing inside the folder changes.** |
 | `backup` | Writes the library and the hub to a single archive. |
 | `restore` | Unpacks an archive into a **new** folder and makes it the library that opens. |
@@ -408,7 +408,10 @@ the environment PixlStash is installed into is active.
 - **Source checkout**, or an environment you have not activated:
   `python -m pixlstash.cli libraries list`
 - **Docker Compose**, for a running service (paths are inside the container):
-  `docker compose exec pixlstash pixlstash-cli libraries list`
+  `docker compose exec pixlstash pixlstash-cli libraries list`. The verbs that
+  need PixlStash stopped run in a container of their own instead:
+  `docker compose stop pixlstash`, then
+  `docker compose run --rm --entrypoint pixlstash-cli pixlstash libraries activate "Existing library"`
 - **Desktop app** (AppImage, deb, .dmg, installer): the app is its own CLI, so
   `/path/to/PixlStash.AppImage cli libraries list` works whether or not the app
   is running. On Windows that route is the bundled interpreter instead, because

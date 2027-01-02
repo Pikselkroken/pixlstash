@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from pixlstash.cli import main as cli_main
 from pixlstash.db_models import Picture
 from pixlstash.server import Server
 from pixlstash.services.library_switch_service import (
@@ -839,6 +840,67 @@ class TestSwitching:
 
         assert response.status_code == 200
         assert EventType.LIBRARY_SWITCHED not in seen
+
+
+class TestTheCommandLineBesideARunningServer:
+    """The server keeps serving the library it opened, so a verb that makes the
+    registry name another folder has to wait until PixlStash is stopped."""
+
+    @staticmethod
+    def _cli(server, *arguments: str) -> int:
+        return cli_main(["--hub", server.hub.path, "libraries", *arguments])
+
+    @staticmethod
+    def _serves(server) -> int:
+        return _owner(server).get(f"{API}/pictures").status_code
+
+    def test_activate_is_refused(self, server, spare_library, monkeypatch, capsys):
+        monkeypatch.setenv("PIXLSTASH_IN_DOCKER", "0")
+        before = server.library_registry.active_library()
+
+        assert self._cli(server, "activate", spare_library.uuid) == 1
+
+        message = capsys.readouterr().err
+        assert "PixlStash is running" in message
+        assert "Settings › Libraries & imports" in message
+        assert server.library_registry.active_library() == before
+        assert self._serves(server) == 200
+
+    def test_in_docker_the_refusal_names_a_command_that_works(
+        self, server, spare_library, monkeypatch, capsys
+    ):
+        """`docker exec` cannot be the way: it needs the server's container up."""
+        monkeypatch.setenv("PIXLSTASH_IN_DOCKER", "1")
+
+        assert self._cli(server, "activate", spare_library.uuid) == 1
+
+        assert (
+            "docker compose run --rm --entrypoint pixlstash-cli pixlstash"
+            in capsys.readouterr().err
+        )
+
+    def test_relocating_the_active_library_is_refused(self, server, tmp_path, capsys):
+        before = server.library_registry.active_library()
+        moved = _make_vault(server, tmp_path / "moved")
+
+        try:
+            assert self._cli(server, "relocate", before.uuid, str(moved)) == 1
+            assert "PixlStash is running" in capsys.readouterr().err
+            assert server.library_registry.active_library() == before
+            assert self._serves(server) == 200
+        finally:
+            # Only a failure moves it, and the rest of the module needs it back.
+            server.library_registry.relocate(before.uuid, before.path)
+
+    def test_relocating_another_library_still_works(
+        self, server, spare_library, tmp_path
+    ):
+        moved = _make_vault(server, tmp_path / "moved")
+
+        assert self._cli(server, "relocate", spare_library.uuid, str(moved)) == 0
+
+        assert server.library_registry.get(spare_library.uuid).path == str(moved)
+        assert self._serves(server) == 200
 
 
 class TestInspect:

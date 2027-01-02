@@ -3549,8 +3549,11 @@ screen (`electron/src/backend/LibraryRecovery.ts`). The ways out:
   logged, as before.
 - **Open another library**: `pixlstash-cli libraries activate <library>`, which
   refuses a detached, pending, unreachable or fingerprint-conflicted target so
-  it never swaps one dead end for another. Meant for a stopped server; while
-  one runs, the Settings switch is the one that drains and reloads.
+  it never swaps one dead end for another. Refused while a server has the hub
+  open (`lock_out_other_connections`, the check `restore` uses), and so is
+  `relocate` of the active library: the server would answer every request with
+  503 until its restart, because the registry no longer names the folder it
+  serves. The Settings switch is the one that drains and reloads.
 - **Create a new library**: `PIXLSTASH_REPLACE_LIBRARY=<uuid of the broken
   library>` on the next start, with `image_root` pointed at the new folder.
   `_replace_unavailable_library` registers that folder through
