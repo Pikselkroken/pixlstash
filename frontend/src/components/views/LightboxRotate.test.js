@@ -536,7 +536,7 @@ describe("Lightbox - the picture on screen after a rotate", () => {
     try {
       const wrapper = await openLightbox();
       expect(wrapper.find(".lightbox-img").attributes("src")).toBe(
-        "http://test/pictures/7.jpg",
+        "/api/v1/pictures/7.jpg",
       );
 
       press("]");
@@ -544,7 +544,7 @@ describe("Lightbox - the picture on screen after a rotate", () => {
       await flush();
 
       expect(wrapper.find(".lightbox-img").attributes("src")).toBe(
-        "http://test/pictures/7.jpg?v=o8",
+        "/api/v1/pictures/7.jpg?v=o8",
       );
     } finally {
       getMock.mockImplementation(defaultGetMock);
@@ -561,7 +561,7 @@ describe("Lightbox - the picture on screen after a rotate", () => {
     const wrapper = await openLightbox();
     await flush();
     expect(wrapper.find(".lightbox-img").attributes("src")).toBe(
-      "http://test/pictures/7.jpg",
+      "/api/v1/pictures/7.jpg",
     );
   });
 

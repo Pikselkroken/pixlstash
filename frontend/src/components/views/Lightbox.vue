@@ -1688,7 +1688,6 @@ import {
 import {
   isSupportedVideoFile,
   getLightboxFormat,
-  buildMediaUrl,
   MediaFormat,
   mediaMimeType,
   safeDownloadName,
@@ -1709,6 +1708,8 @@ import {
   addPictureFace,
   downloadPicture,
   rotatePictures,
+  buildMediaUrl,
+  pictureMediaUrl,
   pictureStoryboardUrl,
   pictureThumbnailUrl,
   pictureVideoCopyUrl,
@@ -2985,9 +2986,7 @@ function runLightboxPlugin() {
 
 function getFullImageUrl(targetImage = null) {
   const data = targetImage || image.value;
-  return appendShareToken(
-    buildMediaUrl({ backendUrl: backendUrl.value, image: data }),
-  );
+  return buildMediaUrl({ image: data });
 }
 
 function getLightboxImageList() {
@@ -5838,9 +5837,7 @@ const originalVideoSrc = computed(() => {
   const id = image.value?.id;
   const fmt = image.value?.format;
   if (!id || !fmt || !isSupportedVideoFile(`file.${fmt}`)) return "";
-  return appendShareToken(
-    `${backendUrl.value}/pictures/${id}.${fmt.toLowerCase()}`,
-  );
+  return pictureMediaUrl(id, fmt);
 });
 const videoSrc = computed(() =>
   originalVideoSrc.value && videoCopy.value?.state === "ready"

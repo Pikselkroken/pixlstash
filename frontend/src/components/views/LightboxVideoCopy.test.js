@@ -150,7 +150,7 @@ describe("a playable copy of a clip the browser refuses", () => {
   it("asks for one, unconfirmed, the moment the browser refuses the file", async () => {
     requestVideoCopy.mockResolvedValue(PREPARING);
     const w = await openOn(9);
-    expect(w.find("video").attributes("src")).toBe("http://test/pictures/9.mov");
+    expect(w.find("video").attributes("src")).toBe("/api/v1/pictures/9.mov");
     await refuse(w);
     expect(requestVideoCopy).toHaveBeenCalledWith(9, { confirm: false });
   });

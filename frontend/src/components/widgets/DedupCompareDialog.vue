@@ -82,9 +82,8 @@ import StackExpansionStrip from "./StackExpansionStrip.vue";
 import Tooltip from "./Tooltip.vue";
 import StackLayer from "./StackLayer.vue";
 import KeyCap from "./KeyCap.vue";
-import { pictureThumbnailUrl } from "../../api/pictures";
+import { pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
 import { listStackMembers, MAX_STACK_MEMBER_PAGE } from "../../api/dedup";
-import { API_BASE_URL } from "../../utils/apiClient";
 import {
   bestOf,
   candidateId,
@@ -492,7 +491,7 @@ function unitToggleId(unit) {
 function previewUrl(pictureId, record, version = "") {
   const format = String(record?.format || "").toLowerCase();
   if (BROWSER_IMAGE_FORMATS.has(format)) {
-    return `${API_BASE_URL}/pictures/${pictureId}.${format}`;
+    return pictureMediaUrl(pictureId, format);
   }
   return pictureThumbnailUrl(pictureId, {
     version: record?.thumbnail_version ?? version,

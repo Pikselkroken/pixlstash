@@ -834,7 +834,7 @@ import {
   patchCharacter,
 } from "../../api/characters";
 import { listAdapters } from "../../api/modelShelf";
-import { pictureThumbnailUrl } from "../../api/pictures";
+import { pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
 import {
   getRunOutcome,
   getWorkflowCard,
@@ -847,11 +847,9 @@ import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { operationById, sheetEngineKey } from "../../utils/workflowOperations";
 import { proportionsFromDescription } from "../../utils/trainingSetBuild";
-import { API_BASE_URL, appendShareToken } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
 import { runKey } from "../../utils/gpuMemory";
 import { UNCHECKED_CODES } from "../../utils/runReasons";
-import { buildMediaUrl } from "../../utils/media";
 import AppSelect from "../widgets/AppSelect.vue";
 import AppTextarea from "../widgets/AppTextarea.vue";
 import FieldLabel from "../widgets/FieldLabel.vue";
@@ -1953,9 +1951,7 @@ function onCellKey(event, sheet, index) {
 /** The sheet's own file, full size; the thumbnail until its format is known. */
 function sheetUrl(sheet) {
   if (!sheet.format) return pictureThumbnailUrl(sheet.picture_id);
-  return appendShareToken(
-    buildMediaUrl({ backendUrl: API_BASE_URL, image: { id: sheet.picture_id, format: sheet.format } }),
-  );
+  return pictureMediaUrl(sheet.picture_id, sheet.format);
 }
 
 /** The workflow list and its checks as the last full check left them, on this

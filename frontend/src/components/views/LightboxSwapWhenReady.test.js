@@ -78,9 +78,9 @@ async function finishProbes(url) {
 const shownSrc = (wrapper) =>
   wrapper.find("img.lightbox-img").attributes("src") || "";
 
-const URL_7 = "http://test/pictures/7.jpg";
-const URL_8 = "http://test/pictures/8.jpg";
-const URL_9 = "http://test/pictures/9.jpg";
+const URL_7 = "/api/v1/pictures/7.jpg";
+const URL_8 = "/api/v1/pictures/8.jpg";
+const URL_9 = "/api/v1/pictures/9.jpg";
 
 async function openOn7() {
   const wrapper = mount(Lightbox, {

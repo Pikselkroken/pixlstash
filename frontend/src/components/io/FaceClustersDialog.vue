@@ -667,14 +667,13 @@ import {
   getFaceClusters,
   setReferenceCluster,
 } from "../../api/characters";
-import { pictureThumbnailUrl } from "../../api/pictures";
+import { pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
 import { bulkAddPicturesToSet, createPictureSet } from "../../api/pictureSets";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useOperationStore } from "../../stores/useOperationStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
-import { API_BASE_URL, appendShareToken } from "../../utils/apiClient";
-import { buildMediaUrl, displayedAspectRatio } from "../../utils/media";
+import { displayedAspectRatio } from "../../utils/media";
 import { errorDetail } from "../../utils/apiError";
 import { STEP_LADDER, layoutCluster } from "../../utils/clusterLayout.js";
 import { useZoomPopout } from "../../composables/useZoomPopout.js";
@@ -1123,9 +1122,7 @@ function onRailKey(event) {
 
 function faceUrl(m) {
   if (!m.format) return pictureThumbnailUrl(m.picture_id);
-  return appendShareToken(
-    buildMediaUrl({ backendUrl: API_BASE_URL, image: { id: m.picture_id, format: m.format } }),
-  );
+  return pictureMediaUrl(m.picture_id, m.format);
 }
 
 function focusFace(rank) {

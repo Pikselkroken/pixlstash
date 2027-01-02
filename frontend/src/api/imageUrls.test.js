@@ -16,7 +16,11 @@ import { characterThumbnailUrl } from "./characters";
 import { modelIconUrl } from "./modelIcons";
 import { runSampleUrl } from "./modelImports";
 import { pictureSetThumbnailUrl } from "./pictureSets";
-import { pictureThumbnailUrl } from "./pictures";
+import {
+  buildMediaUrl,
+  pictureMediaUrl,
+  pictureThumbnailUrl,
+} from "./pictures";
 import { API_BASE_URL } from "../utils/apiClient";
 
 describe("browser-loaded URLs carry the API prefix", () => {
@@ -45,9 +49,47 @@ describe("browser-loaded URLs carry the API prefix", () => {
       pictureThumbnailUrl(7),
       "/pictures/thumbnails/7.webp",
     ],
+    ["pictureMediaUrl", pictureMediaUrl(7, "PNG"), "/pictures/7.png"],
+    [
+      "pictureMediaUrl with a version",
+      pictureMediaUrl(7, "PNG", { version: "o6" }),
+      "/pictures/7.png?v=o6",
+    ],
   ];
 
   it.each(cases)("%s", (_name, url, path) => {
     expect(url).toBe(`${API_BASE_URL}${path}`);
+  });
+});
+
+describe("buildMediaUrl", () => {
+  it("builds an extension-qualified native-media URL", () => {
+    expect(
+      buildMediaUrl({
+        image: { id: 7, format: "PNG", pixel_sha: "abc" },
+      }),
+    ).toBe(`${API_BASE_URL}/pictures/7.png`);
+  });
+
+  // The buster is the EXIF orientation, not the content hash: an in-place
+  // rotate copies every pixel through, so the hash cannot express the one edit
+  // that needs busting - and `orientation` is in the grid projection, so the
+  // lightbox and both full-image preloaders build the same URL from the same
+  // record. A picture that has never been turned keeps its bare URL.
+  it("busts the URL on the orientation, not the content hash", () => {
+    expect(
+      buildMediaUrl({
+        image: { id: 7, format: "PNG", pixel_sha: "abc", orientation: 6 },
+      }),
+    ).toBe(`${API_BASE_URL}/pictures/7.png?v=o6`);
+    expect(
+      buildMediaUrl({
+        image: { id: 7, format: "PNG", orientation: 1 },
+      }),
+    ).toBe(`${API_BASE_URL}/pictures/7.png`);
+  });
+
+  it("does not turn an id-only placeholder into a JSON endpoint media URL", () => {
+    expect(buildMediaUrl({ image: { id: 7 } })).toBe("");
   });
 });

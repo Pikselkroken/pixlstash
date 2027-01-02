@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../../api/characters", () => api);
 vi.mock("../../api/pictures", () => ({
   pictureThumbnailUrl: (id) => `/thumb/${id}.webp`,
+  pictureMediaUrl: (id, format) => `/pictures/${id}.${format}`,
 }));
 
 import FaceClustersDialog from "./FaceClustersDialog.vue";

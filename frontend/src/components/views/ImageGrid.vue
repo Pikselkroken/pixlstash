@@ -1419,7 +1419,6 @@ import {
   isSupportedVideoFile,
   isVideo,
   getPictureId,
-  buildMediaUrl,
   displayedAspectRatio,
 } from "../../utils/media.js";
 import {
@@ -1467,6 +1466,8 @@ import {
 import {
   getPictureMetadata,
   getThumbnails,
+  pictureMediaUrl,
+  buildMediaUrl,
   deletePictures,
   movePicturesToLibrary,
   setPicturesProject,
@@ -3164,14 +3165,8 @@ function getThumbnailSrc(img) {
 function getVideoThumbnailSrc(img) {
   if (!img || !isVideo(img)) return null;
   if (!img.id || !img.format) return null;
-  // Build a stable URL without the pixel_sha cache-buster so the browser treats
-  // this as the same resource as the lightbox's videoSrc (which also omits it).
-  // Using buildMediaUrl here would add ?v=pixel_sha, causing two concurrent
-  // requests to different URLs for the same file - the browser aborts one,
-  // leaving the lightbox's <video> element stuck loading.
-  return appendShareToken(
-    `${props.backendUrl}/pictures/${img.id}.${img.format.toLowerCase()}`,
-  );
+  // No version, so the tile and the lightbox's originalVideoSrc load one URL.
+  return pictureMediaUrl(img.id, img.format);
 }
 
 // ============================================================
@@ -3650,9 +3645,7 @@ function prefetchFullImage(img) {
   if (prefetchedFullImageIds.has(id) || fullImagePrefetchControllers.has(id)) {
     return;
   }
-  const url = appendShareToken(
-    buildMediaUrl({ backendUrl: props.backendUrl, image: img }),
-  );
+  const url = buildMediaUrl({ image: img });
   if (!url) return;
   const preloader = new Image();
   fullImagePrefetchControllers.set(id, preloader);

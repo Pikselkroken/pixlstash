@@ -11,6 +11,7 @@ import {
   operationBatchHeaders,
 } from "../utils/apiClient";
 import { unwrap } from "../utils/unwrap";
+import { MediaFormat, mediaVersion } from "../utils/media";
 
 /**
  * The URL a browser loads a picture's thumbnail from.
@@ -122,12 +123,44 @@ export async function requestVideoCopy(id, { confirm }) {
  *
  * @param {number|string} id
  * @param {string} format - the picture's `format`, any case.
+ * @param {Object} [options]
+ * @param {number|string} [options.version] - cache-buster, changed when the
+ *   picture is turned.
  * @returns {string}
  */
-export function pictureMediaUrl(id, format) {
+export function pictureMediaUrl(id, format, { version } = {}) {
+  const query =
+    version === undefined || version === null
+      ? ""
+      : `?v=${encodeURIComponent(version)}`;
   return appendShareToken(
-    `${API_BASE_URL}/pictures/${id}.${String(format).toLowerCase()}`,
+    `${API_BASE_URL}/pictures/${id}.${String(format).toLowerCase()}${query}`,
   );
+}
+
+/**
+ * {@link pictureMediaUrl} for a picture record: the format comes from
+ * *format* or the record, and the version from its orientation.
+ *
+ * Lives here rather than in `utils/media.js` because Playwright's specs import
+ * that module's extension lists in Node, where this module's API client
+ * cannot load.
+ *
+ * @param {Object} options
+ * @param {Object} options.image - a grid or metadata picture record.
+ * @param {string|Object} [options.format] - overrides the record's format.
+ * @returns {string} the URL, or `""` without an id or a known format.
+ */
+export function buildMediaUrl({ image, format } = {}) {
+  if (!image || !image.id) return "";
+  const ext = MediaFormat(format || image);
+  // The extension selects the native-media route. Without it this URL points
+  // at the JSON picture-detail resource, whose 200 response cannot be decoded
+  // by <img>/<video> elements.
+  if (!ext) return "";
+  return pictureMediaUrl(image.id, ext, {
+    version: mediaVersion(image) || undefined,
+  });
 }
 
 /**

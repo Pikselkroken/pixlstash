@@ -243,18 +243,18 @@ describe("Lightbox cold media bootstrap", () => {
     await flush();
     await flush();
     expect(wrapper.find(".lightbox-img").attributes("src")).toBe(
-      "http://test/pictures/7.png?v=o6",
+      "/api/v1/pictures/7.png?v=o6",
     );
 
     await wrapper.find(".lightbox-img").trigger("error");
     expect(wrapper.find(".lightbox-image-error").exists()).toBe(true);
 
-    await wrapper.setProps({ backendUrl: "http://replacement" });
+    wrapper.vm.image = { ...wrapper.vm.image, orientation: 8 };
     await wrapper.vm.$nextTick();
 
     expect(wrapper.find(".lightbox-image-error").exists()).toBe(false);
     expect(wrapper.find(".lightbox-img").attributes("src")).toBe(
-      "http://replacement/pictures/7.png?v=o6",
+      "/api/v1/pictures/7.png?v=o8",
     );
   });
 
@@ -284,7 +284,7 @@ describe("Lightbox cold media bootstrap", () => {
     });
 
     const initialSrc = wrapper.find(".lightbox-img").attributes("src");
-    expect(initialSrc).toBe("http://test/pictures/7.png?v=o6");
+    expect(initialSrc).toBe("/api/v1/pictures/7.png?v=o6");
     const initialEl = wrapper.find(".lightbox-img").element;
 
     resolveMetadata({
@@ -322,7 +322,7 @@ describe("Lightbox cold media bootstrap", () => {
     });
 
     const initialSrc = wrapper.find(".lightbox-img").attributes("src");
-    expect(initialSrc).toBe("http://test/pictures/7.png");
+    expect(initialSrc).toBe("/api/v1/pictures/7.png");
     const initialEl = wrapper.find(".lightbox-img").element;
 
     resolveMetadata({
@@ -361,7 +361,7 @@ describe("Lightbox cold media bootstrap", () => {
     await flush();
     await flush();
     expect(wrapper.find(".lightbox-img").attributes("src")).toBe(
-      "http://test/pictures/7.png",
+      "/api/v1/pictures/7.png",
     );
 
     // A record whose file was turned in place.
@@ -369,7 +369,7 @@ describe("Lightbox cold media bootstrap", () => {
     await flush();
 
     expect(wrapper.find(".lightbox-img").attributes("src")).toBe(
-      "http://test/pictures/7.png?v=o8",
+      "/api/v1/pictures/7.png?v=o8",
     );
   });
 });

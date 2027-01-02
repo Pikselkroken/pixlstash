@@ -30,6 +30,7 @@ vi.mock("../../api/pictureSets", () => ({
 }));
 vi.mock("../../api/pictures", () => ({
   pictureThumbnailUrl: (id) => `/thumb/${id}.webp`,
+  pictureMediaUrl: (id, format) => `/pictures/${id}.${format}`,
 }));
 
 // The Sheets step (CharacterSheetStep): what it reads and what it runs.

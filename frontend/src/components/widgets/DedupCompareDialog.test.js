@@ -10,6 +10,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 // string for `<img src>`.
 vi.mock("../../api/pictures", () => ({
   pictureThumbnailUrl: (id) => `/pictures/thumbnails/${id}.webp`,
+  pictureMediaUrl: (id, format) => `/pictures/${id}.${format}`,
 }));
 
 // The stack member read is the dialog's one network call: the leader's row when
