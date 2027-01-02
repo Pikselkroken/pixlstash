@@ -330,6 +330,8 @@ class DeleteRefusal(BaseModel):
             "`keeper_not_present` and `keeper_is_that_copy` (`/model-files/merge` "
             "only: the copy named as the keeper is not on the disk, or it is the "
             "same file as one this would remove - a symlink or a hard link), "
+            "`changed_since_scan` (`/model-files/merge` only: a copy is no longer "
+            "the file the last scan read, so the two may be different models), "
             "`no_such_copy`, `not_a_duplicate`, "
             "`unreachable_copy` (a copy is on a drive that is not plugged in, "
             "which is not a deletion), `escapes_its_folder` (the row names a "
@@ -762,6 +764,32 @@ def _same_file(one: str, other: str) -> bool:
         return True
 
 
+def _changed_since_scan(
+    path: str, size: Optional[int], mtime_ns: Optional[int]
+) -> bool:
+    """Whether the file at *path* is not the one the last scan read.
+
+    Asked before a merge removes anything, because "these two are the same
+    model" is only true of the bytes that scan hashed. A model trained again
+    under the same name keeps its row, and its place among the copies, until the
+    folder is read again. The same size-and-mtime test the scanner and
+    :func:`~pixlstash.utils.path_utils.open_unchanged` use, so a refused copy is
+    one the next scan reads again. An unstattable path answers True, for the
+    reason :func:`_same_file` gives.
+    """
+    try:
+        status = os.stat(path)
+    except OSError as exc:
+        logger.warning(
+            "Could not tell whether %s changed since the last scan (%s), so the "
+            "merge leaves that model alone.",
+            path,
+            exc,
+        )
+        return True
+    return (status.st_size, status.st_mtime_ns) != (size, mtime_ns)
+
+
 def _plan_merge(hub, keep: list[KeepModelCopy]) -> tuple[dict[int, dict], list[dict]]:
     """Split the requested keepers into copies-to-remove and refusals (#1439).
 
@@ -803,7 +831,9 @@ def _plan_merge(hub, keep: list[KeepModelCopy]) -> tuple[dict[int, dict], list[d
         copies: dict[int, list[dict]] = {}
         for row in conn.execute(
             "SELECT mf.model_id, mf.model_folder_id, mf.relpath, mf.state, "
+            "mf.file_mtime, m.file_size, "
             "f.path AS folder_path, f.kind AS folder_kind FROM model_file mf "
+            "JOIN model m ON m.id = mf.model_id "
             f"JOIN model_folder f ON f.id = mf.model_folder_id "
             f"WHERE mf.model_id IN ({marks})",
             tuple(ids),
@@ -876,6 +906,23 @@ def _plan_merge(hub, keep: list[KeepModelCopy]) -> tuple[dict[int, dict], list[d
                         kept_path,
                     )
                     refused.append({"id": model_id, "reason": "keeper_is_that_copy"})
+                elif changed := [
+                    path
+                    for path, row in zip(
+                        [kept_path, *(copy["path"] for copy in removals)],
+                        [keeper, *doomed],
+                    )
+                    if _changed_since_scan(path, row["file_size"], row["file_mtime"])
+                ]:
+                    # Not the bytes the shelf calls one model, so each may be
+                    # the only copy of something.
+                    logger.warning(
+                        "Refusing to merge the copies of model %s: %s changed "
+                        "since the last scan. Nothing was touched.",
+                        model_id,
+                        ", ".join(changed),
+                    )
+                    refused.append({"id": model_id, "reason": "changed_since_scan"})
                 else:
                     plans[model_id] = {"keeper": keeper["relpath"], "remove": removals}
             except ValueError as exc:

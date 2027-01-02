@@ -2780,6 +2780,17 @@ describe("mergeReceipt", () => {
     ).toContain("two names for one file");
   });
 
+  it("says that a copy changed, so the two may be different models now", () => {
+    expect(
+      mergeReceipt(
+        0,
+        [{ id: 1, reason: "changed_since_scan" }],
+        false,
+        "Trash",
+      ),
+    ).toContain("1 model has a copy whose file just changed");
+  });
+
   it("reports a reason it has never seen as kept rather than dropping it", () => {
     const text = mergeReceipt(
       0,

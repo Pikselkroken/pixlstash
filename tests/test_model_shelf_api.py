@@ -11371,11 +11371,32 @@ def two_copies(shelf_env, tmp_path, real_files):
             "'present', '2026-08-09T00:00:00Z', 11)",
             (alice,),
         )
-    return SimpleNamespace(
+    copies = SimpleNamespace(
         model_id=alice,
         first=real_files / "alice.safetensors",
         second=second / "alice-copy.safetensors",
     )
+    _record_as_scanned(shelf_env, alice, {1: copies.first, 2: copies.second})
+    return copies
+
+
+def _record_as_scanned(shelf_env, model_id, paths):
+    """Give the rows the size and times a scan would have read from the files.
+
+    ``paths`` maps a folder id to the file its copy of the model is.
+    """
+    with shelf_env.server.hub.transaction() as conn:
+        for folder_id, path in paths.items():
+            status = os.stat(path)
+            conn.execute(
+                "UPDATE model SET file_size = ? WHERE id = ?",
+                (status.st_size, model_id),
+            )
+            conn.execute(
+                "UPDATE model_file SET file_mtime = ? "
+                "WHERE model_folder_id = ? AND model_id = ?",
+                (status.st_mtime_ns, folder_id, model_id),
+            )
 
 
 def _merge(shelf_env, model_id, folder_id, relpath, **body):
@@ -11592,6 +11613,40 @@ def test_merge_refuses_to_remove_the_file_it_is_keeping(
     ]
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("changed", ["first", "second"])
+@pytest.mark.parametrize("new", ["time", "size"])
+def test_merge_refuses_a_copy_that_changed_since_the_scan(
+    shelf_env, two_copies, fake_trash, changed, new, dry_run
+):
+    """A model trained again under the same name is not a duplicate any more.
+
+    Until the next scan the shelf still counts the new file as a copy of the old
+    one. Keeping the new file would remove the last copy of the old model, and
+    keeping the old one would remove the new model.
+    """
+    path = getattr(two_copies, changed)
+    before = os.stat(path)
+    if new == "time":
+        path.write_bytes(path.read_bytes()[::-1])
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    else:
+        path.write_bytes(path.read_bytes() + b"more")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    r = _merge(shelf_env, two_copies.model_id, 1, "alice.safetensors", dry_run=dry_run)
+    assert r.status_code == 200, r.text
+    assert r.json()["merged"] == []
+    assert r.json()["refused"] == [
+        {"id": two_copies.model_id, "reason": "changed_since_scan"}
+    ]
+    assert two_copies.first.exists() and two_copies.second.exists()
+    assert _states(shelf_env.server, two_copies.model_id) == {
+        1: "present",
+        2: "present",
+    }
+
+
 def test_merge_refuses_a_body_that_names_one_model_twice(shelf_env, two_copies):
     """Two keepers for one model is a client bug, not a choice to make for it.
 
@@ -11644,6 +11699,9 @@ def test_a_merge_that_half_failed_still_records_what_went(
             "'2026-08-09T00:00:00Z')",
             (two_copies.model_id,),
         )
+    _record_as_scanned(
+        shelf_env, two_copies.model_id, {4: third / "alice-third.safetensors"}
+    )
 
     removed: list[str] = []
 
