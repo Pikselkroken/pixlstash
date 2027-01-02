@@ -74,10 +74,15 @@ class CaptionUtils:
         return ", ".join(tags)
 
     @staticmethod
-    def build_character_caption(picture) -> str:
-        """Build a comma-separated character name string from a picture's characters."""
+    def build_character_caption(picture, allowed_ids: set[int] | None = None) -> str:
+        """Build a comma-separated character name string from a picture's characters.
+
+        With *allowed_ids* only those characters are named; ``None`` names all.
+        """
         character_names = []
         for character in getattr(picture, "characters", []) or []:
+            if allowed_ids is not None and character.id not in allowed_ids:
+                continue
             name_value = getattr(character, "name", None)
             if name_value:
                 character_names.append(name_value)
