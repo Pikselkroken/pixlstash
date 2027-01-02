@@ -3064,9 +3064,13 @@ def require_this_computer(url: str) -> str:
 def _refuse_another_computer(base_url: str) -> None:
     """A 409 before a picture or a prompt is sent to another computer."""
     if on_another_computer(base_url):
+        try:
+            host = urlsplit(base_url).hostname
+        except ValueError:
+            host = "an address that does not read"
         logger.warning(
             "Refused to send work to ComfyUI at %s: %s",
-            urlsplit(base_url).hostname,
+            host,
             OTHER_COMPUTER_DETAIL,
         )
         raise HTTPException(status_code=409, detail=OTHER_COMPUTER_DETAIL)

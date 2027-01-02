@@ -274,14 +274,24 @@ def link_target(server, where: str, pinned_url: str) -> tuple[str, Optional[str]
     reaches it where Docker publishes that port on the same number.
 
     Raises:
-        LinkRefused: HTTPS is on but the certificate cannot be read.
+        LinkRefused: HTTPS is on but the certificate cannot be read, or does
+            not name 127.0.0.1 where ComfyUI must call it there.
     """
     config = server._server_config
     https = bool(config.get("require_ssl", False))
     if not _is_desktop() or where == "docker_host":
         scheme = "https" if https else "http"
         url = f"{scheme}://127.0.0.1:{_loopback_port(server)}"
-        return url, (_read_cert(server).decode() if https else None)
+        if not https:
+            return url, None
+        cert = _read_cert(server)
+        if not _cert_covers(cert, "127.0.0.1"):
+            raise LinkRefused(
+                "certificate_mismatch",
+                "PixlStash's HTTPS certificate does not name 127.0.0.1, the "
+                "address ComfyUI calls it on. Add 127.0.0.1 to the certificate.",
+            )
+        return url, cert.decode()
     if _external_listener_up(server):
         # The configured port, never the window's: the loopback port is
         # this install's own (`stableLoopbackPort`), so another install or

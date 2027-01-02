@@ -4003,6 +4003,30 @@ def test_https_without_a_readable_certificate_is_a_refusal(
         assert refused.value.reason == "certificate_missing"
 
 
+def test_a_certificate_without_loopback_is_a_refusal_where_comfyui_calls_loopback(
+    tmp_path, monkeypatch
+):
+    """Outside the desktop ComfyUI always calls 127.0.0.1, so a certificate
+    that does not name it would only fail the round trip later."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    certfile = _self_signed(tmp_path / "cert.pem", "192.0.2.10")
+    config = {"port": 9537, "require_ssl": True, "ssl_certfile": certfile}
+    server = SimpleNamespace(_server_config=config)
+    for where, url in (
+        ("this_computer", "http://127.0.0.1:8188/"),
+        ("docker_host", f"http://{PRIVATE_172_IPV4}:8188/"),
+    ):
+        with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+            comfyui_link_service.link_target(server, where, url)
+        assert refused.value.reason == "certificate_mismatch"
+
+
+def test_work_for_an_unreadable_address_is_a_refusal_not_a_crash():
+    with pytest.raises(HTTPException) as refused:
+        comfyui_service._refuse_another_computer("http://[::1")
+    assert refused.value.status_code == 409
+
+
 def test_a_docker_host_link_uses_the_port_set_in_the_environment(tmp_path, monkeypatch):
     """PIXLSTASH_PORT decides the port the container listens on, which a
     ComfyUI on the Docker host reaches through its own loopback."""
