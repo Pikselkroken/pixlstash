@@ -38,6 +38,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture, ReferenceFolder, VideoCopy
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
+from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
@@ -2497,17 +2498,243 @@ def test_the_waveform_decodes_at_most_the_cap(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# HDR stills are tone-mapped by ffmpeg (#4208)
+# ---------------------------------------------------------------------------
+
+# PQ from SDR test patterns, with SDR white at 203 nits (ITU-R BT.2408).
+_TO_PQ = (
+    "format=gbrpf32le,setparams=color_trc=bt709:color_primaries=bt709:"
+    "colorspace=gbr:range=pc,zscale=t=linear:npl=203,"
+    "zscale=p=bt2020:t=smpte2084:m=bt2020nc:r=tv:npl=203,format=yuv420p10le"
+)
+_PQ_TAGS = ["-color_trc", "smpte2084", "-color_primaries", "bt2020"]
+_PQ_TAGS += ["-colorspace", "bt2020nc", "-color_range", "tv"]
+
+
+def _pq_clip(path, source="smptebars=s=224x128:r=10:d=1", *output) -> str:
+    """A 10-bit PQ (HDR10) FFV1 clip of the lavfi *source*."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    if not exe or not ffmpeg_utils.has_zscale():
+        pytest.skip("needs an ffmpeg with the zscale filter (libzimg)")
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "lavfi", "-i", source]
+    cmd += ["-vf", _TO_PQ, "-c:v", "ffv1", *_PQ_TAGS, *output, path]
+    subprocess.run(cmd, check=True)
+    return path
+
+
+def _opencv_frames(path) -> list[tuple[float, np.ndarray]]:
+    """Every frame OpenCV reads, with the time it reports for it."""
+    cap = cv2.VideoCapture(path)
+    frames = []
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        frames.append((cap.get(cv2.CAP_PROP_POS_MSEC) / 1000, frame))
+    cap.release()
+    assert frames, path
+    return frames
+
+
+def _saturation(frame) -> float:
+    return float(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 1].mean())
+
+
+def test_an_hdr_clips_still_is_tone_mapped_not_washed_out(tmp_path):
+    clip = _pq_clip(str(tmp_path / "pq.mkv"))
+    assert ffmpeg_utils.hdr_transfer(clip) == "smpte2084"
+    (_, plain), *_ = _opencv_frames(clip)
+    still = VideoUtils.read_first_video_frame_bgr(clip)
+    assert still.shape == plain.shape
+    # The colour bars: about 201 from OpenCV and 211 tone-mapped.
+    bars = slice(0, plain.shape[0] // 2)
+    assert _saturation(still[bars]) > _saturation(plain[bars]) + 5
+    # Handed an open file, both programs read that file and not the path.
+    with open(clip, "rb") as handle:
+        held = VideoUtils.read_first_video_frame_bgr(
+            str(tmp_path / "moved.mkv"), handle
+        )
+    assert np.array_equal(held, still)
+
+
+def test_an_sdr_clips_still_is_opencvs_unchanged(tmp_path):
+    clip = _ffmpeg_clip(str(tmp_path / "sdr.mp4"), sound=False)
+    assert ffmpeg_utils.hdr_transfer(clip) is None
+    (_, plain), *_ = _opencv_frames(clip)
+    assert np.array_equal(VideoUtils.read_first_video_frame_bgr(clip), plain)
+
+
+def _toned_frames(clip) -> np.ndarray:
+    """Every frame of a 64x32 HDR *clip*, tone-mapped."""
+    decoded = subprocess.run(
+        [ffmpeg_utils.ffmpeg_executable(), "-loglevel", "error", "-i", clip]
+        + ["-map", "0:v", "-vf", ffmpeg_utils._TONE_MAP]
+        + ["-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return np.frombuffer(decoded, np.uint8).reshape(-1, 32, 64, 3)
+
+
+def _toned_ramp(path, *output) -> tuple[str, np.ndarray]:
+    """A 2 s HDR clip of twenty frames, each its own colour, and those frames
+    tone-mapped."""
+    ramp = "nullsrc=s=64x32:r=10:d=2,geq=r='10+11*N':g='200-9*N':b='40+5*N'"
+    clip = _pq_clip(path, ramp, *output)
+    toned = _toned_frames(clip)
+    assert len(toned) == 20
+    return clip, toned
+
+
+@pytest.mark.parametrize(
+    "name, codec, before, after",
+    [
+        # The whole file starts at 10 s.
+        ("late.mkv", [], [], ["-output_ts_offset", "10"]),
+        # The sound starts 1 s before the picture.
+        (
+            "sound-first.mkv",
+            [],
+            ["-itsoffset", "1"],
+            ["-f", "lavfi", "-i", "sine=r=8000:d=3"],
+        ),
+        # Cut between two keyframes: the first frame left cannot be decoded, so
+        # OpenCV's first time is not 0.
+        (
+            "cut.mkv",
+            ["-c:v", "mpeg4", "-q:v", "2", "-bf", "1", "-g", "4"],
+            [],
+            ["-bsf:v", "noise=drop='lt(n,4)'"],
+        ),
+    ],
+    ids=["late", "sound-first", "cut"],
+)
+def test_the_tone_map_reads_the_frame_opencv_chose_on_a_clip_not_at_zero(
+    tmp_path, name, codec, before, after
+):
+    ramp, _ = _toned_ramp(str(tmp_path / f"ramp-{name}"), *codec)
+    clip = str(tmp_path / name)
+    cmd = [ffmpeg_utils.ffmpeg_executable(), "-y", "-loglevel", "error"]
+    cmd += [*before, "-i", ramp, *after, "-c:v", "copy", clip]
+    subprocess.run(cmd, check=True)
+    toned = _toned_frames(clip)
+    times = [seconds for seconds, _ in _opencv_frames(clip)]
+    assert len(times) == len(toned) >= 10
+    assert (times[0] > 0) == (name == "cut.mkv"), times
+    chosen = (0, 1, 9, len(times) - 1)
+    stills = ffmpeg_utils.tone_mapped_stills(clip, [times[n] for n in chosen], 64, 32)
+    for n, still in zip(chosen, stills, strict=True):
+        assert np.array_equal(still, toned[n]), (n, times[n])
+
+
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_an_hdr_storyboard_is_tone_mapped(tmp_path, monkeypatch, read_through):
+    clip, toned = _toned_ramp(str(tmp_path / "ramp.mkv"))
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    tiles = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(tiles) == STORYBOARD_FRAMES
+    for i, tile in enumerate(tiles):
+        frame = cv2.cvtColor(toned[min(2 * i, 19)], cv2.COLOR_BGR2RGB)
+        assert np.array_equal(np.asarray(tile), frame), i
+
+
+def test_a_tall_hdr_clips_storyboard_is_tone_mapped_at_the_strips_height(tmp_path):
+    clip = _pq_clip(str(tmp_path / "pq.mkv"), "smptebars=s=448x320:r=10:d=1")
+    (_, plain), *_ = _opencv_frames(clip)
+    tiles = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert {tile.size for tile in tiles} == {(224, STORYBOARD_TILE_HEIGHT)}
+    for tile in tiles:
+        bars = cv2.cvtColor(np.asarray(tile)[:80], cv2.COLOR_RGB2BGR)
+        assert _saturation(bars) > _saturation(plain[:160]) + 5
+
+
+# The last frame's run, or the one that reads when the first frame shows.
+@pytest.mark.parametrize("failing", ["1.899000", "showinfo"])
+def test_one_failed_tone_map_keeps_opencvs_colours_in_the_whole_storyboard(
+    tmp_path, monkeypatch, failing
+):
+    clip, _ = _toned_ramp(str(tmp_path / "ramp.mkv"))
+    plain = [frame for _, frame in _opencv_frames(clip)]
+    run = ffmpeg_utils._run
+
+    def fail_one(args, timeout, handle=None):
+        if failing in args:
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+        return run(args, timeout, handle)
+
+    monkeypatch.setattr(ffmpeg_utils, "_run", fail_one)
+    tiles = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(tiles) == STORYBOARD_FRAMES
+    for i, tile in enumerate(tiles):
+        frame = cv2.cvtColor(plain[min(2 * i, 19)], cv2.COLOR_BGR2RGB)
+        assert np.array_equal(np.asarray(tile), frame), i
+
+
+def test_a_frame_extracted_from_an_hdr_clip_is_tone_mapped(tmp_path):
+    clip, toned = _toned_ramp(str(tmp_path / "ramp.mkv"))
+    plugin = get_image_plugin_manager().get_plugin("extract_frame")
+    still = plugin.run_video(clip, {"time": 0.95})
+    assert np.array_equal(np.asarray(still), cv2.cvtColor(toned[9], cv2.COLOR_BGR2RGB))
+
+
+def test_a_filtered_hdr_clip_is_tone_mapped_frame_for_frame(tmp_path):
+    # Ten colour-bar frames, each shown longer than the one before it.
+    bars = "smptebars=s=224x128:r=10:d=1,setpts='N*(N+1)/2/10/TB'"
+    clip = _pq_clip(str(tmp_path / "pq.mkv"), bars)
+    plain = [frame for _, frame in _opencv_frames(clip)]
+    assert len(plain) == 10
+    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
+    data, ext = plugin.run_video(clip, {"brightness": 1.0, "contrast": 1.0})
+    (tmp_path / f"out{ext}").write_bytes(data)
+    filtered = [frame for _, frame in _opencv_frames(str(tmp_path / f"out{ext}"))]
+    assert len(filtered) == len(plain)
+    top = slice(0, 64)
+    for frame in filtered:
+        assert _saturation(frame[top]) > _saturation(plain[0][top]) + 5
+
+
+def test_a_tone_map_that_breaks_off_is_an_error_not_a_short_clip(tmp_path):
+    frames = ffmpeg_utils.tone_mapped_frames(str(tmp_path / "gone.mkv"), 64, 32)
+    with pytest.raises(RuntimeError, match="ffmpeg exited"):
+        next(frames)
+
+
+def test_without_zscale_an_hdr_still_keeps_opencvs_colours_and_says_so_once(
+    tmp_path, monkeypatch, caplog
+):
+    clip = _pq_clip(str(tmp_path / "pq.mkv"))
+    (_, plain), *_ = _opencv_frames(clip)
+    monkeypatch.setattr(ffmpeg_utils, "has_zscale", lambda: False)
+    ffmpeg_utils._keep_opencv_colours.cache_clear()
+    with caplog.at_level(logging.INFO, logger=ffmpeg_utils.logger.name):
+        for _ in range(2):
+            assert np.array_equal(VideoUtils.read_first_video_frame_bgr(clip), plain)
+    said = [r for r in caplog.records if "no zscale filter" in r.getMessage()]
+    assert len(said) == 1 and said[0].levelno == logging.INFO
+    ffmpeg_utils._keep_opencv_colours.cache_clear()
+
+
+# ---------------------------------------------------------------------------
 # Which ffmpeg, and which H.264 encoder (no GPL ffmpeg is shipped)
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
 def fresh_resolver():
-    """Forget the cached ffmpeg and encoder, before and after."""
-    for fn in (ffmpeg_utils.ffmpeg_executable, ffmpeg_utils.h264_encoder):
+    """Forget the cached ffmpeg, encoder and zscale answer, before and after."""
+    for fn in (
+        ffmpeg_utils.ffmpeg_executable,
+        ffmpeg_utils.h264_encoder,
+        ffmpeg_utils.has_zscale,
+    ):
         fn.cache_clear()
     yield
-    for fn in (ffmpeg_utils.ffmpeg_executable, ffmpeg_utils.h264_encoder):
+    for fn in (
+        ffmpeg_utils.ffmpeg_executable,
+        ffmpeg_utils.h264_encoder,
+        ffmpeg_utils.has_zscale,
+    ):
         fn.cache_clear()
 
 

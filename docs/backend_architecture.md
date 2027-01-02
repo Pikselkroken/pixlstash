@@ -294,7 +294,7 @@ Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugin
 | Image I/O | **Pillow** ≥ 12.1, **pillow-heif** |
 | Computer vision | **opencv-python** ≥ 5.1.0.95, the first release whose bundled FFmpeg has the fix for CVE-2026-8461 on every platform. macOS 14 has no wheel of it and keeps ≥ 4.13 (still without the fix) |
 | EXIF | **piexif** |
-| Video transcode, audio | **ffmpeg**, an external program found at run time (below); never a Python dependency |
+| Video transcode, audio, HDR stills | **ffmpeg**, an external program found at run time (below); never a Python dependency |
 
 #### A CMYK picture is shown through its own colour profile
 
@@ -326,7 +326,7 @@ character and set cover caches were bumped.
 #### ffmpeg runs as a separate program, never in-process
 
 `utils/image_processing/ffmpeg_utils.py` runs ffmpeg for the playable video
-copies, the waveform (#2807) and the sound of a filtered video. **ffmpeg is only ever a subprocess: never
+copies, the waveform (#2807), the sound of a filtered video and the tone-mapped frames of HDR clips (#4208). **ffmpeg is only ever a subprocess: never
 `import` or link it** (no PyAV, no `ctypes` into `libav*`), in the core or in a
 plugin. PixlStash's licence is its owner's to choose and ffmpeg's is not; a
 program driven over pipes and the command line stays a separate work. PyAV is
@@ -362,6 +362,38 @@ the path again. On Linux and macOS the handle is ffmpeg's standard input, read
 as `/dev/stdin`, where ffmpeg can seek. On Windows ffmpeg gets the final path
 of the open handle, and the handle stays open while ffmpeg runs: Windows then
 lets nobody rename or replace the file or a folder above it.
+
+**HDR frames are tone-mapped by ffmpeg.** OpenCV's bundled FFmpeg converts a
+PQ or HLG frame to BT.709 with a colorimetric intent, which clips highlights
+and washes colours out, and it exposes no setting for it (#4208).
+`VideoUtils.read_first_video_frame_bgr` (the thumbnail, the lightbox poster,
+and the quality and text scores) still lets OpenCV choose the frame, then hands
+its `CAP_PROP_POS_MSEC` to `tone_mapped_stills()`, through
+`VideoUtils.tone_mapped`. The storyboard and a frame extracted as a picture do
+the same. Tagging, face search and the search index read their own frames
+(`extract_video_frames`), which are not tone-mapped.
+`hdr_transfer()` reads the transfer (`smpte2084` or `arib-std-b67`,
+`HDR_TRANSFERS`) off the stream list of a bare `ffmpeg -i` (no ffprobe is
+shipped). For an HDR clip ffmpeg seeks to that time, a millisecond early, and
+decodes one frame through Jellyfin's software chain (`zscale` to linear,
+`tonemap=hable`, `zscale` to BT.709) into BGR bytes the size of OpenCV's frame,
+at full resolution because callers map face boxes in source pixels. An SDR
+clip costs one probe and keeps OpenCV's frame unchanged. `has_zscale()`
+(cached) reads `ffmpeg -filters` once; with no ffmpeg or no `zscale` (it needs
+`--enable-libzimg`, which the macOS build lacks) the still keeps OpenCV's
+colours and the reason is logged once per process at INFO. A failed run is
+warned about each time and keeps OpenCV's frame too. OpenCV counts time from
+the video stream's start and ffmpeg's `-ss` from the file's, which is earlier
+when the sound starts first. So `_seek_offset()` reads the first frame's time
+from both, once per clip and only for a moment that is not 0, and the seek is
+moved by the difference. When one of them cannot be read, the stills keep
+OpenCV's colours. The storyboard's frames are made at the strip's height
+(`max_height`), so the tone map does not run on full-size frames, and when one
+of them fails the whole strip keeps OpenCV's colours.
+`ImagePlugin.transform_video` tests the first frame with `tone_mapped_stills()`
+and then reads all of them from one ffmpeg process (`tone_mapped_frames()`),
+one for each frame of the source. An ffmpeg that stops before the end fails the
+run, so no shortened clip is imported.
 
 An image plugin's video output loses no sound. `ImagePlugin.transform_video`
 writes the filtered frames with OpenCV, which writes no audio, then calls

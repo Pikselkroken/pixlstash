@@ -1,5 +1,6 @@
 """ffmpeg, run as a separate program: playable copies and audio peaks (#2807),
-and the source's audio on a video an image plugin filtered.
+tone-mapped stills of HDR video (#4208), and the source's audio on a video an
+image plugin filtered.
 
 **ffmpeg only ever runs as a subprocess.** Never ``import`` or link it: no
 PyAV, no ``ctypes`` into ``libav*``, in the core or in any plugin. PixlStash's
@@ -29,8 +30,9 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import BinaryIO, Callable, Optional
+from typing import BinaryIO, Callable, Iterator, Optional, Sequence
 
+import cv2
 import numpy as np
 
 from pixlstash.pixl_logging import get_logger
@@ -81,6 +83,19 @@ _AUDIO_ENCODER = {
     ".mp4": ["-c:a", "aac", "-b:a", "192k"],
     ".webm": ["-c:a", "opus", "-strict", "-2", "-b:a", "128k"],
 }
+_VIDEO_STREAM = re.compile(r"Stream #\d+:\d+.*: Video:.*")
+#: The transfer names ffmpeg prints for HDR video: PQ (HDR10, the base layer of
+#: Dolby Vision) and HLG. Immich and Jellyfin key HDR on the same two.
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+# Jellyfin's software tone map, ending in the BGR bytes an OpenCV frame holds.
+# OpenCV's own FFmpeg converts HDR with a colorimetric intent, which clips the
+# highlights and washes the colours out (#4208).
+_TONE_MAP = (
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+    "tonemap=tonemap=hable:desat=0:peak=100,"
+    "zscale=t=bt709:m=bt709:out_range=full,format=bgr24"
+)
+_STILL_TIMEOUT_SECONDS = 120
 # The demuxers that read each video extension PixlStash accepts
 # (``VIDEO_EXTENSIONS``). ffmpeg may open only these, and only local files, so
 # a crafted file cannot make it fetch a URL or follow a playlist (HLS, concat)
@@ -176,6 +191,34 @@ def h264_encoder() -> Optional[str]:
             ", ".join(H264_ENCODERS),
         )
     return encoder
+
+
+@functools.cache
+def has_zscale() -> bool:
+    """Whether this install's ffmpeg has the ``zscale`` filter, read once.
+
+    It comes with ``--enable-libzimg``; the HDR tone map needs it.
+    """
+    exe = ffmpeg_executable()
+    if not exe:
+        return False
+    try:
+        listing = subprocess.run(
+            [exe, "-hide_banner", "-filters"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=_NO_WINDOW,
+            env=child_process_env(),
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Could not list the filters of %s: %s", exe, exc)
+        return False
+    return any(
+        len(parts) > 1 and parts[1] == "zscale"
+        for parts in map(str.split, listing.splitlines())
+    )
 
 
 def _input(source: str, handle: Optional[BinaryIO] = None) -> list[str]:
@@ -317,6 +360,22 @@ def make_playable_copy(
             os.remove(tmp)
 
 
+def _first_frame(
+    source: str, handle: Optional[BinaryIO] = None
+) -> tuple[subprocess.CompletedProcess, Optional[float]]:
+    """ffmpeg's run over *source*'s first video frame, and that frame's time.
+
+    The run's messages hold the stream list. The time is in seconds from the
+    start of the file, as an input ``-ss`` counts it, and ``None`` when the
+    frame could not be read. *handle* as for :func:`_input`.
+    """
+    args = [*_input(source, handle), "-map", "0:v:0", "-frames:v", "1"]
+    args += ["-vf", "showinfo", "-f", "null", "-"]
+    probe = _run(args, timeout=60, handle=handle)
+    found = _FIRST_FRAME_TIME.search(probe.stderr.decode("utf-8", "replace"))
+    return probe, float(found.group(1)) if found else None
+
+
 def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     """Write *video* with *source*'s first audio track to a new file beside it.
 
@@ -339,12 +398,8 @@ def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     """
     if not ffmpeg_executable():
         raise RuntimeError("no ffmpeg")
-    # The stream list, and the time of the first frame (from the start of the
-    # file, as ffmpeg counts it when it reads the file below).
-    first_frame = [*_input(source), "-map", "0:v:0", "-frames:v", "1"]
-    first_frame += ["-vf", "showinfo", "-f", "null", "-"]
     try:
-        probe = _run(first_frame, timeout=60)
+        probe, start = _first_frame(source)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("ffmpeg could not read the streams of %s: %s", source, exc)
         raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
@@ -361,8 +416,7 @@ def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     found = _AUDIO_STREAM.search(listing)
     if not found:
         return None
-    frame_time = _FIRST_FRAME_TIME.search(listing)
-    if not frame_time:
+    if start is None:
         logger.warning(
             "ffmpeg could not read the first frame of %s (exit %s): %s",
             source,
@@ -373,7 +427,6 @@ def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     # The audio input is read from the first frame on (-ss), so it starts
     # with the frames, which start at 0 s in *video*, and for their length
     # (-t). Not -shortest: that cuts the frames too when the sound ends first.
-    start = float(frame_time.group(1))
     span = ["-ss", f"{start:.6f}"] if start > 0 else []
     span += ["-t", f"{seconds:.6f}"]
     ext = os.path.splitext(video)[1].lower()
@@ -486,3 +539,210 @@ def audio_peaks(
     if top > 0:
         peaks = peaks / top
     return samples.size / _PEAK_SAMPLE_RATE, [round(float(p), 4) for p in peaks]
+
+
+def hdr_transfer(source: str, handle: Optional[BinaryIO] = None) -> Optional[str]:
+    """The HDR transfer of *source*'s first video stream, or ``None``.
+
+    One of ``HDR_TRANSFERS``; ``None`` for SDR, an unknown transfer or no
+    video. Read off the stream list ffmpeg prints for a bare ``-i``, as
+    :func:`audio_peaks` does: ``yuv420p10le(tv, bt2020nc/bt2020/smpte2084)``.
+    With *handle*, the file the caller opened is read (:func:`_input`).
+    """
+    probe = _run(_input(source, handle), timeout=60, handle=handle)
+    match = _VIDEO_STREAM.search(probe.stderr.decode("utf-8", "replace"))
+    if not match:
+        return None
+    words = set(re.split(r"[\s(),/]+", match.group()))
+    return next((name for name in HDR_TRANSFERS if name in words), None)
+
+
+@functools.cache
+def _keep_opencv_colours(reason: str) -> None:
+    """Say, once per reason, why HDR stills keep OpenCV's colours."""
+    logger.info(
+        "HDR video stills keep OpenCV's washed-out colours on this install: %s",
+        reason,
+    )
+
+
+def _seek_offset(source: str, handle: Optional[BinaryIO] = None) -> float:
+    """Seconds to add to a frame time of OpenCV's for ffmpeg's input ``-ss``.
+
+    OpenCV counts from the start of the video stream and ffmpeg from the start
+    of the file, which is earlier when the sound starts first. The difference
+    is read off the first frame, whose time is not always 0 in OpenCV either: a
+    clip cut between two keyframes can start with a frame that is not shown.
+
+    Raises:
+        RuntimeError: one of the two could not read the first frame.
+    """
+    probe, start = _first_frame(source, handle)
+    if start is None:
+        tail = probe.stderr[-2048:].decode("utf-8", "replace")
+        raise RuntimeError(
+            f"ffmpeg could not read the first frame (exit {probe.returncode}): {tail}"
+        )
+    cap = VideoUtils.open_capture(source, handle, [cv2.CAP_PROP_N_THREADS, 1])
+    grabbed = cap.grab()
+    first = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+    cap.release()
+    if not grabbed:
+        raise RuntimeError("OpenCV could not read the first frame")
+    return start - first
+
+
+def tone_mapped_stills(
+    source: str,
+    moments: Sequence[float],
+    width: int,
+    height: int,
+    handle: Optional[BinaryIO] = None,
+    max_height: Optional[int] = None,
+) -> Optional[list[np.ndarray]]:
+    """The frames of an HDR *source* at *moments*, tone-mapped to SDR, as BGR.
+
+    ``None`` when the clip is not HDR or the tone map cannot run: the caller
+    then keeps its own OpenCV frames, the reason logged (once per process for
+    a missing ffmpeg or ``zscale``, each time for a failed run). One failed
+    frame gives ``None`` too, so the frames of a clip never mix two looks.
+
+    A moment is the time in seconds OpenCV reports for the frame it read
+    (``CAP_PROP_POS_MSEC``), so the frame stays the one OpenCV chose: an input
+    ``-ss`` gives the first frame at or after its time, which is that frame.
+    It is passed a millisecond early so a rounded time cannot step past it, and
+    moved by :func:`_seek_offset` when the clip's sound starts before its
+    video. That is read once, and only when a moment is not 0: 0 is always the
+    first frame.
+
+    *width* and *height* are the size of the caller's frames. A clip taller
+    than *max_height* gives stills of that height, which cost less: the tone
+    map then runs on the smaller frame. With *handle*, the file the caller
+    opened is read (:func:`_input`).
+    """
+    if os.path.splitext(source)[1].lower() not in VIDEO_EXTENSIONS:
+        return None
+    exe = ffmpeg_executable()
+    if not exe:
+        _keep_opencv_colours("no ffmpeg was found")
+        return None
+    try:
+        transfer = hdr_transfer(source, handle)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(
+            "Could not read the streams of %s, so its stills keep OpenCV's colours: %s",
+            source,
+            exc,
+        )
+        return None
+    if transfer is None:
+        return None
+    if not has_zscale():
+        _keep_opencv_colours(f"{exe} has no zscale filter (built without libzimg)")
+        return None
+    offset = 0.0
+    if any(moments):
+        try:
+            offset = _seek_offset(source, handle)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            logger.warning(
+                "Could not read when the first frame of %s shows, so its stills "
+                "keep OpenCV's washed-out colours: %s",
+                source,
+                exc,
+            )
+            return None
+    chain = _TONE_MAP
+    if max_height and height > max_height:
+        # Even, because the frame still has its half-width colour planes here.
+        width = max(2, round(width * max_height / height / 2) * 2)
+        height = max_height
+        chain = f"zscale=w={width}:h={height},{_TONE_MAP}"
+    stills = []
+    for seconds in moments:
+        args = [
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{max(0.0, seconds + offset - 0.001):.6f}",
+            *_input(source, handle),
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            chain,
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+        try:
+            done = _run(args, timeout=_STILL_TIMEOUT_SECONDS, handle=handle)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning(
+                "Could not run ffmpeg to tone-map the %s still of %s, so it keeps "
+                "OpenCV's washed-out colours: %s",
+                transfer,
+                source,
+                exc,
+            )
+            return None
+        expected = width * height * 3
+        if done.returncode != 0 or len(done.stdout) != expected:
+            logger.warning(
+                "ffmpeg could not tone-map the %s still of %s at %.3f s (exit %s, "
+                "%d of %d bytes), so it keeps OpenCV's washed-out colours: %s",
+                transfer,
+                source,
+                seconds,
+                done.returncode,
+                len(done.stdout),
+                expected,
+                done.stderr[-2048:].decode("utf-8", "replace"),
+            )
+            return None
+        still = np.frombuffer(done.stdout, np.uint8)
+        stills.append(still.reshape(height, width, 3).copy())
+    return stills
+
+
+def tone_mapped_frames(source: str, width: int, height: int) -> Iterator[np.ndarray]:
+    """Every frame of an HDR *source*, in order, tone-mapped to SDR, as BGR.
+
+    For a clip whose first frame :func:`tone_mapped_stills` could tone-map.
+    Close the iterator to stop ffmpeg before the last frame.
+
+    Raises:
+        RuntimeError: ffmpeg failed before the end of the clip.
+    """
+    # One output frame per source frame, however long each is shown: counted in
+    # steps of 1000 seconds, every duration rounds to nothing.
+    one_for_one = ["-vf", f"{_TONE_MAP},settb=1000,setpts=N", "-r", "1/1000"]
+    size = width * height * 3
+    # A file, not a pipe: nothing reads the messages while the frames are read.
+    with tempfile.TemporaryFile() as messages:
+        proc = subprocess.Popen(
+            [ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error"]
+            + [*_input(source), "-map", "0:v:0", *one_for_one]
+            + ["-f", "rawvideo", "-"],
+            stdout=subprocess.PIPE,
+            stderr=messages,
+            creationflags=_NO_WINDOW,
+            env=child_process_env(),
+        )
+        try:
+            while len(frame := proc.stdout.read(size)) == size:
+                yield np.frombuffer(frame, np.uint8).reshape(height, width, 3)
+            if proc.wait() != 0 or frame:
+                messages.seek(0)
+                logger.warning(
+                    "ffmpeg could not tone-map every frame of %s (exit %s): %s",
+                    source,
+                    proc.returncode,
+                    messages.read()[-2048:].decode("utf-8", "replace"),
+                )
+                raise RuntimeError(f"ffmpeg exited with {proc.returncode}")
+        finally:
+            proc.kill()
+            proc.stdout.close()
+            proc.wait()

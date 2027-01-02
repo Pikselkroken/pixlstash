@@ -406,6 +406,9 @@ class ImagePlugin(ABC):
         can never disagree with the frames it is given, and a mismatch makes OpenCV
         drop every write silently.
 
+        An HDR source's frames are read through ffmpeg's tone map, because the
+        writer writes SDR and OpenCV's own conversion washes the colours out.
+
         OpenCV writes frames only, so the source's first audio track is then
         put back with ffmpeg (``ffmpeg_utils.add_source_audio``). With no ffmpeg
         the output has no audio, and a warning says so.
@@ -426,8 +429,8 @@ class ImagePlugin(ABC):
         Raises:
             ValueError: The source cannot be opened, reports invalid dimensions,
                 yields no frames, or no output writer could be opened.
-            RuntimeError: ffmpeg could not open the source, or could not put
-                its audio back.
+            RuntimeError: ffmpeg could not open the source, could not tone-map
+                all of its frames, or could not put its audio back.
         """
         cap = VideoUtils.open_capture(source_path)
         if not cap.isOpened():
@@ -446,12 +449,15 @@ class ImagePlugin(ABC):
         temp_path = ""
         audio_path = None
         writer = None
+        toned = None
         output_ext = ".mp4"
         processed = 0
         try:
+            if ffmpeg_utils.tone_mapped_stills(source_path, [0.0], width, height):
+                toned = ffmpeg_utils.tone_mapped_frames(source_path, width, height)
             while True:
-                ok, frame = cap.read()
-                if not ok or frame is None:
+                frame = cap.read()[1] if toned is None else next(toned, None)
+                if frame is None:
                     break
 
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -508,6 +514,8 @@ class ImagePlugin(ABC):
         finally:
             if writer is not None:
                 writer.release()
+            if toned is not None:
+                toned.close()
             cap.release()
             for path in (temp_path, audio_path):
                 if path and os.path.exists(path):

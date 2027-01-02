@@ -102,7 +102,8 @@ class ExtractFramePlugin(ImagePlugin):
                 source_path,
             )
             raise ValueError(f"Could not read the frame at {seconds:.2f}s.")
-        frame, _ = found
+        frame, moment = found
+        frame = VideoUtils.tone_mapped(source_path, {moment: frame})[moment]
         self.report_progress(
             progress_callback,
             current=1,
