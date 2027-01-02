@@ -306,6 +306,44 @@ describe("FaceClustersDialog", () => {
     wrapper.unmount();
   });
 
+  it("leaves Alt+Z on the rail alone", async () => {
+    api.getFaceClusters.mockResolvedValue(clusters({ reference: true }));
+    const wrapper = mountDialog();
+    await flushPromises();
+    const rail = wrapper.find('[data-testid="fc-rail"]');
+    try {
+      await rail.trigger("keydown", { key: "z", altKey: true });
+      await flushPromises();
+      expect(document.querySelector('[data-testid="zoom-popout"]')).toBeNull();
+      await rail.trigger("keydown", { key: "z" });
+      await flushPromises();
+      expect(
+        document.querySelector('[data-testid="zoom-popout"]'),
+      ).not.toBeNull();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("leaves Alt+Z on a face alone", async () => {
+    api.getFaceClusters.mockResolvedValue(clusters({ reference: true }));
+    const wrapper = mountDialog();
+    await flushPromises();
+    const face = wrapper.findAll('[data-testid="fc-face"]')[1];
+    try {
+      await face.trigger("keydown", { key: "z", altKey: true });
+      await flushPromises();
+      expect(document.querySelector('[data-testid="zoom-popout"]')).toBeNull();
+      await face.trigger("keydown", { key: "z" });
+      await flushPromises();
+      expect(
+        document.querySelector('[data-testid="zoom-popout"]'),
+      ).not.toBeNull();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("zooms the left-out faces behind +n, from the fifth one", async () => {
     const many = clusters({ reference: false });
     many.clusters[0].members = Array.from({ length: 10 }, (_, i) =>
@@ -567,6 +605,32 @@ describe("FaceClustersDialog", () => {
     expect(wrapper.find('[data-testid="fc-uncentre"]').exists()).toBe(false);
     expect(faces()).toHaveLength(3); // the reference, which leads the rail
     wrapper.unmount();
+  });
+
+  it("leaves Alt+C on a face alone", async () => {
+    api.getFaceClusters.mockImplementation(async (_id, _t, centre) =>
+      answer(true, centre),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    await wrapper.findAll('[data-testid="fc-row"]')[1].trigger("click");
+    await flushPromises();
+    const face = () => wrapper.findAll('[data-testid="fc-face"]')[1];
+    const asked = api.getFaceClusters.mock.calls.length;
+    try {
+      await face().trigger("keydown", { key: "c", altKey: true });
+      await flushPromises();
+      expect(api.getFaceClusters).toHaveBeenCalledTimes(asked);
+      await face().trigger("keydown", { key: "c" });
+      await flushPromises();
+      expect(api.getFaceClusters).toHaveBeenLastCalledWith(
+        7,
+        0.45,
+        expect.any(Number),
+      );
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   describe("seeded from picked pictures", () => {

@@ -466,6 +466,24 @@ describe("the lightbox rail", () => {
     expect(sidebar.statsOpen).toBe(true);
   });
 
+  it("leaves S held with Ctrl, Alt or Meta to the browser", async () => {
+    const sidebar = useSidebarStore();
+    sidebar.lightboxRailOpen = true;
+    await openOn(7);
+    for (const held of [
+      { ctrlKey: true, shiftKey: true },
+      { altKey: true },
+      { metaKey: true, shiftKey: true },
+    ]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "S", ...held }));
+      await flush();
+      expect(sidebar.lightboxRailOpen, JSON.stringify(held)).toBe(true);
+    }
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s" }));
+    await flush();
+    expect(sidebar.lightboxRailOpen).toBe(false);
+  });
+
   it("leaves Escape to a menu open beside it, such as the title bar's", async () => {
     const wrapper = await openOn(7);
     const menu = document.createElement("div");
@@ -524,6 +542,45 @@ describe("the lightbox rail", () => {
       "inspector--collapsed",
     );
     expect(window.localStorage.getItem("pixlstash:lightboxRailOpen")).toBeNull();
+  });
+  it("leaves T held with Ctrl, Alt or Meta to the browser", async () => {
+    const sidebar = useSidebarStore();
+    sidebar.lightboxRailOpen = false;
+    const focusTags = vi.fn();
+    mount(Lightbox, {
+      props: {
+        open: true,
+        initialImageId: 7,
+        allImages: [{ id: 7, tags: [] }],
+      },
+      global: {
+        stubs: {
+          ...STUBS,
+          RailPicture: { template: "<div></div>", methods: { focusTags } },
+        },
+      },
+    });
+    await flush();
+    for (const held of [
+      { ctrlKey: true },
+      { ctrlKey: true, shiftKey: true },
+      { altKey: true },
+      { metaKey: true },
+    ]) {
+      const event = new KeyboardEvent("keydown", {
+        key: held.shiftKey ? "T" : "t",
+        cancelable: true,
+        ...held,
+      });
+      window.dispatchEvent(event);
+      await flush();
+      expect(event.defaultPrevented, JSON.stringify(held)).toBe(false);
+    }
+    expect(focusTags).not.toHaveBeenCalled();
+    expect(sidebar.lightboxRailOpen).toBe(false);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "t" }));
+    await flush();
+    expect(focusTags).toHaveBeenCalledTimes(1);
   });
 });
 
