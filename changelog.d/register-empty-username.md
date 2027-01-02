@@ -1,0 +1,1 @@
+- Fixed: registering or logging in with an empty username now says to enter one, instead of "Request failed with status code 422".
