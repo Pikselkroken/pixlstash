@@ -1138,8 +1138,8 @@ describe("the LoRAs a graph already loads", () => {
 
     expect(wrapper.vm.loras).toHaveLength(1);
     expect(wrapper.vm.loras[0].sha256).toBe("");
-    expect(wrapper.text()).toContain(
-      "Not on your model shelf: PixlStash cannot identify this file.",
+    expect(wrapper.find("[data-testid='rund-lora-flag']").text()).toContain(
+      "Not on your model shelf: PixlStash cannot identify this file, so its strength cannot be changed here.",
     );
     // And its own value is in the select, or the row reads as an empty slot
     // nobody filled when in fact the graph fills it.
@@ -1148,6 +1148,73 @@ describe("the LoRAs a graph already loads", () => {
     );
     // And Save as recipe is handed it, digest-less, to flag (#1478): a row
     // filtered out here was a LoRA that dialog never got to say anything about.
+    expect(wrapper.vm.recipeLoras).toEqual([
+      { filename: "somebody-elses.safetensors", sha256: "", strength: 0.85 },
+    ]);
+  });
+
+  /** A row's strength box, by its number in the list. */
+  function strengthOf(wrapper, n) {
+    return wrapper
+      .findAllComponents({ name: "AppInput" })
+      .find((box) => box.props("ariaLabel") === `Strength of LoRA ${n}`);
+  }
+
+  it("turns the strength off for a LoRA the shelf cannot name", async () => {
+    // A run and a save send a LoRA by its shelf digest. A strength typed for a
+    // file without one was dropped without a word.
+    getPictureRecipe.mockResolvedValue({
+      available: true,
+      workflow_id: KEY,
+      settings: {},
+      lora_slots: [
+        filenameSlot("somebody-elses.safetensors"),
+        filenameSlot("film-grain-35mm.safetensors", "8"),
+      ],
+    });
+    const wrapper = await mountRun();
+
+    expect(strengthOf(wrapper, 1).props("disabled")).toBe(true);
+    // The LoRA beside it is on the shelf, and keeps its strength box.
+    expect(strengthOf(wrapper, 2).props("disabled")).toBe(false);
+    strengthOf(wrapper, 2).vm.$emit("update:modelValue", 0.2);
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(runWorkflowCard.mock.calls[0][0].loras).toEqual([
+      expect.objectContaining({ node_id: "8", strength_model: 0.2 }),
+    ]);
+  });
+
+  it("takes a strength again once that loader holds a LoRA from the shelf", async () => {
+    getPictureRecipe.mockResolvedValue({
+      available: true,
+      workflow_id: KEY,
+      settings: {},
+      lora_slots: [filenameSlot("somebody-elses.safetensors")],
+    });
+    const wrapper = await mountRun();
+    const pick = async (sha256) => {
+      wrapper
+        .findAllComponents({ name: "AppSelect" })
+        .find((select) => select.props("label") === "LoRA 1")
+        .vm.$emit("update:modelValue", sha256);
+      await flushPromises();
+    };
+
+    await pick("t".repeat(64));
+    expect(strengthOf(wrapper, 1).props("disabled")).toBe(false);
+    strengthOf(wrapper, 1).vm.$emit("update:modelValue", 0.2);
+    await flushPromises();
+    expect(wrapper.vm.changedLoras).toEqual([
+      expect.objectContaining({ sha256: "t".repeat(64), strength_model: 0.2 }),
+    ]);
+
+    // Back to the workflow's own file: it loads at the workflow's strength,
+    // so the box says that number and not the one typed for the other LoRA.
+    await pick("");
+    expect(strengthOf(wrapper, 1).props("disabled")).toBe(true);
+    expect(strengthOf(wrapper, 1).props("modelValue")).toBe(0.85);
+    expect(wrapper.vm.changedLoras).toEqual([]);
     expect(wrapper.vm.recipeLoras).toEqual([
       { filename: "somebody-elses.safetensors", sha256: "", strength: 0.85 },
     ]);

@@ -931,6 +931,7 @@
               compact
               :options="optionsFor(row)"
               :disabled="busy"
+              @update:model-value="(sha256) => sha256 || resetLora(row)"
             />
             <AppInput
               v-model.number="row.strength"
@@ -938,7 +939,7 @@
               type="number"
               min="-10"
               max="10"
-              :disabled="busy"
+              :disabled="busy || holdsUnnamedFile(row)"
               @keydown.stop
             />
             <!-- One gesture, ×, on either kind of row. A row the owner ADDED
@@ -5766,6 +5767,15 @@ function rowName(row) {
 }
 
 /**
+ * Whether a graph row still holds the graph's own file, which the shelf cannot
+ * name. A run and a save send a LoRA by its shelf digest, so nothing set on
+ * this row would reach either: its strength box is off, and `loraFlag` says why.
+ */
+function holdsUnnamedFile(row) {
+  return !row.added && !row.sha256 && Boolean(row.graphValue);
+}
+
+/**
  * The sentence under a graph row that will not load as written, or "".
  *
  * The pre-flight's word first — the run already leaves that loader out — and
@@ -5780,8 +5790,8 @@ function loraFlag(row) {
       ? "Not on Comfy Cloud. The run leaves this loader out."
       : "Not in this ComfyUI. The run leaves this loader out.";
   }
-  if (!row.baseSha && row.graphValue && row.sha256 === row.baseSha) {
-    return "Not on your model shelf: PixlStash cannot identify this file.";
+  if (holdsUnnamedFile(row)) {
+    return "Not on your model shelf: PixlStash cannot identify this file, so its strength cannot be changed here.";
   }
   return "";
 }
