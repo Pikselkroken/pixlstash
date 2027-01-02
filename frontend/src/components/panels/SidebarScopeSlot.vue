@@ -61,7 +61,7 @@
             aria-hidden="true"
           ></span>
           <span class="ctx-label-text">{{ row.name }}</span>
-          <span class="ctx-meta">{{ row.count ?? "" }}</span>
+          <span class="ctx-meta">{{ formatCount(row.count) }}</span>
         </button>
         <template v-if="!readOnly">
           <div class="ctx-sep" role="separator"></div>
@@ -93,6 +93,7 @@
 <script setup>
 import { computed, ref } from "vue";
 import { VIcon, VMenu } from "vuetify/components";
+import { formatCount } from "../../utils/filterChips";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { projectColor } from "../../utils/setAppearance";
 

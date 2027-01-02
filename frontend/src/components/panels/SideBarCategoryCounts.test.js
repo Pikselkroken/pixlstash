@@ -68,7 +68,11 @@ vi.mock("vue-router", () => ({
 
 
 import SideBar from "./SideBar.vue";
+import SidebarScopeSlot from "./SidebarScopeSlot.vue";
+import { scopeKey, useDedupStore } from "../../stores/useDedupStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
+import { useMovesStore } from "../../stores/useMovesStore";
+import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 
 const SCRAPHEAP_ID = "SCRAPHEAP";
 const ALL_ID = "ALL";
@@ -82,11 +86,13 @@ function respond(url) {
   return { data: [] };
 }
 
-function mountSidebar() {
+function mountSidebar({ teleport = false } = {}) {
   return mount(SideBar, {
     shallow: true,
     props: { backendUrl: "/api/v1" },
     global: {
+      // The context menu is teleported to <body>, which shallow stubs away.
+      ...(teleport ? { stubs: { teleport: false } } : {}),
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
@@ -312,6 +318,125 @@ describe("the count passes", () => {
     await flushPromises();
 
     expect(wrapper.findAll(".sidebar-new-tag")).toHaveLength(1);
+
+    wrapper.unmount();
+  });
+});
+
+describe("a count over a thousand", () => {
+  // Grouped as the Inbox row beside them already is.
+  const MANY = 2038;
+  const GROUPED = MANY.toLocaleString();
+  const ADA = {
+    id: 7,
+    name: "Ada",
+    image_count: MANY,
+    project_image_count: MANY,
+  };
+  const SETS = [
+    { id: 1, name: "Trips", picture_count: MANY },
+    { id: 2, name: "Ada poses", picture_count: MANY, parent_character_id: 7 },
+  ];
+  const badges = (wrapper, row) =>
+    wrapper.findAll(`${row} .sidebar-list-count`).map((badge) => badge.text());
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/summary")) {
+        return Promise.resolve({ data: { image_count: MANY } });
+      }
+      if (u.includes("/library/folders")) {
+        const folders = [{ path: "Global", name: "Global", kind: "global", count: MANY }];
+        return Promise.resolve({ data: { folders } });
+      }
+      if (u.includes("/characters")) return Promise.resolve({ data: [ADA] });
+      if (u.includes("/picture_sets")) return Promise.resolve({ data: SETS });
+      return Promise.resolve(respond(url));
+    });
+  });
+
+  async function mountFull(options) {
+    const wrapper = mountSidebar(options);
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    return wrapper;
+  }
+
+  it("is grouped on every row of the Library", async () => {
+    const wrapper = await mountFull();
+    wrapper.vm.favouriteCount = MANY;
+    useMovesStore().unambiguous = Array.from({ length: MANY }, (_, id) => ({ id }));
+    const reviews = useReviewSessionsStore();
+    reviews.sessions = [
+      { id: 1, tag: "hat", progress: { done: MANY }, stats: { found: MANY } },
+    ];
+    reviews.overlayOpen = true;
+    wrapper.vm.expandTreeKeys(["c:7"]);
+    await flushPromises();
+
+    for (const label of ["All media", "Favourites", "Scrapheap", "Moves"]) {
+      expect(countTextFor(wrapper, label), label).toBe(GROUPED);
+    }
+    expect(wrapper.find(".sidebar-review-session-count").text()).toBe(
+      `${GROUPED}/${GROUPED}`,
+    );
+    expect(badges(wrapper, '[data-tour-row="character:7"]')).toEqual([GROUPED]);
+    // Ada's own set, and the one under Sets.
+    expect(badges(wrapper, ".sidebar-set-item")).toEqual([GROUPED, GROUPED]);
+
+    // In a scope, the person's number is the project's and a row names the whole.
+    wrapper.vm.projectViewMode = "project";
+    await flushPromises();
+    expect(badges(wrapper, ".sidebar-all-of-scope")).toEqual([GROUPED]);
+    expect(badges(wrapper, '[data-tour-row="character:7"]')).toEqual([GROUPED]);
+
+    wrapper.unmount();
+  });
+
+  it("is grouped on a folder's row", async () => {
+    const wrapper = await mountFull();
+    wrapper.vm.setTreeMode("folders");
+    await flushPromises();
+
+    expect(wrapper.find(".sidebar-folder-row .sidebar-list-count").text()).toBe(GROUPED);
+
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+  });
+
+  it("is grouped beside Find duplicates in a row's menu", async () => {
+    const wrapper = await mountFull({ teleport: true });
+    for (const type of ["character", "set", "project"]) {
+      wrapper.vm.openSidebarCtxMenu(type, { id: 7, name: "Ada" }, { clientX: 1, clientY: 1 });
+      useDedupStore().scopeCounts = { [scopeKey(type, 7)]: MANY };
+      await flushPromises();
+      const metas = [...document.body.querySelectorAll(".ctx-menu .ctx-meta")];
+      expect(metas.map((el) => el.textContent.trim()), type).toContain(GROUPED);
+      wrapper.vm.closeSidebarCtxMenu();
+      await flushPromises();
+    }
+    wrapper.unmount();
+  });
+
+  it("is grouped in the project dropdown, where a zero stays and an unknown is blank", () => {
+    const wrapper = mount(SidebarScopeSlot, {
+      props: {
+        projects: [
+          { id: 3, name: "Book" },
+          { id: 4, name: "Cards" },
+        ],
+        counts: { any: MANY, byId: { 3: MANY, 4: 0 } },
+      },
+    });
+
+    expect(wrapper.findAll(".ctx-meta").map((el) => el.text())).toEqual([
+      GROUPED,
+      GROUPED,
+      "0",
+      "",
+    ]);
 
     wrapper.unmount();
   });

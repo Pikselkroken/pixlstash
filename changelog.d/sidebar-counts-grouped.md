@@ -1,0 +1,1 @@
+- Fixed: large picture counts in the sidebar are written with a separator everywhere, such as 2,038. Before, only the Inbox did this.
