@@ -265,12 +265,13 @@ class _MemberQueryCounter:
         return False
 
 
-def test_query_count_does_not_grow_with_the_number_of_sets():
+def test_query_count_does_not_grow_with_the_number_of_sets(key_list_plan):
     """The N+1 itself: two membership reads, whether there are 2 sets or 10.
 
     The old shape issued one members query per listed set (plus a hidden-tag
     query per set when the filter was on), so this count tracked the set count
-    exactly.
+    exactly. At 10 sets both reads must still search the listed sets' members,
+    not every kept picture.
     """
     tmp, client, server = _setup_server()
     try:
@@ -281,10 +282,18 @@ def test_query_count_does_not_grow_with_the_number_of_sets():
         assert len(resp.json()) == 2
 
         _seed_sets(server, set_count=8, members_per_set=6)
-        with _MemberQueryCounter(server) as large:
+        with (
+            _MemberQueryCounter(server) as large,
+            key_list_plan(
+                server.vault.db._engine,
+                "picturesetmember.set_id IN",
+                "sqlite_autoindex_picturesetmember_1 (set_id=?)",
+            ) as plans,
+        ):
             resp = client.get("/picture_sets")
         assert resp.status_code == 200
         assert len(resp.json()) == 10
+        assert len(plans) == 2, plans
 
         assert small.count == 2, (
             f"expected 2 membership reads (counts + previews), got {small.count}"

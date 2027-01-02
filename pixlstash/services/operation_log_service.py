@@ -2859,7 +2859,7 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
                         session, stack_ids, name="_pixlstash_undo_moved_stack_ids"
                     )
                 ),
-                Picture.deleted.is_(False),
+                Picture.deleted.is_not(True),
             )
         ).all()
     }

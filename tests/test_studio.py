@@ -1282,7 +1282,7 @@ def test_a_take_sent_to_the_scrapheap_leaves_the_scene(env):
     assert card["take_count"] == 0 and card["cover_picture_id"] is None
 
 
-def test_an_items_card_takes_the_shape_of_its_pictures(env):
+def test_an_items_card_takes_the_shape_of_its_pictures(env, key_list_plan):
     client = env.client
     path = os.path.join(env.temp_dir, "wide-view.png")
     Image.new("RGB", (160, 90), (40, 120, 200)).save(path)
@@ -1298,7 +1298,12 @@ def test_an_items_card_takes_the_shape_of_its_pictures(env):
         json={"picture_ids": [picture_id]},
     )
     assert resp.status_code == 200, resp.text
-    overview = client.get(f"{API_PREFIX}/studio/overview").json()
+    with key_list_plan(
+        env.server.vault.db._engine,
+        "picturesetmember.set_id IN",
+        "sqlite_autoindex_picturesetmember_1 (set_id=?)",
+    ):
+        overview = client.get(f"{API_PREFIX}/studio/overview").json()
     assert {i["id"]: i["aspect"] for i in overview["locations"]}[location] == 1.7778
     # Nothing to measure: no shape, and the card keeps its own.
     assert {i["id"]: i["aspect"] for i in overview["props"]}[empty] is None

@@ -81,7 +81,7 @@ def recipe_activity(
     rows = session.exec(
         select(column, func.count(Picture.id), func.max(_USED_AT))
         .where(column.in_(structural_hashes))
-        .where(Picture.deleted.is_(False))
+        .where(Picture.deleted.is_not(True))
         .group_by(column)
     ).all()
     return {
@@ -461,7 +461,7 @@ def instance_hashes_for_variants(
         select(Picture.workflow_instance_hash, func.max(_USED_AT).label("used_at"))
         .where(Picture.workflow_structural_hash.in_(structural_hashes))
         .where(Picture.workflow_instance_hash.is_not(None))
-        .where(Picture.deleted.is_(False))
+        .where(Picture.deleted.is_not(True))
         .group_by(Picture.workflow_instance_hash)
         .order_by(nullslast(func.max(_USED_AT).desc()))
         .limit(limit)
@@ -580,7 +580,7 @@ def best_picture_ids(
         session.exec(
             select(Picture.id)
             .where(Picture.workflow_structural_hash.in_(structural_hashes))
-            .where(Picture.deleted.is_(False))
+            .where(Picture.deleted.is_not(True))
             .order_by(
                 nullslast(Picture.score.desc()),
                 nullslast(Picture.smart_score.desc()),
@@ -631,7 +631,7 @@ def oldest_kept_by_pixel_sha(session: Session, pixel_shas: list[str]) -> dict[st
         for pixel_sha, picture_id in session.exec(
             select(Picture.pixel_sha, func.min(Picture.id))
             .where(Picture.pixel_sha.in_(pixel_shas))
-            .where(Picture.deleted.is_(False))
+            .where(Picture.deleted.is_not(True))
             .group_by(Picture.pixel_sha)
         ).all()
     }

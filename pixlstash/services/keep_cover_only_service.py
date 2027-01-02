@@ -450,7 +450,7 @@ def resolve_selection_in_session(
         for sid in session.exec(
             select(Picture.stack_id).where(
                 Picture.stack_id.in_(sorted(candidates)),
-                Picture.deleted.is_(False),
+                Picture.deleted.is_not(True),
             )
         ).all()
         if sid is not None
@@ -478,7 +478,7 @@ def _live_members_by_stack(
     for picture in session.exec(
         select(Picture).where(
             Picture.stack_id.in_(stack_ids),
-            Picture.deleted.is_(False),
+            Picture.deleted.is_not(True),
         )
     ).all():
         members.setdefault(int(picture.stack_id), []).append(picture)
@@ -671,7 +671,7 @@ def _staying_reasons_in_session(
                 for picture_id, instance_hash in session.exec(
                     select(Picture.id, Picture.workflow_instance_hash).where(
                         Picture.workflow_instance_hash.in_(batch),
-                        Picture.deleted.is_(False),
+                        Picture.deleted.is_not(True),
                     )
                 ).all()
                 if int(picture_id) not in moving_ids

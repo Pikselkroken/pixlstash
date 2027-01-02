@@ -165,7 +165,7 @@ def fetch_set_candidate_ids(
         .join(Picture, Picture.id == PictureSetMember.picture_id)
         .where(PictureSetMember.set_id.in_(set_ids))
         .where(
-            Picture.deleted.is_(True) if deleted_only else Picture.deleted.is_(False)
+            Picture.deleted.is_(True) if deleted_only else Picture.deleted.is_not(True)
         )
     ).all()
 

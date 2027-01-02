@@ -1336,8 +1336,11 @@ def test_project_scoped_picture_set_counts_only_include_project_pictures(
     assert pic_b not in scoped_ids
 
 
-def test_pictures_endpoint_supports_set_intersection_filter(client):
-    """/pictures should support set_ids + set_mode=intersection filters."""
+def test_pictures_endpoint_supports_set_intersection_filter(
+    server, client, key_list_plan
+):
+    """/pictures should support set_ids + set_mode=intersection filters, and
+    read the two sets' members rather than every kept picture."""
     imported_a = upload_pictures_and_wait(
         client,
         [("file", ("set-intersection-a.png", random_images[8], "image/png"))],
@@ -1362,10 +1365,16 @@ def test_pictures_endpoint_supports_set_intersection_filter(client):
     assert client.post(f"/picture_sets/{set_a_id}/members/{pic_b}").status_code == 200
     assert client.post(f"/picture_sets/{set_b_id}/members/{pic_b}").status_code == 200
 
-    union_resp = client.get(
-        "/pictures",
-        params=[("set_ids", str(set_a_id)), ("set_ids", str(set_b_id))],
-    )
+    with key_list_plan(
+        server.vault.db._engine,
+        "picturesetmember.set_id IN",
+        "sqlite_autoindex_picturesetmember_1 (set_id=?)",
+    ) as plans:
+        union_resp = client.get(
+            "/pictures",
+            params=[("set_ids", str(set_a_id)), ("set_ids", str(set_b_id))],
+        )
+    assert len(plans) == 1, plans
     assert union_resp.status_code == 200
     union_ids = {item.get("id") for item in union_resp.json()}
     assert pic_a in union_ids

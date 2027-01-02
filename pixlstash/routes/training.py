@@ -3439,7 +3439,7 @@ def create_router(server) -> APIRouter:
                             session, stacked, name="_pixlstash_training_stacks"
                         )
                     ),
-                    Picture.deleted.is_(False),
+                    Picture.deleted.is_not(True),
                 )
             ).all()
             covers = {row.id for row in ExportUtils._deduplicate_stacks(members)}
