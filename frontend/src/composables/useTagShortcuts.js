@@ -40,29 +40,33 @@ export function useTagShortcuts({ onApplied = () => {} } = {}) {
 
     const batchId = newOperationBatchId();
     const results = [];
-    if (remove) {
-      for (const name of tags.flatMap(storedOf)) {
-        results.push(await bulkRemoveTag([pictureId], name, { batchId }));
+    // The tags the server changed, told even when a later request fails, so
+    // the panel and the grid never miss the ones that did land.
+    const changed = [];
+    try {
+      for (const tag of remove ? tags : missing) {
+        for (const name of remove ? storedOf(tag) : [tag]) {
+          const send = remove ? bulkRemoveTag : bulkAddTag;
+          const result = await send([pictureId], name, { batchId });
+          results.push(result);
+          if (result?.picture_ids?.length && !changed.includes(tag)) changed.push(tag);
+        }
       }
-    } else {
-      for (const tag of missing) {
-        results.push(await bulkAddTag([pictureId], tag, { batchId }));
+    } finally {
+      if (results.some((r) => r?.skipped_locked?.length)) {
+        useNoticeStore().warning(
+          lockedSkipSentence(remove ? "Untagged" : "Tagged", 0, 1),
+          { key: LOCKED_SKIP_NOTICE_KEY },
+        );
       }
-    }
-    if (results.some((r) => r?.skipped_locked?.length)) {
-      useNoticeStore().warning(
-        lockedSkipSentence(remove ? "Untagged" : "Tagged", 0, 1),
-        { key: LOCKED_SKIP_NOTICE_KEY },
-      );
-    }
-    if (results.some((r) => r?.picture_ids?.length)) {
-      const changed = remove ? tags : missing;
-      onApplied({
-        tag: changed.join(", "),
-        tags: changed,
-        pictureIds: [pictureId],
-        action: remove ? "remove" : "add",
-      });
+      if (changed.length) {
+        onApplied({
+          tag: changed.join(", "),
+          tags: changed,
+          pictureIds: [pictureId],
+          action: remove ? "remove" : "add",
+        });
+      }
     }
   }
 

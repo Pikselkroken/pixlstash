@@ -88,6 +88,38 @@ describe("TagKeyRows", () => {
     expect(wrapper.find(".tag-keys__input").element.value).toBe("");
   });
 
+  it("asks before one typed tag replaces a key's several", async () => {
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const wrapper = await mountRows([["bird", "coat"], ["x"]]);
+      await wrapper.findAll(".tag-keys__edit")[0].trigger("click");
+      await flush();
+      const input = wrapper.find(".tag-keys__input");
+      await input.setValue("rain");
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask.mock.calls[0][0]).toContain("“bird”, “coat”");
+      expect(patchUserConfig).not.toHaveBeenCalled();
+      expect(wrapper.find(".tag-keys__input").exists()).toBe(true);
+      ask.mockReturnValue(true);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+      expect(patchUserConfig).toHaveBeenCalledWith({ tag_shortcuts: [["rain"], ["x"]] });
+
+      // A key with one tag changes without a question.
+      ask.mockClear();
+      await wrapper.findAll(".tag-keys__edit")[1].trigger("click");
+      await flush();
+      await wrapper.find(".tag-keys__input").setValue("y");
+      await wrapper.find(".tag-keys__input").trigger("keydown", { key: "Enter" });
+      await flush();
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      ask.mockRestore();
+    }
+  });
+
   it("puts Assign aside while a tag is typed", async () => {
     const wrapper = await mountRows(["", ""], { typing: true });
     expect(assign(wrapper)).toEqual([]);

@@ -116,6 +116,7 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
+import { useConfirm } from "../../composables/useConfirm";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { isImeKey } from "../../utils/keyboard";
 import KeyCap from "../widgets/KeyCap.vue";
@@ -227,6 +228,19 @@ async function choose(index, applyTo = null) {
 async function keep(tag) {
   const asked = asking.value;
   if (!asked || !tag.trim()) return;
+  // The field holds one tag, so a key with several would lose the others: ask.
+  // One tag is in the field already, so changing it is asking enough.
+  const held = tags.value[asked.index];
+  if (held.length > 1) {
+    const key = KEYS[asked.index];
+    const replace = await useConfirm().confirm({
+      title: `Replace the tags for ${key}?`,
+      message: `${key} switches ${held.map((t) => `“${t}”`).join(", ")} now. It will switch “${tag.trim()}” instead.`,
+      confirmLabel: "Replace",
+    });
+    // Cancelled, or the question outlived the field: the field stays as it is.
+    if (!replace || asking.value !== asked) return;
+  }
   asking.value = null;
   const saved = await prefs.setTagShortcut(asked.index, [tag]);
   if (saved && asked.applyTo != null) {

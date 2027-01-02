@@ -103,6 +103,23 @@ describe("useTagShortcuts", () => {
     expect(new Set(batches.slice(2)).size).toBe(1);
   });
 
+  it("tells the tags that landed when a later one fails", async () => {
+    bulkAddTag.mockImplementationOnce(async ([id], tag) => {
+      tagsOf[id] = [...tagsOf[id], tag];
+      return answer(id);
+    });
+    bulkAddTag.mockRejectedValueOnce(new Error("offline"));
+    const onApplied = vi.fn();
+    await useTagShortcuts({ onApplied }).toggle(1, ["portfolio", "hero"]);
+    expect(tagsOf[1]).toEqual(["bird", "portfolio"]);
+    expect(onApplied.mock.calls.map(([c]) => c)).toEqual([
+      { tag: "portfolio", tags: ["portfolio"], pictureIds: [1], action: "add" },
+    ]);
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "Couldn't change the tags portfolio, hero: offline",
+    ]);
+  });
+
   it("leaves a tag that is already there when it only adds", async () => {
     tagsOf[1] = ["Portfolio"];
     await useTagShortcuts().toggle(1, "portfolio", { addOnly: true });
