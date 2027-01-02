@@ -16,7 +16,10 @@ from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import tag_scan_service, tag_suggestion_service
-from pixlstash.utils.service.caption_utils import sync_picture_sidecar
+from pixlstash.utils.service.caption_utils import (
+    sync_picture_sidecar,
+    sync_picture_sidecars,
+)
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
 
 logger = get_logger(__name__)
@@ -164,8 +167,7 @@ def _notify_changed(
             "change_kind": "updated",
         },
     )
-    for pid in distinct_ids:
-        sync_picture_sidecar(server, pid, edited_tags=edited_tags)
+    sync_picture_sidecars(server, dict.fromkeys(distinct_ids, edited_tags))
 
 
 def _serialize(s: TagSuggestion) -> dict:

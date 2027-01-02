@@ -22,6 +22,7 @@ from pixlstash.db_models.folder_mapping_commit import (
     FolderMappingCommit,
 )
 from pixlstash.db_models.library_settings import LibrarySettings
+from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     TAG_SOURCE_HUMAN,
@@ -35,6 +36,7 @@ from pixlstash.services.library_settings_service import (
 )
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils.service import caption_utils
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import authz_enforcing, remote_host_ops
@@ -282,6 +284,91 @@ def test_an_edit_in_pixlstash_is_written_beside_the_managed_picture(env):
     assert not os.path.exists(os.path.join(root, "writeback", "c_caption.txt")), (
         "a pending sentinel is not a description"
     )
+
+
+def test_a_bulk_tag_change_visits_only_the_pictures_that_are_synced(
+    env, tmp_path, monkeypatch
+):
+    """A bulk add or remove queued one writer task per picture to look up its
+    caption settings, also with sync off everywhere. A reference picture still
+    follows its folder and a managed one the library."""
+    server, owner = env["server"], env["owner"]
+    db, root = server.vault.db, server.vault.image_root
+    off = dict(sync_tags=False, sync_descriptions=False, tags_suffix=None)
+    names = ("a", "b")
+    for shade, name in enumerate(names):
+        _make_image(os.path.join(root, "bulk", f"{name}.png"), (shade, 120, 3))
+    _set_sync(server, **off)
+    _run_root_scan(server)
+    managed = [_picture(server, f"bulk/{name}.png")[0] for name in names]
+    _make_image(str(tmp_path / "ref.png"), (9, 120, 3))
+
+    def add_reference_picture(session: Session):
+        folder = ReferenceFolder(folder=str(tmp_path), last_scanned=time.time())
+        session.add(folder)
+        session.flush()
+        pic = Picture(
+            file_path=str(tmp_path / "ref.png"), reference_folder_id=folder.id
+        )
+        session.add(pic)
+        session.commit()
+        return folder.id, pic.id
+
+    folder_id, reference_id = db.run_task(add_reference_picture)
+
+    def set_folder_sync(session: Session, on: bool):
+        session.get(ReferenceFolder, folder_id).sync_tags = on
+        session.commit()
+
+    def drop(session: Session):
+        session.exec(Tag.__table__.delete().where(Tag.picture_id == reference_id))
+        session.delete(session.get(Picture, reference_id))
+        session.delete(session.get(ReferenceFolder, folder_id))
+        session.commit()
+
+    visited = []
+    submit_task = db.submit_task
+
+    def record(func, *args, **kwargs):
+        if func.__module__ == caption_utils.__name__:
+            visited.append(args[0])
+        return submit_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(db, "submit_task", record)
+
+    def bulk(action):
+        visited.clear()
+        resp = owner.post(
+            f"{API}/pictures/tags/bulk_{action}",
+            json={"picture_ids": [*managed, reference_id], "tag": "square"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["count"] == 3
+        return sorted(visited)
+
+    def written():
+        beside = (os.path.join(root, "bulk"), str(tmp_path))
+        return [
+            sorted(name for name in os.listdir(folder) if name.endswith(".txt"))
+            for folder in beside
+        ]
+
+    try:
+        assert bulk("add") == [] and bulk("remove") == [], "sync is off everywhere"
+        assert written() == [[], []]
+
+        db.run_task(set_folder_sync, True)
+        assert bulk("add") == [reference_id], "only the folder is synced"
+        assert written() == [[], ["ref_tags.txt"]]
+        db.run_task(set_folder_sync, False)
+
+        _set_sync(server, sync_tags=True)
+        assert bulk("remove") == sorted(managed), "only the library is synced"
+        assert bulk("add") == sorted(managed)
+        assert written()[0] == ["a_tags.txt", "b_tags.txt"]
+    finally:
+        _set_sync(server, **off)
+        db.run_task(drop)
 
 
 def test_nothing_is_written_beside_a_stored_path_that_leaves_the_library(env, tmp_path):
