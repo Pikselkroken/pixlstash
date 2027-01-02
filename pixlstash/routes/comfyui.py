@@ -1918,23 +1918,27 @@ def _a1111_strengths(value) -> dict:
 
     A1111 writes the weight as text, so it is parsed here to keep ``strengths``
     ONE type across both branches of this route - a client formatting a number
-    must not have to find out that this branch hands it a string. Two cases
-    give nothing rather than something of another shape: the same LoRA used
-    twice in a picture, which ``services/a1111_recipe.py`` records as both
-    weights joined by a comma (reporting either alone would be a claim about
-    which applied), and a non-finite value, which cannot be rendered at all
-    (``allow_nan=False``) and would turn this read into a 500.
+    must not have to find out that this branch hands it a string. The same LoRA
+    named more than once, which ``services/a1111_recipe.py`` records as every
+    weight joined by a comma, gives its weight when they all agree: a
+    ``Hires prompt`` or an ``ADetailer prompt`` field repeats the prompt's tags.
+
+    Two cases give nothing rather than something of another shape: weights that
+    differ (reporting either alone would be a claim about which applied), and a
+    non-finite value, which cannot be rendered at all (``allow_nan=False``) and
+    would turn this read into a 500.
     """
     try:
-        weight = float(value)
+        weights = {float(part) for part in str(value).split(",")}
     except (TypeError, ValueError) as exc:
         # Debug, not a warning: an absent weight, a bare `<lora:name>` and the
-        # comma-joined double use are all ordinary A1111 input, so this fires
-        # on the common case and says nothing is wrong. Logged all the same,
-        # because a silently dropped field is how a parsing change hides.
+        # mix of both are all ordinary A1111 input, so this fires on the common
+        # case and says nothing is wrong. Logged all the same, because a
+        # silently dropped field is how a parsing change hides.
         logger.debug("No A1111 LoRA strength from %r: %s", value, exc)
         return {}
-    return {"model": weight} if math.isfinite(weight) else {}
+    weight = weights.pop()
+    return {"model": weight} if not weights and math.isfinite(weight) else {}
 
 
 def _a1111_setting(value: str):
@@ -2009,7 +2013,7 @@ def _a1111_recipe_payload(recipe: A1111Recipe) -> dict:
         # Tidied like the stored column, so a recipe saved from the Recipe tab
         # matches the picture it came from.
         "positive_prompt": readable_prompt(widgets.get("positive", {}).get("text")),
-        "negative_prompt": widgets.get("negative", {}).get("text") or None,
+        "negative_prompt": readable_prompt(widgets.get("negative", {}).get("text")),
         # `_integer_text` has already refused anything `int()` would, so this
         # cannot raise; belt and braces so the two cannot drift apart, since
         # the version of this that trusted `str.isdigit()` was a 500 on a
@@ -2870,7 +2874,13 @@ class ComfyUIPictureRecipeResponse(BaseModel):
     preflight: Optional[ComfyUIPreflightResponse] = None
 
 
-def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
+def _recipe_extras(
+    server,
+    request,
+    pic_id: int,
+    graph: Optional[dict],
+    payload: Optional[dict] = None,
+) -> dict:
     """The half of a picture's recipe that is about this LIBRARY, not the file.
 
     Which shelf row each model is, which pictures a run actually loaded, the
@@ -2879,10 +2889,17 @@ def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
     "what was this made with", and a caller that wants the graph's bytes asks
     the other route for them.
 
-    ``graph`` is the API graph, or ``None`` for an A1111 picture - whose models
-    are read from its infotext, so it gets the resolution lock, the seed text
-    and the topology without a graph to reduce.
+    ``graph`` is the API graph, or ``None`` for an A1111 picture or an editor
+    graph that would not convert. Those have no graph to reduce, so their
+    ``payload`` (the branch's own answer) supplies the models and LoRAs it
+    already read, and each LoRA's weight where its ``lora_slots`` give one.
     """
+    payload = payload or {}
+    fallback_strengths = {
+        slot["value"]: slot["strengths"]["model"]
+        for slot in payload.get("lora_slots") or []
+        if "model" in slot.get("strengths", {})
+    }
     owner = server.auth.is_unscoped_owner_request(request)
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "workflow_topology_hash"]
@@ -2892,7 +2909,7 @@ def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
         **describe_recipe(
             getattr(server, "hub", None),
             graph,
-            ([], []),
+            (payload.get("models") or [], payload.get("loras") or []),
             # Not read at all for a caller who will not be served it: the rows
             # name other pictures, and one nobody is going to see is one worth
             # not fetching.
@@ -2902,6 +2919,7 @@ def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
             if owner
             else [],
             owner=owner,
+            fallback_strengths=fallback_strengths,
         ),
         "topology_hash": topology,
     }
@@ -4316,12 +4334,15 @@ def create_router(server) -> APIRouter:
                 source_is_imported, source_label = _picture_source_origin(
                     server, pic_id
                 )
+                payload = _editor_graph_recipe_payload(
+                    editor_graph, conversion_problems
+                )
                 return {
-                    **_editor_graph_recipe_payload(editor_graph, conversion_problems),
+                    **payload,
                     "source_is_imported": source_is_imported,
                     "source_label": source_label,
                     **_picture_workflow(server, pic_id),
-                    **_recipe_extras(server, request, pic_id, None),
+                    **_recipe_extras(server, request, pic_id, None, payload),
                     # After the extras on purpose: it replaces the stored
                     # column, which describes a different reading of this file.
                     "topology_hash": _editor_graph_topology(None, editor_graph),
@@ -4332,12 +4353,13 @@ def create_router(server) -> APIRouter:
             if a1111 is None:
                 return {"available": False, "reason": "no_prompt_chunk"}
             source_is_imported, source_label = _picture_source_origin(server, pic_id)
+            payload = _a1111_recipe_payload(a1111)
             return {
-                **_a1111_recipe_payload(a1111),
+                **payload,
                 "source_is_imported": source_is_imported,
                 "source_label": source_label,
                 **_picture_workflow(server, pic_id),
-                **_recipe_extras(server, request, pic_id, None),
+                **_recipe_extras(server, request, pic_id, None, payload),
             }
 
         graph = sanitize_prompt_graph(prompt_graph)

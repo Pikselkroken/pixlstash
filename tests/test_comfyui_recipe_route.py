@@ -44,6 +44,7 @@ import pixlstash.routes.comfyui as comfyui_module
 from pixlstash.authz.policy import AccessPolicy
 from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.route_inventory import api_endpoint_set
+from pixlstash.services.a1111_recipe import reduce_a1111
 from pixlstash.services.workflow_hash import (
     topology_hash as api_topology_hash,
     ui_topology_hash,
@@ -633,6 +634,13 @@ class TestRecipeReadsTheWholeRecipe:
         # No node is named: the reduction's ids are in no graph, and there is
         # no replay to send one back to.
         assert [s["node_id"] for s in body["lora_slots"]] == [None]
+        # The Recipe tab draws its Models section from `model_slots`, so the
+        # checkpoint and the LoRA, with its weight, must be there too.
+        slots = {s["name"]: s for s in body["model_slots"]}
+        assert slots["sd_xl_base_1.0.safetensors"]["widget"] == "ckpt_name"
+        assert slots["sd_xl_base_1.0.safetensors"]["strength"] is None
+        assert slots["example-style.safetensors"]["widget"] == "lora_name"
+        assert slots["example-style.safetensors"]["strength"] == 0.8
         # A value that is wholly a number is reported as one, so `steps` is a
         # number on BOTH branches rather than a string on this one; anything
         # else stays the text A1111 wrote.
@@ -1035,9 +1043,61 @@ class TestTheFieldsThatCannotBeRendered:
         single finite number gives nothing rather than something of another
         shape - `strengths` is numbers on both branches or it is absent.
         """
-        for weight in ("inf", "-inf", "nan", "0.8,0.5", "", None, "heavy"):
+        for weight in (
+            "inf",
+            "-inf",
+            "nan",
+            "inf,inf",
+            "0.8,0.5",
+            ",0.8",
+            "",
+            None,
+            "heavy",
+        ):
             assert comfyui_module._a1111_strengths(weight) == {}, weight
         assert comfyui_module._a1111_strengths("0.8") == {"model": 0.8}
+
+    @pytest.mark.parametrize(
+        "second_pass, strengths",
+        [
+            ('Hires prompt: "a cat, sharp eyes <lora:detail:0.8>"', {"model": 0.8}),
+            ('ADetailer prompt: "a face <lora:detail:0.80>"', {"model": 0.8}),
+            ('Hires prompt: "a cat, sharp eyes <lora:detail:0.4>"', {}),
+        ],
+    )
+    def test_an_a1111_lora_repeated_for_a_second_pass_keeps_its_weight(
+        self, second_pass, strengths
+    ):
+        """The second pass names the prompt's LoRA again, mostly at its weight."""
+        recipe = reduce_a1111(
+            {
+                "png": {
+                    "parameters": "a cat <lora:detail:0.8>\n"
+                    "Negative prompt: blurry\n"
+                    "Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 5, "
+                    f"Size: 512x512, Model: foo, {second_pass}, Version: v1.10.1"
+                }
+            }
+        )
+        (slot,) = comfyui_module._a1111_recipe_payload(recipe)["lora_slots"]
+        assert slot["strengths"] == strengths
+
+    def test_an_a1111_prompt_reads_without_the_commas_a_lora_tag_left(self):
+        """Removing `<lora:...>` must not leave `, ,` or a trailing comma."""
+        recipe = reduce_a1111(
+            {
+                "png": {
+                    "parameters": (
+                        "portrait, <lora:detail:0.75>, sharp focus, <lora:skin:1>\n"
+                        "Negative prompt: <lora:bad:1>, blurry,  , watermark\n"
+                        "Steps: 28, Seed: 1, Model: base"
+                    )
+                }
+            }
+        )
+        body = comfyui_module._a1111_recipe_payload(recipe)
+        assert body["positive_prompt"] == "portrait, sharp focus"
+        assert body["negative_prompt"] == "blurry, watermark"
 
     def test_the_workflow_filter_fails_closed_when_the_hub_cannot_answer(self):
         """A filter that cannot be resolved lists nothing, never everything.
@@ -1607,6 +1667,9 @@ class TestAnEditorGraphIsRecognised:
         assert body["summary"] == "Editor Workflow · 4 nodes · 3 links"
         assert body["positive_prompt"] == "a cat in a hat"
         assert body["models"] == ["sd_xl_base_1.0.safetensors"]
+        assert [(s["name"], s["widget"]) for s in body["model_slots"]] == [
+            ("sd_xl_base_1.0.safetensors", "ckpt_name")
+        ]
 
     def test_an_unreachable_comfyui_is_a_refusal_not_a_guess(
         self, editor_env, monkeypatch
