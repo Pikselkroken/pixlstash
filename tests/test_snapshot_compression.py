@@ -4,9 +4,12 @@ import errno
 import json
 import logging
 import os
+import sqlite3
+import sys
 import tempfile
 import time
 import types
+from pathlib import Path
 
 import pytest
 import zstandard
@@ -23,6 +26,10 @@ from pixlstash.utils.snapshot_compression import (
     materialize_snapshot,
     sweep_snapshot_scratch,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import recover_human_labels_from_snapshot as recover_labels  # noqa: E402
 
 
 def _sample_bytes() -> bytes:
@@ -222,3 +229,41 @@ def test_server_start_sweeps_the_library_scratch(tmp_path):
 
     with Server(str(config_path)):
         assert not os.path.exists(old)
+
+
+def test_recover_labels_script_reads_a_compressed_baseline(tmp_path, monkeypatch):
+    """SQLite cannot attach the archive itself, so every current baseline failed."""
+    live = tmp_path / "vault.db"
+    baseline = tmp_path / "snapshots" / "baseline.sqlite"
+    baseline.parent.mkdir()
+    for path, tags in ((live, ["bad anatomy"]), (baseline, ["blurry"])):
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            "CREATE TABLE picture (id INTEGER PRIMARY KEY);"
+            "CREATE TABLE tag (picture_id INTEGER, tag TEXT);"
+            "CREATE TABLE tag_prediction (id INTEGER PRIMARY KEY, picture_id INTEGER,"
+            " tag TEXT, confidence REAL, model_version TEXT, status TEXT,"
+            " predicted_at TEXT, label_state TEXT, label_source TEXT, labeled_at TEXT,"
+            " label_model_version TEXT, label_confidence REAL);"
+            "CREATE TABLE snapshot (id INTEGER, relative_path TEXT, created_at TEXT);"
+            "INSERT INTO snapshot VALUES"
+            " (1, 'snapshots/baseline.sqlite.zst', '2026-01-01 00:00:00');"
+            "INSERT INTO picture VALUES (1);"
+        )
+        conn.executemany("INSERT INTO tag VALUES (1, ?)", [(tag,) for tag in tags])
+        conn.commit()
+        conn.close()
+    compress_snapshot(str(baseline), f"{baseline}.zst")
+    baseline.unlink()
+    monkeypatch.setattr(
+        sys, "argv", ["recover", str(live), "--all-projects", "--apply"]
+    )
+    monkeypatch.setattr(recover_labels, "ANOMALY_LABELS", {"bad anatomy", "blurry"})
+
+    recover_labels.main()
+
+    conn = sqlite3.connect(live)
+    labels = conn.execute("SELECT tag, label_state FROM tag_prediction").fetchall()
+    conn.close()
+    assert sorted(labels) == [("bad anatomy", "POS"), ("blurry", "NEG")]
+    assert os.listdir(tmp_path / "snapshots" / ".tmp") == []

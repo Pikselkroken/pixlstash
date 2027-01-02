@@ -30,8 +30,10 @@ Examples:
 
 import argparse
 import os
+import shutil
 import sqlite3
 import sys
+import tempfile
 from datetime import datetime, timedelta
 
 # Make `pixlstash` importable when run as `python scripts/<this>.py` from anywhere.
@@ -84,6 +86,31 @@ def _pick_baseline(conn: sqlite3.Connection, days: float, snapshot_id):
         f"No snapshot older than {days} days exists; the oldest is "
         f"{rows[-1][2]}. Pass --days smaller or --snapshot-id explicitly."
     )
+
+
+def _unpack_snapshot(archive: str, vault_root: str) -> tuple[str, str]:
+    """Unpack a compressed snapshot, which SQLite cannot attach as it is.
+
+    Returns the plain copy and the directory holding it, which the caller removes.
+    """
+    # Imported here so that a plain .sqlite baseline still works outside an
+    # installed env.
+    from pixlstash.utils.snapshot_compression import (
+        RESTORE_SCRATCH_PREFIX,
+        decompress_snapshot,
+        snapshot_scratch_dir,
+    )
+
+    scratch = tempfile.mkdtemp(
+        prefix=RESTORE_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
+    )
+    plain = os.path.join(scratch, "baseline.sqlite")
+    try:
+        decompress_snapshot(archive, plain)
+    except BaseException:
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    return plain, scratch
 
 
 def _is_anomaly(tag: str) -> bool:
@@ -236,7 +263,7 @@ def main() -> None:
     parser.add_argument(
         "--snapshot-path",
         default=None,
-        help="Diff against this .sqlite file directly (skips snapshot-table lookup)",
+        help="Diff against this .sqlite or .sqlite.zst file directly (skips snapshot-table lookup)",
     )
     parser.add_argument(
         "--project",
@@ -270,6 +297,7 @@ def main() -> None:
 
     vault_root = args.vault_root or os.path.dirname(os.path.abspath(args.db_path))
 
+    scratch = None
     conn = sqlite3.connect(args.db_path)
     try:
         # Resolve the project scope first so a bad name fails before any decompress/attach.
@@ -301,6 +329,8 @@ def main() -> None:
             "your last bulk auto-tagging run or that churn will be misread as human edits."
         )
 
+        if abs_snapshot.endswith(".zst"):
+            abs_snapshot, scratch = _unpack_snapshot(abs_snapshot, vault_root)
         conn.execute("ATTACH DATABASE ? AS base", (abs_snapshot,))
         added, removed = _diff(conn, project_id)
 
@@ -335,6 +365,8 @@ def main() -> None:
         raise
     finally:
         conn.close()
+        if scratch is not None:
+            shutil.rmtree(scratch)
 
 
 if __name__ == "__main__":
