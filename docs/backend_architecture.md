@@ -13794,6 +13794,13 @@ is: `models_downloading`, with `uploading: true`.
   are removed again, and so is a published file the hub refuses to register,
   which would otherwise refuse every retry
   as "already there". Cancel, failure and refusal discard the partial file.
+  **A connection that drops on the way is carried on** (`_chunks`): the link
+  is asked again for the bytes still missing, after growing waits
+  (`_RESUME_WAITS`, under two minutes in all, started over by any new byte).
+  The link itself, not the address it led to, because Hugging Face signs its
+  CDN addresses for a limited time. The answer is joined on only when it is a
+  206 for exactly those bytes and carries the first answer's strong `ETag`;
+  anything else fails the download, and so does a first answer without one.
   **A cancel wins only before the publish**: once the file is committed under
   the lock, `cancel_download` answers `false` and the file lands.
   `models_arrived` (integration §8) announces the new model.

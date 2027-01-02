@@ -11,6 +11,8 @@ import sqlite3
 import threading
 import time
 import urllib.error
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -422,6 +424,157 @@ def test_a_body_cut_short_is_not_saved(hub, target, adapter_bytes, linked):
         linked(url, None)
         done = _wait(start_download(hub, "short.safetensors")["id"])
     assert done["status"] == STATUS_FAILED, done
+    assert os.listdir(chosen) == ["loras"]
+
+
+@contextmanager
+def _serve_dropping(body, asked, gives=(40, 40), **change):
+    """Serve *body*, hanging up after *gives* bytes of each answer in turn.
+
+    ``None`` in *gives* answers 503, and every answer after the last is whole.
+    *asked* collects each request's ``Range``. *change* is what the answers
+    after the first get wrong: ``status``, or a header by its name with ``_``
+    for ``-``; ``ETag`` is every answer's.
+    """
+    etag = change.pop("ETag", '"one"')
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            wanted = self.headers.get("Range")
+            asked.append(wanted)
+            turn = len(asked) - 1
+            give = gives[turn] if turn < len(gives) else len(body)
+            if give is None:
+                self.send_error(503)
+                return
+            start = int(wanted[6:-1]) if wanted else 0
+            headers = {"ETag": etag, "Content-Length": len(body) - start}
+            if wanted:
+                headers["Content-Range"] = f"bytes {start}-{len(body) - 1}/{len(body)}"
+                headers |= {
+                    name.replace("_", "-"): value
+                    for name, value in change.items()
+                    if name != "status"
+                }
+            self.send_response(change.get("status", 206) if wanted else 200)
+            for name, value in headers.items():
+                self.send_header(name, str(value))
+            self.end_headers()
+            self.wfile.write(body[start : start + give])
+
+        def log_message(self, *args):
+            return
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}/model.safetensors"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.fixture
+def quick_drops(monkeypatch):
+    """Small reads, and two attempts to carry on with no wait before them."""
+    monkeypatch.setattr(model_downloads, "_CHUNK_BYTES", 16)
+    monkeypatch.setattr(model_downloads, "_RESUME_WAITS", (0, 0))
+
+
+@pytest.mark.parametrize(
+    "gives, ranges",
+    [
+        # 40 bytes hold two whole reads of 16; the third is asked for again.
+        ((40, 40), [None, "bytes=32-", "bytes=64-"]),
+        # Nothing whole had arrived yet.
+        ((8,), [None, "bytes=0-"]),
+        # New bytes start the attempts over, so a bad line still gets there.
+        ((40,) * 4, [None, "bytes=32-", "bytes=64-", "bytes=96-", "bytes=128-"]),
+        # A server that is restarting hangs up, then answers 503.
+        ((40, None), [None, "bytes=32-", "bytes=32-"]),
+    ],
+    ids=["twice", "at-once", "more-often-than-the-attempts", "server-restart"],
+)
+def test_a_dropped_connection_is_carried_on_where_it_stopped(
+    hub, target, adapter_bytes, linked, quick_drops, gives, ranges
+):
+    chosen, _ = target
+    asked = []
+    with _serve_dropping(adapter_bytes, asked, gives) as url:
+        linked(url, None, sha256=hashlib.sha256(adapter_bytes).hexdigest())
+        done = _wait(start_download(hub, "dropped.safetensors")["id"])
+    assert done["status"] == STATUS_DONE, done
+    assert asked == ranges
+    assert (chosen / "dropped.safetensors").read_bytes() == adapter_bytes
+    assert (done["received"], done["percent"]) == (len(adapter_bytes), 100.0)
+
+
+@pytest.mark.parametrize(
+    "change, requests_made, reason",
+    [
+        ({"ETag": 'W/"one"'}, 1, "Connection broken"),
+        ({"ETag": ""}, 1, "Connection broken"),
+        ({"etag": '"two"', "ETag": '"one"'}, 2, "the same file"),
+        ({"status": 200}, 2, "the same file"),
+        ({"Content_Range": "bytes 0-9/10"}, 2, "the same file"),
+        ({"Content_Encoding": "gzip"}, 2, "compressed"),
+        ({"status": 404}, 2, "404 Client Error"),
+    ],
+    ids=[
+        "weak-etag",
+        "no-etag",
+        "another-file",
+        "whole-file-again",
+        "other-bytes",
+        "compressed",
+        "gone",
+    ],
+)
+def test_bytes_that_may_be_another_files_are_not_joined_on(
+    hub, target, adapter_bytes, linked, quick_drops, change, requests_made, reason
+):
+    chosen, _ = target
+    asked = []
+    with _serve_dropping(adapter_bytes, asked, **change) as url:
+        linked(url, None)
+        done = _wait(start_download(hub, "other.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert reason in done["error"]
+    assert len(asked) == requests_made
+    assert os.listdir(chosen) == ["loras"]
+
+
+def test_a_connection_that_stays_away_ends_the_download(
+    hub, target, adapter_bytes, linked, quick_drops
+):
+    chosen, _ = target
+    asked = []
+    with _serve_dropping(adapter_bytes, asked, (40,) + (0,) * 9) as url:
+        linked(url, None)
+        done = _wait(start_download(hub, "away.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert "Connection broken" in done["error"]
+    assert asked == [None, "bytes=32-", "bytes=32-"]
+    assert os.listdir(chosen) == ["loras"]
+
+
+def test_a_cancel_ends_the_wait_for_a_dropped_connection(
+    hub, target, adapter_bytes, linked, quick_drops, monkeypatch
+):
+    chosen, _ = target
+    monkeypatch.setattr(model_downloads, "_RESUME_WAITS", (60,))
+    asked = []
+    with _serve_dropping(adapter_bytes, asked) as url:
+        linked(url, None)
+        entry = start_download(hub, "waiting.safetensors")
+        deadline = time.monotonic() + 5
+        while not any(d["received"] == 32 for d in live_downloads()):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert cancel_download(entry["id"]) is True
+        done = _wait(entry["id"])
+    assert done["status"] == STATUS_CANCELLED, done
+    assert asked == [None]
     assert os.listdir(chosen) == ["loras"]
 
 

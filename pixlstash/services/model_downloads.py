@@ -34,6 +34,10 @@ Cancel, failure and refusal all discard the partial file, and a file the
 hub then refuses to register is removed again. A response with no
 ``Content-Length`` is refused, since there would be no space check.
 
+**A dropped connection is carried on, not started over** (:func:`_chunks`).
+The link is asked again for the bytes still missing, and they are joined on
+only when the server says they belong to the same file.
+
 **Where it lands inside the folder.** The name is the one the workflow asked
 for, its own subfolders included (``SDXL/foo.safetensors``). When the folder
 has a subfolder named for the ComfyUI model folder the loader reads
@@ -49,7 +53,7 @@ import threading
 import time
 import uuid
 from functools import lru_cache
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -117,6 +121,15 @@ _PARTIAL_FLAGS = (
 )
 # Connect, then the longest silence between two reads.
 _TIMEOUT_SECONDS = (15, 120)
+# A connection that went away, as against a server that said no.
+_DROPPED = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
+# The wait before each attempt to carry on after a drop. Long enough in all for
+# a router to restart; any new byte starts the list over.
+_RESUME_WAITS = (1, 2, 5, 10, 30, 60)
 
 _downloads: dict[str, dict] = {}
 _lock = threading.Lock()
@@ -620,9 +633,10 @@ def _live_hop(url: str) -> bool:
     )
 
 
-def _open(url: str, live: bool) -> requests.Response:
-    """GET *url* as a stream; for a *live* link, redirects followed by hand,
-    each hop's host checked (:func:`_live_hop`) before it is asked."""
+def _open(url: str, live: bool, start: Optional[int] = None) -> requests.Response:
+    """GET *url* as a stream, from byte *start*; for a *live* link, redirects
+    followed by hand, each hop's host checked (:func:`_live_hop`) before it is
+    asked."""
     kwargs = {
         "stream": True,
         "timeout": _TIMEOUT_SECONDS,
@@ -630,6 +644,8 @@ def _open(url: str, live: bool) -> requests.Response:
         # is sent, so a compressed body would outgrow the space checked for it.
         "headers": {"User-Agent": "PixlStash", "Accept-Encoding": "identity"},
     }
+    if start is not None:
+        kwargs["headers"]["Range"] = f"bytes={start}-"
     if not live:
         return requests.get(url, **kwargs)
     for _hop in range(_MAX_HOPS):
@@ -644,6 +660,96 @@ def _open(url: str, live: bool) -> requests.Response:
         url = urljoin(url, response.headers.get("Location", ""))
         response.close()
     raise ValueError(f"The link redirected more than {_MAX_HOPS} times.")
+
+
+def _check_answer(url: str, response: requests.Response) -> None:
+    """Raise unless *response* is a file as it is stored, sent over https."""
+    response.raise_for_status()
+    if _left_https(url, response):
+        raise ValueError("The download was redirected away from https.")
+    if response.headers.get("Content-Encoding", "identity") != "identity":
+        raise ValueError(
+            "The link sent the file compressed, so its size cannot be checked."
+        )
+    if "text/html" in response.headers.get("Content-Type", ""):
+        raise ValueError(
+            "The link answered with a web page, not a file. It may need "
+            "you to sign in, or it is the model's page rather than its "
+            "download link."
+        )
+
+
+def _open_rest(url: str, live: bool, entry: dict, etag: str) -> requests.Response:
+    """Ask *url* for the bytes *entry* still lacks of the file tagged *etag*.
+
+    The link itself is asked again, not where it led: a CDN address is signed
+    and runs out. Two answers make one file only when both carry the same
+    strong ``ETag`` (RFC 9110 section 15.3.7.3), so anything else is refused
+    rather than joined on.
+    """
+    start, total = entry["received"], entry["total"]
+    response = _open(url, live, start)
+    try:
+        if response.status_code >= 500:
+            # A server that is restarting drops its connections first and
+            # answers this next, so it counts as still away.
+            raise requests.ConnectionError(f"the server answered {response.reason}")
+        _check_answer(url, response)
+        if (
+            response.status_code != 206
+            or response.headers.get("ETag") != etag
+            or response.headers.get("Content-Range")
+            != f"bytes {start}-{total - 1}/{total}"
+        ):
+            raise ValueError(
+                "The connection dropped, and the server did not carry on with "
+                "the same file."
+            )
+    except BaseException:
+        response.close()
+        raise
+    return response
+
+
+def _chunks(
+    url: str,
+    live: bool,
+    response: requests.Response,
+    entry: dict,
+    cancel: threading.Event,
+) -> Iterator[bytes]:
+    """Yield the body of *response*, carrying on where a connection dropped.
+
+    A model is gigabytes and minutes long, so a short network loss must not
+    cost what already arrived (``entry["received"]``, which the caller keeps).
+    The drop itself is raised once :data:`_RESUME_WAITS` runs out without a new
+    byte, and at once when the file has no strong ``ETag`` to know it again by.
+    """
+    etag = response.headers.get("ETag", "")
+    tries = 0
+    while True:
+        try:
+            if tries:
+                response = _open_rest(url, live, entry, etag)
+            with response:
+                for chunk in response.iter_content(_CHUNK_BYTES):
+                    tries = 0
+                    yield chunk
+            return
+        except _DROPPED as exc:
+            if not etag.startswith('"') or tries == len(_RESUME_WAITS):
+                raise
+            logger.warning(
+                "Download of %s dropped at %s of %s bytes; carrying on in %s s: %s",
+                entry["_target"],
+                entry["received"],
+                entry["total"],
+                _RESUME_WAITS[tries],
+                exc,
+            )
+        if cancel.wait(_RESUME_WAITS[tries]):
+            raise _Cancelled()
+        tries += 1
 
 
 def _fetch(
@@ -668,19 +774,7 @@ def _fetch(
                 f"and save the file into {os.path.dirname(entry['_target'])}; "
                 "PixlStash picks it up from there."
             )
-        response.raise_for_status()
-        if _left_https(url, response):
-            raise ValueError("The download was redirected away from https.")
-        if response.headers.get("Content-Encoding", "identity") != "identity":
-            raise ValueError(
-                "The link sent the file compressed, so its size cannot be checked."
-            )
-        if "text/html" in response.headers.get("Content-Type", ""):
-            raise ValueError(
-                "The link answered with a web page, not a file. It may need "
-                "you to sign in, or it is the model's page rather than its "
-                "download link."
-            )
+        _check_answer(url, response)
         total = int(response.headers.get("Content-Length") or 0)
         if total <= 0:
             # Without a size there is no space check, and a stream that never
@@ -689,7 +783,7 @@ def _fetch(
         entry["total"] = total
         require_space(os.path.dirname(partial), total)
         with _create_partial(partial) as out:
-            for chunk in response.iter_content(_CHUNK_BYTES):
+            for chunk in _chunks(url, live, response, entry, cancel):
                 if cancel.is_set():
                     raise _Cancelled()
                 entry["received"] += len(chunk)
