@@ -18,11 +18,13 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from pixlstash import cli, plugin_create, plugin_install
 from pixlstash.plugin_install import CAPTIONING, IMAGE, PluginError
+from pixlstash.utils import path_utils
 
 EXAMPLE_STAMP = '''\
 """Hello-world image plugin for PixlStash: stamps "Hello World" on the image."""
@@ -361,6 +363,18 @@ def test_a_fork_that_fails_falls_back_to_a_plain_clone(tmp_path, monkeypatch):
     assert [command[0] for command in commands] == ["gh", "git"]
 
 
+def test_a_relative_dir_is_cloned_where_it_was_asked_for(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(plugin_create, "_have_gh", lambda: True)
+    monkeypatch.setattr(
+        plugin_create,
+        "_run",
+        lambda command, cwd=None: (Path(cwd or ".") / command[-1]).mkdir(parents=True),
+    )
+    plugin_create.obtain_checkout(Path("work") / "clone", fork=True)
+    assert [path.name for path in (tmp_path / "work").iterdir()] == ["clone"]
+
+
 @pytest.fixture
 def git_checkout(tmp_path) -> Path:
     """A real one-commit repository on `main`, for the branching tests."""
@@ -615,7 +629,7 @@ def test_no_purpose_leaves_a_todo_in_the_readme(checkout):
 # ----------------------------------------------------------------------
 
 
-def test_the_command_carries_its_own_directory(offline):
+def test_the_command_carries_its_own_directory(offline, monkeypatch):
     """It is pasted, and a paste lands wherever the reader happens to be.
 
     The prompt names the plugin relative to the checkout and the agent reads
@@ -623,8 +637,9 @@ def test_the_command_carries_its_own_directory(offline):
     the directory as prose above the command is what let that happen: the
     command is what gets copied, so the command has to carry the `cd`.
     """
+    monkeypatch.chdir(offline.parent)
     result = plugin_create.create(
-        "edge_glow", IMAGE, directory=offline, purpose="Adds a glow."
+        "edge_glow", IMAGE, directory=Path(offline.name), purpose="Adds a glow."
     )
     command = plugin_create.agent_command("claude", result)
     parts = shlex.split(command)
@@ -1069,6 +1084,14 @@ def test_a_full_submit_commits_pushes_and_opens_the_pull_request(submittable, ca
     )
 
 
+def test_submit_works_from_inside_the_checkout(submittable, monkeypatch, capsys):
+    """`plugins create` prints `cd <checkout>` as the step before this one."""
+    checkout, _calls = submittable
+    monkeypatch.chdir(checkout)
+    assert cli.main(["plugins", "submit", "--tested", "by hand", "--yes"]) == 0
+    assert "pull/9" in capsys.readouterr().out
+
+
 def test_an_empty_tested_answer_is_refused(submittable):
     """The one thing CI cannot check for a model-backed plugin."""
     checkout, calls = submittable
@@ -1112,6 +1135,8 @@ def test_commit_against_real_git_stages_only_the_plugin(tmp_path, monkeypatch):
     )
     # Work of the contributor's own, which must survive untouched.
     (directory / "notes.txt").write_text("mine", encoding="utf-8")
+    (directory / "staged.txt").write_text("mine too", encoding="utf-8")
+    subprocess.run(["git", "add", "staged.txt"], cwd=directory, check=True)
 
     submission = plugin_create.find_submission(directory)
     assert submission.name == "edge_glow"
@@ -1127,14 +1152,77 @@ def test_commit_against_real_git_stages_only_the_plugin(tmp_path, monkeypatch):
     ).stdout.split()
     assert committed == ["plugins/image/edge_glow/edge_glow.py"]
 
-    still_untracked = subprocess.run(
+    left_alone = subprocess.run(
         ["git", "status", "--porcelain"],
         cwd=directory,
         capture_output=True,
         text=True,
         check=True,
-    ).stdout
-    assert "notes.txt" in still_untracked
+    ).stdout.splitlines()
+    assert left_alone == ["A  staged.txt", "?? notes.txt"]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_submit_whose_push_failed_can_be_repeated(git_checkout, monkeypatch, capsys):
+    """The first try already made the commit, so the second has only to push it."""
+    subprocess.run(
+        ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
+        cwd=git_checkout,
+        check=True,
+    )
+    plugin_create.start_branch(git_checkout, "add-edge_glow")
+    folder = git_checkout / "plugins" / "image" / "edge_glow"
+    folder.mkdir(parents=True)
+    (folder / "edge_glow.py").write_text("x = 1\n", encoding="utf-8")
+    fork = git_checkout.parent / "fork.git"
+    monkeypatch.setattr(
+        plugin_create, "open_pull_request", lambda *_arguments: "opened"
+    )
+
+    def git(*arguments: str) -> str:
+        return subprocess.run(
+            ["git", *arguments],
+            cwd=git_checkout,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    submit = ["plugins", "submit", "--dir", str(git_checkout), "--skip-checks"]
+    submit += ["--tested", "by hand", "--yes"]
+
+    # Work of the contributor's own, staged before the first try.
+    (git_checkout / "notes.txt").write_text("mine", encoding="utf-8")
+    git("add", "notes.txt")
+
+    git("remote", "add", "origin", str(fork))
+    assert cli.main(submit) != 0
+    assert "git push failed" in capsys.readouterr().err
+
+    git("init", "-q", "--bare", str(fork))
+    assert cli.main(submit) == 0
+    assert git("ls-remote", "origin", "add-edge_glow").split()[0] == (
+        git("rev-parse", "HEAD").strip()
+    )
+    # One commit for the plugin, on top of the first one.
+    assert git("rev-list", "--count", "HEAD").strip() == "2"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlinked interpreter")
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_relative_dir_still_finds_the_checkouts_own_tools(git_checkout, monkeypatch):
+    """The checks run in the checkout, so its interpreter needs a full path."""
+    plugin_create.start_branch(git_checkout, "add-edge_glow")
+    (git_checkout / "plugins" / "image" / "edge_glow").mkdir(parents=True)
+    interpreter = git_checkout / plugin_create.VENV_BIN / "python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.symlink_to(sys.executable)
+    monkeypatch.setattr(plugin_create, "CHECKS", (("compileall", ["-q", "plugins"]),))
+
+    monkeypatch.chdir(git_checkout.parent)
+    submission = plugin_create.find_submission(Path(git_checkout.name))
+    assert plugin_create.run_checks(submission) == []
+    assert submission.python == interpreter
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -1152,6 +1240,7 @@ def test_committing_nothing_says_so_rather_than_making_an_empty_commit(
         ["git", "config", "user.name", "T"],
         ["git", "add", "-A"],
         ["git", "commit", "-q", "-m", "first"],
+        ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
         ["git", "switch", "-q", "-c", "add-edge_glow"],
     ):
         subprocess.run(command, cwd=directory, check=True)
@@ -1159,6 +1248,63 @@ def test_committing_nothing_says_so_rather_than_making_an_empty_commit(
     submission = plugin_create.find_submission(directory)
     with pytest.raises(PluginError, match="nothing to commit"):
         plugin_create.commit(submission, "Add edge_glow")
+
+    # A checkout that never fetched a main cannot tell an unchanged plugin from
+    # one that an earlier try committed.
+    subprocess.run(
+        ["git", "update-ref", "-d", "refs/remotes/origin/main"],
+        cwd=directory,
+        check=True,
+    )
+    with pytest.raises(PluginError, match="there is no main here"):
+        plugin_create.commit(submission, "Add edge_glow")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_plugin_that_only_the_forks_own_main_has_is_still_submitted(git_checkout):
+    """The pull request goes to upstream, so upstream's main is what counts."""
+
+    def git(*arguments: str) -> None:
+        subprocess.run(["git", *arguments], cwd=git_checkout, check=True)
+
+    git("update-ref", "refs/remotes/upstream/main", "HEAD")
+    git("switch", "-q", "-c", "add-edge_glow")
+    folder = git_checkout / "plugins" / "image" / "edge_glow"
+    folder.mkdir(parents=True)
+    (folder / "edge_glow.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "plugins/image/edge_glow")
+    git("commit", "-q", "-m", "Add edge_glow")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    submission = plugin_create.find_submission(git_checkout)
+    plugin_create.commit(submission, "Add edge_glow")
+
+    git("update-ref", "refs/remotes/upstream/main", "HEAD")
+    with pytest.raises(PluginError, match="not on upstream/main already"):
+        plugin_create.commit(submission, "Add edge_glow")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_change_that_was_taken_back_again_is_nothing_to_submit(git_checkout):
+    """The pull request would be empty, although the branch has commits."""
+
+    def git(*arguments: str) -> None:
+        subprocess.run(["git", *arguments], cwd=git_checkout, check=True)
+
+    source = git_checkout / "plugins" / "image" / "edge_glow" / "edge_glow.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("x = 1\n", encoding="utf-8")
+    git("add", "plugins/image/edge_glow")
+    git("commit", "-q", "-m", "Add edge_glow")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("switch", "-q", "-c", "add-edge_glow")
+    for text in ("x = 2\n", "x = 1\n"):
+        source.write_text(text, encoding="utf-8")
+        git("commit", "-q", "-a", "-m", "Edit edge_glow")
+
+    submission = plugin_create.find_submission(git_checkout)
+    with pytest.raises(PluginError, match="not on origin/main already"):
+        plugin_create.commit(submission, "Edit edge_glow")
 
 
 def test_missing_tools_reports_what_this_interpreter_really_lacks(tmp_path):
@@ -1202,6 +1348,38 @@ def test_the_setup_hint_prints_paths_this_platform_can_type(tmp_path, monkeypatc
     # the interpreter's own path is in the hint too and is legitimately this
     # platform's, so the check is on what it tells someone to type.
     assert hint.count(str(other / "pip")) == 2
+
+
+@pytest.mark.parametrize("system, quote", [("posix", "'"), ("nt", '"')])
+def test_every_printed_command_is_quoted_for_the_shell_it_is_pasted_in(
+    tmp_path, capsys, monkeypatch, system, quote
+):
+    """cmd.exe takes a single quote as part of the word, not as quoting."""
+    checkout = tmp_path / "my plugins"
+    folder = checkout / "plugins" / "image" / "edge_glow"
+    result = plugin_create.CreateResult(
+        checkout=checkout,
+        folder=folder,
+        module=folder / "edge_glow.py",
+        readme=folder / "README.md",
+        brief=folder / "BRIEF.md",
+        branch="add-edge_glow",
+        kind=IMAGE,
+        name="edge_glow",
+        example="example",
+        forked=True,
+        reused=False,
+    )
+    submission = _submission(checkout)
+    monkeypatch.setattr(path_utils, "os", SimpleNamespace(name=system))
+    hint = plugin_create.dev_setup_hint(submission, ["ruff"])
+    cli._report_created(result)
+    command = plugin_create.agent_command("claude", result)
+
+    for text in (hint, capsys.readouterr().out, command):
+        assert f"cd {quote}{checkout}{quote}" in text
+    prompt = plugin_create.agent_prompt(result)
+    assert command.endswith(f" && claude {quote}{prompt}{quote}")
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")

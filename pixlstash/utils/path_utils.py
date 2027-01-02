@@ -5,6 +5,7 @@ import errno
 import ntpath
 import os
 import re
+import shlex
 import shutil
 import stat
 from pathlib import Path
@@ -152,6 +153,16 @@ def strip_windows_namespace(path: str) -> str:
         # ``\\?\C:`` names the drive's root; a bare ``C:`` is its working folder.
         return plain + "\\" if len(plain) == 2 else plain
     return path
+
+
+def quote_for_shell(text: str) -> str:
+    """Return *text* as one word of a command printed for the user to paste.
+
+    The command is pasted on the machine that printed it. ``cmd.exe`` takes the
+    single quotes of ``shlex.quote`` as part of the word, so Windows gets double
+    quotes; no Windows path can hold one.
+    """
+    return f'"{text}"' if os.name == "nt" else shlex.quote(text)
 
 
 def plain_path(path: str) -> str:

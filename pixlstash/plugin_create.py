@@ -24,7 +24,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -49,6 +48,7 @@ from pixlstash.plugin_install import (
     builtin_names,
     read_source,
 )
+from pixlstash.utils.path_utils import quote_for_shell
 
 logger = logging.getLogger(__name__)
 
@@ -249,10 +249,7 @@ def obtain_checkout(directory: Path, *, fork: bool) -> tuple[bool, bool]:
         try:
             # Everything after `--` reaches `git clone`, so this is one command
             # for fork, clone, `origin` = the fork and `upstream` = here.
-            _run(
-                ["gh", "repo", "fork", PLUGINS_REPO, "--clone", "--", str(directory)],
-                cwd=directory.parent,
-            )
+            _run(["gh", "repo", "fork", PLUGINS_REPO, "--clone", "--", str(directory)])
             return True, False
         except PluginError as exc:
             # A fork that cannot be made is not a reason to stop: the clone
@@ -291,13 +288,32 @@ def _has_fork_remote(directory: Path) -> bool:
     return "origin" in remotes and "upstream" in remotes
 
 
+def freshest_main(directory: Path) -> str | None:
+    """Return the main a pull request from *directory* is compared with.
+
+    ``upstream`` first, because a fork's own ``main`` is the copy that goes
+    stale. None when the checkout has neither.
+    """
+    for base in ("upstream/main", "origin/main"):
+        if (
+            subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+                cwd=directory,
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        ):
+            return base
+    return None
+
+
 def start_branch(directory: Path, branch: str) -> None:
     """Create *branch* off the freshest main the checkout can see.
 
     Branching off ``HEAD`` would be right for a clone made a second ago and
     wrong for the reused checkout that made last month's plugin, where it
-    quietly bases the pull request on a stale main. ``upstream`` first, because
-    a fork's own ``main`` is the copy that goes stale.
+    quietly bases the pull request on a stale main.
     """
     # Checked before branching rather than left to git, because reusing a
     # checkout is a supported gesture and this is what it hits on the second
@@ -318,19 +334,8 @@ def start_branch(directory: Path, branch: str) -> None:
             "--branch to use another name."
         )
     subprocess.run(["git", "fetch", "--all", "--quiet"], cwd=directory, check=False)
-    for base in ("upstream/main", "origin/main"):
-        if (
-            subprocess.run(
-                ["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
-                cwd=directory,
-                capture_output=True,
-                check=False,
-            ).returncode
-            == 0
-        ):
-            _run(["git", "switch", "-c", branch, base], cwd=directory)
-            return
-    _run(["git", "switch", "-c", branch], cwd=directory)
+    base = freshest_main(directory)
+    _run(["git", "switch", "-c", branch, *([base] if base else [])], cwd=directory)
 
 
 def git_identity(directory: Path) -> str | None:
@@ -860,8 +865,8 @@ def agent_command(agent: str, result: CreateResult) -> str:
             f"Choose one of: {', '.join(sorted(AGENTS))}."
         )
     return (
-        f"cd {shlex.quote(str(result.checkout))} && "
-        f"{AGENTS[agent]} {shlex.quote(agent_prompt(result))}"
+        f"cd {quote_for_shell(str(result.checkout))} && "
+        f"{AGENTS[agent]} {quote_for_shell(agent_prompt(result))}"
     )
 
 
@@ -890,7 +895,8 @@ def create(
     saying to fork and a separate guess about what that meant.
     """
     check_name(name, kind)
-    directory = directory.expanduser()
+    # Absolute, because the result is printed as a `cd` to paste anywhere.
+    directory = directory.expanduser().absolute()
     example = example or DEFAULT_EXAMPLES[kind]
     branch = branch or f"add-{name}"
     if readiness is None:
@@ -995,7 +1001,9 @@ def find_submission(directory: Path, name: str | None = None) -> Submission:
     two-command flow becomes one you have to remember arguments for.  An
     explicit *name* wins, for a checkout branched by hand.
     """
-    directory = directory.expanduser()
+    # Absolute, because the checks run in the checkout with an interpreter named
+    # by its path, and a relative path would be looked up from there.
+    directory = directory.expanduser().absolute()
     if not (directory / ".git").exists():
         raise PluginError(
             f"{directory} is not a checkout of {PLUGINS_REPO}. Pass --dir, or "
@@ -1080,7 +1088,7 @@ def dev_setup_hint(submission: Submission, missing: list[str]) -> str:
     return (
         f"{submission.python} cannot import {', '.join(missing)}, so the "
         "checks cannot run. Give the checkout its own tools:\n"
-        f"  cd {submission.checkout}\n"
+        f"  cd {quote_for_shell(str(submission.checkout))}\n"
         f"  python -m venv .venv && {pip} install -r requirements-dev.txt\n"
         f"  {pip} install --no-deps pixlstash"
     )
@@ -1106,23 +1114,38 @@ def run_checks(submission: Submission) -> list[str]:
 
 
 def commit(submission: Submission, message: str) -> None:
-    """Stage the plugin folder and nothing else, then commit it.
+    """Commit the plugin folder and nothing else, unless that is already done.
 
-    Staged by path rather than with ``git add -A``: the checkout is the
-    contributor's, may hold work of their own, and the repository takes one
+    By path rather than with ``git add -A``: the checkout is the contributor's,
+    may hold work of their own, staged or not, and the repository takes one
     plugin per pull request.
     """
     relative = submission.folder.relative_to(submission.checkout).as_posix()
     _run(["git", "add", "--", relative], cwd=submission.checkout)
-    staged = _run(
-        ["git", "diff", "--cached", "--name-only"], cwd=submission.checkout
-    ).split()
-    if not staged:
+    if _run(
+        ["git", "diff", "--cached", "--name-only", "--", relative],
+        cwd=submission.checkout,
+    ).strip():
+        _run(["git", "commit", "-m", message, "--", relative], cwd=submission.checkout)
+        return
+    # Nothing new to commit is normal after a push that failed, or a commit
+    # made by hand. It is only wrong when the branch does not carry the plugin,
+    # and a clone of one branch has no main to tell that by.
+    main = freshest_main(submission.checkout)
+    if main is None:
         raise PluginError(
-            f"nothing to commit in {relative}: it is already committed, or "
-            "unchanged since the last commit."
+            f"nothing to commit in {relative}, and there is no main here to "
+            f"compare {submission.branch} with. Get it with "
+            "`git fetch origin main:refs/remotes/origin/main`, then try again."
         )
-    _run(["git", "commit", "-m", message], cwd=submission.checkout)
+    if not _run(
+        ["git", "diff", "--name-only", f"{main}...HEAD", "--", relative],
+        cwd=submission.checkout,
+    ).strip():
+        raise PluginError(
+            f"nothing to commit in {relative}: {submission.branch} has no "
+            f"change to it that is not on {main} already."
+        )
 
 
 def push(submission: Submission) -> None:

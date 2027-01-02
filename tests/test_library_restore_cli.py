@@ -47,6 +47,7 @@ from pixlstash.services.library_restore_service import (
     plan_restore,
 )
 from pixlstash.services.snapshot_service import _copy_skin_detail_maps
+from pixlstash.utils.path_utils import quote_for_shell
 from pixlstash.utils.service.share_copies import make_share_copies, share_links_root
 
 _VAULT_SCHEMA = (
@@ -209,8 +210,8 @@ def test_restore_round_trip_publishes_library_and_preserves_the_old_pair(
     assert "RESTORED" in out and "PREVIOUS" in out
     restored_config = os.path.join(source["config_dir"], SERVER_CONFIG_FILENAME)
     previous_config = os.path.join(preserved_dir, SERVER_CONFIG_FILENAME)
-    assert f'--server-config "{restored_config}"' in out
-    assert f'--server-config "{previous_config}"' in out
+    assert f"--server-config {quote_for_shell(restored_config)}" in out
+    assert f"--server-config {quote_for_shell(previous_config)}" in out
 
     # The original library folder was not touched.
     assert os.path.isfile(os.path.join(source["library_dir"], VAULT_FILENAME))
