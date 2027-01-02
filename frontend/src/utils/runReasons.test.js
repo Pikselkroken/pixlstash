@@ -15,6 +15,7 @@ import {
   bypassNotice,
   readReason,
   reasonsBlock,
+  repairNotices,
   unplacedNotice,
 } from "./runReasons";
 
@@ -289,6 +290,78 @@ describe("unwired_inputs", () => {
       "Nothing is connected to clip on CLIPTextEncode, model on Main pass,",
     );
     expect(read.blocking).toBe(true);
+  });
+});
+
+describe("a model the run could not use (#1620)", () => {
+  const flag = (extra) => ({
+    code: "model_not_applied",
+    address: "core:1/ckpt_name",
+    was: "sdxl/Workflow_v4.safetensors",
+    now: "sdxl/Recipe_v3.safetensors",
+    reason: "not_on_comfyui",
+    ...extra,
+  });
+  const notices = (...flags) =>
+    repairNotices({ flags }).map((notice) => readReason(notice));
+
+  it("names the model asked for and the one that runs, and is not a refusal", () => {
+    const [read, ...rest] = notices(flag());
+    expect(rest).toEqual([]);
+    expect(read.text).toBe(
+      "ComfyUI does not have Recipe_v3.safetensors, so the run uses Workflow_v4.safetensors instead. The result will look different.",
+    );
+    expect(read.blocking).toBe(false);
+  });
+
+  it.each([
+    [
+      "several_on_comfyui",
+      {},
+      "ComfyUI has Recipe_v3.safetensors in more than one folder, so the run uses Workflow_v4.safetensors instead.",
+    ],
+    [
+      "no_loader",
+      { was: null },
+      "This workflow has no loader for Recipe_v3.safetensors, so the run goes ahead without it.",
+    ],
+    [
+      "not_on_shelf",
+      { was: null, now: "a".repeat(64) },
+      "A model chosen for this run is no longer on your model shelf, so the run uses the workflow's own instead.",
+    ],
+  ])("says why: %s", (reason, extra, sentence) => {
+    const [read] = notices(flag({ reason, ...extra }));
+    expect(read.text).toBe(`${sentence} The result will look different.`);
+  });
+
+  it("says one file in two loaders once, and two files in one notice", () => {
+    const other = flag({ now: "Refiner_v1.safetensors", was: "Old_refiner.safetensors" });
+    const reads = notices(flag(), flag({ address: "core:2/ckpt_name" }), other);
+    expect(reads.map((read) => read.text)).toEqual([
+      "ComfyUI does not have Recipe_v3.safetensors, so the run uses Workflow_v4.safetensors instead. ComfyUI does not have Refiner_v1.safetensors, so the run uses Old_refiner.safetensors instead. The result will look different.",
+    ]);
+  });
+
+  it("warns about a model of another family, which does run", () => {
+    const [read] = notices(
+      flag({
+        code: "family_mismatch",
+        reason: undefined,
+        was_base_model: "SDXL 1.0",
+        now_base_model: "Flux.1 D",
+      }),
+    );
+    expect(read.text).toBe(
+      "Recipe_v3.safetensors is made for Flux.1 D, but it replaces Workflow_v4.safetensors, made for SDXL 1.0. The run may fail or look wrong.",
+    );
+    expect(read.blocking).toBe(false);
+  });
+
+  it("leaves the flags the popup's own fields answer alone", () => {
+    expect(
+      repairNotices({ flags: [{ code: "prompt_not_applied", side: "negative" }] }),
+    ).toEqual([]);
   });
 });
 
