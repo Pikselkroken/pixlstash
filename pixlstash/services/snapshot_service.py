@@ -951,9 +951,8 @@ class SnapshotService:
     # rows would either waste disk on values the workers will recompute
     # (``picturelikeness``) or stomp on the live pipeline's progress
     # tracking when the restore swaps the file in (``picturelikenessqueue``
-    # / ``picturelikenessfrontier``).  The full-restore path captures the
-    # live queue + frontier before the swap and reinserts a reconciled
-    # set after.
+    # / ``picturelikenessfrontier``).  The full-restore path keeps the live
+    # frontier across the swap and queues every restored picture again.
     _STRIP_TABLES_DELETE_ALL: tuple[str, ...] = (
         "picturelikeness",
         "picturelikenessqueue",

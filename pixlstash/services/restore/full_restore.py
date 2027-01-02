@@ -378,18 +378,11 @@ class FullRestoreMixin:
         the lifecycle wrapper in ``_restore_full_inner`` stays narrow)."""
         db = self._vault.db
 
-        # 3b. Capture the live likeness pipeline state BEFORE the swap so
-        #     the file swap doesn't reset progress-tracking to whatever
-        #     was in the (now-stripped) snapshot file. The snapshot
-        #     deliberately ships these tables empty; we replay the live
-        #     state into the swapped DB during cleanup, reconciled with
-        #     the post-restore picture set.
-        live_likeness_queue = self._vault.db.run_immediate_read_task(
-            lambda s: [
-                (r.picture_id, r.queued_at)
-                for r in s.exec(select(PictureLikenessQueue)).all()
-            ]
-        )
+        # 3b. Capture the live likeness frontier BEFORE the swap so the file
+        #     swap doesn't reset it to whatever was in the (now-stripped)
+        #     snapshot file. The snapshot deliberately ships the likeness
+        #     tables empty; the cleanup replays the frontier, reconciled with
+        #     the post-restore picture set, and queues every picture again.
         live_likeness_frontier = self._vault.db.run_immediate_read_task(
             lambda s: [
                 (r.picture_id_a, r.j_max)
@@ -727,17 +720,15 @@ class FullRestoreMixin:
                 # regenerate. Pictures whose blobs were genuinely NULL at snapshot
                 # time stay NULL and get picked up by the finders as usual.
 
-                # Replay the pre-swap likeness pipeline state into the swapped
-                # DB, dropping entries for pictures that no longer exist in
-                # the post-restore picture set. Then ensure every (possibly
-                # new) picture has a frontier row so the pipeline picks them
-                # up.
+                # A snapshot holds no likeness pairs, so every picture has to be
+                # compared again. Queue them all here: LikenessUtils.seed_queue
+                # does it only while the queue is empty, and one row that stays
+                # (a picture that cannot be embedded) keeps it from ever doing so.
                 live_pic_ids = set(session.exec(select(Picture.id)).all())
-                for pic_id, queued_at in live_likeness_queue:
-                    if pic_id in live_pic_ids:
-                        session.add(
-                            PictureLikenessQueue(picture_id=pic_id, queued_at=queued_at)
-                        )
+                PictureLikenessQueue.enqueue(session, sorted(live_pic_ids))
+                # Replay the pre-swap frontier, dropping entries for pictures
+                # that no longer exist in the post-restore picture set. Then
+                # ensure every (possibly new) picture has a frontier row.
                 for pic_id_a, j_max in live_likeness_frontier:
                     if pic_id_a in live_pic_ids:
                         session.add(

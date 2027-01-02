@@ -3624,12 +3624,13 @@ def test_restore_batch_keeps_a_parent_deleted_while_it_runs(server, monkeypatch)
 
 
 def test_full_restore_preserves_live_likeness_queue_and_frontier(server):
-    """The snapshot strip drops the likeness queue + frontier (they're LIVE
-    pipeline progress, not user data). Full restore must capture the live
-    state BEFORE the swap and replay it AFTER - for pictures that survive
-    the restore. Pictures dropped by the restore must lose their queue/
-    frontier rows; pictures new in the snapshot must gain frontier rows
-    via ensure_all.
+    """The snapshot strip drops the likeness pairs, queue + frontier (they're
+    LIVE pipeline progress, not user data). A restored library has no pairs,
+    so full restore must queue every picture, also when the live queue holds
+    only some of them. It must capture the live frontier BEFORE the swap and
+    replay it AFTER - for pictures that survive the restore. Pictures dropped
+    by the restore must lose their queue/frontier rows; pictures new in the
+    snapshot must gain frontier rows via ensure_all.
     """
     from pixlstash.db_models.picture_likeness import (
         PictureLikeness,
@@ -3702,10 +3703,10 @@ def test_full_restore_preserves_live_likeness_queue_and_frontier(server):
     )
     post_queue, post_frontier, post_likeness = post
 
-    # Survivor's queue entry is preserved; future's is gone (FK on a
-    # dropped picture).
-    assert post_queue == {survivor.id}, (
-        f"Queue must preserve survivor and drop future; got {post_queue}"
+    # Every restored picture is queued, soon_added too although the live queue
+    # did not hold it; future is gone (FK on a dropped picture).
+    assert post_queue == {survivor.id, soon_added.id}, (
+        f"Queue must hold every restored picture and no other; got {post_queue}"
     )
     # Survivor's frontier row + j_max is preserved.
     assert post_frontier.get(survivor.id) == future.id, (
