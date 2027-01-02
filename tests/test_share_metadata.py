@@ -16,22 +16,25 @@ import zipfile
 from io import BytesIO
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Character, Face, Picture
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
     ImageUtils,
 )
+from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
 from tests.utils import (
     API_PREFIX,
     bearer_client,
     mint_read_token,
+    quiesce_background_work,
     upload_pictures_and_wait,
 )
 
@@ -144,12 +147,22 @@ def env():
                 ),
             }
 
+            # The extraction sweep would blank the columns set below.
+            quiesce_background_work(server)
+
             # What the import reads out of a real ComfyUI graph, set directly:
-            # the JSON routes serve this column, not the file.
+            # the JSON routes serve these columns, not the file.
             def _set_prompt(session):
                 pic = session.get(Picture, ids["text_exif_png"])
                 pic.comfyui_positive_prompt = "example-prompt"
                 pic.comfyui_models = '["example-model.safetensors"]'
+                pic.comfyui_loras = '["example-lora.safetensors"]'
+                pic.workflow_topology_hash = "example-topology"
+                pic.workflow_structural_hash = "example-variant"
+                pic.workflow_instance_hash = "example-instance"
+                pic.run_workflow_id = "manual:example"
+                pic.run_workflow_version = 3
+                pic.text_embedding = np.ones(4, np.float32).tobytes()
                 session.add(pic)
                 session.commit()
 
@@ -615,3 +628,170 @@ def test_a_stripping_link_gets_no_generation_data_as_json(env, strip):
             params={"preflight": "false"},
         )
         assert (r.status_code == 403) is strip, (route, r.status_code, r.text)
+
+
+def _set_guest(env, set_id: int, strip: bool) -> TestClient:
+    return bearer_client(
+        env.server,
+        mint_read_token(
+            env.client,
+            "set link",
+            resource_type="picture_set",
+            resource_id=set_id,
+            strip_metadata=strip,
+        ),
+    )
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_a_stripping_link_gets_empty_model_and_lora_lists(env, strip):
+    """The lists name what the pictures were made with, so they go too."""
+
+    def names(client) -> dict[str, list[str]]:
+        answers = {
+            kind: client.get(f"{API_PREFIX}/pictures/comfyui_{kind}")
+            for kind in ("models", "loras")
+        }
+        return {
+            kind: [option["value"] for option in r.json()]
+            for kind, r in answers.items()
+        }
+
+    everything = {
+        "models": ["example-model.safetensors"],
+        "loras": ["example-lora.safetensors"],
+    }
+    guest = _set_guest(env, _set_with(env, "text_exif_png"), strip)
+    assert names(env.client) == everything
+    assert names(guest) == ({"models": [], "loras": []} if strip else everything)
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_a_stripping_link_cannot_filter_by_generation_data(env, strip):
+    """Which pictures a filter keeps tells what they were made with, so the
+    gate refuses the four filters on every route that reads them."""
+    set_id = _set_with(env, "text_exif_png")
+    guest = _set_guest(env, set_id, strip)
+    filters = {
+        "comfyui_model": "example-model.safetensors",
+        "comfyui_lora": "example-lora.safetensors",
+        "workflow": "manual:example",
+        "workflow_lora": "manual:example|1|example-lora.safetensors",
+    }
+    routes = {
+        "/pictures": {},
+        "/pictures/stream": {},
+        "/pictures/count": {},
+        "/pictures/search": {"query": "castle"},
+        "/pictures/likeness-groups": {},
+        "/pictures/export": {},
+        f"/picture_sets/{set_id}": {},
+    }
+
+    def answers(client) -> dict[tuple[str, str], int]:
+        out = {}
+        for path, params in routes.items():
+            for name, value in filters.items():
+                r = client.get(f"{API_PREFIX}{path}", params={**params, name: value})
+                out[path, name] = r.status_code
+                if r.status_code == 403:
+                    assert r.json()["detail"] == GENERATION_DATA_REFUSAL
+        return out
+
+    allowed = dict.fromkeys(((p, n) for p in routes for n in filters), 200)
+    assert answers(env.client) == allowed
+    assert answers(guest) == (dict.fromkeys(allowed, 403) if strip else allowed)
+    # Without such a filter every one of the routes answers this link.
+    assert {
+        path: guest.get(f"{API_PREFIX}{path}", params=params).status_code
+        for path, params in routes.items()
+    } == dict.fromkeys(routes, 200)
+
+
+def test_an_unrestricted_read_token_that_strips_gets_no_names_either(env):
+    """The choice belongs to the token, not to what it is tied to."""
+    tok = mint_read_token(env.client, "whole library", strip_metadata=True)
+    reader = bearer_client(env.server, tok)
+    assert reader.get(f"{API_PREFIX}/pictures/comfyui_models").json() == []
+    assert reader.get(f"{API_PREFIX}/pictures/comfyui_loras").json() == []
+    r = reader.get(
+        f"{API_PREFIX}/pictures/count",
+        params={"comfyui_model": "example-model.safetensors"},
+    )
+    assert (r.status_code, r.json()["detail"]) == (403, GENERATION_DATA_REFUSAL)
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_a_stripping_link_gets_no_value_made_from_the_generation_data(env, strip):
+    """The workflow keys and the text embedding, by name and in the rows."""
+    pid = env.ids["text_exif_png"]
+    guest = _set_guest(env, _set_with(env, "text_exif_png"), strip)
+    in_rows = {
+        "workflow_topology_hash": "example-topology",
+        "workflow_structural_hash": "example-variant",
+        "workflow_instance_hash": "example-instance",
+        "run_workflow_id": "manual:example",
+        "run_workflow_version": 3,
+    }
+
+    def by_name(client) -> dict[str, int]:
+        return {
+            field: client.get(f"{API_PREFIX}/pictures/{pid}/{field}").status_code
+            for field in (*in_rows, "text_embedding")
+        }
+
+    def metadata(client) -> dict:
+        meta = client.get(f"{API_PREFIX}/pictures/{pid}/metadata").json()
+        return {field: meta[field] for field in in_rows}
+
+    fields = (*in_rows, "text_embedding")
+    assert by_name(env.client) == dict.fromkeys(fields, 200)
+    assert metadata(env.client) == in_rows
+    assert by_name(guest) == dict.fromkeys(fields, 403 if strip else 200)
+    assert metadata(guest) == (dict.fromkeys(in_rows) if strip else in_rows)
+
+
+@pytest.fixture(scope="module")
+def sitter(env):
+    """A person whose face is on the picture with the prompt."""
+
+    def _add(session):
+        person = Character(name="Example Sitter")
+        session.add(person)
+        session.flush()
+        session.add(
+            Face(
+                picture_id=env.ids["text_exif_png"],
+                character_id=person.id,
+                face_index=0,
+                features=np.ones(512, np.float32).tobytes(),
+            )
+        )
+        session.commit()
+        return person.id
+
+    return env.server.vault.db.run_task(_add)
+
+
+@pytest.mark.parametrize("path", ["/pictures", "/pictures/stream"])
+@pytest.mark.parametrize("strip", [True, False])
+def test_a_likeness_sort_sends_a_stripping_link_no_generation_data(
+    env, sitter, path, strip
+):
+    """The likeness sort builds its rows apart from the other sorts."""
+    pid = env.ids["text_exif_png"]
+    guest = _set_guest(env, _set_with(env, "text_exif_png"), strip)
+
+    def models(client) -> str | None:
+        r = client.get(
+            f"{API_PREFIX}{path}",
+            params={"sort": "CHARACTER_LIKENESS", "reference_character_id": sitter},
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        rows = body if isinstance(body, list) else body["pictures"]
+        return next(row for row in rows if row["id"] == pid)["comfyui_models"]
+
+    named = '["example-model.safetensors"]'
+    assert models(env.client) == named
+    assert models(guest) == (None if strip else named)
