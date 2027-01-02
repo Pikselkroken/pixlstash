@@ -2250,10 +2250,29 @@ async function rank() {
   );
 }
 
+/** Keep the best sheet for the user. The sheets arrive one by one, so a better
+ * one takes the place of the one kept before it, until the user ticks or
+ * unticks a sheet, or draws a box on the kept one. */
+function keepBest() {
+  if (keptTouched.value || keptSheets.value.some(sheetEdited)) return;
+  // Once the kept sheets are being cut, they stand.
+  if (phase.value === "filing") return;
+  // Drawn from a picture, only a sheet close to it is kept for the user.
+  const best =
+    drawnFrom.value && !item.value
+      ? holding.value.find((sheet) => sheet.close)
+      : holding.value[0];
+  if (best ? !isKept(best) : kept.value.length) {
+    kept.value = best ? [best.picture_id] : [];
+  }
+}
+
 // The polling stops once every sheet is read: a switch scores them again.
 watch(compareTo, () => {
   if (!order.value.length) return;
-  rank().catch((e) => console.warn("Couldn't rank the character sheets", e));
+  rank()
+    .then(keepBest)
+    .catch((e) => console.warn("Couldn't rank the character sheets", e));
 });
 
 async function tick() {
@@ -2273,14 +2292,7 @@ async function tick() {
   if (runsEndedAt && Date.now() - runsEndedAt > SHEET_FACE_WAIT_MS) {
     gaveUpOnFaces.value = true;
   }
-  // Drawn from a picture, only a sheet close to it is kept for the user.
-  const best =
-    drawnFrom.value && !item.value
-    ? holding.value.find((sheet) => sheet.close)
-    : holding.value[0];
-  if (!keptTouched.value && !kept.value.length && best) {
-    kept.value = [best.picture_id];
-  }
+  keepBest();
   if (allEnded.value) {
     if (phase.value === "drawing") phase.value = "pick";
     return;

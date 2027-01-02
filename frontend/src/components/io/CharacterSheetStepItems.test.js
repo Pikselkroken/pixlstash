@@ -53,7 +53,8 @@ vi.mock("../../api/characters", () => ({
   patchCharacter: api.patchCharacter,
 }));
 vi.mock("../../api/modelShelf", () => ({ listAdapters: api.listAdapters }));
-vi.mock("../../api/pictures", () => ({
+vi.mock("../../api/pictures", async (importOriginal) => ({
+  ...(await importOriginal()),
   pictureThumbnailUrl: (id) => `/thumb/${id}.webp`,
 }));
 vi.mock("../../api/workflows", () => ({
@@ -320,6 +321,74 @@ describe("CharacterSheetStep: an outfit", () => {
       [51, 52, 53, 54],
       { id: 8, name: "Mustard raincoat" },
     ]);
+    wrapper.unmount();
+  });
+
+  /** Three runs, each sheet better than the one before it. The first is drawn
+   * at once, `arrives` brings another. */
+  async function sheetsGetBetter() {
+    api.runWorkflowCard.mockResolvedValue({
+      prompts: ["r1", "r2", "r3"].map((run_id) => ({ run_id, status: "queued" })),
+    });
+    const drawn = { r1: 41 };
+    api.getRunOutcome.mockImplementation(async (key) =>
+      drawn[key]
+        ? { status: "completed", picture_ids: [drawn[key]] }
+        : { status: "running" },
+    );
+    const { sheets } = await api.rankItemSheets();
+    const agreement = { 41: 0.7, 42: 0.9, 43: 0.95 };
+    api.rankItemSheets.mockImplementation(async (kind, ids) => ({
+      sheets: ids.map((id) => ({
+        ...sheets[0],
+        picture_id: id,
+        agreement: agreement[id],
+        cells: sheets[0].panels.map((panel) => panel.box),
+      })),
+    }));
+    return async (run, id) => {
+      drawn[run] = id;
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    };
+  }
+
+  it("keeps a better sheet that arrives later, until the user ticks one", async () => {
+    const arrives = await sheetsGetBetter();
+    const wrapper = mountOutfit();
+    await flushPromises();
+    await drawOne(wrapper);
+    expect(wrapper.vm.footer.primary.label).toBe("Use sheet 1");
+
+    await arrives("r2", 42);
+    expect(wrapper.vm.footer.primary.label).toBe("Use sheet 2");
+
+    // The user's own ticks stand, whatever arrives after them.
+    await wrapper.findAll('[data-testid="cs-sheet"]')[0].trigger("click");
+    expect(wrapper.vm.footer.primary.label).toBe("Use 2 sheets");
+    await arrives("r3", 43);
+    expect(wrapper.vm.phase).toBe("pick");
+    expect(wrapper.vm.footer.primary.label).toBe("Use 2 sheets");
+    wrapper.unmount();
+  });
+
+  it("keeps the sheet whose crop box the user moved, though a better one arrives", async () => {
+    const arrives = await sheetsGetBetter();
+    const wrapper = mountOutfit();
+    await flushPromises();
+    await drawOne(wrapper);
+    // Looking at the boxes alone does not hold the sheet.
+    await wrapper.find('[data-testid="cs-zoom-open"]').trigger("click");
+    await arrives("r2", 42);
+    expect(wrapper.vm.footer.primary.label).toBe("Use sheet 2");
+
+    await wrapper.findAll('[data-testid="cs-zoom-open"]')[1].trigger("click");
+    await wrapper
+      .find('[data-testid="cs-cell"]')
+      .trigger("keydown", { key: "ArrowRight" });
+    await arrives("r3", 43);
+    expect(wrapper.findAll('[data-testid="cs-sheet"]')).toHaveLength(3);
+    expect(wrapper.vm.footer.primary.label).toBe("Use sheet 2");
     wrapper.unmount();
   });
 
