@@ -20,6 +20,8 @@ class MissingLikenessFinder(BaseTaskFinder):
     (sweep complete) so a fresh DB state is used for the next sweep.
     """
 
+    uses_gpu = False
+
     def __init__(self, database):
         super().__init__()
         self._db = database

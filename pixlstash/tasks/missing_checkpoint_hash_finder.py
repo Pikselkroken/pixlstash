@@ -54,6 +54,8 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
     queue drain (every restore does both).
     """
 
+    uses_gpu = False
+
     _IDS_PARAM = "checkpoint_ids"
     _TRANSIENT = (TaskCancelledError,)
     _WHAT = "Checkpoint hashing"

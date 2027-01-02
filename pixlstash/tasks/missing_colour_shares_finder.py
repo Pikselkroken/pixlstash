@@ -18,6 +18,8 @@ class MissingColourSharesFinder(SimpleMissingFinder):
     should take the CPU lightly.
     """
 
+    uses_gpu = False
+
     def finder_name(self) -> str:
         return "MissingColourSharesFinder"
 

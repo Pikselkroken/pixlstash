@@ -19,6 +19,8 @@ class LayoutMoveFinder(SimpleMissingFinder):
     the work arrives in clumps rather than continuously.
     """
 
+    uses_gpu = False
+
     def __init__(self, database, notifier=None) -> None:
         super().__init__(database)
         self._notifier = notifier

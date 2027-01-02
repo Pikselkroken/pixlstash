@@ -34,6 +34,8 @@ class PendingScoreInvalidationFinder(BaseTaskFinder):
         _vault: The owning Vault.
     """
 
+    uses_gpu = False
+
     def __init__(self, vault: "Vault") -> None:
         """Initialise the finder.
 

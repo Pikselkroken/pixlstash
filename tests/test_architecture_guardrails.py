@@ -8,6 +8,8 @@ codebase migrates.
 
 import ast
 import gc
+import importlib
+import inspect
 import json
 import os
 import re
@@ -18,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from pixlstash.tasks.base_task import BaseTask, QueueType
+from pixlstash.tasks.base_task_finder import TaskFinderRegistry
 from tests.network_vectors import LAN_IPV4, PRIVATE_10_IPV4, PRIVATE_172_IPV4
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -322,6 +326,47 @@ def test_finder_dependencies_resolve_to_registered_finders():
             f"Skipped runtime finder-resolution check: {exc!r}",
             stacklevel=2,
         )
+
+
+def test_a_finder_says_it_uses_the_gpu_exactly_when_its_tasks_do():
+    """While a run waits for VRAM the planner stops the finders with ``uses_gpu``
+    and no others. One that says False wrongly takes the memory the run waits
+    for; one that says True wrongly stops imports or hashing for all that time."""
+    for path in sorted(TASKS_DIR.glob("[!_]*.py")):
+        importlib.import_module(f"pixlstash.tasks.{path.stem}")
+    tasks, bases = {}, [BaseTask]
+    while bases:
+        for task in bases.pop().__subclasses__():
+            tasks[task.__name__] = task
+            bases.append(task)
+
+    checked, wrong = 0, []
+    for finder in TaskFinderRegistry.registry.values():
+        if not finder.__module__.startswith("pixlstash.tasks.") or inspect.isabstract(
+            finder
+        ):
+            continue
+        built = set(re.findall(r"\b(\w+Task)\(", inspect.getsource(finder)))
+        # It gives the device cache back once the finder has run dry; it is not
+        # work the finder found.
+        built.discard("DeviceReleaseTask")
+        if finder.__name__ == "ModelFolderScanFinder":
+            built.add("ModelFolderScanTask")  # built by claim_scan()
+        assert built, f"found no task that {finder.__name__} builds"
+        # The queue is read without __init__, which wants a vault, engine or hub.
+        on_card = {
+            object.__new__(tasks[name]).queue_type is QueueType.GPU
+            or tasks[name].estimated_vram_mb is not BaseTask.estimated_vram_mb
+            for name in built
+        }
+        checked += 1
+        if on_card != {finder.uses_gpu}:
+            wrong.append((finder.__name__, finder.uses_gpu, sorted(built)))
+    assert checked >= 39, "finders are missing from the registry"
+    assert wrong == [], (
+        "Set `uses_gpu` on these finders to whether their tasks run on the GPU "
+        f"queue or ask for VRAM: {wrong}"
+    )
 
 
 def test_work_finders_refuse_to_build_without_the_contained_resolver():

@@ -18,6 +18,8 @@ class MissingLikenessParametersFinder(BaseTaskFinder):
     ready-to-write payloads and never touch the serialised DB queue for reads.
     """
 
+    uses_gpu = False
+
     def __init__(self, database):
         super().__init__()
         self._db = database

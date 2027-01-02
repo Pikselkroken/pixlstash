@@ -57,6 +57,8 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
     paths before Phase-2 validation (isdir / readable check).
     """
 
+    uses_gpu = False
+
     def __init__(
         self,
         database,

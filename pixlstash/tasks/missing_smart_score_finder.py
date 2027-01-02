@@ -15,6 +15,8 @@ class MissingSmartScoreFinder(SimpleMissingFinder):
         vault: The vault owning the database and the tagger configuration.
     """
 
+    uses_gpu = False
+
     def __init__(self, vault):
         super().__init__(database=vault.db)
         self._vault = vault

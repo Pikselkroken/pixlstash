@@ -13,6 +13,8 @@ class MissingTextScoreFinder(SimpleMissingFinder):
     runs the MSER computation.
     """
 
+    uses_gpu = False
+
     def finder_name(self) -> str:
         return "MissingTextScoreFinder"
 

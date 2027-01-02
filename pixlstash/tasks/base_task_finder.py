@@ -33,6 +33,12 @@ class BaseTaskFinder(ABC, metaclass=TaskFinderRegistry):
     and must call ``super().__init__()`` in their own ``__init__``.
     """
 
+    # Whether the tasks this finder returns need the graphics card: they run on
+    # the GPU queue, or lease VRAM from the CPU queue. ``WorkPlanner`` stops
+    # these finders alone while a run waits for VRAM. True unless a finder says
+    # otherwise, so one that does not say cannot start GPU work then.
+    uses_gpu = True
+
     def __init__(self):
         self._claim_lock = threading.Lock()
         self._claimed_picture_ids: set[int] = set()

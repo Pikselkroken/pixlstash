@@ -21,6 +21,8 @@ logger = get_logger(__name__)
 class DedupScanFinder(BaseTaskFinder):
     """Create one :class:`DedupScanTask` per pending scan request."""
 
+    uses_gpu = False
+
     def __init__(self, database):
         super().__init__()
         self._db = database

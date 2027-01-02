@@ -36,6 +36,8 @@ class MissingSavedRecipeWorkflowFinder(BaseDeferringFinder):
     changes it until the hub does, and a restart retries it.
     """
 
+    uses_gpu = False
+
     _IDS_PARAM = "recipe_ids"
     # Never ran, or a busy hub (sqlite3) or vault (through SQLAlchemy): nothing
     # was learned, so they stay eligible.

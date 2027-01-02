@@ -48,6 +48,8 @@ class DownloadsIntakeFinder(BaseTaskFinder):
     fact; only one vault is live at a time.
     """
 
+    uses_gpu = False
+
     SETTLE_SECONDS = 15.0
 
     def __init__(

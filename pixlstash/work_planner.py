@@ -276,6 +276,9 @@ class WorkPlanner:
         # dependent finders are blocked until the finder has been given a chance
         # to run and confirmed it has nothing to do.
         self._finder_exhausted: dict[str, bool] = {}
+        # Finders a hold kept from their turn. Imports can go on meanwhile, so
+        # their last "no work found" says nothing until they are asked again.
+        self._missed_turn: set[str] = set()
         # Armed when a finder's task is submitted, disarmed by whichever edge
         # first sees the finder both exhausted and idle. Without it,
         # on_all_tasks_complete() was announced only from the task-completion
@@ -296,7 +299,8 @@ class WorkPlanner:
         # works, and one that stalls or dies lets background work back in by
         # itself. Keyed so two holders cannot end each other's hold: the
         # folder-structure read and a VRAM lease making room hold it at once.
-        self._holds: dict[str, float] = {}
+        # The flag: whether the hold stops only finders with ``uses_gpu``.
+        self._holds: dict[str, tuple[float, bool]] = {}
         self._lock = threading.Lock()
         # Names of the finders whose find_task() is running, or whose task is
         # on its way to submit(). detach_finders() waits for its finders to
@@ -403,6 +407,7 @@ class WorkPlanner:
                     continue
                 self._task_finders = [f for f in self._task_finders if f is not finder]
                 self._finder_exhausted[name] = True
+                self._missed_turn.discard(name)
                 self._pass_stats.pop(name, None)
                 removed.add(name)
             self._finder_order_idx = 0
@@ -432,8 +437,11 @@ class WorkPlanner:
         with self._lock:
             return int(self._inflight_by_finder.get(finder_name, 0))
 
-    def hold(self, owner: str, seconds: float | None) -> None:
+    def hold(self, owner: str, seconds: float | None, gpu_only: bool = False) -> None:
         """Keep every finder from submitting work while *owner* holds it.
+
+        With *gpu_only*, just the finders whose tasks need the graphics card
+        (``BaseTaskFinder.uses_gpu``), and those that wait for one of them.
 
         *seconds* from now, or until ``release(owner)`` when None. Renewing
         resets the owner's lease to ``now + seconds``; it never accumulates.
@@ -443,7 +451,7 @@ class WorkPlanner:
         """
         until = math.inf if seconds is None else time.monotonic() + seconds
         with self._lock:
-            self._holds[owner] = until
+            self._holds[owner] = (until, gpu_only)
         self._wake.set()
 
     def release(self, owner: str) -> None:
@@ -452,19 +460,25 @@ class WorkPlanner:
             self._holds.pop(owner, None)
         self._wake.set()
 
-    def _held_for(self) -> float:
+    def _held_for(self, uses_gpu: bool = False) -> float:
         """Seconds left on the longest hold; zero or negative when not held.
+
+        Counts the holds that stop every finder, and with *uses_gpu* also those
+        that stop only the finders that need the graphics card.
 
         Capped at a minute so a hold with no end still wakes the loop now and
         then; ``release`` wakes it at once anyway.
         """
         now = time.monotonic()
         with self._lock:
-            for owner in [o for o, until in self._holds.items() if until <= now]:
+            for owner in [o for o, (until, _) in self._holds.items() if until <= now]:
                 del self._holds[owner]
-            if not self._holds:
-                return 0.0
-            return min(60.0, max(self._holds.values()) - now)
+            ends = [
+                until
+                for until, gpu_only in self._holds.values()
+                if uses_gpu or not gpu_only
+            ]
+            return min(60.0, max(ends, default=now) - now)
 
     def wake(self):
         self._wake.set()
@@ -620,14 +634,19 @@ class WorkPlanner:
             _PlannerStopping: Shutdown began mid-turn; the caller must abandon
                 the whole cycle rather than move on to the next finder.
         """
-        if self._held_for() > 0:
-            return submitted_any
         finder_name = finder.finder_name()
+        if self._held_for(finder.uses_gpu) > 0:
+            with self._lock:
+                if finder in self._task_finders:
+                    self._missed_turn.add(finder_name)
+            return submitted_any
         max_inflight = max(1, int(finder.max_inflight_tasks()))
 
         blocking_finders = finder.depends_on()
         if blocking_finders:
+            gpu_held = self._held_for(uses_gpu=True) > 0
             with self._lock:
+                by_name = self._task_finders_by_name
                 blocking_names = [
                     self._finder_name_by_task_type.get(tt, str(tt))
                     for tt in blocking_finders
@@ -635,6 +654,8 @@ class WorkPlanner:
                 if any(
                     self._inflight_by_finder.get(name, 0) > 0
                     or not self._finder_exhausted.get(name, False)
+                    or name in self._missed_turn
+                    or (gpu_held and name in by_name and by_name[name].uses_gpu)
                     for name in blocking_names
                 ):
                     return submitted_any
@@ -659,6 +680,7 @@ class WorkPlanner:
                 task = finder.find_task()
             finally:
                 with self._lock:
+                    self._missed_turn.discard(finder_name)
                     self._finding.remove(finder_name)
                     self._finding_done.notify_all()
             if task is None:

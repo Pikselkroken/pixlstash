@@ -19,6 +19,8 @@ from .thumbnail_generation_task import ThumbnailGenerationTask
 class MissingThumbnailFinder(BaseTaskFinder):
     """Find pictures missing a generated thumbnail and create a generation task."""
 
+    uses_gpu = False
+
     def __init__(self, database, resolve_source, notifier=None, open_picture=None):
         super().__init__()
         self._db = database
