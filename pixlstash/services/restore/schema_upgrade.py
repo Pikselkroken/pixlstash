@@ -85,7 +85,14 @@ def _read_locations(connection) -> tuple[dict[int, dict], dict[int, dict]]:
 
 
 def _is_same_picture(snap: dict, live: dict) -> bool:
-    """Whether the two rows are known to be one picture; the id is no proof."""
+    """Whether the two rows of one id are known to be one picture.
+
+    The id is no proof, because a new picture can have a deleted one's. But a
+    new one has an import time: two rows without it are from before v1.0.0, and
+    one picture.
+    """
+    if snap["imported_at"] is None and live["imported_at"] is None:
+        return True
     for field in PICTURE_IDENTITY_FIELDS:
         if snap[field] is not None and live[field] is not None:
             return snap[field] == live[field]

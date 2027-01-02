@@ -121,6 +121,8 @@ def _find_reused_ids(
             snap = rows[int(live[0])]
             for field, live_value in zip(fields, live[1:]):
                 snap_value = snap.get(field)
+                if snap_value is None and live_value is None:
+                    break  # Neither is a new row: see ``_is_same_picture``.
                 if snap_value is None or live_value is None:
                     continue
                 if _comparable(snap_value) != _comparable(live_value):

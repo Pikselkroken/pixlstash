@@ -1222,11 +1222,14 @@ def _move_picture(server, pic_id: int, old: str, new: str) -> None:
 def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
     """A moved file is not a missing one, also when the picture was edited too
     or a copy now has the old name; a deleted file still is missing.
-    One moved back by hand is where the snapshot says, not the live row."""
+    One moved back by hand is where the snapshot says, not the live row.
+    A picture of the first versions, "early", has no import time. A turn gives
+    its file other content too, so only its id is left to know it by."""
     ids = {}
     # The vault and its files are shared by the module.
     old, new = f"old-{mode}", f"new-{mode}"
-    for name in ("moved", "edited", "taken", "back", "gone", "still"):
+    early = ("early", "early-moved")
+    for name in ("moved", "edited", "taken", "back", "gone", "still", *early):
         os.makedirs(os.path.join(server.vault.image_root, old), exist_ok=True)
         _create_file(server, f"{old}/{name}.jpg")
         ids[name] = _add_picture(
@@ -1234,7 +1237,7 @@ def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
         ).id
 
     def _imported(session):
-        # "moved" has no import time, so its hash alone has to tell it.
+        # "moved" gets one later, so its hash alone has to tell it.
         for name in ("edited", "taken", "back", "gone", "still"):
             session.get(Picture, ids[name]).imported_at = datetime.now(timezone.utc)
         session.commit()
@@ -1242,7 +1245,7 @@ def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
     server.vault.db.run_task(_imported)
     service = server.vault.restore_service
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-    for name in ("moved", "edited", "taken", "back"):
+    for name in ("moved", "edited", "taken", "back", "early-moved"):
         _move_picture(server, ids[name], f"{old}/{name}.jpg", f"{new}/{name}.jpg")
     root = server.vault.image_root
     os.rename(os.path.join(root, new, "back.jpg"), os.path.join(root, old, "back.jpg"))
@@ -1254,8 +1257,10 @@ def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
     )
 
     def _edit(session):
-        session.get(Picture, ids["edited"]).pixel_sha = "sha-turned"
+        for name in ("edited", *early):
+            session.get(Picture, ids[name]).pixel_sha = f"sha-{name}-turned"
         session.get(Picture, ids["taken"]).pixel_sha = copy_sha
+        session.get(Picture, ids["moved"]).imported_at = datetime.now(timezone.utc)
         session.commit()
 
     server.vault.db.run_task(_edit)
@@ -1292,6 +1297,8 @@ def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
         "taken": (f"{new}/taken.jpg", "before"),
         "back": (f"{old}/back.jpg", "before"),
         "still": (f"{old}/still.jpg", "before"),
+        "early": (f"{old}/early.jpg", "before"),
+        "early-moved": (f"{new}/early-moved.jpg", "before"),
     }
 
 
@@ -1327,7 +1334,14 @@ def test_restore_does_not_follow_a_newer_picture_with_the_same_id(server, newer_
     def _replace(session):
         session.delete(session.get(Picture, pid))
         session.commit()
-        session.add(Picture(id=pid, file_path="newer.jpg", pixel_sha=newer_sha))
+        session.add(
+            Picture(
+                id=pid,
+                file_path="newer.jpg",
+                pixel_sha=newer_sha,
+                imported_at=datetime.now(timezone.utc),
+            )
+        )
         session.commit()
 
     server.vault.db.run_task(_replace)
