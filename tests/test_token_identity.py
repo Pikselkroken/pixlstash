@@ -173,7 +173,7 @@ def test_revoking_a_token_ends_its_own_sessions_and_no_others(server):
                 f"{API_PREFIX}/login", json={"token": first["token"]}
             )
             assert signed_in.status_code == 200, signed_in.text
-            first_session = first_client.cookies["session_id"]
+            first_session = first_client.cookies["pixlstash_session"]
             assert first_client.get(f"{API_PREFIX}/protected").status_code == 200
 
             _delete_token_row_out_of_band(server, first["token_id"])

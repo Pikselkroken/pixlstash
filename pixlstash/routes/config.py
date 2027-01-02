@@ -1161,8 +1161,8 @@ def create_router(server) -> APIRouter:
             "`all_libraries: true` lets it work in whichever library is open, "
             "so an agent's token keeps working when the library is switched; "
             "`false` pins it to the library that is open now. Share links "
-            "and the ComfyUI link key cannot be widened. Only the owner's own "
-            "session, on the local network, may call this; a token cannot."
+            "cannot be widened. Only the owner's own session, on the local "
+            "network, may call this; a token cannot."
         ),
     )
     def put_me_token_libraries(

@@ -39,9 +39,9 @@ def test_order_stability(params):
                 json={"username": "testuser", "password": "testpassword"},
             )
             assert resp.status_code == 200
-            print("Login Response: ", resp.json())  # Should include "session_id"
-            assert "session_id" in client.cookies, (
-                "session_id cookie not set after login"
+            print("Login Response: ", resp.json())
+            assert "pixlstash_session" in client.cookies, (
+                "login cookie not set after login"
             )
 
             resp = client.get(f"{API_V1}/protected")

@@ -6785,7 +6785,7 @@ def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monke
         assert server.auth.is_auth_closed_for_restore()
 
         class _PreRestoreWebSocket:
-            cookies = {"session_id": owner.cookies.get("session_id")}
+            cookies = {"pixlstash_session": owner.cookies["pixlstash_session"]}
             headers = {"authorization": f"Bearer {token}"}
             query_params = {}
 

@@ -784,15 +784,27 @@ class _FakeHandshake:
         self.url = types.SimpleNamespace(path=WS_UPDATES)
 
 
-def test_authenticate_websocket_cookie_is_owner(server):
+@pytest.mark.parametrize(
+    "name, counts",
+    [
+        ("session_id", True),
+        ("pixlstash_session_9538", True),
+        ("pixlstash_session_x", False),
+    ],
+)
+def test_authenticate_websocket_cookie_is_owner(server, name, counts):
     # Seed a live session id the way /login does.
     user = server.auth.get_user()
     server.auth.active_session_ids["sess-abc"] = user.id
     try:
-        ws = _FakeHandshake(cookies={"session_id": "sess-abc"})
+        ws = _FakeHandshake(
+            cookies={"pixlstash_session": "example-dead", name: "sess-abc"}
+        )
         auth = server.auth.authenticate_websocket(ws)
-        assert auth == WebSocketAuth(
-            user_id=user.id, is_owner=True, session_id="sess-abc"
+        assert auth == (
+            WebSocketAuth(user_id=user.id, is_owner=True, session_id="sess-abc")
+            if counts
+            else None
         )
     finally:
         server.auth.active_session_ids.pop("sess-abc", None)
@@ -880,18 +892,27 @@ def test_token_derived_cookie_websocket_keeps_library_pin(server):
         token_public_id="public-token",
         token_library_uuid="library-a",
     )
+    server.auth._register_session("password-cookie", user.id)
+    # The login of this address counts first, and over TLS that is the Secure one.
+    handshake = _FakeHandshake(
+        cookies={
+            "pixlstash_session_9537_secure": "token-cookie",
+            "pixlstash_session_1_secure": "password-cookie",
+        },
+        headers={"host": "testserver:9537"},
+    )
+    handshake.url.scheme = "wss"
     original_provider = server.auth.library_uuid_provider
-    server.auth.library_uuid_provider = lambda: "library-b"
     try:
-        assert (
-            server.auth.authenticate_websocket(
-                _FakeHandshake(cookies={"session_id": "token-cookie"})
-            )
-            is None
-        )
+        server.auth.library_uuid_provider = lambda: "library-b"
+        assert server.auth.authenticate_websocket(handshake) is None
+        server.auth.library_uuid_provider = lambda: "library-a"
+        admitted = server.auth.authenticate_websocket(handshake)
+        assert admitted is not None and admitted.session_id == "token-cookie"
     finally:
         server.auth.library_uuid_provider = original_provider
         server.auth._forget_session("token-cookie")
+        server.auth._forget_session("password-cookie")
 
 
 def test_origin_check(server):
@@ -1543,13 +1564,11 @@ def test_a_handshake_checked_across_a_sign_out_is_refused(
     refuses the handshake, since the check read the session before it ended.
     Another session's handshake is admitted."""
     original = server.auth.authenticate_websocket
-    session_id = owner_client.cookies.get("session_id")
+    cookies = {"pixlstash_session": owner_client.cookies["pixlstash_session"]}
 
     def _check_then_sign_out(websocket):
         ws_auth = original(websocket)
-        server.auth.logout(
-            Response(), types.SimpleNamespace(cookies={"session_id": session_id})
-        )
+        server.auth.logout(Response(), types.SimpleNamespace(cookies=cookies))
         return ws_auth
 
     monkeypatch.setattr(server.auth, "authenticate_websocket", _check_then_sign_out)

@@ -755,7 +755,9 @@ class TestATokenThatCoversEveryLibrary:
         # The owner's own session may.
         assert _cover(owner, token_id, True).status_code == 200
 
-    @pytest.mark.parametrize("ends", ["signed out", "expired"], ids=["1", "2"])
+    @pytest.mark.parametrize(
+        "ends", ["signed out", "expired", "replaced"], ids=["1", "2", "3"]
+    )
     @pytest.mark.parametrize("by_token", [True, False], ids=["token", "password"])
     def test_the_library_limit_check_uses_the_session_that_was_let_in(
         self, server, by_token, ends
@@ -769,21 +771,26 @@ class TestATokenThatCoversEveryLibrary:
         if by_token:
             caller = TestClient(server.api)
             assert caller.post("/login", json={"token": token}).status_code == 200
-        session_id = caller.cookies["session_id"]
+        session_id = caller.cookies["pixlstash_session"]
 
         def _body():
             assert session_id in server.auth.active_session_ids
             if ends == "signed out":
                 signed_out = TestClient(server.api).post(
-                    f"{API}/logout", cookies={"session_id": session_id}
+                    f"{API}/logout", cookies={"pixlstash_session": session_id}
                 )
                 assert signed_out.status_code == 200, signed_out.text
-            else:
+            elif ends == "expired":
                 server.auth._expires_at_by_session[session_id] = datetime(
                     2020, 1, 1, tzinfo=timezone.utc
                 )
-                assert server.auth._session_user_id(session_id) is None
-            assert session_id not in server.auth.active_session_ids
+                assert server.auth._live_session(session_id) is None
+            else:
+                server.auth._forget_session(session_id)
+                server.auth._register_session(session_id, server.auth.get_user().id)
+            assert (session_id in server.auth.active_session_ids) is (
+                ends == "replaced"
+            )
             yield b'{"all_libraries": true}'
 
         answer = caller.put(
@@ -844,7 +851,7 @@ class TestATokenThatCoversEveryLibrary:
         token = _mint(owner)
         limited = TestClient(server.api)
         assert limited.post("/login", json={"token": token}).status_code == 200
-        session_id = limited.cookies["session_id"]
+        session_id = limited.cookies["pixlstash_session"]
         assert limited.get(f"{API}/pictures").status_code == 200
         server.auth._library_uuid_by_session[session_id] = other_library
 

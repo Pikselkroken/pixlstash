@@ -804,20 +804,33 @@ class WebSocketAuth:
     expires_at: Optional[datetime] = None
 
 
+# The name a sign-in gives its cookie; see AuthService._session_cookie_name.
+_SESSION_COOKIE = "pixlstash_session"
+_SESSION_COOKIE_PATTERN = re.compile(_SESSION_COOKIE + r"(_[0-9]{1,5})?(_secure)?")
+# The name every login cookie had before. No sign-in writes it any more, but the
+# desktop shell does (electron/src/main.ts, ReadLibraryFolder.ts), so it stays
+# readable for good.
+_OLD_SESSION_COOKIE = "session_id"
+
+
 @dataclass(frozen=True)
 class LiveSession:
     """What the session table holds for one session, read in one step.
 
     Attributes:
+        session_id: The value of the cookie that names it.
         user_id: The authenticated owner user id.
         token_public_id: The token that signed in, None for a password login
             and the desktop session.
         library_uuid: The library the session is pinned to, if any.
+        expires_at: When the token that signed in expires, if it does.
     """
 
+    session_id: str
     user_id: int
     token_public_id: Optional[str] = None
     library_uuid: Optional[str] = None
+    expires_at: Optional[datetime] = None
 
 
 # A token check that misses the cache runs bcrypt and reads the hub, so the
@@ -1487,10 +1500,69 @@ class AuthService:
                 if token_expires_at is not None:
                     self._expires_at_by_session[session_id] = token_expires_at
 
-    def _session_user_id(self, session_id: Optional[str]) -> Optional[int]:
-        """The user a session cookie authenticates, or None."""
-        live = self._live_session(session_id)
-        return None if live is None else live.user_id
+    def _session_cookie_is_secure(self, connection) -> bool:
+        """Whether a sign-in on *connection* gets a Secure cookie.
+
+        A login answered over TLS always does, whatever cookie_secure says, so
+        an HTTPS listener never hands out a session cookie that can be sent
+        back over plain HTTP.
+        """
+        scheme = getattr(getattr(connection, "url", None), "scheme", None)
+        return bool(self._server_config.get("cookie_secure", False)) or scheme in (
+            "https",
+            "wss",
+        )
+
+    def _session_cookie_name(self, connection) -> str:
+        """The name a sign-in on *connection* gives its cookie.
+
+        A browser sends a host's cookies to every port, and keeps a Secure
+        cookie when plain HTTP sets one of the same name. So the port the
+        browser used and the Secure flag are both part of the name, or two
+        servers on one host, or HTTP and HTTPS, would share one login. The
+        port is written as a number from 1 to 65535 or left out, so nothing a
+        client sends can shape the name.
+        """
+        name = _SESSION_COOKIE
+        host = (getattr(connection, "headers", None) or {}).get("host", "")
+        port = re.search(r":([0-9]{1,5})\Z", host)
+        if port and 1 <= int(port[1]) <= 65535:
+            name += f"_{int(port[1])}"
+        if self._session_cookie_is_secure(connection):
+            name += "_secure"
+        return name
+
+    def _live_cookies(self, connection) -> list[tuple[str, LiveSession]]:
+        """Each login cookie of *connection* that names a live session here.
+
+        The value decides, never the name: a proxy may change the ``Host`` a
+        name is made from. The first one signs the request in. That is the
+        name a sign-in on this request would write, so the latest sign-in
+        counts, then the other names with Secure ones first, then the old
+        name.
+        """
+        own_name = self._session_cookie_name(connection)
+        names = sorted(
+            (
+                name
+                for name in connection.cookies
+                if name == _OLD_SESSION_COOKIE
+                or _SESSION_COOKIE_PATTERN.fullmatch(name)
+            ),
+            key=lambda name: (
+                name != own_name,
+                name == _OLD_SESSION_COOKIE,
+                not name.endswith("_secure"),
+                name,
+            ),
+        )
+        live = ((name, self._live_session(connection.cookies[name])) for name in names)
+        return [(name, session) for name, session in live if session is not None]
+
+    def _cookie_session(self, connection) -> Optional[LiveSession]:
+        """The live session that signs *connection* in, or None."""
+        live = self._live_cookies(connection)
+        return live[0][1] if live else None
 
     def _live_session(self, session_id: Optional[str]) -> Optional[LiveSession]:
         """The live session a cookie names, or None.
@@ -1515,7 +1587,9 @@ class AuthService:
         if user_id is None:
             return None
         if expires_at is None or expires_at > datetime.now(timezone.utc):
-            return LiveSession(user_id, token_public_id, library_uuid)
+            return LiveSession(
+                session_id, user_id, token_public_id, library_uuid, expires_at
+            )
         self._logger.info(
             "Session from token %s ended: the token expired at %s.",
             token_public_id,
@@ -2562,9 +2636,9 @@ class AuthService:
         user_id = getattr(request.state, "auth_user_id", None)
         if user_id is not None:
             return user_id
-        session_id = request.cookies.get("session_id")
-        if session_id:
-            return self._session_user_id(session_id)
+        live_session = self._cookie_session(request)
+        if live_session is not None:
+            return live_session.user_id
         return self._user_id_from_bearer(request)
 
     def require_user_id(
@@ -2573,11 +2647,9 @@ class AuthService:
         user_id = getattr(request.state, "auth_user_id", None)
         if user_id is not None:
             return user_id
-        session_id = request.cookies.get("session_id")
-        if session_id:
-            user_id = self._session_user_id(session_id)
-            if user_id is not None:
-                return user_id
+        live_session = self._cookie_session(request)
+        if live_session is not None:
+            return live_session.user_id
         user_id = self._user_id_from_bearer(request)
         if user_id is not None:
             return user_id
@@ -2661,18 +2733,17 @@ class AuthService:
 
         # Cookie session - full owner (the browser SPA sends this on the
         # handshake, same-origin).
-        session_id = websocket.cookies.get("session_id")
-        if session_id:
-            user_id = self._session_user_id(session_id)
+        live_session = self._cookie_session(websocket)
+        if live_session is not None:
+            session_id = live_session.session_id
+            user_id = live_session.user_id
             # Mirror the HTTP path's fail-closed backstop: the seeded desktop
             # owner session is loopback-only and must never authenticate a
             # WebSocket arriving on the optional external listener. Without this,
             # a non-browser LAN client presenting the desktop session token as a
-            # session_id cookie would be authenticated as full owner on /ws/*.
-            if (
-                user_id is not None
-                and session_id == self._desktop_session_token
-                and not is_loopback_ip(self._get_real_client_ip_ws(websocket))
+            # login cookie would be authenticated as full owner on /ws/*.
+            if session_id == self._desktop_session_token and not is_loopback_ip(
+                self._get_real_client_ip_ws(websocket)
             ):
                 self._logger.warning(
                     "Rejected desktop owner WebSocket session from non-loopback IP %s.",
@@ -2680,19 +2751,17 @@ class AuthService:
                 )
                 user_id = None
             if user_id is not None:
-                library_uuid = self._library_uuid_by_session.get(session_id)
+                library_uuid = live_session.library_uuid
                 if library_uuid not in (None, self.active_library_uuid()):
                     return None
                 # A session made from an expiring token closes its socket
                 # when the token expires, as the token's own socket does.
-                with self._session_lock:
-                    expires_at = self._expires_at_by_session.get(session_id)
                 return WebSocketAuth(
                     user_id=user_id,
                     is_owner=True,
                     library_uuid=library_uuid,
                     session_id=session_id,
-                    expires_at=expires_at,
+                    expires_at=live_session.expires_at,
                 )
 
         matched: Optional[UserToken] = None
@@ -3700,8 +3769,7 @@ class AuthService:
         return {"shared_ids": shared}
 
     def check_session(self, request: Request) -> JSONResponse:
-        session_id = request.cookies.get("session_id")
-        if self._session_user_id(session_id) is not None:
+        if self._cookie_session(request) is not None:
             return JSONResponse(content={"status": "success"})
         raise HTTPException(status_code=401, detail="Invalid session")
 
@@ -3966,18 +4034,12 @@ class AuthService:
             self._logger.warning(
                 "cookie_samesite=None requires cookie_secure=True for cross-site cookies to work in browsers."
             )
-        # A login answered over TLS always gets a Secure cookie, whatever
-        # cookie_secure says, so an HTTPS listener never hands out a session
-        # cookie that can be sent back over plain HTTP.
-        served_over_tls = (
-            http_request is not None and http_request.url.scheme == "https"
-        )
         response.set_cookie(
-            key="session_id",
+            key=self._session_cookie_name(http_request),
             value=session_id,
             httponly=True,
             samesite=cookie_samesite,
-            secure=bool(cookie_secure) or served_over_tls,
+            secure=self._session_cookie_is_secure(http_request),
         )
         return response
 
@@ -4014,10 +4076,14 @@ class AuthService:
         return JSONResponse(content={"needs_registration": False})
 
     def logout(self, response: Response, request: Request):
-        session_id = request.cookies.get("session_id")
-        if session_id:
-            self._forget_session(session_id)
-        response.delete_cookie("session_id", path="/")
+        # Every session the browser presented ends, or the next request would be
+        # signed in by the one left over. A cookie that names no session here
+        # may be another server's login on this host, so it is left alone.
+        ended = self._live_cookies(request)
+        for _, live_session in ended:
+            self._forget_session(live_session.session_id)
+        for name in {self._session_cookie_name(request), *(name for name, _ in ended)}:
+            response.delete_cookie(name, path="/")
         return {"message": "Logged out successfully."}
 
     async def auth_middleware(
@@ -4067,8 +4133,7 @@ class AuthService:
             ):
                 return await call_next(request)
 
-            session_id = request.cookies.get("session_id")
-            live_session = self._live_session(session_id)
+            live_session = self._cookie_session(request)
             user_id = None if live_session is None else live_session.user_id
 
             # The seeded Electron desktop owner session is loopback-only: the
@@ -4080,8 +4145,8 @@ class AuthService:
             # the LAN, so an is_local_ip check would leave the whole LAN open.
             # Drop it for non-loopback clients and let normal token auth take over.
             if (
-                user_id is not None
-                and session_id == self._desktop_session_token
+                live_session is not None
+                and live_session.session_id == self._desktop_session_token
                 and not is_loopback_ip(self._get_real_client_ip(request))
             ):
                 self._logger.warning(

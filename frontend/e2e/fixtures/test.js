@@ -133,7 +133,7 @@ export function attachWsSniffer(page) {
  */
 export async function loginToFreshSession(browser, baseURL) {
   const { username, password } = readCredentials()
-  // A storage-less context: POST /login mints a fresh session_id cookie that
+  // A storage-less context: POST /login mints a fresh login cookie that
   // belongs to this context alone.
   const context = await browser.newContext({ baseURL, storageState: undefined })
   const res = await context.request.post('/api/v1/login', {

@@ -2650,7 +2650,7 @@ All frontend code **must** route HTTP traffic through this client; bypassing it 
 
 ### Authentication modes
 
-1. **Cookie session** (browser SPA): `POST /api/v1/login` with `{username, password}` returns a JWT in an **HttpOnly cookie**. The browser sends it automatically thanks to `withCredentials: true`.
+1. **Cookie session** (browser SPA): `POST /api/v1/login` with `{username, password}` sets an **HttpOnly cookie** that holds a session id. The browser sends it automatically thanks to `withCredentials: true`. Its name depends on the port and on HTTPS (backend §16), so a client keeps the cookie it was given and does not look for a fixed name.
 2. **Bearer token** (programmatic clients): a `UserToken` (long-lived API token) passed as `Authorization: Bearer <token>`.
 3. **Share token** (public read-only): a scoped `UserToken` passed as `?token=<token>` query param. See §5.
 
@@ -2668,7 +2668,7 @@ On app mount, the SPA calls:
 
 ### Logout
 
-`POST /api/v1/logout` clears the session cookie; the SPA wipes `isAuthenticated` and `sessionContext`.
+`POST /api/v1/logout` ends every session the request carries and clears their cookies; the SPA wipes `isAuthenticated` and `sessionContext`.
 
 ### Reactive state
 
