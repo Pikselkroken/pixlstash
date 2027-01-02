@@ -55,6 +55,11 @@ _SEEK_NEAR_TRIES = 10
 _FRAME_TIME_EPSILON_MS = 0.5
 # Frames closer in time than this are one moment, as a browser treats them.
 _FRAME_TIME_DEDUP_MS = 1.0
+# The rates ``VideoUtils.even_rate`` tries after the clip's own, and the share
+# of frames that must each get a place of their own. Not every one: a clip with
+# two frames at almost the same moment would need a rate no player shows.
+_EVEN_RATES = (30.0, 60.0)
+_EVEN_RATE_SHARE = 0.99
 
 # The most of a file `extract_embedded_metadata` will read: the `moov` box or
 # the `Tags` element. Either is kilobytes, a few megabytes with a large
@@ -690,6 +695,40 @@ class VideoUtils:
             frames.append(pil_img)
         cap.release()
         return frames
+
+    @staticmethod
+    def even_rate(file_path: str, fps: float) -> Optional[float]:
+        """The frame rate that fits a clip whose own rate varies, for a copy
+        written at one rate, or ``None`` when frame ``n`` is due at ``n / fps``.
+
+        *fps* is the rate the clip reports. On a phone clip or a screen
+        recording that is an average, so frames written at it one by one play
+        early or late. The rate given is *fps*, 30 or 60, the first at which
+        nearly every frame has a place of its own. The copy then repeats each
+        frame until the next one is due. ``None`` too when the frames carry no
+        times.
+
+        Reads the file's packets and decodes none, which takes a fraction of
+        the time the frames do.
+        """
+        cap = VideoUtils.open_capture(file_path, params=[cv2.CAP_PROP_FORMAT, -1])
+        times = []
+        while cap.grab():
+            times.append(cap.get(cv2.CAP_PROP_POS_MSEC))
+        cap.release()
+        # Packets come in the order they are decoded, not shown.
+        moments = np.sort(times)
+        if moments.size < 2 or moments[-1] <= moments[0]:
+            return None
+        moments = (moments - moments[0]) / 1000.0
+        if np.array_equal(np.rint(moments * fps), np.arange(moments.size)):
+            return None
+        rates = [fps, *(rate for rate in _EVEN_RATES if rate > fps)]
+        for rate in rates:
+            places = np.unique(np.rint(moments * rate)).size
+            if places >= _EVEN_RATE_SHARE * moments.size:
+                break
+        return rate
 
     @staticmethod
     def _next_frame_time(cap: cv2.VideoCapture, previous_ms: float) -> float:

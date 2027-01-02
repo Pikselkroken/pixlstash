@@ -406,6 +406,11 @@ class ImagePlugin(ABC):
         can never disagree with the frames it is given, and a mismatch makes OpenCV
         drop every write silently.
 
+        The writer has one frame rate. Where the source's rate varies, each
+        frame is repeated until the next one is due
+        (``VideoUtils.even_rate``), so the picture keeps the source's timing
+        and stays in step with its sound.
+
         OpenCV writes frames only, so the source's first audio track is then
         put back with ffmpeg (``ffmpeg_utils.add_source_audio``). With no ffmpeg
         the output has no audio, and a warning says so.
@@ -443,31 +448,46 @@ class ImagePlugin(ABC):
             cap.release()
             raise ValueError(f"Invalid video dimensions for {source_path}")
 
+        # None where the source's own rate is steady: every frame once.
+        even_rate = VideoUtils.even_rate(source_path, fps)
+        out_fps = even_rate or fps
+
         temp_path = ""
         audio_path = None
         writer = None
         output_ext = ".mp4"
         processed = 0
+        written = 0
+        held = None
+        start = 0.0
         try:
             while True:
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
 
+                due = processed
+                if even_rate:
+                    moment = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+                    if processed == 0:
+                        start = moment
+                    due = round((moment - start) * even_rate)
+                while written < due:
+                    writer.write(held)
+                    written += 1
+
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 transformed = transform(Image.fromarray(rgb_frame))
-                transformed_bgr = cv2.cvtColor(
+                held = cv2.cvtColor(
                     np.array(transformed.convert("RGB")),
                     cv2.COLOR_RGB2BGR,
                 )
 
                 if writer is None:
-                    out_height, out_width = transformed_bgr.shape[:2]
+                    out_height, out_width = held.shape[:2]
                     writer, temp_path, output_ext = self._open_video_writer(
-                        source_path, fps, out_width, out_height
+                        source_path, out_fps, out_width, out_height
                     )
-
-                writer.write(transformed_bgr)
 
                 processed += 1
                 self.report_progress(
@@ -480,13 +500,22 @@ class ImagePlugin(ABC):
             if processed == 0:
                 raise ValueError("No frames processed from video")
 
+            # The last frame lasts to the end of the clip. A clip cut short is
+            # not held to the length it reports: there it lasts one frame.
+            end = written + round(out_fps / fps)
+            if processed == frame_total:
+                end = max(written + 1, round(processed / fps * out_fps))
+            while written < end:
+                writer.write(held)
+                written += 1
+
             writer.release()
             writer = None
             cap.release()
 
             if ffmpeg_utils.ffmpeg_executable():
                 audio_path = ffmpeg_utils.add_source_audio(
-                    temp_path, source_path, processed / fps
+                    temp_path, source_path, written / out_fps
                 )
             else:
                 logger.warning(
