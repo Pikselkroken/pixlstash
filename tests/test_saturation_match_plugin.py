@@ -155,6 +155,31 @@ def test_the_room_ring_leaves_other_people_out():
     assert not ring[100, 70]  # beyond a quarter of their height
 
 
+@pytest.mark.parametrize("room_shows", [False, True])
+def test_only_a_room_that_shows_tones_down_a_person_with_transparency(
+    monkeypatch, room_shows
+):
+    """A cut-out person keeps their colour: the pixels round them still have
+    one, here black, but nobody sees it. A room that does show counts as in an
+    opaque picture. Either way the picture comes back with its transparency."""
+    plugin = sm.SaturationMatchPlugin()
+    monkeypatch.setattr(plugin, "_parse", _parse)
+    rgb, _ = _picture(room=(0, 0, 0))
+    drawn = rgb.any(axis=-1)  # _picture's mask is wider than the trousers
+    alpha = np.where(drawn | room_shows, 255, 0).astype(np.uint8)
+    alpha[:, :8] = 0  # far from the person
+    image = Image.fromarray(np.dstack((rgb, alpha)))
+
+    (out,) = plugin.run([image], {"strength": 100})
+    (opaque,) = plugin.run([Image.fromarray(rgb)], {"strength": 100})
+
+    assert out.mode == "RGBA"
+    assert np.array_equal(np.asarray(out)[..., 3], alpha)
+    assert not np.array_equal(np.asarray(opaque), rgb)
+    expected = np.asarray(opaque) if room_shows else rgb
+    assert np.array_equal(np.asarray(out)[..., :3], expected)
+
+
 def test_the_plugin_is_offered_with_its_strength_stops():
     plugin = get_image_plugin_manager().get_plugin("saturation_match")
     assert plugin is not None

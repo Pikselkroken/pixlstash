@@ -157,11 +157,14 @@ def run(self, images, parameters=None, progress_callback=None,
   class attribute `transparency` to keep it:
   - `transparency = "restore"`: `images` are still RGB, and PixlStash puts the
     source's alpha back on each output of the input's size. Use it for a filter that
-    changes colours and never moves a pixel (Brightness, Blur, Colour filter).
+    changes each pixel's colour by itself (Colour filter, Skin detail).
   - `transparency = "rgba"`: a picture with transparency comes in `RGBA`, and the
-    plugin must return it with the alpha moved the way it moved the pixels. Use it for
-    a plugin that moves pixels (Crop, Scaling, Rotate). Opaque pictures still come in
-    RGB.
+    plugin must return it with its alpha, moved the way it moved the pixels. Use it for
+    a plugin that moves pixels (Crop, Scaling, Rotate), and for one that mixes a pixel
+    with others (Blur, Pixelate, Contrast). A transparent pixel still has a colour,
+    often black, and a blur that counts it draws a dark edge. Put the blur through
+    `average_visible(average, pixels, alpha)` from `pixlstash.image_plugins.base` to
+    leave those colours out. Opaque pictures still come in RGB.
 
   Any other value is a load error.
 - **The returned list must be the same length as `images`, in the same order.** A

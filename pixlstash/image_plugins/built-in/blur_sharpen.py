@@ -8,7 +8,10 @@ import cv2
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
 
-from pixlstash.image_plugins.base import ImagePlugin
+from pixlstash.image_plugins.base import ImagePlugin, average_visible
+
+# The kernel of ``ImageEnhance.Sharpness`` (``ImageFilter.SMOOTH``).
+_SMOOTH = np.array([[1, 1, 1], [1, 5, 1], [1, 1, 1]], np.float32) / 13
 
 
 class BlurSharpenPlugin(ImagePlugin):
@@ -21,7 +24,7 @@ class BlurSharpenPlugin(ImagePlugin):
     supports_images = True
     supports_videos = True
     supports_animation = True
-    transparency = "restore"
+    transparency = "rgba"
 
     MODES = {"blur", "sharpen", "motion_blur", "camera_shake"}
 
@@ -171,23 +174,45 @@ class BlurSharpenPlugin(ImagePlugin):
         cls, image: Image.Image, mode: str, strength: float, angle: float = 0.0
     ) -> Image.Image:
         rgb = image.convert("RGB")
+        alpha = image.getchannel("A") if image.mode == "RGBA" else None
+        visible = None if alpha is None else np.asarray(alpha)
         if mode == "sharpen":
             factor = 1.0 + (strength * 1.5)
-            return ImageEnhance.Sharpness(rgb).enhance(factor)
-        if mode == "motion_blur":
+            if alpha is None:
+                return ImageEnhance.Sharpness(rgb).enhance(factor)
+            arr = np.array(rgb, dtype=np.float32)
+            smooth = average_visible(
+                lambda a: cv2.filter2D(a, -1, _SMOOTH), arr, visible
+            )
+            result = smooth + factor * (arr - smooth)
+        elif mode == "motion_blur":
             length = max(3, int(strength * 20))
             kernel = cls._motion_blur_kernel(length, angle)
             arr = np.array(rgb, dtype=np.float32)
-            blurred = cv2.filter2D(arr, -1, kernel)
-            return Image.fromarray(np.clip(blurred, 0, 255).astype(np.uint8))
-        if mode == "camera_shake":
+            result = average_visible(
+                lambda a: cv2.filter2D(a, -1, kernel), arr, visible
+            )
+        elif mode == "camera_shake":
             # Size grows with strength; arc fraction stays small (realistic shake).
             size = max(3, int(strength * 30)) | 1
             arc_fraction = min(0.5, 0.08 + strength * 0.06)
             kernel = cls._camera_shake_kernel(size, arc_fraction)
             arr = np.array(rgb, dtype=np.float32)
-            blurred = cv2.filter2D(arr, -1, kernel)
-            return Image.fromarray(np.clip(blurred, 0, 255).astype(np.uint8))
-        # default: Gaussian blur
-        radius = max(0.1, strength * 1.2)
-        return rgb.filter(ImageFilter.GaussianBlur(radius=radius))
+            result = average_visible(
+                lambda a: cv2.filter2D(a, -1, kernel), arr, visible
+            )
+        else:  # default: Gaussian blur
+            radius = max(0.1, strength * 1.2)
+            if alpha is None:
+                return rgb.filter(ImageFilter.GaussianBlur(radius=radius))
+            result = average_visible(
+                lambda a: cv2.GaussianBlur(
+                    a, (0, 0), radius, borderType=cv2.BORDER_REPLICATE
+                ),
+                np.array(rgb, dtype=np.float32),
+                visible,
+            )
+        out = Image.fromarray(np.clip(result, 0, 255).astype(np.uint8))
+        if alpha is not None:
+            out.putalpha(alpha)
+        return out

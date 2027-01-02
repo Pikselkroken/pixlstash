@@ -20,6 +20,8 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.image_plugins import service
+from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -1436,37 +1438,11 @@ def test_a_transparent_plugin_output_is_stored_as_a_png_with_its_alpha():
                 assert im.getpixel((5, 5))[3] == 40
 
 
-@pytest.mark.parametrize(
-    ("plugin_name", "params", "alpha_at"),
-    [
-        # Filters that change colours keep the alpha where it was.
-        ("brightness_contrast", {"brightness": 1.4}, {(2, 5): 0, (20, 5): 255}),
-        ("blur_sharpen", {"mode": "blur"}, {(2, 5): 0, (20, 5): 255}),
-        ("colour_filter", {"mode": "sepia"}, {(2, 5): 0, (20, 5): 255}),
-        ("camera_filter", {}, {(2, 5): 0, (20, 5): 255}),
-        ("pixelate", {}, {(2, 5): 0, (20, 5): 255}),
-        # Plugins that move pixels move the alpha with them: the clear left
-        # half is the top half once turned right.
-        ("rotate", {"direction": "90_right"}, {(5, 2): 0, (5, 20): 255}),
-        ("crop", {"left": 0.0, "right": 0.5}, {(2, 5): 0, (10, 5): 255}),
-        ("scaling", {"scale_factor": "2.0"}, {(4, 10): 0, (40, 10): 255}),
-    ],
-)
-def test_a_built_in_filter_keeps_a_transparent_pictures_transparency(
-    monkeypatch, plugin_name, params, alpha_at
-):
-    """A picture with a clear left half, run through each built-in still
-    filter, is stored as a PNG whose clear pixels are still clear."""
-    from pixlstash.image_plugins import service
-    from pixlstash.image_plugins.registry import get_image_plugin_manager
-
+def _filtered_png(monkeypatch, image, plugin_name, params):
+    """The PNG the service stores for *image* run through a built-in filter."""
     captured = {}
     with tempfile.TemporaryDirectory() as temp_dir:
         source = os.path.join(temp_dir, "cut-out.png")
-        image = Image.new("RGBA", (24, 24), (200, 120, 40, 255))
-        image.paste((200, 120, 40, 0), (0, 0, 8, 24))
-        # Detail for blur and pixelate to change.
-        image.paste((20, 60, 220, 255), (14, 0, 16, 24))
         image.save(source, format="PNG")
         pic = SimpleNamespace(
             id=7, file_path=source, format="PNG", created_at=None, description=""
@@ -1488,9 +1464,71 @@ def test_a_built_in_filter_keeps_a_transparent_pictures_transparency(
 
     [(data, ext)] = captured["entries"]
     assert ext == ".png"
-    with Image.open(BytesIO(data)) as out:
-        assert out.mode == "RGBA"
-        assert {xy: out.getpixel(xy)[3] for xy in alpha_at} == alpha_at
+    out = Image.open(BytesIO(data))
+    out.load()
+    return out
+
+
+@pytest.mark.parametrize(
+    ("plugin_name", "params", "alpha_at"),
+    [
+        # Filters that change colours keep the alpha where it was.
+        ("brightness_contrast", {"brightness": 1.4}, {(2, 5): 0, (20, 5): 255}),
+        ("blur_sharpen", {"mode": "blur"}, {(2, 5): 0, (20, 5): 255}),
+        ("colour_filter", {"mode": "sepia"}, {(2, 5): 0, (20, 5): 255}),
+        ("camera_filter", {}, {(2, 5): 0, (20, 5): 255}),
+        ("pixelate", {}, {(2, 5): 0, (20, 5): 255}),
+        # Plugins that move pixels move the alpha with them: the clear left
+        # half is the top half once turned right.
+        ("rotate", {"direction": "90_right"}, {(5, 2): 0, (5, 20): 255}),
+        ("crop", {"left": 0.0, "right": 0.5}, {(2, 5): 0, (10, 5): 255}),
+        ("scaling", {"scale_factor": "2.0"}, {(4, 10): 0, (40, 10): 255}),
+    ],
+)
+def test_a_built_in_filter_keeps_a_transparent_pictures_transparency(
+    monkeypatch, plugin_name, params, alpha_at
+):
+    """A picture with a clear left half, run through each built-in still
+    filter, is stored as a PNG whose clear pixels are still clear."""
+    image = Image.new("RGBA", (24, 24), (200, 120, 40, 255))
+    image.paste((200, 120, 40, 0), (0, 0, 8, 24))
+    # Detail for blur and pixelate to change.
+    image.paste((20, 60, 220, 255), (14, 0, 16, 24))
+    out = _filtered_png(monkeypatch, image, plugin_name, params)
+    assert out.mode == "RGBA"
+    assert {xy: out.getpixel(xy)[3] for xy in alpha_at} == alpha_at
+
+
+@pytest.mark.parametrize(
+    "plugin_name, params",
+    [
+        ("blur_sharpen", {"mode": "blur"}),
+        ("blur_sharpen", {"mode": "sharpen"}),
+        ("blur_sharpen", {"mode": "motion_blur"}),
+        ("blur_sharpen", {"mode": "camera_shake"}),
+        ("pixelate", {}),
+        ("camera_filter", {}),
+        ("brightness_contrast", {"contrast": 1.5}),
+    ],
+)
+def test_a_filter_leaves_out_the_colour_under_transparent_pixels(
+    monkeypatch, plugin_name, params
+):
+    """What shows of a cut-out comes out the same whether the pixels nobody
+    sees are black or white; counted in, they drew a dark or light edge."""
+    # Grain is seeded by every pixel of the picture, so it would differ.
+    plugin_globals = get_image_plugin_manager().get_plugin(plugin_name).run.__globals__
+    if "GRAIN" in plugin_globals:
+        monkeypatch.setitem(plugin_globals, "GRAIN", 0.0)
+
+    shown = []
+    for hidden in ((0, 0, 0, 0), (255, 255, 255, 0)):
+        image = Image.new("RGBA", (24, 24), hidden)
+        image.paste((200, 120, 40, 255), (8, 0, 16, 24))
+        image.paste((200, 120, 40, 128), (8, 0, 9, 24))  # a soft edge
+        out = _filtered_png(monkeypatch, image, plugin_name, params)
+        shown.append(np.asarray(out, np.int16)[:, 8:16])
+    assert np.abs(shown[0] - shown[1]).max() <= 1
 
 
 @pytest.mark.parametrize(
@@ -1691,16 +1729,31 @@ def test_a_filter_that_cannot_animate_refuses_an_animated_picture(monkeypatch):
 @pytest.mark.parametrize(
     ("ext", "fmt"), [(".gif", "GIF"), (".webp", "WEBP"), (".png", "PNG")]
 )
-def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext, fmt):
-    """Brightness gets each frame without its alpha and the service puts that
-    frame's own alpha back, so the clear strip stays clear in every frame."""
+@pytest.mark.parametrize(
+    ("name", "transparency", "params", "expected"),
+    [
+        # 200 at half brightness.
+        (
+            "brightness_contrast",
+            "rgba",
+            {"brightness": 0.5, "contrast": 1.0},
+            (100, 100, 100),
+        ),
+        # Warm raises red and lowers blue by a tenth.
+        ("colour_filter", "restore", {"mode": "warm"}, (220, 200, 180)),
+    ],
+)
+def test_a_colour_filter_keeps_the_transparency_of_every_frame(
+    monkeypatch, name, transparency, params, expected, ext, fmt
+):
+    """Brightness gets each frame with its alpha and answers with it. The colour
+    filter gets each frame without it and the service puts that frame's own alpha
+    back. Either way the clear strip stays clear in every frame."""
     from pixlstash.image_plugins.registry import get_image_plugin_manager
 
-    plugin = get_image_plugin_manager().get_plugin("brightness_contrast")
-    assert plugin.transparency == "restore"
-    [(data, out_ext)] = _run_on_animation(
-        monkeypatch, plugin, ext, fmt, {"brightness": 0.5, "contrast": 1.0}
-    )
+    plugin = get_image_plugin_manager().get_plugin(name)
+    assert plugin.transparency == transparency
+    [(data, out_ext)] = _run_on_animation(monkeypatch, plugin, ext, fmt, params)
 
     assert out_ext == ext
     with Image.open(BytesIO(data)) as out:
@@ -1710,8 +1763,7 @@ def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext,
             frame = out.convert("RGBA")
             assert out.info.get("duration") == (index + 1) * 100
             assert (frame.getpixel((12, 8))[3], frame.getpixel((4, 8))[3]) == (0, 255)
-            # 200 at half brightness.
-            assert abs(frame.getpixel((4, 8))[index] - 100) < 12
+            assert abs(frame.getpixel((4, 8))[index] - expected[index]) < 12
 
 
 def test_a_plugin_that_keeps_no_transparency_gets_each_frame_over_white(

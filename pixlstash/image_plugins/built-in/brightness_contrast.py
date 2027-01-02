@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageStat
 
 from pixlstash.image_plugins.base import ImagePlugin
 
@@ -19,7 +19,7 @@ class BrightnessContrastPlugin(ImagePlugin):
     supports_images = True
     supports_videos = True
     supports_animation = True
-    transparency = "restore"
+    transparency = "rgba"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [
@@ -100,4 +100,12 @@ class BrightnessContrastPlugin(ImagePlugin):
     ) -> Image.Image:
         rgb = image.convert("RGB")
         bright = ImageEnhance.Brightness(rgb).enhance(brightness)
-        return ImageEnhance.Contrast(bright).enhance(contrast)
+        if image.mode != "RGBA":
+            return ImageEnhance.Contrast(bright).enhance(contrast)
+        # ``ImageEnhance.Contrast``, but about the average grey of the pixels
+        # that show, not of the ones nobody sees.
+        alpha = image.getchannel("A")
+        grey = int(ImageStat.Stat(bright.convert("L"), mask=alpha).mean[0] + 0.5)
+        out = Image.blend(Image.new("RGB", rgb.size, (grey,) * 3), bright, contrast)
+        out.putalpha(alpha)
+        return out

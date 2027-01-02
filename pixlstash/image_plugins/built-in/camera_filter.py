@@ -65,8 +65,13 @@ def grain(f: np.ndarray, seed: int) -> np.ndarray:
     return f + amp[..., None] * ((1 - CHROMA) * n[..., None] + CHROMA * c)
 
 
-def chromatic(f: np.ndarray) -> np.ndarray:
-    """Scale red up and blue down about the centre, CA_PX apart at the corners."""
+def chromatic(f: np.ndarray, alpha: np.ndarray | None = None) -> np.ndarray:
+    """Scale red up and blue down about the centre, CA_PX apart at the corners.
+
+    With an *alpha* (HxW uint8), a visible pixel keeps its own red or blue as
+    far as the moved one comes from transparent pixels.
+    """
+    share = None if alpha is None else alpha.astype(np.float32) / 255.0
     H, W = f.shape[:2]
     cx, cy = (W - 1) / 2, (H - 1) / 2
     # The floor only touches pictures a few pixels across, where k would reach 1.
@@ -76,9 +81,17 @@ def chromatic(f: np.ndarray) -> np.ndarray:
     for ch, s in ((0, 1 + k), (2, 1 - k)):
         mx = (cx + (xx - cx) / s).astype(np.float32)
         my = (cy + (yy - cy) / s).astype(np.float32)
-        out[..., ch] = cv2.remap(
-            f[..., ch], mx, my, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT
-        )
+
+        def moved(plane):
+            return cv2.remap(
+                plane, mx, my, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT
+            )
+
+        own = f[..., ch]
+        if share is None:
+            out[..., ch] = moved(own)
+        else:
+            out[..., ch] = moved(own * share) + (1.0 - moved(share)) * own
     return out
 
 
@@ -130,7 +143,9 @@ def flare(f: np.ndarray, x: float, y: float, col: np.ndarray) -> np.ndarray:
 
 
 def camera_filter(
-    rgb8: np.ndarray, light: tuple[float, float] | None = None
+    rgb8: np.ndarray,
+    light: tuple[float, float] | None = None,
+    alpha: np.ndarray | None = None,
 ) -> np.ndarray:
     """Grain, aberration and, when *light* is given, a flare.
 
@@ -138,9 +153,10 @@ def camera_filter(
         rgb8: HxWx3 uint8 RGB pixels.
         light: The main light as (x, y) shares of the frame, which may lie
             outside 0-1 for a light off frame; ``None`` for no flare.
+        alpha: HxW uint8 alpha of a picture with transparency.
     """
     f = rgb8.astype(np.float32) / 255.0
-    f = chromatic(grain(f, grain_seed(rgb8)))
+    f = chromatic(grain(f, grain_seed(rgb8)), alpha)
     if light is not None:
         H, W = f.shape[:2]
         x, y = light[0] * W, light[1] * H
@@ -179,7 +195,7 @@ class CameraFilterPlugin(ImagePlugin):
     supports_images = True
     supports_videos = False
     supports_animation = True
-    transparency = "restore"
+    transparency = "rgba"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [
@@ -226,7 +242,15 @@ class CameraFilterPlugin(ImagePlugin):
         for idx, image in enumerate(images):
             try:
                 rgb8 = np.asarray(image.convert("RGB"))
-                out.append(Image.fromarray(camera_filter(rgb8, light)))
+                if image.mode == "RGBA":
+                    alpha = image.getchannel("A")
+                    result = Image.fromarray(
+                        camera_filter(rgb8, light, alpha=np.asarray(alpha))
+                    )
+                    result.putalpha(alpha)
+                else:
+                    result = Image.fromarray(camera_filter(rgb8, light))
+                out.append(result)
                 self.report_progress(
                     progress_callback,
                     current=idx + 1,

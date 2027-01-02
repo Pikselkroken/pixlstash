@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from pixlstash.image_plugins.base import ImagePlugin
+from pixlstash.image_plugins.base import ImagePlugin, average_visible
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ class PixelatePlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = False
-    transparency = "restore"
+    transparency = "rgba"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [
@@ -227,6 +227,9 @@ class PixelatePlugin(ImagePlugin):
         orig_arr = np.array(rgb, dtype=np.float32)
         h, w = orig_arr.shape[:2]
         orig_u8 = orig_arr.clip(0, 255).astype(np.uint8)
+        alpha = np.array(image.getchannel("A")) if orig_mode == "RGBA" else None
+        if alpha is not None and not alpha.any():
+            return image.copy()  # nothing to see, so nothing to pixelate
 
         # --- 1. Local-variance texture mask ----------------------------------
         # Local variance is high in fine-detail regions (hair, fabric weave,
@@ -236,14 +239,20 @@ class PixelatePlugin(ImagePlugin):
         gray = cv2.cvtColor(orig_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
         # Kernel sized to capture a few hair strands worth of neighbourhood.
         ksize = max(5, (block_size * 3) | 1)
-        mean_local = cv2.boxFilter(gray, cv2.CV_32F, (ksize, ksize))
-        mean_sq = cv2.boxFilter(gray * gray, cv2.CV_32F, (ksize, ksize))
+
+        def box_mean(plane):
+            return cv2.boxFilter(plane, cv2.CV_32F, (ksize, ksize))
+
+        mean_local = average_visible(box_mean, gray, alpha)
+        mean_sq = average_visible(box_mean, gray * gray, alpha)
         variance = np.maximum(0.0, mean_sq - mean_local**2)
         # Normalise against the 80th percentile so hair-level variance
         # reaches ~1.0 while smooth skin stays near 0.  Cube the result for
         # a steep falloff: mid-variance regions (blurred background, flat
         # clothing) are suppressed strongly, only the finest texture peaks.
-        p80 = float(np.percentile(variance, 80))
+        p80 = float(
+            np.percentile(variance if alpha is None else variance[alpha > 0], 80)
+        )
         edge_mask = (
             np.clip(variance / p80, 0.0, 1.0) ** 3
             if p80 > 0
@@ -276,7 +285,9 @@ class PixelatePlugin(ImagePlugin):
         # --- 2. Nearest-neighbour downsample ---------------------------------
         small_w = max(1, w // block_size)
         small_h = max(1, h // block_size)
-        small = cv2.resize(orig_u8, (small_w, small_h), interpolation=cv2.INTER_NEAREST)
+        # The alpha goes along as a fourth channel, to say which blocks show.
+        pixels = orig_u8 if alpha is None else np.dstack((orig_u8, alpha))
+        small = cv2.resize(pixels, (small_w, small_h), interpolation=cv2.INTER_NEAREST)
 
         # --- 3. Directional errors gated by edge mask + cluster noise --------
         if error_rate > 0.0:
@@ -325,6 +336,9 @@ class PixelatePlugin(ImagePlugin):
 
         # --- 5. Blend using edge mask ----------------------------------------
         blend_w = np.clip(edge_mask * strength, 0.0, 1.0)[:, :, np.newaxis]
+        if alpha is not None:
+            blend_w = blend_w * (upsampled[:, :, 3:] / 255.0)
+            upsampled = upsampled[:, :, :3]
         result_arr = np.clip(
             orig_arr * (1.0 - blend_w) + upsampled * blend_w, 0, 255
         ).astype(np.uint8)
@@ -332,9 +346,13 @@ class PixelatePlugin(ImagePlugin):
         # --- 6. Blur then sharpen -------------------------------------------
         if blur_strength > 0.0:
             sigma = blur_strength * 2.0  # map 0-1 → 0-2 sigma
-            result_arr = cv2.GaussianBlur(result_arr, (0, 0), sigmaX=sigma)
+            result_arr = average_visible(
+                lambda a: cv2.GaussianBlur(a, (0, 0), sigmaX=sigma), result_arr, alpha
+            )
         if sharpen_strength > 0.0:
-            blurred = cv2.GaussianBlur(result_arr, (0, 0), sigmaX=1.0)
+            blurred = average_visible(
+                lambda a: cv2.GaussianBlur(a, (0, 0), sigmaX=1.0), result_arr, alpha
+            )
             result_arr = np.clip(
                 result_arr.astype(np.float32)
                 + sharpen_strength
@@ -344,4 +362,7 @@ class PixelatePlugin(ImagePlugin):
             ).astype(np.uint8)
 
         result = Image.fromarray(result_arr, "RGB")
+        if alpha is not None:
+            result.putalpha(image.getchannel("A"))
+            return result
         return result.convert(orig_mode) if orig_mode != "RGB" else result

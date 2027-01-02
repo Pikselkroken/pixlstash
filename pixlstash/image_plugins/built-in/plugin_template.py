@@ -73,7 +73,8 @@ class MyPlugin(ImagePlugin):
 
     # A transparent picture comes in as RGB and comes out opaque by default.
     # "restore" puts its alpha back on a same-size output; "rgba" hands run()
-    # RGBA to carry the alpha itself.  See docs/writing-image-filter-plugins.md §4.
+    # RGBA to return the alpha itself, for a plugin that moves or mixes pixels.
+    # See docs/writing-image-filter-plugins.md §4.
     transparency = ""
 
     def parameter_schema(self) -> list[dict[str, Any]]:

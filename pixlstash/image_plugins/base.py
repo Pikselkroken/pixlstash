@@ -52,6 +52,47 @@ _WEBM_WRITER_CANDIDATES = [
 # The values ``ImagePlugin.transparency`` may take; see its docstring.
 TRANSPARENCY_MODES = frozenset({"", "restore", "rgba"})
 
+# The share of a pixel's own colour in ``average_visible``: enough to drown the
+# rounding of a large filter where nothing visible is in reach, and a quarter of
+# one 8-bit step at most where everything is.
+_OWN_SHARE = 1e-3
+
+
+def average_visible(
+    average: Callable[[np.ndarray], np.ndarray],
+    pixels: np.ndarray,
+    alpha: np.ndarray | None,
+) -> np.ndarray:
+    """``average(pixels)`` with every pixel counted by how visible it is.
+
+    A transparent pixel still has a colour, often black. A blur that counts it
+    like any other draws that colour into the visible edge beside it.
+
+    Args:
+        average: A filter that averages neighbours, such as a ``cv2`` blur. It
+            takes and returns one array, with or without colour channels.
+        pixels: HxW or HxWxC pixels, uint8 or float32.
+        alpha: HxW uint8 alpha, or ``None`` for an opaque picture, which gets
+            exactly ``average(pixels)``.
+
+    Returns:
+        The averages, in the dtype of *pixels*. A visible pixel with nothing
+        visible in reach keeps its own colour, and a fully transparent one
+        gets the plain average.
+    """
+    plain = average(pixels)
+    if alpha is None:
+        return plain
+    share = alpha.astype(np.float32) / 255.0
+    weight = average(share)
+    if pixels.ndim == 3:
+        share, weight = share[..., None], weight[..., None]
+    own = pixels.astype(np.float32)
+    mixed = (average(own * share) + _OWN_SHARE * own) / (weight + _OWN_SHARE)
+    if pixels.dtype == np.uint8:
+        mixed = np.rint(mixed).astype(np.uint8)
+    return np.where(share > 0, mixed, plain)
+
 
 class ImagePlugin(ABC):
     """Base class for image transformation plugins.
@@ -102,10 +143,12 @@ class ImagePlugin(ABC):
             default) hands ``run`` an RGB image, so the output is opaque.
             ``"restore"`` also hands ``run`` RGB, and the service puts the
             source's alpha back on each output of the input's size: for a
-            filter that changes colours and never moves a pixel.
+            filter that changes each pixel's colour by itself.
             ``"rgba"`` hands ``run`` an RGBA image when the source has
-            transparency, for a plugin that moves pixels (crop, scale,
-            rotate) and so must carry the alpha itself.
+            transparency, and ``run`` returns the alpha itself: for a plugin
+            that moves pixels (crop, scale, rotate), and for one that mixes
+            neighbours (blur), which must leave out the colour of pixels
+            nobody sees (``average_visible``).
         reports_notices: Whether ``run`` and ``run_video`` take a
             ``notice_callback`` keyword. A notice is for a run that worked but
             left something out, such as the sound of a video: the person is
