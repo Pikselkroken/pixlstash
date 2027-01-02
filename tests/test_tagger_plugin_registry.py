@@ -15,7 +15,7 @@ from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.routes import taggers as taggers_routes
-from pixlstash.tagger_plugins import florence2
+from pixlstash.tagger_plugins import florence2, joycaption
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
@@ -658,6 +658,57 @@ def sideways_photo(tmp_path):
     exif[0x0112] = 6  # stored landscape, shown portrait
     Image.new("RGB", (40, 20), "black").save(path, quality=90, exif=exif)
     return path
+
+
+class _CaptionProcessor(_WholePictureBoxProcessor):
+    """The box stand-in for captions: it takes one image or a list, and reads
+    an empty caption."""
+
+    def __call__(self, text, images, **kwargs):
+        if not isinstance(images, list):
+            images = [images]
+        return super().__call__(text, images, **kwargs)
+
+    def post_process_generation(self, _text, task):
+        return {task: ""}
+
+
+def test_florence_captions_a_photo_stored_on_its_side_upright(sideways_photo):
+    """Florence-2 hands the model a photo stored on its side upright, both one
+    picture at a time and in a caption batch."""
+    florence = florence2.Florence2Service(device="cpu")
+    florence._processor = processor = _CaptionProcessor()
+    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
+
+    florence.generate_caption(sideways_photo)
+    florence.generate_captions_batch([sideways_photo])
+
+    assert processor.fed == [(20, 40), (20, 40)]
+
+
+def test_joycaption_tags_and_describes_a_photo_stored_on_its_side_upright(
+    sideways_photo,
+):
+    """JoyCaption hands the model a photo stored on its side upright, both for
+    tags and for a description."""
+    seen = []
+
+    def caption(image, *_args):
+        seen.append(image.size)
+        return ""
+
+    plugin = joycaption.JoyCaptionPlugin()
+    plugin._service = SimpleNamespace(
+        generate_caption=caption,
+        generate_captions_batch=lambda images, *args: [
+            caption(i, *args) for i in images
+        ],
+    )
+
+    plugin.tag_images([sideways_photo], {})
+    plugin.generate_descriptions([sideways_photo], {})
+
+    assert seen == [(20, 40), (20, 40)]
 
 
 def test_a_picture_tagged_outside_the_preload_is_turned_upright(sideways_photo):

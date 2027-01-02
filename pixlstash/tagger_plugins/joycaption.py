@@ -20,6 +20,7 @@ from pixlstash.utils.accelerator import (
     is_apple_silicon,
     physical_memory_mb,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.service.caption_utils import sanitise_tag
@@ -994,7 +995,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = []
                 continue
             try:
-                image = opaque_rgb(Image.open(path_str))
+                image = opaque_rgb(exif_transposed(Image.open(path_str)))
                 image = _resize_to_max_dim(image, max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)
@@ -1052,7 +1053,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = None
                 continue
             try:
-                image = opaque_rgb(Image.open(path_str))
+                image = opaque_rgb(exif_transposed(Image.open(path_str)))
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(

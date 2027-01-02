@@ -565,6 +565,28 @@ def test_no_more_than_the_sample_is_ever_decoded():
     assert batches == [SAMPLED_PER_FOLDER], batches
 
 
+def test_a_photo_stored_on_its_side_is_searched_for_faces_upright():
+    """The face pass is handed a photo taken with the camera on its side as it
+    is shown, not lying down."""
+    from PIL import Image
+
+    shapes = []
+
+    def detect(images):
+        shapes.extend(image.shape[:2] for image in images)
+        return [[] for _ in images]
+
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    with _tree(_faces_spec(MIN_FACE_SAMPLE)) as root:
+        folder = os.path.join(root, "mira")
+        for name in os.listdir(folder):
+            Image.new("RGB", (40, 20)).save(os.path.join(folder, name), exif=exif)
+        FolderStructureRead(root, detect_faces=detect).run()
+
+    assert shapes == [(40, 20)] * MIN_FACE_SAMPLE
+
+
 def test_several_folders_share_one_trip_through_the_detector():
     """One call per folder is what made the read take an hour and a half.
 

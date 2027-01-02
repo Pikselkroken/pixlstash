@@ -380,7 +380,7 @@ class Florence2Service:
                         )
                         break
             else:
-                image = opaque_rgb(Image.open(image_path))
+                image = opaque_rgb(exif_transposed(Image.open(image_path)))
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
@@ -438,7 +438,7 @@ class Florence2Service:
                     )
                     return {}
                 try:
-                    image = opaque_rgb(Image.open(image_path))
+                    image = opaque_rgb(exif_transposed(Image.open(image_path)))
                     image = _resize_to_max_dim(image, max_dim=640)
                     valid_items.append((image_path, image))
                 except Exception as image_error:
