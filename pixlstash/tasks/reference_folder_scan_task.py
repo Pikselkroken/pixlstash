@@ -421,12 +421,6 @@ class ReferenceFolderScanTask(BaseTask):
         _thumb_suffix = f"_thumb{THUMBNAIL_EXTENSION}"
         other_roots = self._other_resolved_paths
         disk_paths: set[str] = set()
-        # Files too young to be anyone's but the writer's. On disk, so never
-        # "removed"; not indexed, so never "new". For the root see
-        # _ROOT_SETTLE_S. A new file in a reference folder may still be being
-        # copied in, and its last write wakes the watcher, which scans again
-        # once the folder has been quiet for _DEBOUNCE_S.
-        settling: set[str] = set()
         settle_before = time.time() - (_ROOT_SETTLE_S if self._is_root else _DEBOUNCE_S)
         # Every subtree this walk did not look inside. "Absent from disk_paths"
         # is what this task hard-deletes a Picture row for -- tags, scores,
@@ -516,16 +510,6 @@ class ReferenceFolderScanTask(BaseTask):
                     unscanned_roots.append(full_path)
                 if _is_supported_file(full_path):
                     disk_paths.add(full_path)
-                    if self._is_root:
-                        try:
-                            if _last_write(full_path) > settle_before:
-                                settling.add(full_path)
-                        except OSError as exc:
-                            # Gone between listing and stat - the next scan
-                            # sees whatever is true then.
-                            logger.debug(
-                                "Root scan: could not stat %s: %s", full_path, exc
-                            )
 
         # An unplugged drive leaves its mount point behind as an ordinary
         # folder, empty or holding a guard file, so nothing under it was
@@ -592,15 +576,24 @@ class ReferenceFolderScanTask(BaseTask):
             fetch_deleted_path_shas, priority=DBPriority.LOW
         )
 
-        # A folder's first scan takes every file: a folder mapping is applied to
-        # what that scan indexed, so a file left for later would miss it.
+        # Unindexed files too young to be anyone's but the writer's. On disk, so
+        # never "removed"; not indexed, so never "new". For the root see
+        # _ROOT_SETTLE_S. A new file in a reference folder may still be being
+        # copied in, and its last write wakes the watcher, which scans again
+        # once the folder has been quiet for _DEBOUNCE_S. An indexed file is
+        # neither new nor a copy's far end, so its age is not read.
+        settling: set[str] = set()
+        # A reference folder's first scan takes every file: a folder mapping is
+        # applied to what that scan indexed, so a file left for later would miss it.
         first_scan = scan_requested and not existing_by_path
-        if not self._is_root and not first_scan:
+        if self._is_root or not first_scan:
             for path in disk_paths - existing_by_path.keys():
                 try:
                     if _last_write(path) > settle_before:
                         settling.add(path)
                 except OSError as exc:
+                    # Gone since the walk - the next scan sees whatever is
+                    # true then.
                     logger.debug(
                         "Reference folder %s: could not stat %s: %s",
                         self._folder_path,

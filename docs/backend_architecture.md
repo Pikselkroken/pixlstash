@@ -7586,10 +7586,11 @@ and updates `file_path` on the existing row instead.
   folders `media_files.in_library_data_folder` names: a project's uploads
   (`projects/<id>/attachments`) and a training run (`training/<uuid>`). Those two go by
   shape, because `projects` and `training` may also be the owner's folders. A file
-  younger than `_ROOT_SETTLE_S` is on disk but neither new nor removed: PixlStash's
-  own imports write the file before the row, so a young file belongs to whoever
-  is writing it, and a removal seen alongside young files is deferred a scan so
-  a copy-then-delete can still be paired. A rename keeps the mtime and is
+  no row holds and younger than `_ROOT_SETTLE_S` is on disk but neither new nor
+  removed: PixlStash's own imports write the file before the row, so a young file
+  belongs to whoever is writing it, and a removal seen alongside such files is
+  deferred a scan so a copy-then-delete can still be paired. Only those files'
+  ages are read. A rename keeps the mtime and is
   followed at once. Both the scan and the local-import commit also re-check the
   path inside their insert transaction, the one place their check-then-insert
   cannot interleave, so whichever lands first owns the row. The settle window
