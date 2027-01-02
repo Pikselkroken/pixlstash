@@ -1768,13 +1768,24 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
             start=lambda: order.append("start"),
         ),
         _idle_release_loop=noop,
+        # Older cluster picks get their set before any task can read them.
+        db=SimpleNamespace(
+            run_immediate_read_task=lambda *_a: order.append("old picks") or []
+        ),
     )
 
     Vault.start(stand_in)
 
-    assert order == ["adopt", "tasks", "reconcile", "start"]
+    assert order == ["old picks", "adopt", "tasks", "reconcile", "start"]
     # The arbiter can then suspend PixlStash's CUDA context for that run (#2557).
     assert suspenders == [stand_in._queue_cuda_suspend]
+
+    # Without workers older cluster picks still get their set, as training
+    # reads only the link; nothing else starts.
+    order.clear()
+    stand_in._disable_background_workers, stand_in._started = True, False
+    Vault.start(stand_in)
+    assert order == ["old picks"]
 
 
 def test_a_poll_does_not_undo_a_cancel_the_trainer_has_not_seen_yet(hub, repo_dir):

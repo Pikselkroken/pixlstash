@@ -51,7 +51,7 @@ def _capture_submit_payload(monkeypatch, **submit_kwargs) -> dict:
 
     monkeypatch.setattr(comfyui_service.requests, "post", fake_post)
     result = comfyui_service._submit_comfyui_prompt(
-        "http://comfy.test", WORKFLOW, **submit_kwargs
+        "http://127.0.0.1:8188", WORKFLOW, **submit_kwargs
     )
     assert result == {"prompt_id": "abc123"}
     return captured
@@ -70,7 +70,7 @@ class TestSubmitPayload:
     def test_prompt_carries_the_cleaned_workflow(self, monkeypatch):
         captured = _capture_submit_payload(monkeypatch)
         payload = captured["payload"]
-        assert captured["url"] == "http://comfy.test/prompt"
+        assert captured["url"] == "http://127.0.0.1:8188/prompt"
         assert payload["prompt"] == {
             k: v for k, v in WORKFLOW.items() if not k.startswith("pixlstash_")
         }
@@ -99,7 +99,7 @@ class TestSubmitPayload:
                 "is_changed": float("nan"),
             }
         }
-        comfyui_service._submit_comfyui_prompt("http://comfy.test", graph)
+        comfyui_service._submit_comfyui_prompt("http://127.0.0.1:8188", graph)
         assert stdlib_json.loads(sent["body"])["prompt"] == {
             "81": {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
         }
@@ -147,7 +147,7 @@ class TestSubmitPayload:
 # --- the runs in flight, and the one socket that follows them (#1862) --------
 
 _REAL_LISTENER = comfyui_service._listen_for_progress
-COMFY = "https://comfy.test"
+COMFY = "https://127.0.0.1:8188"
 
 
 def _progress(prompt_id, value, top=4) -> str:
@@ -230,7 +230,9 @@ def test_the_listener_reads_progress_until_no_run_is_in_flight(listening, monkey
 
     _REAL_LISTENER(COMFY)
 
-    assert opened == [f"wss://comfy.test/ws?clientId={comfyui_service.RUN_CLIENT_ID}"]
+    assert opened == [
+        f"wss://127.0.0.1:8188/ws?clientId={comfyui_service.RUN_CLIENT_ID}"
+    ]
     assert seen == {
         "run-a": {
             "run_id": None,
@@ -415,7 +417,7 @@ def test_an_ending_dropped_by_retention_is_still_announced(monkeypatch):
     assert [(o["run_id"], o["status"]) for o in heard] == [("run-x", "failed")]
 
 
-PLAIN = "http://comfy.invalid"
+PLAIN = "http://127.0.0.1:18192"
 
 
 def _requests_sent(monkeypatch, redirect: bool) -> list[tuple]:
