@@ -93,6 +93,16 @@ _VOLATILE_TASK_TYPES = (
     TaskType.SOURCE_FACE_LIKENESS,
 )
 
+# Finders that write `text_embedding`, which `_backfilled_env` seeds by hand:
+# `TextEmbeddingTask` stores a real vector over the seeded bytes, and a caption
+# from `DescriptionTask` empties the column. They are detached before the upload
+# rather than with the finders above, because a detach leaves a task that is
+# already running alone and nothing here waits for a caption or a text vector.
+_TEXT_EMBEDDING_TASK_TYPES = (
+    TaskType.DESCRIPTION,
+    TaskType.TEXT_EMBEDDING,
+)
+
 # Picture columns the reset restores verbatim from the post-import snapshot, so
 # every test sees byte-identical picture rows however the previous one mangled
 # them. `image_embedding` matters most: `_seed_set_sort_inputs` overwrites the
@@ -118,8 +128,8 @@ _PICTURE_BASELINE_COLUMNS = (
 _MISSING_PROJECT_PROBES = ("99999999", "NoSuchProjectHere")
 
 
-def _detach_volatile_finders(server):
-    """Take `_VOLATILE_TASK_TYPES` out of the running WorkPlanner.
+def _detach_volatile_finders(server, task_types=_VOLATILE_TASK_TYPES):
+    """Take the finders for *task_types* out of the running WorkPlanner.
 
     The planner itself keeps running - the staging-import endpoint refuses while
     the face worker is down, and three tests here import - so this removes
@@ -135,13 +145,13 @@ def _detach_volatile_finders(server):
     """
     planner = server.vault._work_planner
     finders = server.vault._planner_work_finders
-    for task_type in _VOLATILE_TASK_TYPES:
+    for task_type in task_types:
         popped = finders.pop(task_type, None)
         assert popped is not None, (
             f"{task_type} is not registered any more; this module's seeded rows "
             f"are only stable because it is detached - re-check the new finder set"
         )
-    removed = planner.detach_finders(_VOLATILE_TASK_TYPES)
+    removed = planner.detach_finders(task_types)
     assert planner.is_running(), (
         "the WorkPlanner is not running after detaching finders; the import "
         "tests in this module need a live worker"

@@ -30,6 +30,7 @@ from starlette.testclient import TestClient
 from pixlstash.server import Server
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.multi_project_authz.shared_env import (
+    _TEXT_EMBEDDING_TASK_TYPES,
     API,
     _assert_fixture_shape,
     _bearer,
@@ -72,6 +73,8 @@ def _module_env():
             json={"username": "owner", "password": "example-owner-password"},
         )
         assert r.status_code == 200, r.text
+
+        _detach_volatile_finders(server, _TEXT_EMBEDDING_TASK_TYPES)
 
         files = [("file", (n, d, c)) for n, d, c in _good_picture_files()[:2]]
         assert len(files) >= 2, "need >=2 test pictures"
