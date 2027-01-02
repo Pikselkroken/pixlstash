@@ -15868,8 +15868,9 @@ The runner (`training_plugins/vast_ai/runner.py`):
    count and the previews still. So a rented run's board offers "Use this
    step" only for the last column until it ends. At the end each file is
    fetched on its own, and the pass is made up to `COLLECT_TRIES` times while
-   the final LoRA is missing, so one file not downloadable yet loses nothing;
-   a finished run whose LoRA never came is an error. A connection dropped
+   the final LoRA is missing, so one file not downloadable yet loses nothing.
+   A finished run whose LoRA still did not come, or a checkpoint this computer
+   could not save, is held (below). A connection dropped
    during the upload is reconnected and the upload made again. Between downloads the
    runner reads the job row and log again, so the step count moves through a
    catch-up; a pass of more than `QUIET_FETCHES` samples and checkpoints (the
@@ -15880,10 +15881,22 @@ The runner (`training_plugins/vast_ai/runner.py`):
    into a toast, pushed again only when the count moves.
 4. Destroys the machine once it has collected, with the key it was rented
    with (one removed or replaced since does not keep it alive): done,
-   failed, Stop, a signal, or the run's limit. A create whose answer is lost
+   failed, Stop, or the run's limit. Only a hold, a signal and a fault in the
+   runner itself leave it standing (below). A create whose answer is lost
    is followed by destroying any machine labelled with the run's id. A
    machine that cannot be destroyed fails the run with where to destroy it
    by hand.
+
+**Holding a finished LoRA** (`runner._hold`). Destroying the machine deletes
+what did not come back, so the runner stops the machine instead (disk kept,
+only its storage billed) and tries again later: when this computer has room
+for the files, checked every minute, or, when room was not the problem, after
+10 minutes, a wait that grows with the time held up to a day. After 7 days
+(`held_since` in the run's state, so a new runner does not start them again)
+the run is given up. The job's info line says why (`HOLD_INFO`), the plugin's
+`holding` hook turns it into the live payload's `held`, and the run page shows
+a notice. Stop ends a hold, and the LoRA goes with the machine. A sample, a
+log or a state file that cannot be written here is only logged.
 
 **PixlStash away.** A lost connection (a laptop asleep) is not a failed run:
 `Link.reconnect` waits for the network and Vast for up to 7 days, starts a
@@ -15893,6 +15906,12 @@ is completed if its final LoRA came back. A runner that died (a reboot) is
 replaced at the next start: `reconcile_on_startup` asks the plugin to
 `resume` a run whose job is on a live machine, then watches it as a live
 run. One that died before its job was made has its machine destroyed.
+While PixlStash runs, the poll loop does the same for a runner that dies
+(`TrainingService._resumed`), at most 3 times an hour. A runner that will not
+start counts as one of the three and is tried again at the next poll, also at
+start-up. A signal is this computer shutting down, not the owner's Stop: once
+the job is on the machine the runner then ends and leaves the machine to the
+next one (`runner._leave`), as it does after a fault of its own.
 
 **The limit** is by cost or by time (`limit_kind`). By cost, the quote picks
 within `limit_usd`; by time, an estimate within `max_run_hours`. Either is
@@ -15900,7 +15919,10 @@ also the machine's firm stop (`rented_quote.hard_stop_seconds`): the hours,
 or the GPU time the dollars buy at the machine's price an hour.
 
 Stop only raises the job's stop flag; the runner stops the remote job,
-collects what it saved and destroys the machine.
+collects what it saved and destroys the machine. While the runner waits for a
+machine that still starts, Stop ends the run at once. A machine out of reach
+with a job on it gets 10 minutes (`STOP_REACH_S`) to answer first, for the
+checkpoints it saved.
 
 The secret, the private key and the instance id are in `vast-state.json` and
 `vast-ssh-key` in the run's work dir, made for this account only.

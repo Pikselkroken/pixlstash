@@ -56,6 +56,11 @@ class VastAiToolkitPlugin(AiToolkitPlugin):
         """The runner's progress while it brings files back (a catch-up)."""
         return runner.fetch_progress(info)
 
+    @staticmethod
+    def holding(info: str | None) -> str | None:
+        """Why the runner keeps the finished LoRA on the stopped machine."""
+        return runner.holding(info)
+
     @classmethod
     def from_owner_config(cls, cfg: dict) -> VastAiToolkitPlugin:
         """The plugin; it needs no local checkout."""
