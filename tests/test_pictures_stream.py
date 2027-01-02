@@ -787,6 +787,51 @@ def test_descending_and_shared_only_read_as_a_declared_bool(shared_server, monke
         assert sorted(listed) == sorted(high_to_low), value
 
 
+def test_search_offset_and_limit_count_only_the_matches_it_shows(
+    shared_server, monkeypatch
+):
+    """With hidden tags applied, a hidden match takes no place in the page:
+    ``offset`` and ``limit`` count only the matches the search sends back."""
+    client, server = shared_server
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda q: None)
+
+    def _insert(session):
+        by_score = {}
+        for score in (1, 2, 3, 4):
+            pic = Picture(
+                file_path=f"lighthouse_{score}.jpg",
+                score=score,
+                imported_at=datetime.now(timezone.utc),
+            )
+            session.add(pic)
+            session.flush()
+            session.add(Tag(picture_id=pic.id, tag="lighthouse"))
+            if score > 2:
+                session.add(Tag(picture_id=pic.id, tag="hide_me"))
+            by_score[score] = pic.id
+        session.commit()
+        return by_score
+
+    by_score = server.vault.db.run_task(_insert, priority=DBPriority.IMMEDIATE)
+    resp = client.patch("/users/me/config", json={"hidden_tags": ["hide_me"]})
+    assert resp.status_code == 200, resp.text
+    search = (
+        "/pictures/search?query=lighthouse&threshold=0.01&sort=SCORE&descending=1"
+        "&apply_tag_filter=true"
+    )
+    try:
+        # The two hidden matches sort first; they must not fill the page.
+        resp = client.get(f"{search}&limit=2")
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()] == [by_score[2], by_score[1]]
+        resp = client.get(f"{search}&offset=1&limit=1")
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()] == [by_score[1]]
+    finally:
+        client.patch("/users/me/config", json={"hidden_tags": []})
+
+
 def test_listing_routes_read_offset_and_limit_as_the_route_types_them():
     """Text that is not a number in ``offset`` or ``limit`` is a validation
     error on every listing route, not a 500; a value the route accepts is read

@@ -360,20 +360,23 @@ export async function likenessSearch(
   ));
 }
 
+/** The most matches the grid asks a text search for. */
+export const MAX_SEARCH_RESULTS = 10000;
+
 /**
  * Text-search the library. The server decides which pictures answer the
  * text, so no score floor is sent.
  *
  * @param {string} text
  * @param {Object} [options]
- * @param {number} [options.topN=10000]
+ * @param {number} [options.topN=MAX_SEARCH_RESULTS]
  * @param {string} [options.query=""] - pre-encoded filter query string to
  *   narrow the search to the current scope.
  * @returns {Promise<Array<Object>>} the matching pictures (the response body).
  */
-export async function searchPictures(text, { topN = 10000, query = "" } = {}) {
+export async function searchPictures(text, { topN = MAX_SEARCH_RESULTS, query = "" } = {}) {
   return unwrap(apiClient.get(
-    `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`,
+    `/pictures/search?query=${encodeURIComponent(text)}&limit=${topN}${query ? `&${query}` : ""}`,
   ));
 }
 

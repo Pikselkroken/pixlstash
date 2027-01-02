@@ -288,9 +288,9 @@ describe("an import finishing while the picker is open", () => {
 
 describe("the ceilings, and saying so", () => {
   it("cuts a runaway search and says it cut it", async () => {
-    // `/pictures/search` ignores `top_n` and defaults its limit to
-    // `sys.maxsize`, and this grid is not virtualised - so the cap is applied
-    // here, and a silent one would read as "that is all there is".
+    // `searchPictures` asks for up to 10,000 matches, and this grid is not
+    // virtualised - so the cap is applied here, and a silent one would read as
+    // "that is all there is".
     searchPictures.mockResolvedValue(
       Array.from({ length: 500 }, (_, i) => ({ id: 1000 + i })),
     );
@@ -638,8 +638,9 @@ describe("a person's face clusters", () => {
     await w.find(".pp-search input").trigger("keydown", { key: "Enter" });
     await flush(w);
 
-    const [, { query }] = searchPictures.mock.calls.at(-1);
+    const [, { query, topN }] = searchPictures.mock.calls.at(-1);
     expect(new URLSearchParams(query).get("character_id")).toBe("7");
+    expect(topN).toBe(Number.MAX_SAFE_INTEGER);
     expect(tileIds(w)).toEqual([32, 31]);
   });
 });

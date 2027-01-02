@@ -1541,6 +1541,55 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         gc.collect()
 
 
+def test_a_capped_search_view_exports_the_matches_the_capped_search_returns(
+    monkeypatch,
+):
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        files = ["Bad1.png", "Bad2.png", "Reference1.png"]
+        ids = [_upload_picture(client, name) for name in files]
+        stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
+        for pid in ids:
+            for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+                resp = client.post(f"/pictures/{pid}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+
+        # The grid caps its search with `limit` and sends the export the same.
+        capped = [("query", "lighthouse"), ("limit", 2)]
+        resp = client.get("/pictures/search", params=capped)
+        assert resp.status_code == 200, resp.text
+        shown = sorted(stems[row["id"]] for row in resp.json())
+        assert len(shown) == 2
+        assert _exported_stems(client, capped) == shown
+
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        folder = [("destination", destination), ("use_original_file_names", "true")]
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder",
+                params=capped + folder + [("caption_mode", "none")],
+            )
+            assert resp.status_code == 200, resp.text
+            _wait_for_export(client, resp.json()["task_id"])
+        written = sorted(os.path.splitext(name)[0] for name in os.listdir(destination))
+        assert written == shown
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_a_search_in_a_large_set_stays_under_the_sqlite_variable_limit(monkeypatch):
     """The search tests its candidates twice, and binds none of them inline.
 
@@ -1629,8 +1678,9 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         whole = [("include_stack_members", "true")]
 
         assert _exported_stems(client, []) == ["Bad1", "Reference1"]
-        # An export takes no paging: a stray `offset`/`limit` in its URL (the
-        # grid's filter string) neither cuts the export nor fails its task.
+        # An export without `query` takes no paging: a stray `offset`/`limit`
+        # in its URL (the grid's filter string) neither cuts the export nor
+        # fails its task.
         assert _exported_stems(client, [("offset", "1")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, [("offset", "abc")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, [("limit", "1")]) == ["Bad1", "Reference1"]

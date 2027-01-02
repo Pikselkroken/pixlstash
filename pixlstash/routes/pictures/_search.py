@@ -43,6 +43,7 @@ from ._helpers import (
     MAX_LISTING_PAGINATION,
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
+    _get_hidden_tags_from_request,
     _narrow_stack_fields,
     _token_scope_clause,
 )
@@ -641,8 +642,15 @@ def find_pictures_by_text(
         log_semantic_results(f"sorted_{sort_mech.key.name}", sorted_results)
         return sorted_results
 
+    # Hidden pictures are dropped after the search, so while tags are hidden
+    # the search runs whole and the page is cut from what is left: a hidden
+    # match must not take a visible match's place.
+    hides_tags = bool(_get_hidden_tags_from_request(server, request))
     results = server.vault.db.run_immediate_read_task(
-        find_by_text, query, offset, limit
+        find_by_text,
+        query,
+        0 if hides_tags else offset,
+        sys.maxsize if hides_tags else limit,
     )
     if results:
         hidden_ids = _fetch_hidden_picture_ids(
@@ -661,6 +669,8 @@ def find_pictures_by_text(
                 if result[0] is not None
                 and getattr(result[0], "id", None) not in hidden_ids
             ]
+    if hides_tags:
+        results = results[offset : offset + limit]
 
     return results
 
