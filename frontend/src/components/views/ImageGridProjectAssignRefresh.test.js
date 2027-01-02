@@ -15,7 +15,7 @@
 // would be its own regression (a picture leaving the project view has to go).
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
@@ -212,5 +212,40 @@ describe("project assignment: refetch only where the view is project-scoped", ()
     expect(gridQueryCount()).toBeGreaterThan(0);
 
     wrapper.unmount();
+  });
+});
+
+describe("project assignment: one member of an opened stack is selected in the grid", () => {
+  async function chooseProjectFor(pictureId, { lightboxOpen }) {
+    const wrapper = mountGrid();
+    await flushPromises();
+    const grid = wrapper.vm.$.setupState;
+    grid.allGridImages = [
+      { id: 1100, idx: 0 },
+      { id: 1200, idx: 1, stack_id: 7 },
+      { id: 1201, idx: 2, stack_id: 7 },
+    ];
+    grid.expandedStackIds = new Set(["7"]);
+    grid.selectedImageIds = [1200];
+    grid.lightboxOpen = lightboxOpen;
+
+    await wrapper.vm.handleSetProjectForSelected({
+      projectId: 7,
+      action: "added",
+      pictureIds: [pictureId],
+      expandStacks: false,
+    });
+    wrapper.unmount();
+    return apiPatch.mock.calls.map(([url, body]) => [url, body.picture_ids]);
+  }
+
+  it("does not stop the lightbox, which asks for the picture it shows", async () => {
+    expect(await chooseProjectFor(1100, { lightboxOpen: true })).toEqual([
+      ["/pictures/project", [1100]],
+    ]);
+  });
+
+  it("is refused from the grid, where the stack changes as a whole", async () => {
+    expect(await chooseProjectFor(1200, { lightboxOpen: false })).toEqual([]);
   });
 });

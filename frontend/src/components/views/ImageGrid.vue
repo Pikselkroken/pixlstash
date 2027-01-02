@@ -5199,7 +5199,8 @@ function rotateSelectedPictures(direction) {
 }
 
 async function handleSetProjectForSelected(payload) {
-  if (partialStackGroupingReason.value) {
+  // The lightbox asks for the picture it shows, not for the grid's selection.
+  if (!lightboxOpen.value && partialStackGroupingReason.value) {
     noticeStore.warning(partialStackGroupingReason.value, {
       key: "partial-stack-grouping",
     });
