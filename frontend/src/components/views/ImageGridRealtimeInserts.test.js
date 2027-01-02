@@ -459,6 +459,76 @@ describe("the re-read after missed updates", () => {
   });
 });
 
+describe("the end of an upload", () => {
+  // A server that lists `pictures`; an upload adds to them.
+  let pictures;
+  const range = (from, to) =>
+    Array.from({ length: to - from + 1 }, (_, i) => ({ id: from + i }));
+
+  async function mountWith(initial) {
+    pictures = initial;
+    apiGet.mockImplementation(async (url) => {
+      const path = String(url ?? "");
+      if (path.startsWith("/pictures/count")) {
+        return { data: { count: pictures.length } };
+      }
+      if (path.startsWith("/pictures/stream")) {
+        const offset = Number(/offset=(\d+)/.exec(path)[1]);
+        return { data: { pictures: pictures.slice(offset) } };
+      }
+      return { data: { pictures: [], count: 0, total: 0 } };
+    });
+    const wrapper = mountGrid();
+    await vi.waitFor(() =>
+      expect(wrapper.findAll(".thumbnail-card")).toHaveLength(initial.length),
+    );
+    return wrapper;
+  }
+
+  async function finishUpload(wrapper, added) {
+    const importer = wrapper.findComponent({ name: "ImageImporter" });
+    importer.vm.$emit("import-started");
+    pictures = [...added, ...pictures];
+    importer.vm.$emit("import-finished", {
+      importedCount: added.length,
+      results: [],
+    });
+    await vi.waitFor(() =>
+      expect(wrapper.vm.allGridImages).toHaveLength(pictures.length),
+    );
+    await settle(wrapper);
+  }
+
+  it("keeps the selection and shows the new pictures", async () => {
+    const wrapper = await mountWith(range(1, 3));
+    const cards = wrapper.findAll(".thumbnail-card");
+    await cards[0].trigger("click");
+    await cards[2].trigger("click", { ctrlKey: true });
+    expect(wrapper.vm.$.setupState.selectedImageIds).toEqual([1, 3]);
+
+    await finishUpload(wrapper, range(10, 11));
+
+    expect(wrapper.vm.$.setupState.selectedImageIds).toEqual([1, 3]);
+    expect(wrapper.vm.$.setupState.lastSelectedImageId).toBe(3);
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([
+      10, 11, 1, 2, 3,
+    ]);
+    wrapper.unmount();
+  });
+
+  it("fills the screen when a few pictures become many", async () => {
+    const wrapper = await mountWith(range(1, 3));
+    useGridStore().columns = 40;
+    Object.defineProperty(wrapper.vm.gridEl, "clientHeight", { value: 4000 });
+
+    await finishUpload(wrapper, range(10, 500));
+
+    // More than the hundred or so kept ready past the three on screen.
+    expect(wrapper.findAll(".thumbnail-card").length).toBeGreaterThan(200);
+    wrapper.unmount();
+  });
+});
+
 describe("a refresh the open lightbox holds back", () => {
   it("reads the Scrapheap's listing once the lightbox closes, not before", async () => {
     const picture = { id: 101, created_at: "2026-01-01T00:00:00Z" };

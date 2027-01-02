@@ -6348,12 +6348,11 @@ async function handleImagesUploaded(payload) {
       console.error("Failed to associate imported pictures:", e);
     }
   }
-  resetThumbnailState();
-  allGridImages.value = [];
-  selectedImageIds.value = [];
-  lastSelectedImageId.value = null;
-  fetchAllGridImages({ force: true }).then(() => {
-    updateVisibleThumbnails();
+  // The person can have worked in the grid during the upload, so the new
+  // pictures are read in place: the selection and the scroll position stay.
+  // The view can have grown from a few pictures to more than a screen.
+  fetchAllGridImages({ force: true, preserveScroll: true }).then(() => {
+    recalculateVisibleRange();
   });
   emit("refresh-sidebar");
 }
