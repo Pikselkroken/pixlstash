@@ -1506,6 +1506,7 @@ import {
   ROTATE_CW,
   ROTATE_OP_TYPE,
   rotateBlockReason as buildRotateBlockReason,
+  rotateNothingTurnedNotice,
   rotateSkipNote,
 } from "../../utils/rotate";
 import { compareBlockReason } from "../../utils/compare";
@@ -5116,7 +5117,8 @@ async function applyRotatedCards(pictureIds) {
  * Mixed selections are the normal case and are handled by DOING the work that
  * can be done: the server splits its answer into rotated / unsupported /
  * skipped, and everything it left alone rides the receipt as a second sentence
- * rather than a notice of its own.
+ * rather than a notice of its own. A rotate that turned nothing has no receipt,
+ * so that one case is a notice.
  *
  * @param {Array<number|string>} pictureIds - captured at gesture time.
  * @param {string} direction - `"cw"` or `"ccw"`.
@@ -5155,7 +5157,7 @@ async function runRotate(pictureIds, direction) {
     }
   }
   const turned = outcome.rotated_picture_ids.length;
-  if (!failure || turned) {
+  if (turned) {
     // The note is armed immediately before the refresh that narrates the
     // action, so the two arrive together.
     operationStore.noteNextReceipt(
@@ -5164,6 +5166,13 @@ async function runRotate(pictureIds, direction) {
       batchId,
     );
     operationStore.refresh();
+  } else if (!failure) {
+    // Nothing turned, so the server recorded no operation and no receipt will
+    // come to carry a note. Say so here, and arm nothing that the next
+    // rotate's receipt would pick up.
+    noticeStore.warning(rotateNothingTurnedNotice(outcome), {
+      key: "rotate-pictures",
+    });
   }
   if (failure) {
     const what = turned
