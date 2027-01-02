@@ -79,6 +79,7 @@ async def run_plugin_on_pictures(
             all source associations (set/project/face) are still copied.
 
     Raises:
+        PluginParameterError: If a parameter value is out of the plugin's range.
         ValueError: If the plugin name is not found.
         HTTPException: 503 if the library is switching or unavailable.
         RuntimeError: If plugin execution fails with an unexpected error.
@@ -94,6 +95,8 @@ async def run_plugin_on_pictures(
     plugin: "ImagePlugin | None" = await asyncio.to_thread(_reloaded_plugin)
     if plugin is None:
         raise ValueError(f"Plugin not found: {name!r}")
+    # Before the lease and the first event: a refused value makes nothing.
+    plugin.check_parameters(parameters)
 
     # The worker's own lease: a cancel releases the request's, and the worker
     # goes on importing, so a switch must wait for it and its vault stay put.

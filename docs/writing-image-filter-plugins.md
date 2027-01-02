@@ -105,6 +105,13 @@ defensively.
 Required keys: `name` (snake_case), `label`, `type`, `default`. Optional: `description`
 (help text under the field).
 
+A `number` or `integer` field may also declare `min`, `max` and `step`. The input shows
+them, and `ImagePlugin.check_parameters` refuses a value outside `min`-`max` before the
+run starts. The person sees "Brightness cannot be -0.5. Use 0 or more." and nothing is
+made. A value that is missing, empty or not a number still reaches `run()`. Override
+`check_parameters` to refuse a combination the schema cannot express, as Crop does for
+an empty box. Call the base method first, and raise `PluginParameterError`.
+
 | `type` | Control |
 |--------|---------|
 | `number` / `integer` | Numeric input — **or a slider over fixed stops, when `enum` is present** |
@@ -142,7 +149,9 @@ built-in uses `string` + `enum`; follow the built-ins, not the docstring. (Tagge
 *do* have a real `select` type with `options`. The two schemas are not the same schema.)
 
 `base.py` gives you `_coerce_number` and `_coerce_positive_number` for reading numeric
-parameters back safely.
+parameters back safely. `_coerce_positive_number` turns 0 and negatives into the default
+without a word. Prefer a declared `min` and `_coerce_number`, so a refused value is
+refused out loud.
 
 ## 4. `run()` — the transform
 

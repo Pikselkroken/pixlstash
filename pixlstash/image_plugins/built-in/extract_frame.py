@@ -40,6 +40,7 @@ class ExtractFramePlugin(ImagePlugin):
                 "label": "Time (seconds)",
                 "type": "number",
                 "default": 0.0,
+                "min": 0,
                 "description": "How far into the video the frame is, in seconds.",
             }
         ]
