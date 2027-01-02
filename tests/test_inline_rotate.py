@@ -1062,6 +1062,28 @@ def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, serv
     )
 
 
+def test_a_cached_render_repeats_its_validator_on_a_304(client, server):
+    """A 304 carries the ETag and Cache-Control its 200 sends, so the next
+    revalidation still has a validator to send."""
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    url = f"{API}/pictures/{picture_id}.png"
+    # The first read renders the turned picture and caches the render; the
+    # second is served from that cache.
+    assert client.get(url).status_code == 200
+    cached = client.get(url)
+    assert cached.status_code == 200, cached.text
+    etag = cached.headers["etag"]
+
+    again = client.get(url, headers={"If-None-Match": etag})
+
+    assert again.status_code == 304
+    assert (again.headers.get("etag"), again.headers.get("cache-control")) == (
+        etag,
+        cached.headers["cache-control"],
+    )
+
+
 def test_a_rotated_jpeg_is_still_streamed_untouched(client, server):
     """The control, and the reason `BROWSER_ORIENTED_FORMATS` is not just empty.
 
@@ -1082,6 +1104,24 @@ def test_a_rotated_jpeg_is_still_streamed_untouched(client, server):
             "the orientation tag was stripped, so the browser has nothing to "
             "apply and the picture renders flat"
         )
+
+
+def test_a_second_turn_within_the_same_second_is_not_answered_304(client, server):
+    """A turn rewrites a JPEG in place at the same size, so a revalidation
+    after a second turn in the same second must still get the new file."""
+    picture_id = _upload(client, fmt="JPEG", size=(64, 48))
+    path = _file_path(server, picture_id)
+    url = f"{API}/pictures/{picture_id}.jpeg"
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    second = (os.stat(path).st_mtime_ns // 10**9 + 1) * 10**9
+    os.utime(path, ns=(second, second))
+    first = client.get(url)
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    os.utime(path, ns=(second + 5 * 10**8, second + 5 * 10**8))
+
+    again = client.get(url, headers={"If-None-Match": first.headers["etag"]})
+
+    assert (again.status_code, again.content) == (200, _file_bytes(server, picture_id))
 
 
 def test_a_served_rotated_png_keeps_its_comfyui_provenance(client, server):

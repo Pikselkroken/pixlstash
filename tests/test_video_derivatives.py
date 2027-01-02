@@ -1551,6 +1551,8 @@ def test_storyboard_route_serves_and_caches_a_webp(
     # As the lightbox asks for it: the thumbnail's version and the layout.
     again = owner.get(path + "?v=a1&layout=2")
     assert again.status_code == 200 and again.content == r.content
+    unchanged = owner.get(path, headers={"If-None-Match": again.headers["etag"]})
+    assert (unchanged.status_code, unchanged.content) == (304, b"")
 
 
 def test_a_video_detail_says_how_long_the_storyboard_spans(server, owner, tmp_path):
