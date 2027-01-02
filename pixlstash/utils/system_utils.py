@@ -126,6 +126,19 @@ def child_process_env() -> dict[str, str]:
     }
 
 
+def outside_program_env() -> dict[str, str]:
+    """:func:`child_process_env` without the backend's own Python search path.
+
+    For a program that is not PixlStash's: the trainer's Python, an editor, the
+    file manager. The desktop app puts its GPU packages on ``PYTHONPATH``, and
+    a program with a Python of its own would load those in place of its own.
+    """
+    env = child_process_env()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    return env
+
+
 def mount_point_of(path: str) -> str:
     """The mount point *path* sits under.
 

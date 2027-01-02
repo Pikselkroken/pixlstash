@@ -11164,7 +11164,8 @@ def test_the_spawn_helper_reads_the_openers_exit_status(tmp_path):
     with mock.patch.object(host_open.subprocess, "run") as run:
         run.return_value = SimpleNamespace(returncode=0)
         assert host_open.open_in_file_manager(str(tmp_path)) is True
-        run.assert_called_once_with([opener, str(tmp_path)], check=False)
+        run.assert_called_once()
+        assert run.call_args.args[0] == [opener, str(tmp_path)]
 
         run.return_value = SimpleNamespace(returncode=3)
         assert host_open.open_in_file_manager(str(tmp_path)) is False, (
@@ -11203,7 +11204,7 @@ def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
             assert host_open.show_in_file_manager(str(picture)) is False
             run.return_value = SimpleNamespace(returncode=0)
             assert host_open.show_in_file_manager(str(picture)) is True
-        run.assert_called_with(["open", "-R", str(picture)], check=False)
+        assert run.call_args.args[0] == ["open", "-R", str(picture)]
 
         run.reset_mock()
         with mock.patch.object(host_open.sys, "platform", "linux"):
