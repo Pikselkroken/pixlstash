@@ -404,7 +404,8 @@ class ListenersMixin:
                         await server.serve(sockets=[external_socket])
                     else:
                         await server.serve()
-                except Exception as exc:
+                # uvicorn reports a failed bind as SystemExit, not as OSError.
+                except (Exception, SystemExit) as exc:
                     logger.error("Desktop %s failed: %s", label, exc, exc_info=True)
                     # Stop the sibling listener so we don't leave a half-running
                     # backend, then re-raise so the process exits non-zero.
