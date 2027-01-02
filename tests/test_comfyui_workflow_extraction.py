@@ -1379,10 +1379,46 @@ _LOADED = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
             "a red kite",
             7,
         ),
+        # The same, resized before it is shown.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["2", 0]}),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "3": {"class_type": "ImageScaleBy", "inputs": {"image": ["2", 0]}},
+                "4": {"class_type": "PreviewImage", "inputs": {"images": ["3", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
+        # Made as large as another picture, which gives it only its size.
+        (
+            {
+                "1": _paid(prompt="a red kite", seed=7)["1"],
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "3": {"class_type": "GetImageSize", "inputs": {"image": ["2", 0]}},
+                "4": {
+                    "class_type": "ImageScale",
+                    "inputs": {"image": ["1", 0], "width": ["3", 0], "height": 512},
+                },
+                "9": {"class_type": "SaveImage", "inputs": {"images": ["4", 0]}},
+            },
+            "a red kite",
+            7,
+        ),
         # Two pictures from two prompts: the file does not say which it is.
         (
             {
                 **_paid(prompt="a red kite", seed=7),
+                "2": _paid(prompt="a plain sky", seed=3)["1"],
+                "8": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+            },
+            None,
+            None,
+        ),
+        # The same, where the first save node hands its picture on.
+        (
+            {
+                **_paid(**{"prompt": "a red kite", "seed": 7, "image": ["8", 0]}),
                 "2": _paid(prompt="a plain sky", seed=3)["1"],
                 "8": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
             },
@@ -1408,7 +1444,10 @@ _LOADED = {"class_type": "LoadImage", "inputs": {"image": "a.png"}}
         "video",
         "only-shown",
         "shown-on-the-way",
+        "shown-after-a-resize",
+        "size-of-another",
         "two-pictures",
+        "saved-on-the-way",
         "sampler",
     ],
 )

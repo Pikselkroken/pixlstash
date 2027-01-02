@@ -978,31 +978,36 @@ def _picture_makers(workflow: dict) -> list[dict]:
     """The inputs of the nodes that made the saved picture from their own prompt.
 
     A paid node needs no encoder and no sampler: words go in and a picture
-    comes out. The walk goes back from the nodes that end the graph with a
-    picture and stops at the first such node on each way, because what lies
-    behind it only made its reference pictures. It follows no link that
-    carries conditioning, and it passes language models by.
+    comes out. The walk goes back from the nodes that save a picture and stops
+    at the first such node on each way, because what lies behind it only made
+    its reference pictures. It follows no link that carries conditioning, and
+    it passes language models by.
     """
     readers = _readers(workflow)
-    shown = {
-        str(node_id)
-        for node_id, node in workflow.items()
-        if isinstance(node, dict)
-        and str(node.get("class_type")).startswith(("Preview", "ImageCompare"))
-    }
-    ends = [
-        str(node_id)
+    pictures = {
+        str(node_id): str(node.get("class_type"))
         for node_id, node in workflow.items()
         if isinstance(node, dict)
         and not _is_language_model(node)
-        and not set(readers.get(str(node_id), ())) - shown
         and any(
             _is_picture_input(name) and _is_api_ref(value)
             for name, value in (node.get("inputs") or {}).items()
         )
+    }
+    shown = {
+        node_id
+        for node_id, class_type in pictures.items()
+        if class_type.startswith(("Preview", "ImageCompare"))
+    }
+    # A save node may hand its picture on. Any other node that does so saves
+    # nothing, also when a preview is all that reads it.
+    saved = [
+        node_id
+        for node_id, class_type in pictures.items()
+        if "Save" in class_type or not (node_id in shown or readers.get(node_id))
     ]
     # What is only looked at counts when the graph saves nothing.
-    waiting = [node_id for node_id in ends if node_id not in shown] or ends
+    waiting = saved or list(shown)
     found, seen = [], set()
     while waiting:
         node_id = str(waiting.pop())
@@ -1010,6 +1015,9 @@ def _picture_makers(workflow: dict) -> list[dict]:
         if node_id in seen or not isinstance(node, dict) or _is_language_model(node):
             continue
         seen.add(node_id)
+        # It hands on how large a picture is, and nothing of the picture.
+        if str(node.get("class_type")).startswith("GetImageSize"):
+            continue
         inputs = node.get("inputs") or {}
         if _own_prompt(inputs) is not None:
             found.append(inputs)
