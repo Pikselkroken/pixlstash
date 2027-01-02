@@ -10962,6 +10962,55 @@ def test_undo_of_an_emptied_trash_leaves_the_model_deleted(
     ), "a row came back naming a file that is not there"
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "in_a_selection"])
+def test_undo_brings_back_a_model_whose_file_was_already_gone(
+    shelf_env, real_files, os_trash, beside
+):
+    """The name and trigger words on its row are all such a model has to lose,
+    so its delete is undoable like the ones that moved a file."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    bob = shelf_env.model_ids["bob.safetensors"]
+    with shelf_env.server.hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET display_name = 'Alice v2' WHERE id = ?", (alice,)
+        )
+    (real_files / "alice.safetensors").unlink()
+    _set_states(shelf_env, alice, "missing")
+    ids = sorted([alice, bob]) if beside else [alice]
+
+    body = _delete(shelf_env, ids).json()
+    assert body["deleted"] == ids
+    assert body["undo_token"], "a delete that took a row offered no undo"
+
+    r = shelf_env.owner.post(
+        f"{API}/model-files/delete/undo", json={"token": body["undo_token"]}
+    )
+    assert r.json() == {"restored": ids, "partly_restored": [], "refused": []}
+    assert _model_row(shelf_env, alice)["display_name"] == "Alice v2"
+    copy = shelf_env.server.hub.fetchone(
+        "SELECT state FROM model_file WHERE model_id = ?", (alice,)
+    )
+    assert copy["state"] == "missing", "a file that is not there reads as present"
+
+
+def test_undo_brings_that_model_back_without_its_lost_previews(
+    shelf_env, real_files, os_trash
+):
+    """Previews the trash no longer holds do not keep the row away."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    (real_files / "alice.safetensors").unlink()
+    samples = real_files / "alice_samples"
+    samples.mkdir()
+    (samples / "1712345678901__000000500_0.jpg").write_bytes(b"\xff\xd8\xff")
+    token = _delete(shelf_env, [alice]).json()["undo_token"]
+    (os_trash / "info" / "alice_samples.trashinfo").unlink()
+
+    r = shelf_env.owner.post(f"{API}/model-files/delete/undo", json={"token": token})
+    assert r.json() == {"restored": [alice], "partly_restored": [], "refused": []}
+    assert not samples.exists()
+    assert _model_row(shelf_env, alice) is not None
+
+
 def test_undo_is_declared_local_owner_only_and_refuses_every_share_token(
     shelf_env, real_files, os_trash
 ):
