@@ -2412,6 +2412,18 @@ def test_opencv_floor_carries_the_fixed_ffmpeg(platform_version, has_fixed_wheel
     assert specifier.contains("5.0.0.93") is not has_fixed_wheel
 
 
+def test_pillow_floor_carries_the_fixed_picture_readers():
+    """An upgrade must replace a Pillow that a crafted picture can attack.
+
+    pip leaves a dependency alone while it satisfies the range, so only the
+    floor moves an existing install to 13.1.0 (CVE-2026-142585 and others).
+    """
+    specifier = _parse_pyproject_specifiers()["pillow"]
+
+    assert specifier.contains("13.1.0")
+    assert not specifier.contains("13.0.0")
+
+
 def test_fastapi_floor_covers_route_inventory_dependency():
     """The declared FastAPI floor must include ``iter_route_contexts``.
 

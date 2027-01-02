@@ -1714,6 +1714,27 @@ def test_a_colour_filter_keeps_the_transparency_of_every_frame(monkeypatch, ext,
             assert abs(frame.getpixel((4, 8))[index] - 100) < 12
 
 
+def test_a_dark_transparent_gif_keeps_its_shades():
+    """Wrong if a smooth dark frame is written with a few colours: it then
+    shows bands. Pillow 13.1's own default palette does that."""
+    from pixlstash.utils.image_processing import animation
+
+    ramp = Image.linear_gradient("L").point(lambda value: value // 4)
+    frame = Image.merge("RGB", (ramp, ramp.rotate(90), ramp)).convert("RGBA")
+    frame.paste((0, 0, 0, 0), (0, 0, 8, 8))
+    buffer = BytesIO()
+
+    animation.save_animation(
+        buffer, [frame, frame.rotate(180)], [100, 100], "GIF", loop=0
+    )
+
+    with Image.open(buffer) as out:
+        shown = out.convert("RGBA").crop((8, 8, 256, 256)).convert("RGB")
+    wanted = frame.crop((8, 8, 256, 256)).convert("RGB")
+    difference = np.asarray(shown, dtype=float) - np.asarray(wanted, dtype=float)
+    assert np.sqrt((difference**2).mean()) < 3
+
+
 def test_a_plugin_that_keeps_no_transparency_gets_each_frame_over_white(
     monkeypatch, tmp_path
 ):
