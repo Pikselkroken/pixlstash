@@ -486,6 +486,8 @@ CORE_FOLDER_LOADERS = frozenset(
         "UNETLoader",
         "LoraLoader",
         "LoraLoaderModelOnly",
+        "LoadLoraModel",
+        "LoadLoraTextEncoder",
         "VAELoader",
         "CLIPLoader",
         "DualCLIPLoader",
@@ -535,7 +537,10 @@ def listed_options(
     if (
         options is None
         and class_type in CORE_FOLDER_LOADERS
-        and field in MODEL_FILENAME_FIELDS.get(class_type, ())
+        and (
+            field in MODEL_FILENAME_FIELDS.get(class_type, ())
+            or LORA_FILENAME_FIELD_RE.match(field)
+        )
         and _lists_nothing(spec, field)
     ):
         return []

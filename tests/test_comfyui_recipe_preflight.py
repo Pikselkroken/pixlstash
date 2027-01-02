@@ -3319,6 +3319,15 @@ def test_a_file_missing_from_a_row_is_found_before_the_run():
     ]
 
 
+@pytest.mark.parametrize("class_type", ["LoadLoraModel", "LoadLoraTextEncoder"])
+def test_a_row_names_a_missing_file_when_comfyui_has_no_loras(class_type):
+    """An empty LoRA folder lists nothing, which is not "cannot say"."""
+    graph = {"1": _stack_loader(("gone.safetensors", 1, True), class_type=class_type)}
+    result = preflight_prompt(graph, {class_type: _stack_loader_info()})
+    assert [m["value"] for m in result["missing_models"]] == ["gone.safetensors"]
+    assert result["unchecked_fields"] == 0
+
+
 @pytest.mark.parametrize(
     "declared", [["COMFY_DYNAMICGROUP_V3"], ["COMFY_DYNAMICGROUP_V3", {"template": 1}]]
 )

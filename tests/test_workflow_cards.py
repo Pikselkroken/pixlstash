@@ -1663,6 +1663,37 @@ def test_a_shelf_loader_s_default_model_names_the_file_its_id_names(hub, monkeyp
     assert model.shelf_filename == workflow_card_service.SHELF_MODEL_GONE
 
 
+def test_a_switched_off_lora_has_no_say_in_the_default_recipe(hub, monkeypatch):
+    """Wrong if its row lends its strength, or puts a LoRA no picture was made with."""
+    graph = make_graph(loras=("on.safetensors",))
+    checkpoint = graph["L0"]["inputs"]["model"][0]
+    graph["L0"] = make_node(
+        "LoadLoraModel",
+        **{
+            "model": [checkpoint, 0],
+            "loras": 3,
+            "loras.0.lora_name": "on.safetensors",
+            "loras.0.strength": 0.8,
+            "loras.0.enabled": True,
+            "loras.1.lora_name": "on.safetensors",
+            "loras.1.strength": 0.9,
+            "loras.1.enabled": False,
+            "loras.2.lora_name": "off.safetensors",
+            "loras.2.strength": 1.0,
+            "loras.2.enabled": False,
+        },
+    )
+    for node in graph.values():
+        for name, value in node["inputs"].items():
+            if value == ["L0", 1]:
+                node["inputs"][name] = [checkpoint, 1]
+    runs = [record_api_graph(hub, graph, library_uuid="test-library")]
+    _, recipe = _defaults(hub, monkeypatch, runs)
+    assert [(lora.filename, lora.strength) for lora in recipe.loras] == [
+        ("on.safetensors", 0.8)
+    ]
+
+
 def test_exactly_half_is_not_a_majority(hub, monkeypatch):
     runs = [
         _file_run(hub, loras=("x.safetensors",)),

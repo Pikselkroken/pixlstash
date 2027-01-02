@@ -66,6 +66,7 @@ from pixlstash.services.comfyui_recipe_service import (
     LORA_DIGEST_FIELD_RE,
     STOCK_READ_CLASSES,
     as_stock_loaders,
+    lora_row_is_off,
     sanitize_prompt_graph,
 )
 from pixlstash.services.comfyui_recipe_service import lora_strengths as slot_strengths
@@ -1786,6 +1787,9 @@ def workflow_defaults(
         loaded = set()
         for slot in read.slots:
             if slot.is_lora:
+                inputs = (document.get(slot.node_id) or {}).get("inputs", {})
+                if lora_row_is_off(inputs, slot.widget):
+                    continue
                 loaded.add(slot.asset)
                 lora_widgets[slot.asset] = slot.widget
                 strength = _slot_strength(document, slot)
