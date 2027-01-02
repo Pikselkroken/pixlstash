@@ -356,6 +356,16 @@ async function browseDir(path, { focusPath = "" } = {}) {
   }
 }
 
+/**
+ * Start where the caller asks, or at the usual folder when that one cannot be
+ * listed: a default folder may not exist before its first use, and a typed path
+ * may hold a typo.
+ */
+async function openStartFolder() {
+  await browseDir(props.initialPath || null);
+  if (props.initialPath && browseError.value) await browseDir(null);
+}
+
 function focusListingRow(path) {
   const listing = entriesRef.value;
   if (!listing) return;
@@ -391,7 +401,7 @@ watch(
     creatingFolder.value = false;
     newFolderName.value = "";
     createFolderError.value = "";
-    browseDir(props.initialPath || null);
+    openStartFolder();
     loadPlaces();
   },
 );
