@@ -69,6 +69,7 @@ from pixlstash.authz.membership import (
     SET_FILTER_QUERY_PARAMS,
     SIMILARITY_SOURCE_QUERY_PARAMS,
     enforce_character_scope,
+    enforce_folder_filter_scope,
     enforce_picture_scope,
     enforce_project_filter_scope,
     enforce_project_scope,
@@ -512,6 +513,7 @@ class AuthzGate:
         self._enforce_library_pin(request, route_policy)
 
         enforce_project_filter_scope(self._server, request)
+        enforce_folder_filter_scope(request)
         if _is_resource_scoped(request) and any(
             param in request.query_params for param in SET_FILTER_QUERY_PARAMS
         ):

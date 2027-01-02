@@ -50,6 +50,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_set_ids,
+    is_resource_scoped_request,
     visible_project_ids,
 )
 
@@ -567,6 +568,43 @@ def enforce_set_filter_scope(server, request: Request) -> None:
             )
 
 
+# Query parameters that name a folder to filter by. A token tied to one object
+# reads no folder of its pictures (``PICTURE_CROSS_OBJECT_FIELDS``).
+FOLDER_FILTER_QUERY_PARAMS: tuple[str, ...] = (
+    "file_path_prefix",
+    "import_source_folder",
+    "reference_folder_id",
+)
+
+
+def enforce_folder_filter_scope(request: Request) -> None:
+    """Raise 403 when a scoped token filters by a folder.
+
+    The answer would tell the token which of its pictures lie in a folder it
+    names, and a scoped token reads no folder at all. So every value is refused,
+    whether or not such a folder exists. An owner / unscoped token is never
+    restricted.
+
+    Args:
+        request: The current FastAPI request.
+    """
+    if not is_resource_scoped_request(request):
+        return
+    for param in FOLDER_FILTER_QUERY_PARAMS:
+        if any(raw != "" for raw in request.query_params.getlist(param)):
+            logger.warning(
+                "enforce_folder_filter_scope: scoped token filtered by %s on "
+                "%s %s; refusing",
+                param,
+                request.method,
+                request.url.path,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Token is not authorised to filter by folder",
+            )
+
+
 # ---------------------------------------------------------------------------
 # Similarity sources: query parameters naming the object a search ranks against
 # ---------------------------------------------------------------------------
@@ -712,10 +750,12 @@ __all__ = [
     "enforce_project_scope",
     "enforce_project_filter_scope",
     "enforce_set_filter_scope",
+    "enforce_folder_filter_scope",
     "enforce_similarity_source_scope",
     "resolve_tag_suggestion_picture_id",
     "ID_RESOLVERS",
     "PROJECT_FILTER_QUERY_PARAMS",
+    "FOLDER_FILTER_QUERY_PARAMS",
     "SET_FILTER_QUERY_PARAMS",
     "SIMILARITY_SOURCE_QUERY_PARAMS",
 ]
