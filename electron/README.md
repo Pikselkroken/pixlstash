@@ -17,7 +17,7 @@ artifact we host. Instead:
 1. **HardwareDetector** picks the accelerators available on this machine
    (NVIDIA/CUDA, Apple/Metal, AMD/ROCm, or CPU).
 2. **ServerProcess** launches the bundled interpreter (`resources/python`) and
-   spawns `python -P -m pixlstash.app` on a free `127.0.0.1` port with a one-time
+   spawns `python -Ps -m pixlstash.app` on a free `127.0.0.1` port with a one-time
    `PIXLSTASH_DESKTOP_SESSION` token, polling `/version` until healthy. `-P`
    keeps the folder the app was started from off `sys.path`, so a `pixlstash`
    package there cannot replace the bundled one. Every Python run the shell
@@ -32,6 +32,10 @@ artifact we host. Instead:
    backend then stops (`pixlstash/listeners.py`). Windows gets no pipe; there
    the shell sets `PIXLSTASH_DESKTOP_SHELL_PID` to its own process id, and the
    backend stops when that process ends.
+
+   `-s` leaves the user's package folder out while Python starts, and
+   `sitecustomize.py` then adds it last. So a `.pth` file there that imports a
+   package gets the bundled one.
 3. The main window injects that token as the `session_id` cookie and loads the
    server URL — opening **straight into the library, no login prompt**. This is
    instant: no download on first run (Macs are GPU-accelerated immediately).
@@ -71,6 +75,8 @@ the repo's `../.venv` interpreter (override with `PIXLSTASH_DEV_BACKEND=/path/to
 and skips the bundled runtime entirely. The checkout the app was built from goes
 first on the backend's `PYTHONPATH`, so an interpreter shared between checkouts
 runs this checkout's code, not whichever branch its venv has pixlstash installed from.
+The interpreter needs its packages in its own environment: the shell starts it with
+`-s`, which leaves out what `pip install --user` installed.
 First-run setup still shows when `server-config.json` is missing from the app's
 userData folder (`~/.config/pixlstash-desktop` on Linux), minus the GPU step;
 delete it to walk through setup again.

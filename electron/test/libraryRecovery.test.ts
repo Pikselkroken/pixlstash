@@ -94,7 +94,7 @@ describe('the recovery actions', () => {
     assert.deepEqual(calls, [
       [
         '/py',
-        '-P',
+        '-Ps',
         '-m',
         'pixlstash.cli',
         '--hub',

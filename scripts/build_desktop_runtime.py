@@ -56,17 +56,26 @@ TORCH_INDEX = {
 }
 
 # Shipped as the runtime's ``sitecustomize``. Python puts the user's own package
-# folder (``~/.local/lib/python3.12/site-packages``) ahead of the bundled one,
-# so an old package there stopped the app from starting. The folder stays in
-# use, last: pip puts a plugin's packages there when the app's own folder is
-# read-only, as in the AppImage and the .deb.
+# folder (``~/.local/lib/python3.12/site-packages``) ahead of the bundled one and
+# runs its ``.pth`` files first, so an old package there stopped the app from
+# starting. The folder stays in use, last: pip puts a plugin's packages there
+# when the app's own folder is read-only, as in the AppImage and the .deb.
 SITECUSTOMIZE = """\
 \"\"\"Look for packages in the bundled runtime before the user's own folder.\"\"\"
 
+import importlib
 import site
 import sys
 
-if site.getusersitepackages() in sys.path:
+if sys.flags.no_user_site and not sys.flags.isolated:
+    # The app passes -s, so Python left the user's folder out. Add it now, behind
+    # the bundled one: a .pth file there that imports a package then gets ours.
+    site.ENABLE_USER_SITE = True
+    site.addusersitepackages(None)
+    # An old setuptools .pth file names only its own folder for a package that
+    # several folders share, such as "google". This makes Python look again.
+    importlib.invalidate_caches()
+elif site.getusersitepackages() in sys.path:
     _user = sys.path.index(site.getusersitepackages())
     _bundled = site.getsitepackages()
     sys.path[_user:] = sorted(sys.path[_user:], key=lambda p: p not in _bundled)

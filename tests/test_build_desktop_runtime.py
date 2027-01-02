@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import runpy
 import site
+import subprocess
 import sys
 from pathlib import Path
 
@@ -185,3 +186,63 @@ def test_runtime_loads_its_own_packages_before_the_users(
     monkeypatch.setattr(sys, "path", [overlay, str(stdlib), bundled])
     runpy.run_path(str(start_files[0]))
     assert sys.path == [overlay, str(stdlib), bundled]
+
+
+@pytest.mark.parametrize(
+    ("flag", "users_only"),
+    [
+        # How the app starts Python: the user's folder comes last.
+        ("-Ps", "user"),
+        # How it lists the bundled packages: without the user's folder.
+        ("-I", None),
+    ],
+)
+def test_a_pth_file_in_the_users_folder_gets_the_bundled_package(
+    tmp_path, flag, users_only
+):
+    """Python runs the ``.pth`` files in the user's folder while it starts, and an
+    old package that one of them imports stays loaded."""
+    # Runs Python's own ``site`` steps by hand, in the order Python uses.
+    script = """
+import importlib, runpy, site, sys
+start_file, user, runtime = sys.argv[1:]
+site.USER_SITE, site.PREFIXES = user, [runtime]
+site.ENABLE_USER_SITE = site.check_enableusersite()
+site.addusersitepackages(None)
+site.addsitepackages(None)
+runpy.run_path(start_file)
+for name in ("shared", "space.part", "users_only"):
+    try:
+        print(name, importlib.import_module(name).FROM)
+    except ImportError:
+        print(name, None)
+"""
+    user = tmp_path / "user"
+    runtime = tmp_path / "runtime"
+    bundled = Path(site.getsitepackages([str(runtime)])[-1])
+    for folder, packages in ((bundled, ["shared"]), (user, ["shared", "users_only"])):
+        (folder / "space").mkdir(parents=True)
+        (folder / "space" / "part.py").write_text(f"FROM = {folder.name!r}\n")
+        for package in packages:
+            (folder / f"{package}.py").write_text(f"FROM = {folder.name!r}\n")
+    (user / "early.pth").write_text("import shared\n")
+    # What setuptools wrote for a package in several folders, such as "google".
+    (user / "space-nspkg.pth").write_text(
+        "import sys, importlib.util as u, importlib.machinery as m; "
+        "s = m.PathFinder.find_spec('space', [sys._getframe(1).f_locals['sitedir']]); "
+        "sys.modules.setdefault('space', u.module_from_spec(s))\n"
+    )
+    start_file = tmp_path / "start.py"
+    start_file.write_text(build_desktop_runtime.SITECUSTOMIZE, encoding="utf-8")
+
+    found = subprocess.run(
+        [sys.executable, "-S", flag, "-c", script, start_file, user, runtime],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert found.splitlines() == [
+        f"shared {bundled.name}",
+        f"space.part {bundled.name}",
+        f"users_only {users_only}",
+    ]
