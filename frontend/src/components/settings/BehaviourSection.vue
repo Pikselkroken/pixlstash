@@ -421,13 +421,13 @@ watch(
 
 .settings-tagger-loading {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   padding: var(--space-3) 0;
 }
 
 .settings-tagger-plugin-dir {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   padding-top: var(--space-3);
 }
 
@@ -453,7 +453,7 @@ watch(
 
 .plugin-install-help h3 {
   margin: 0;
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   line-height: var(--leading-snug);

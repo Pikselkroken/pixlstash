@@ -7374,7 +7374,7 @@ void load();
 .rund-sub,
 .rund-kv dt {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .rund-kv {
@@ -7773,7 +7773,7 @@ button.rund-in-tile.rund-in-tile--off {
 .rund-quiet,
 .rund-note {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .rund-adding {

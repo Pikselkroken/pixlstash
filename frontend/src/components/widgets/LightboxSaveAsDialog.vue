@@ -156,7 +156,7 @@ function confirm() {
 .save-as-extension {
   flex: none;
   padding: 0 var(--space-3) 0 var(--space-1);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   user-select: none;
 }
 
@@ -167,7 +167,7 @@ function confirm() {
 }
 
 .save-as-help {
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .save-as-error {

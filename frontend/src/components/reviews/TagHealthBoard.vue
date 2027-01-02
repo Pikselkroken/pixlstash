@@ -916,7 +916,7 @@ const TAIL_TOGGLE_TITLE =
 .rs-board-subtitle {
   margin: 0 0 var(--space-4);
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 /* Always rendered (row count 0, 1, or many) - the escape hatch stays visible
    even after the board has been built once, unlike the empty-state's
@@ -932,7 +932,7 @@ const TAIL_TOGGLE_TITLE =
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   font-size: var(--text-2xs);
   white-space: nowrap;
 }
@@ -1009,7 +1009,7 @@ const TAIL_TOGGLE_TITLE =
   font-size: var(--text-2xs);
 }
 .rs-board-filter-input::placeholder {
-  color: rgba(var(--v-theme-on-dark-surface), 0.45);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-board-anomaly-toggle {
   display: inline-flex;
@@ -1142,12 +1142,12 @@ const TAIL_TOGGLE_TITLE =
 }
 .rs-board-locked-sub {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-dark-surface), 0.65);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   max-width: 420px;
 }
 .rs-board-locked-hint {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.5);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 
 .rs-board-empty {
@@ -1216,7 +1216,7 @@ const TAIL_TOGGLE_TITLE =
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   white-space: nowrap;
   text-align: left;
 }
@@ -1306,7 +1306,7 @@ button.rs-board-hdr {
 }
 .rs-board-num--zero,
 .rs-board-num--muted {
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   font-weight: var(--weight-regular);
 }
 /* A figure that opens something: the number, underlined, on the row's own
@@ -1337,7 +1337,7 @@ button.rs-board-hdr {
 
 .rs-board-why {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1402,7 +1402,7 @@ button.rs-board-hdr {
 
 .rs-board-legend {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   margin-top: 10px;
   line-height: 1.5;
 }

@@ -178,7 +178,7 @@ function formatCount(value) {
 .tm-count {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .tierrow {
@@ -248,13 +248,13 @@ function formatCount(value) {
 .trange,
 .tlock {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .tcount {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .tierwarn {

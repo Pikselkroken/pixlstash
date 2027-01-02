@@ -325,7 +325,7 @@ function confirmDeleteUnprotected() {
 .ref-warn-paths li.ref-warn-more {
   font-family: var(--font-ui);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   background: none;
   padding: 0;
 }
@@ -340,7 +340,7 @@ function confirmDeleteUnprotected() {
 
 .type-confirm-hint {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
 }
 

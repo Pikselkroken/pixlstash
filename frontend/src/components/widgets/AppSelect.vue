@@ -553,7 +553,7 @@ function toggleValue(value, checked) {
 
 .app-select__empty {
   padding: var(--space-2);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-sm);
 }
 

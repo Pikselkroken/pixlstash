@@ -143,7 +143,7 @@ defineExpose({
 }
 
 .app-input__field::placeholder {
-  color: rgba(var(--v-theme-on-surface), 0.45);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .app-input__field:disabled {

@@ -122,7 +122,7 @@ function formatWhen(iso) {
   font-size: var(--text-sm);
 }
 .rs-archived-label {
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-archived-tally {
   display: flex;
@@ -131,7 +131,7 @@ function formatWhen(iso) {
 }
 .rs-archived-controls {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-archived-removed {
   color: rgb(var(--v-theme-dark-surface-error));

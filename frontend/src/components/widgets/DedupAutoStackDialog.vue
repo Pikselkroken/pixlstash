@@ -360,7 +360,7 @@ function rowValue(key) {
   gap: var(--space-2);
   margin: 0;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .as-reversible kbd {

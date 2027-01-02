@@ -88,7 +88,7 @@ const legend = computed(() =>
   text-transform: uppercase;
   letter-spacing: var(--tracking-label);
   font-weight: var(--weight-semibold);
-  opacity: 0.65;
+  opacity: var(--opacity-text-secondary);
   margin-bottom: var(--space-2);
 }
 

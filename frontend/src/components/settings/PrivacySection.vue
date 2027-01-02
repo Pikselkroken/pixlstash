@@ -223,7 +223,7 @@ watch(
 .pv__note {
   margin: var(--space-2) 0 0;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .pv__confirm-body {

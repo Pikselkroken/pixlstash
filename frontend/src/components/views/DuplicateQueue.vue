@@ -3253,7 +3253,7 @@ defineExpose({ windowedGroups, tierLabel });
 
 .qsub {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-toolbar-text), 0.6);
+  color: rgba(var(--v-theme-toolbar-text), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -3347,7 +3347,7 @@ defineExpose({ windowedGroups, tierLabel });
 .dq-state {
   padding: var(--space-6) var(--space-5);
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-background), 0.6);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 /* ── The Mixed stacks page ──────────────────────────────────────────────── */
@@ -3467,7 +3467,7 @@ defineExpose({ windowedGroups, tierLabel });
    `.qdone` so it outranks the `.qdone p` size above rather than losing to it. */
 .qdone .qdone-hint {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.6);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .visually-hidden {

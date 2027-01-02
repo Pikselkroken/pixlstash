@@ -567,7 +567,7 @@ onUnmounted(() => {
 .preview-step__lead {
   margin: var(--space-1) 0 0;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.65);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .preview-step__groups {
@@ -604,7 +604,7 @@ onUnmounted(() => {
 }
 
 .preview-step__chip--muted {
-  color: rgba(var(--v-theme-on-background), 0.55);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .preview-step__card {
@@ -622,7 +622,7 @@ onUnmounted(() => {
 .preview-step__card-lead {
   margin: calc(-1 * var(--space-2)) 0 var(--space-4);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.65);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .preview-step__captions {
@@ -672,7 +672,7 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.55);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .preview-step__caption-choice {
@@ -704,7 +704,7 @@ onUnmounted(() => {
 .preview-step__actions-note {
   margin: 0;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.65);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .preview-step__error {

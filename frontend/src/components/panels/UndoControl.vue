@@ -442,7 +442,7 @@ defineExpose({
 .uc-count {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-panel), 0.6);
+  color: rgba(var(--v-theme-on-panel), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -463,7 +463,7 @@ defineExpose({
   margin: 0;
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-panel), 0.6);
+  color: rgba(var(--v-theme-on-panel), var(--opacity-text-secondary));
 }
 
 /* The row recipe, mirroring the toolbar's `.gb-recent-row`: leading icon,
@@ -500,7 +500,7 @@ defineExpose({
 }
 
 .uc-row-time {
-  color: rgba(var(--v-theme-on-panel), 0.35);
+  color: rgba(var(--v-theme-on-panel), var(--opacity-text-secondary));
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }

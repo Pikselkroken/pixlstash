@@ -474,7 +474,7 @@ function zoomToRegion(box) {
 .rs-bin-banner-conf {
   font-size: var(--text-2xs);
   font-weight: var(--weight-regular);
-  color: rgba(var(--v-theme-on-dark-surface), 0.65);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-bin-question {
   font-size: var(--text-sm);
@@ -651,7 +651,7 @@ function zoomToRegion(box) {
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
 }
 .rs-similar-hide {
   display: inline-flex;
@@ -662,7 +662,7 @@ function zoomToRegion(box) {
   flex-shrink: 0;
   padding: 7px 10px;
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.65);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   border-bottom: 1px solid rgba(var(--v-theme-on-dark-surface), 0.1);
   line-height: 1.4;
 }

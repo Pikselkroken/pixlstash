@@ -232,7 +232,7 @@ watch(
 <style scoped>
 .sh__state {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   margin-right: var(--space-1);
   white-space: nowrap;
 }
@@ -267,7 +267,7 @@ watch(
 
 .sh__desc {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   line-height: var(--leading-snug);
 }
 

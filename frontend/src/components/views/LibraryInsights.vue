@@ -251,7 +251,7 @@ onMounted(load);
 
 .ins-sub {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-toolbar-text), 0.6);
+  color: rgba(var(--v-theme-toolbar-text), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -274,7 +274,7 @@ onMounted(load);
 
 .ins-state {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-background), 0.6);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .ins-state--error {
@@ -293,7 +293,7 @@ onMounted(load);
   margin: calc(-1 * var(--space-4)) 0 var(--space-6);
   max-width: 72ch;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.5);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
   line-height: var(--leading-body);
 }
 
@@ -363,7 +363,7 @@ onMounted(load);
   max-width: 72ch;
   font-size: var(--text-sm);
   line-height: var(--leading-body);
-  color: rgba(var(--v-theme-on-background), 0.65);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .ins-act {
@@ -379,7 +379,7 @@ onMounted(load);
    pictures - nothing on this screen does anything to your pictures. */
 .ins-note-sm {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-background), 0.5);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
   max-width: 26ch;
 }
 
@@ -388,7 +388,7 @@ onMounted(load);
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
   letter-spacing: var(--tracking-label);
-  color: rgba(var(--v-theme-on-background), 0.45);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
   padding: var(--space-1) 0;
 }
 

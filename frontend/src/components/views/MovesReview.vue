@@ -468,7 +468,7 @@ onMounted(() => {
 
 .mv-sub {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-toolbar-text), 0.6);
+  color: rgba(var(--v-theme-toolbar-text), var(--opacity-text-secondary));
   white-space: nowrap;
 }
 
@@ -488,7 +488,7 @@ onMounted(() => {
 
 .mv-state {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-background), 0.6);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .mv-state--error {
@@ -537,7 +537,7 @@ onMounted(() => {
 .mv-card-sub {
   margin: 0;
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-background), 0.6);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .mv-rows {
@@ -576,7 +576,7 @@ onMounted(() => {
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.6);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -592,7 +592,7 @@ onMounted(() => {
 
 .mv-current {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.5);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .mv-change {

@@ -2519,7 +2519,7 @@ function onZoomContextMenu() {
   font-size: var(--text-2xs);
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .dc-val {
@@ -2692,7 +2692,7 @@ function onZoomContextMenu() {
 .dc-hint {
   margin-right: auto;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* ── The blink compare ─────────────────────────────────────────────────────

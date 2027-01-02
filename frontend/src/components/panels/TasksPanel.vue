@@ -1839,7 +1839,7 @@ const tmSystemItems = computed(() => {
 
 .tm-idle-msg {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.4);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-style: italic;
   padding: var(--space-4) 0 var(--space-2);
 }
@@ -1931,7 +1931,7 @@ const tmSystemItems = computed(() => {
 
 .tm-comfy-message {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.5);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1939,7 +1939,7 @@ const tmSystemItems = computed(() => {
 
 .tm-comfy-abort {
   flex-shrink: 0;
-  color: rgba(var(--v-theme-on-surface), 0.45);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-size: var(--text-xs);
   line-height: 1;
   padding: var(--space-1) var(--space-2);
@@ -2020,7 +2020,7 @@ const tmSystemItems = computed(() => {
 
 .tm-worker-progress {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.5);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -2322,14 +2322,14 @@ const tmSystemItems = computed(() => {
 }
 
 .tm-row--child-done .tm-child-name {
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .tm-child-n {
   margin-left: var(--space-3);
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* The parent's app mark: the padlock, as the resource-usage footer draws it. */
@@ -2413,7 +2413,7 @@ const tmSystemItems = computed(() => {
   white-space: nowrap;
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* The figure and its actions share one cell, the hidden one keeping its
@@ -2497,7 +2497,7 @@ const tmSystemItems = computed(() => {
   padding: 0;
   list-style: none;
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .tm-phase li {

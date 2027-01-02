@@ -16,7 +16,7 @@ import { VIcon } from "vuetify/components";
   align-items: flex-start;
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   background: rgb(var(--v-theme-input-background));
   border-radius: var(--radius-sm);
   padding: var(--space-3);

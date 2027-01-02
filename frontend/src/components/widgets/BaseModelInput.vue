@@ -569,7 +569,7 @@ defineExpose({
   letter-spacing: 0.04em;
   border-radius: var(--radius-sm);
   background: rgba(var(--v-theme-on-dark-surface), 0.15);
-  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
   vertical-align: middle;
   line-height: 1.5;
 }

@@ -1837,7 +1837,7 @@ async function use() {
 .la-hint {
   margin: 0;
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* How far the draw has got: the sheet dialog's run bar. */
@@ -1903,7 +1903,7 @@ async function use() {
 
 .la-view--original .la-view__foot {
   cursor: default;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 /* The prompt the place is drawn with: read-only, so text on the surface

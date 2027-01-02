@@ -442,7 +442,7 @@ watch(
 .mmd-l,
 .mmd-note {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .mmd-note {

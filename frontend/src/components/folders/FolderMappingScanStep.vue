@@ -320,7 +320,7 @@ onUnmounted(() => {
 .scan-step__stat-label {
   margin-top: var(--space-1);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.65);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .scan-step__bar {
@@ -345,7 +345,7 @@ onUnmounted(() => {
 .scan-step__progress-note {
   margin-top: var(--space-3);
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-background), 0.65);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .scan-step__summary {
@@ -359,6 +359,6 @@ onUnmounted(() => {
 }
 
 .scan-step__summary-muted {
-  color: rgba(var(--v-theme-on-background), 0.65);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 </style>

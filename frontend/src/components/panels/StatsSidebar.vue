@@ -2258,7 +2258,7 @@ function handleResolutionBarClick(label) {
 
 .legend-text {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .penalised-toggle {
@@ -2269,7 +2269,7 @@ function handleResolutionBarClick(label) {
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-pill);
   border: 1px solid rgba(var(--v-theme-surface-warning), 0.4);
-  color: rgba(var(--v-theme-on-surface), 0.45);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   transition:
     background 0.12s,
     color 0.12s,
@@ -2384,7 +2384,7 @@ function handleResolutionBarClick(label) {
 
 .cooc-empty {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.35);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-style: italic;
 }
 
@@ -2398,7 +2398,7 @@ function handleResolutionBarClick(label) {
 }
 
 .cooc-count {
-  color: rgba(var(--v-theme-on-surface), 0.4);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   flex-shrink: 0;
   font-size: var(--text-2xs);
 }
@@ -2442,7 +2442,7 @@ function handleResolutionBarClick(label) {
 
 .conf-tag-select {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.65);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   background: rgba(var(--v-theme-on-surface), 0.06);
   border: 1px solid rgba(var(--v-theme-on-surface), 0.15);
   border-radius: var(--radius-sm);
@@ -2544,7 +2544,7 @@ function handleResolutionBarClick(label) {
 }
 .agreement-stat-name {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   cursor: help;
 }
 .agreement-stat-value {
@@ -2557,7 +2557,7 @@ function handleResolutionBarClick(label) {
 }
 .agreement-stat-empty {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 .hist-axis-title {
   font-size: var(--text-2xs);
@@ -2567,7 +2567,7 @@ function handleResolutionBarClick(label) {
 }
 .agreement-coverage {
   font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 .stats-info-dot {
   display: inline-flex;
