@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
-from sqlalchemy import Float, Index, Select, String, desc, func, or_, text
+from sqlalchemy import Float, Index, Select, String, desc, false, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import LargeBinary
@@ -1437,6 +1437,24 @@ class Picture(LibraryScoped, table=True):
                 query = query.where(
                     or_(cls.stack_id.is_(None), cls.stack_position == 0)
                 )
+                # SQLite reads a page in order from a partial leader index only
+                # when the query says `deleted = 0` as the index does; the
+                # filter's `deleted IS 0` does not count. Only an unfiltered grid
+                # gains: when a filter leaves out many pictures, filling a page
+                # walks most of the index and can be slower than sorting.
+                # A request's other parameters (`fields`, `grid_lite`) also
+                # arrive in `search`; the loop above filters on columns only.
+                narrowing = predicate_filter.model_copy(
+                    update={"include_deleted": True}
+                ).predicates(stack_scope)
+                if not (
+                    include_deleted
+                    or any(hasattr(cls, name) for name in search)
+                    or narrowing
+                    or comfyui_models_filter
+                    or comfyui_loras_filter
+                ):
+                    query = query.where(cls.deleted == false())
             else:
                 query = query.where(cls.stack_leader_filter(leader_scope))
         for clause in cls.comfyui_filter_clauses(

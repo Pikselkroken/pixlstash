@@ -46,6 +46,7 @@ from sqlalchemy.orm.exc import DetachedInstanceError
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture, PictureStack
+from pixlstash.db_models.picture import SortMechanism
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
@@ -251,6 +252,50 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
         plan = _explain(vault, str(statement), ())
         assert any("ix_face_character_features" in line for line in plan), (
             f"character-features rollup is not using its partial index; plan was {plan}"
+        )
+
+
+@pytest.mark.parametrize(
+    "filters, in_order",
+    [
+        ({"format": []}, True),
+        ({"hidden_tags_filter": ["hidden"]}, False),
+        ({"tags_filter": ["rare"]}, False),
+        ({"import_source_folder": "/home/me/in"}, False),
+        ({"comfyui_models_filter": ["rare.safetensors"]}, False),
+    ],
+)
+def test_only_an_unfiltered_smart_score_page_walks_its_stack_leader_index(
+    tmp_path, filters, in_order
+):
+    """The whole library reads ``ix_picture_grid_leaders_smart_score`` in order.
+
+    SQLite uses a partial index only when the query's WHERE implies the index's
+    WHERE term by term, and ``deleted IS 0`` does not imply the index's
+    ``deleted = 0``. Smart score has no other grid index, so without this one
+    every kept picture is sorted for each page. A filtered page must not walk it:
+    when the filter leaves out many pictures, that reads most of the index.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=12, with_faces=False, done=10)
+        sort = SortMechanism(SortMechanism.Keys.SMART_SCORE)
+
+        def page(session: Session):
+            return Picture.find(
+                session, sort_mech=sort, stack_leaders_only=True, limit=201, **filters
+            )
+
+        with _StatementRecorder(
+            vault.db._engine, "order by picture.smart_score"
+        ) as rec:
+            vault.db.run_immediate_read_task(page)
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        walked = any("ix_picture_grid_leaders_smart_score" in line for line in plan)
+        # The page's own sort, not the one a filter's subquery may need.
+        is_sorted = any("FOR ORDER BY" in line.upper() for line in plan)
+        assert (walked, is_sorted) == (in_order, not in_order), (
+            f"Smart score page with {filters} has the wrong plan: {plan}"
         )
 
 

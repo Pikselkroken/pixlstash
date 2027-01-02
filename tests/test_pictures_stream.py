@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
@@ -785,6 +786,35 @@ def test_descending_and_shared_only_read_as_a_declared_bool(shared_server, monke
     for value in ("false", "0"):
         listed = ours(client.get(f"/pictures?fields=grid&shared_only={value}"))
         assert sorted(listed) == sorted(high_to_low), value
+
+
+def test_the_apps_unfiltered_grid_request_reads_smart_score_in_order(shared_server):
+    """The parameters the app always sends (``fields``, ``grid_lite``) are not
+    filters, so its whole-library page walks the Smart score leader index."""
+    client, server = shared_server
+    _seed_pictures(server, total=4)
+    engine = server.vault.db._engine
+    pages = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        if "ORDER BY picture.smart_score" in " ".join(statement.split()):
+            pages.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        resp = client.get(
+            "/pictures/stream?fields=grid&grid_lite=true&stack_leaders_only=true"
+            "&sort=SMART_SCORE&descending=true&offset=0&batch_limit=2"
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+    assert resp.status_code == 200, resp.text
+    assert len(pages) == 1
+    with engine.connect() as connection:
+        plan = connection.exec_driver_sql(
+            f"EXPLAIN QUERY PLAN {pages[0][0]}", pages[0][1]
+        ).fetchall()
+    assert any("ix_picture_grid_leaders_smart_score" in row[3] for row in plan), plan
 
 
 def test_listing_routes_read_offset_and_limit_as_the_route_types_them():
