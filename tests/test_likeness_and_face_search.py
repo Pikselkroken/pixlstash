@@ -17,6 +17,7 @@ from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
 from pixlstash.db_models.tag import Tag
+from pixlstash.event_types import EventType
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
 from pixlstash.routes import _helpers as search_helpers
 from pixlstash.routes._helpers import (
@@ -2475,7 +2476,19 @@ def test_source_face_likeness_assigns_within_one_pack(tmp_path):
             return target.id, bob.id, carol.id
 
         target, bob, carol = vault.db.run_task(seed)
-        SourceFaceLikenessTask(vault.db, [target]).run()
+        # The Inbox and people counts are read again on these events, so they
+        # go out for the run that names faces and not for the one after it.
+        events = []
+        vault.add_event_listener(lambda event, _data: events.append(event))
+        for expected in (
+            [EventType.CHANGED_CHARACTERS, EventType.CHANGED_FACES],
+            [],
+        ):
+            events.clear()
+            task = SourceFaceLikenessTask(vault.db, [target])
+            task.run()
+            vault._on_task_completed(task, None)
+            assert events == expected
         named = vault.db.run_immediate_read_task(
             lambda session: session.exec(
                 select(Face.face_index, Face.character_id).where(
