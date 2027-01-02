@@ -200,7 +200,7 @@ def card_input_modes(
             addressed.
     """
     detected = detect_workflow_io(graph)
-    labels = _picture_input_labels(graph, detected.picture_inputs)
+    labels = picture_input_labels(graph, detected.picture_inputs)
     nodes_by_address: dict[tuple[str, str], list[str]] = {}
     class_of: dict[str, str] = {}
     for node_id, class_type in zip(
@@ -246,7 +246,7 @@ def card_input_modes(
     ]
 
 
-def _picture_input_labels(graph: dict, picture_nodes) -> dict[str, str]:
+def picture_input_labels(graph: dict, picture_nodes) -> dict[str, str]:
     """A slot label per picture input, telling apart what the topology cannot.
 
     :func:`topology_node_labels` refines a node by its neighbours' labels and

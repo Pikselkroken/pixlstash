@@ -353,6 +353,17 @@ def shelf_uuid(hub) -> str:
     return row["uuid"]
 
 
+def is_this_shelf(hub, shelf) -> bool:
+    """Whether *shelf*, the id a graph names beside a shelf row, is this one's.
+
+    Only reads, so it can be asked inside a hub transaction, which the write
+    in :func:`shelf_uuid` would commit half done. Where no id was made yet, no
+    graph can hold it.
+    """
+    row = hub.fetchone("SELECT uuid FROM shelf_identity WHERE id = 1")
+    return row is not None and shelf == row["uuid"]
+
+
 def fetch_distinct_base_models(hub) -> list[str]:
     """Return every base model string recorded on a model row, once each.
 

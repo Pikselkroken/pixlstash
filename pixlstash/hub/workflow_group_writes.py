@@ -18,7 +18,7 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub import workflow_origin, workflow_versions
@@ -30,6 +30,7 @@ from pixlstash.hub.workflow_origin import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import workflow_bindings
 from pixlstash.services.trash_undo import insert_rows, snapshot_rows
+from pixlstash.services.workflow_addresses import Follow, followed
 from pixlstash.services.workflow_identity import model_fix_kind
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX, stamp_workflow_id
 
@@ -440,6 +441,120 @@ def replace_group_picture_inputs(
         )
 
 
+def move_addresses(
+    conn: sqlite3.Connection,
+    workflow_id: str,
+    follow: Follow,
+    follow_picture: Follow,
+) -> None:
+    """Take what is saved for *workflow_id* along to the graph just stored.
+
+    The four things kept by address: a default (a parameter's or a model's; a
+    LoRA's and a stage's row name no node and stay), a parameter's name, a pin
+    (*follow*), and the setup of a picture input in every library
+    (*follow_picture*). On the caller's transaction, so they move with the
+    version or not at all.
+    """
+    for table, moved_by in (
+        ("workflow_group_default", follow),
+        ("workflow_group_parameter_name", follow),
+        ("workflow_group_picture_input", follow_picture),
+    ):
+        by_library: dict[Optional[str], dict[str, dict]] = {}
+        for row in snapshot_rows(conn, table, "workflow_id", workflow_id):
+            kept = by_library.setdefault(row.get("library_uuid"), {})
+            kept[row["address"]] = row
+        conn.execute(f"DELETE FROM {table} WHERE workflow_id = ?", (workflow_id,))
+        for kept in by_library.values():
+            insert_rows(
+                conn,
+                table,
+                [
+                    {**row, "address": address}
+                    for address, row in followed(kept, moved_by).items()
+                ],
+            )
+    row = conn.execute(
+        "SELECT pins FROM workflow_group_pins WHERE workflow_id = ?", (workflow_id,)
+    ).fetchone()
+    if row is None:
+        return
+    try:
+        pins = json.loads(row[0])
+    except (TypeError, ValueError) as exc:
+        logger.warning(
+            "The pins of workflow %s will not parse, so they do not move with "
+            "its graph: %s",
+            workflow_id,
+            exc,
+        )
+        return
+    if not isinstance(pins, list):
+        logger.warning(
+            "The pins of workflow %s parsed as %s rather than a list, so they do "
+            "not move with its graph.",
+            workflow_id,
+            type(pins).__name__,
+        )
+        return
+    moved = []
+    for pin in pins:
+        if isinstance(pin, list) and len(pin) == 2:
+            # The pair an older build stored (`workflow_card_reads.group_pins`).
+            pin = f"{pin[0]}/{pin[1]}"
+        address = follow(pin) if isinstance(pin, str) else pin
+        if address is not None and address not in moved:
+            moved.append(address)
+    if moved != pins:
+        conn.execute(
+            "UPDATE workflow_group_pins SET pins = ? WHERE workflow_id = ?",
+            (json.dumps(moved), workflow_id),
+        )
+
+
+def carry_to_copy(
+    conn: sqlite3.Connection,
+    workflow_id: str,
+    copy_id: str,
+    at_version: tuple[Follow, Follow],
+    into_copy: tuple[Follow, Follow],
+    settled: Callable[[str, str], Optional[str]],
+    *,
+    pictures: bool,
+) -> None:
+    """Give the copy *copy_id* what is saved by address for *workflow_id*.
+
+    The four things :func:`move_addresses` takes along, each follow a pair as
+    it takes them: *at_version* to the version the copy is made from, and
+    *into_copy* from there to the copy's own graph. *settled* answers, for a
+    default's ``(address, value)``, the value the copy keeps, or ``None`` for
+    none. *pictures* is whether the setup of the picture inputs goes too. On
+    the caller's transaction.
+    """
+    tables = [
+        "workflow_group_default",
+        "workflow_group_parameter_name",
+        "workflow_group_pins",
+    ]
+    if pictures:
+        tables.append("workflow_group_picture_input")
+    for table in tables:
+        rows = snapshot_rows(conn, table, "workflow_id", workflow_id)
+        insert_rows(conn, table, [{**row, "workflow_id": copy_id} for row in rows])
+    move_addresses(conn, copy_id, *at_version)
+    values = {
+        row["address"]: settled(row["address"], row["value"])
+        for row in snapshot_rows(conn, "workflow_group_default", "workflow_id", copy_id)
+    }
+    write_saved_defaults(
+        conn,
+        copy_id,
+        [address for address, value in values.items() if value is None],
+        [(address, value) for address, value in values.items() if value is not None],
+    )
+    move_addresses(conn, copy_id, *into_copy)
+
+
 def create_manual_workflow(
     hub: HubDatabase,
     name: str,
@@ -449,6 +564,7 @@ def create_manual_workflow(
     from_name: Optional[str] = None,
     api_document: Optional[dict] = None,
     record: Optional[tuple[str, str, Optional[int], Optional[str]]] = None,
+    also: Optional[Callable[[sqlite3.Connection, str], None]] = None,
 ) -> str:
     """Store *document* as a new manual workflow called *name*; return its id.
 
@@ -470,6 +586,8 @@ def create_manual_workflow(
             ``workflow_origin`` row that says where it came from, written in
             the same transaction: a row stored without it would be stored
             again by the next hand-over.
+        also: What else to write with the row, given the connection and the
+            new id, in the same transaction.
 
     An editor-format *document* is stored tagged with the new id
     (``extra.pixlstash_workflow_id``), replacing any tag it came with, so a
@@ -520,6 +638,8 @@ def create_manual_workflow(
                 remote_modified,
                 content_hash,
             )
+        if also is not None:
+            also(conn, workflow_id)
     logger.info("Stored manual workflow %s (%s) from %s.", workflow_id, name, origin)
     return workflow_id
 

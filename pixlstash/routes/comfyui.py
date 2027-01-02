@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
@@ -37,6 +38,7 @@ from pixlstash.hub.workflow_card_reads import (
 )
 from pixlstash.hub.workflow_group_writes import (
     create_manual_workflow,
+    move_addresses,
     set_group_attributes,
     set_manual_api_document,
 )
@@ -110,6 +112,7 @@ from pixlstash.services.workflow_events import announce_changed_workflows
 from pixlstash.services.workflow_declared_parameters import seed_declared_parameters
 from pixlstash.services.workflow_inbox import workflow_user_dir
 from pixlstash.services.trash_undo import snapshot_rows
+from pixlstash.services.workflow_card_service import addresses_between
 from pixlstash.services.workflow_hash import (
     WorkflowGraphError,
     normalized_filename,
@@ -385,6 +388,7 @@ def store_manual_workflow(
     from_name: str | None = None,
     api_document: dict | None = None,
     record: tuple[str, str, int | None, str | None] | None = None,
+    also: Callable[[sqlite3.Connection, str], None] | None = None,
 ) -> str:
     """Store *workflow* as a new manual workflow called *name*; return its id.
 
@@ -417,6 +421,7 @@ def store_manual_workflow(
         from_name=from_name,
         api_document=api_document,
         record=record,
+        also=also,
     )
 
 
@@ -461,7 +466,9 @@ def store_over_workflow(
     its newest. A manual workflow already has its document as version 1. An
     automatic one holds no document, so the first overwrite stores *original*,
     the graph read off its pictures, as version 1 beside the edit as version 2.
-    Name, notes, defaults, pins and pictures stay where they are.
+    Name, notes and pictures stay where they are. Defaults, parameter names,
+    pins and picture inputs are kept by address, which names a node by its
+    wiring, so they move with the graph (``move_addresses``).
 
     *expected_version* is the version the edit was made on, checked inside the
     write transaction: a version made in between (another tab's
@@ -514,8 +521,12 @@ def store_over_workflow(
             source=source,
             first=None if manual else original,
         )
+        # Read before *also*, which may drop the version before; applied after
+        # it, since the rows it writes are addressed on the graph before.
+        moves = addresses_between(hub, workflow_id, version - 1, version)
         if also is not None:
             also(conn, version)
+        move_addresses(conn, workflow_id, *moves)
         return version
 
 

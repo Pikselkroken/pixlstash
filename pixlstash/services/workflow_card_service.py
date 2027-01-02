@@ -74,7 +74,12 @@ from pixlstash.services.model_shelf_service import (
     models_for_digest,
     recipe_asset_index,
     base_model_family,
-    shelf_uuid,
+    is_this_shelf,
+)
+from pixlstash.services.workflow_addresses import (
+    Follow,
+    follow_addresses,
+    followed,
 )
 from pixlstash.services.workflow_hash import (
     SHA256_FIELD_RE,
@@ -1232,7 +1237,7 @@ def with_stock_loaders(hub: HubDatabase, graph: Optional[dict]) -> Optional[dict
     # back in by (`_shelf_digest`, `_shelf_checkpoint`): read as a file with
     # no copy, a loader ComfyUI lacks the file for would stay stock and fail.
     def file_of_row(row: str, shelf) -> Optional[str]:
-        if not row.isdigit() or not shelf or shelf != shelf_uuid(hub):
+        if not row.isdigit() or not is_this_shelf(hub, shelf):
             return None
         found = hub.fetchone(
             "SELECT m.filename FROM model m WHERE m.id = ? AND EXISTS ("
@@ -1655,8 +1660,9 @@ def workflow_defaults(
     a picture is of, which only a recipe or the owner's own edit says;
     a stage the base topology has is on unless most instances ran without it.
     The owner's edits (``workflow_group_default``) replace what they name and
-    say so (``EDITED``). Counted per distinct instance, as ``card_defaults``
-    counts, and with its tie-break.
+    say so (``EDITED``), addressed on the graph read (:func:`addresses_at`).
+    Counted per distinct instance, as ``card_defaults`` counts, and with its
+    tie-break.
     """
     library_uuid = getattr(vault, "library_uuid", None)
     manual = workflow_id.startswith(MANUAL_PREFIX)
@@ -1835,7 +1841,8 @@ def workflow_defaults(
             for _widget, filename in pairs
         }
     )
-    overrides = workflow_group_defaults(hub, workflow_id)
+    follow = addresses_at(hub, workflow_id, version)[0]
+    overrides = followed(workflow_group_defaults(hub, workflow_id), follow)
     recipe = DefaultRecipe(
         workflow_id=workflow_id,
         base_topology=workflow.base_topology,
@@ -1908,7 +1915,7 @@ def workflow_defaults(
     # the size above the sampler in one workflow and below it in the next.
     addresses = sorted(set(values) | set(value_overrides), key=_address_order)
     labels = _labels(addresses)
-    parameter_names = workflow_group_parameter_names(hub, workflow_id)
+    parameter_names = followed(workflow_group_parameter_names(hub, workflow_id), follow)
     for address in addresses:
         if address in value_overrides:
             recipe.values.append(
@@ -2086,6 +2093,39 @@ def converted_manual_document(
             attempt + 1,
         )
     return with_converted_graph(document, graph), version, []
+
+
+def addresses_between(
+    hub: HubDatabase, workflow_id: str, was: int, now: int
+) -> tuple[Follow, Follow]:
+    """How what is saved for *workflow_id* at version *was* reads at *now*.
+
+    ``(parameters, picture inputs)``, each
+    :func:`~pixlstash.services.workflow_addresses.follow_addresses` between
+    the two graphs, read as a run reads them.
+    """
+    before, after = (
+        with_stock_loaders(
+            hub,
+            api_graph(workflow_versions.document_of(hub, workflow_id, version) or {}),
+        )
+        for version in (was, now)
+    )
+    return (
+        follow_addresses(before, after),
+        follow_addresses(before, after, pictures=True),
+    )
+
+
+def addresses_at(
+    hub: HubDatabase, workflow_id: str, version: Optional[int]
+) -> tuple[Follow, Follow]:
+    """:func:`addresses_between` the version *workflow_id* is at, whose
+    addresses its rows carry, and *version*: for a read of an earlier one."""
+    current = version and workflow_versions.current_version(hub, workflow_id)
+    if not current or version == current:
+        return follow_addresses(None, None), follow_addresses(None, None)
+    return addresses_between(hub, workflow_id, current, version)
 
 
 def _saved_graph(
