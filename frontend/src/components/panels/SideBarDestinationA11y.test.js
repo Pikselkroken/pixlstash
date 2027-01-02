@@ -97,6 +97,7 @@ globalThis.IntersectionObserver = class {
 
 import { isReadOnly, sessionContext } from "../../utils/apiClient";
 import { useFilterStore } from "../../stores/useFilterStore";
+import { useMovesStore } from "../../stores/useMovesStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import SideBar from "./SideBar.vue";
@@ -292,6 +293,27 @@ describe("aria-current names the destination you are in", () => {
     await wrapper.vm.$nextTick();
 
     expect(destination(wrapper, "Duplicates").attributes("aria-current")).toBe(
+      "page",
+    );
+    expect(
+      destination(wrapper, "All media").attributes("aria-current"),
+    ).toBeUndefined();
+
+    wrapper.unmount();
+  });
+
+  it("marks Moves and nothing else on the moves route", async () => {
+    const moves = useMovesStore();
+    const selection = useSelectionStore();
+    const wrapper = await mountSidebar();
+    // The row shows only while a move waits. The selection stays on All media.
+    moves.unambiguous = [{ id: 1 }];
+    selection.selectedCharacter = ALL_ID;
+    selection.selectedCharacterIds = [];
+    route.name = "moves";
+    await wrapper.vm.$nextTick();
+
+    expect(destination(wrapper, "Moves").attributes("aria-current")).toBe(
       "page",
     );
     expect(

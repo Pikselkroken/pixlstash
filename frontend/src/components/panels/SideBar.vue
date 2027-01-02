@@ -2892,8 +2892,8 @@ function isCountSelected(id) {
 
 /**
  * Whether a selection-driven row may render as active at all. The Duplicates
- * view, the model shelf and "About your library" are addressed by ROUTE, not
- * by the selection system, so while any of them is open
+ * view, Moves, the model shelf and "About your library" are addressed by ROUTE,
+ * not by the selection system, so while any of them is open
  * the underlying selection (kept so back-navigation restores it) must yield
  * the highlight - otherwise the sidebar shows two active destinations. A live
  * folder filter suppresses the same rows for the same reason, so the guards
@@ -2906,6 +2906,7 @@ const selectionOwnsHighlight = computed(
     !isDuplicatesView.value &&
     !isModelsView.value &&
     !isInsightsView.value &&
+    !isMovesView.value &&
     !isWorkflowsView.value,
 );
 

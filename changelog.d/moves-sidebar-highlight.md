@@ -1,0 +1,1 @@
+- Fixed: on the Moves page the sidebar highlighted All media as well as Moves.
