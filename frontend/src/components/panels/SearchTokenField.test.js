@@ -152,6 +152,14 @@ describe("SearchTokenField", () => {
     );
   });
 
+  it("quotes a quoted phrase once", async () => {
+    await mountField();
+    await type('"red apple"');
+    expect(optionTexts()[0]).toContain(
+      "Search descriptions and text for “red apple”",
+    );
+  });
+
   it("says what the count counts, one picture as one, and what ⇧Tab adds", async () => {
     await mountField();
     await type("pud");
