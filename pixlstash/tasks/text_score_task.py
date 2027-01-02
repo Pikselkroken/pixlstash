@@ -2,7 +2,6 @@
 
 import time
 
-from sqlalchemy import func
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -117,22 +116,3 @@ class TextScoreTask(BaseTask):
         )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(stmt.limit(limit)).all()
-
-    @staticmethod
-    def count_missing_text_score(
-        session: Session, suppressed_ids: set[int] | None = None
-    ) -> int:
-        """Return the number of pictures still missing text_score, leaving out
-        *suppressed_ids*."""
-        stmt = (
-            select(func.count())
-            .select_from(Picture)
-            .where(Picture.text_score.is_(None))
-            .where(Picture.deleted.is_(False))
-            .where(Picture.file_path.is_not(None))
-        )
-        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
-        result = session.exec(stmt).one()
-        if isinstance(result, (tuple, list)):
-            return result[0]
-        return result or 0

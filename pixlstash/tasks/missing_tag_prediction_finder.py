@@ -1,7 +1,7 @@
 import time
 from typing import Callable
 
-from sqlalchemy import and_
+from sqlalchemy import and_, func
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
@@ -138,20 +138,32 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
         )
 
     @staticmethod
-    def _fetch_missing_predictions(
-        session: Session, limit: int, suppressed_ids: set[int] | None = None
-    ) -> list:
+    def candidate_filter() -> tuple:
+        """Pictures with real tags but no prediction rows: tagged before
+        predictions were written inline, or by a different engine then."""
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
         )
-        has_real_tag = Picture.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel))
-        no_prediction = ~Picture.tag_predictions.any()
-        stmt = select(Picture).where(
-            has_real_tag,
-            no_prediction,
+        return (
+            Picture.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel)),
+            ~Picture.tag_predictions.any(),
             Picture.deleted.is_(False),
             Picture.file_path.is_not(None),
         )
+
+    @staticmethod
+    def count_missing_predictions(session: Session) -> int:
+        return session.exec(
+            select(func.count())
+            .select_from(Picture)
+            .where(*MissingTagPredictionFinder.candidate_filter())
+        ).one()
+
+    @staticmethod
+    def _fetch_missing_predictions(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
+        stmt = select(Picture).where(*MissingTagPredictionFinder.candidate_filter())
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(load_only(Picture.id, Picture.file_path))

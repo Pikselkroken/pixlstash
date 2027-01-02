@@ -46,7 +46,6 @@ from pixlstash.tasks.missing_tag_prediction_finder import (  # noqa: E402
 from pixlstash.tasks.tag_prediction_backfill_task import (  # noqa: E402
     TagPredictionBackfillTask,
 )
-from pixlstash.vault import Vault  # noqa: E402
 
 
 def _parse_args() -> argparse.Namespace:
@@ -84,8 +83,8 @@ def main() -> None:
 
     vault_db = VaultDatabase(str(args.db_path))
     try:
-        remaining = int(
-            vault_db.run_immediate_read_task(Vault._count_missing_tag_predictions) or 0
+        remaining = vault_db.run_immediate_read_task(
+            MissingTagPredictionFinder.count_missing_predictions
         )
         print(f"Pictures with tags but no predictions: {remaining}")
         if args.dry_run or remaining == 0:

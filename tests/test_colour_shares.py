@@ -571,16 +571,18 @@ def test_the_frontend_draws_the_same_swatches_in_the_same_order():
 
 
 def test_the_tasks_tab_counts_what_is_left(server, pictures):
-    count = server.vault._count_missing_colour_shares
-    held = server.vault.db.unprocessable_images.active_suppressed_ids()
-    left = server.vault.db.run_immediate_read_task(count, held)
+    def count():
+        progress = server.vault._build_worker_progress_snapshot()
+        return progress[TaskType.COLOUR_SHARES.value]["remaining"]
+
+    left = count()
     # The three thumbnails waiting to be read; "null" has no thumbnail yet.
     assert left >= 3
     ColourSharesTask(
         server.vault.db,
         [Picture(id=pictures["todo_red"], file_path="colour/red.webp")],
     )._run_task()
-    assert server.vault.db.run_immediate_read_task(count, held) == left - 1
+    assert count() == left - 1
 
 
 def test_a_smart_set_keeps_a_colour_rule_and_refuses_a_bad_one():

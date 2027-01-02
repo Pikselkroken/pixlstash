@@ -31,6 +31,18 @@ _SENTINEL_RANGE_END = TAG_PENDING_SENTINEL[:-1] + chr(ord(TAG_PENDING_SENTINEL[-
 
 logger = get_logger(__name__)
 
+
+def pending_tag_picture_ids():
+    """A ``SELECT`` of the ids of the pictures that still wait for tags.
+
+    For ``Picture.id.in_(...)``: SQLite reads it once from the index, where
+    ``Picture.tags.any(...)`` reads every tag of every picture.
+    """
+    return select(Tag.picture_id).where(
+        Tag.tag >= TAG_PENDING_SENTINEL, Tag.tag < _SENTINEL_RANGE_END
+    )
+
+
 # How long a failed task (most likely a tagger that cannot load) pauses the
 # work of its tagger, so the load is not tried again on every planner sweep.
 RETRY_AFTER_FAILURE_S = 600.0
@@ -260,9 +272,7 @@ class MissingTagFinder(BaseTaskFinder):
                 sentinels.append(TAG_PENDING_SENTINEL)
             return sentinels
 
-        pending = select(Tag.picture_id).where(
-            Tag.tag >= TAG_PENDING_SENTINEL, Tag.tag < _SENTINEL_RANGE_END
-        )
+        pending = pending_tag_picture_ids()
         if paused:
             pending = pending.where(Tag.tag.not_in(waits_for(paused)))
         for index, (name, picture_ids) in enumerate((deferred or {}).items()):

@@ -293,19 +293,25 @@ class QualityTask(BaseTask):
         ).all()
 
     @staticmethod
+    def missing_quality_filter() -> tuple:
+        """The pictures still without a quality score, as WHERE terms."""
+        scored = select(Quality.id).where(
+            Quality.picture_id == Picture.id, Quality.sharpness.is_not(None)
+        )
+        return (
+            ~scored.exists(),
+            Picture.deleted.is_(False),
+            Picture.file_path.is_not(None),
+        )
+
+    @staticmethod
     def count_missing_quality(
         session: Session, suppressed_ids: set[int] | None = None
     ) -> int:
         stmt = (
             select(func.count())
             .select_from(Picture)
-            .outerjoin(
-                Quality,
-                Quality.picture_id == Picture.id,
-            )
-            .where(Quality.sharpness.is_(None))
-            .where(Picture.deleted.is_(False))
-            .where(Picture.file_path.is_not(None))
+            .where(*QualityTask.missing_quality_filter())
         )
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
