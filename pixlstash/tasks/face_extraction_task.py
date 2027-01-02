@@ -57,6 +57,9 @@ CROP_EXPAND_SCALE = 1.25
 # time; subsequent tasks only pay for activation memory during a forward pass.
 INSIGHTFACE_INFERENCE_SCRATCH_MB = 150
 
+# The two models BatchedFaceRunner runs; FaceAnalysis keeps no others resident.
+INSIGHTFACE_MODULES = ["detection", "recognition"]
+
 
 class FaceExtractionTask(BaseTask):
     """Task that extracts and persists face/hand detections for a picture batch.
@@ -408,6 +411,7 @@ class FaceExtractionTask(BaseTask):
                     app = FaceAnalysis(
                         name=model_pack,
                         root=root,
+                        allowed_modules=INSIGHTFACE_MODULES,
                         providers=["CPUExecutionProvider"],
                     )
                     app.prepare(ctx_id=-1, det_thresh=0.25, det_size=(256, 256))
@@ -457,7 +461,7 @@ class FaceExtractionTask(BaseTask):
                 for p in ort.get_available_providers()
                 if p != "OpenVINOExecutionProvider"
             ],
-            # Bounds each of the five ORT sessions' arenas so the pack can stay
+            # Bounds each of the two ORT sessions' arenas so the pack can stay
             # resident for a pass. The ladder hands it to CUDA only.
             cuda_options=engine.vram_budget.ort_cuda_provider_options(
                 ORT_ARENA_SHARE["insightface_session"]
@@ -480,6 +484,7 @@ class FaceExtractionTask(BaseTask):
         app = FaceAnalysis(
             name=model_pack,
             root=root,
+            allowed_modules=INSIGHTFACE_MODULES,
             providers=providers,
             provider_options=provider_options,
         )

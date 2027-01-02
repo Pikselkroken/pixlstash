@@ -20,12 +20,11 @@ logger = get_logger(__name__)
 # caps may sum past 1.0 as long as the arenas that actually fill do not.
 # Starting points, to be re-measured (plan §9.1) before moving any of these.
 # WD14 at 448 px is the one that balloons. ``FaceAnalysis`` hands one dict to
-# all five InsightFace sessions, so the share is sized for the largest:
+# both InsightFace sessions, so the share is sized for the larger:
 # recognition (w600k_r50, 112 px) measured ~650 MB at 16 faces and ~1.0 GB
 # at 32 (kSameAsRequested, HEURISTIC); detection at 256 px, batch 1, is
-# ~70-90 MB and the landmark/attribute sessions are smaller still. The
-# PixlStash tagger (~20 %) and CLIP allocate through torch, not ORT, and take
-# what these leave.
+# ~70-90 MB. The PixlStash tagger (~20 %) and CLIP allocate through torch,
+# not ORT, and take what these leave.
 ORT_ARENA_SHARE = {
     "wd14": 0.40,
     # None: uncapped. InsightFace was capped at 0.15 for one evening and it

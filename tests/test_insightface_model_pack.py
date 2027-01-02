@@ -114,11 +114,14 @@ def test_get_or_init_passes_model_pack_name(pack, cpu_spillover):
     # The root is passed explicitly rather than left to FaceAnalysis's own
     # `~/.insightface` default, which is what makes it relocatable at all.
     assert kwargs.get("root") == model_utils.insightface_root()
+    # Only the models face extraction runs: buffalo_l's landmark and
+    # gender/age models are left out of memory.
+    assert kwargs.get("allowed_modules") == ["detection", "recognition"]
     _reset_face_globals()
 
 
 def test_get_or_init_bounds_every_cuda_session_by_the_budget():
-    """Five ORT sessions, one options dict each: the CUDA one carries the
+    """Two ORT sessions, one options dict each: the CUDA one carries the
     budget-derived arena cap so the pack can stay resident for a pass."""
     from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 
