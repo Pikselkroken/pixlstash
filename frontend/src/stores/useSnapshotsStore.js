@@ -75,17 +75,21 @@ export const useSnapshotsStore = defineStore("snapshots", () => {
   }
 
   async function renameSnapshot(id, label) {
+    const findRow = () => snapshots.value.findIndex((c) => c.id === id);
     // Optimistic update.
-    const idx = snapshots.value.findIndex((c) => c.id === id);
+    const idx = findRow();
     const prev = idx >= 0 ? snapshots.value[idx].label : undefined;
     if (idx >= 0) snapshots.value[idx] = { ...snapshots.value[idx], label };
     try {
       const updated = await snapshotsApi.renameSnapshot(id, label);
-      if (idx >= 0) snapshots.value[idx] = updated;
+      // The list can be re-read, prepended to or filtered while the request is out.
+      const row = findRow();
+      if (row >= 0) snapshots.value[row] = updated;
       return updated;
     } catch (err) {
       // Roll back optimistic update.
-      if (idx >= 0) snapshots.value[idx] = { ...snapshots.value[idx], label: prev };
+      const row = findRow();
+      if (row >= 0) snapshots.value[row] = { ...snapshots.value[row], label: prev };
       throw err;
     }
   }
