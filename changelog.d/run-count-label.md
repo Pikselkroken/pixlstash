@@ -1,0 +1,1 @@
+- Fixed: the Run button in the Run window now shows the new number as soon as you change Count, instead of the number from before.

@@ -6357,6 +6357,13 @@ async function runPreflight() {
   }
 }
 
+// The button's number and the limit on one request both come from the count:
+// the last answer is about the count it was asked with. A count the form itself
+// refuses is not asked about.
+watch(count, (now) => {
+  if (Number.isInteger(now) && now >= 1 && now <= MAX_COUNT) void runPreflight();
+});
+
 // A model just downloaded may be one the last answer says is missing or left
 // out, as the Workflow tab asks again for its rows. Not while a run is being
 // submitted: that run asks for itself.

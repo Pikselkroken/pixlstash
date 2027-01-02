@@ -325,6 +325,25 @@ describe("Open in Workflows", () => {
   });
 });
 
+it("names on its button how many pictures the changed count makes", async () => {
+  // The last answer was for a count of 1, so the button said "Run 1" and three
+  // pictures were made.
+  preflightWorkflowRun.mockImplementation(async (body) => ({
+    ok: true,
+    runs: body.count,
+    groups: [],
+  }));
+  const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+  const runButton = () =>
+    wrapper.findAll("button").find((b) => /^Run \d+$/.test(b.text()));
+  expect(runButton().text()).toBe("Run 1");
+  await wrapper
+    .findComponent('[aria-label="How many to make"]')
+    .vm.$emit("update:modelValue", 3);
+  await flushPromises();
+  expect(runButton().text()).toBe("Run 3");
+});
+
 describe("the prompt box", () => {
   it("opens on a caller's prompt, editable, over the picture's re-read", async () => {
     // The Recipes tab passes the prompt its row shows: the re-read may have
