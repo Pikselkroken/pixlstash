@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from passlib.hash import bcrypt
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import update
 from sqlmodel import Session, select
 from starlette.routing import compile_path
 from starlette.websockets import WebSocketState
@@ -2827,9 +2828,26 @@ class AuthService:
                 raise HTTPException(
                     status_code=404, detail="User not found when updating"
                 )
-            db_user.password_hash = hashed_password
-            session.add(db_user)
+            # The checks above read the row before two slow bcrypt calls. A
+            # change that overlaps this one may have been stored since; the
+            # password this one was checked against is then no longer the
+            # current one, so it is refused like a wrong password. The
+            # comparison is part of the UPDATE, because the hub runs this in
+            # the caller's thread and a read takes no lock: two requests could
+            # both pass a comparison made before the write.
+            stored = session.exec(
+                update(User)
+                .where(User.id == user_id, User.password_hash == user.password_hash)
+                .values(password_hash=hashed_password)
+            ).rowcount
             session.commit()
+            if not stored:
+                self._logger.warning(
+                    "Refused a password change for user %s: the password was set "
+                    "again while this change was being checked.",
+                    user_id,
+                )
+                raise HTTPException(status_code=401, detail="Invalid password")
             session.refresh(db_user)
             return db_user
 

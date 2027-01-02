@@ -1165,6 +1165,73 @@ def test_two_claims_at_once_have_one_winner(server, monkeypatch):
     assert _stored_credentials(server)[0] == ("first" if first_won else "rival")
 
 
+@pytest.mark.parametrize(
+    "claimed, first",
+    [
+        pytest.param(True, "change", id="two-changes"),
+        pytest.param(False, "change", id="two-first-passwords"),
+        pytest.param(False, "sign-in", id="first-sign-in"),
+    ],
+)
+def test_of_two_overlapping_password_changes_only_the_first_counts(
+    server, monkeypatch, claimed, first
+):
+    """A change checked against a replaced password is refused, not stored.
+
+    The first request runs when the second is about to write. The second has
+    then passed every check that comes before its write, so only a condition
+    in the write itself can still refuse it.
+    """
+    if claimed:
+        with TestClient(server.api) as client:
+            _claim_owner(client)
+    owner = server.auth.get_user()
+    assert bool(owner.password_hash) is claimed
+    monkeypatch.setattr(server.auth, "get_user_for_request", lambda request: owner)
+
+    def _change(password):
+        server.auth.change_password(
+            _fake_request("127.0.0.1"),
+            SimpleNamespace(
+                current_password="testpassword" if claimed else None,
+                new_password=password,
+            ),
+        )
+
+    first_ran = []
+    signed_in = {}
+
+    def _run_the_first(_conn, _cursor, statement, *_rest):
+        if first_ran or not statement.startswith("UPDATE user "):
+            return
+        first_ran.append(True)
+        if first == "change":
+            _change("example-first-pw")
+        else:
+            answer = _login(
+                server, monkeypatch, "127.0.0.1", "testuser", "example-first-pw"
+            )
+            assert answer.status_code == 200, answer.text
+        signed_in.update(server.auth.active_session_ids)
+
+    engine = server.hub_engine.engine
+    event.listen(engine, "before_cursor_execute", _run_the_first)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            _change("example-second-pw")
+    finally:
+        event.remove(engine, "before_cursor_execute", _run_the_first)
+
+    assert first_ran
+    assert refused.value.status_code == 401
+    username, password_hash = _stored_credentials(server)
+    assert auth_module.bcrypt.verify("example-first-pw", password_hash)
+    assert server.auth.password_hash == password_hash
+    assert username == ("testuser" if claimed or first == "sign-in" else None)
+    # The refused change ends no session of the first request.
+    assert server.auth.active_session_ids == signed_in
+
+
 def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
     """A 422 names the field that failed, never the values the caller sent.
 
