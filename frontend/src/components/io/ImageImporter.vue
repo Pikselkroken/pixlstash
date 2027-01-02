@@ -309,6 +309,16 @@ async function unreadablePositions(batch, signal, deadlineMs) {
 
 async function startImport(files, options = {}) {
   if (!files || !files.length) return;
+  // A caption only tags the picture or video of its own name in the same
+  // import. Sent alone it stages nothing, and the server's "No staged files
+  // to import" read as a failed import after the upload.
+  if (files.every((file) => isSupportedCaptionFile(file))) {
+    noticeStore.warning(
+      "A caption file needs the picture or video of the same name. Import them together.",
+      { key: "import-captions-only" },
+    );
+    return;
+  }
   if (importActive.value) {
     // Recover from a stale terminal state left by the previous run.
     if (TERMINAL_IMPORT_PHASES.has(importPhase.value)) {
