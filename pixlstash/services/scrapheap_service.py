@@ -107,6 +107,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import cache
+from itertools import chain
 from typing import Callable, Optional
 
 from sqlalchemy import and_, delete, or_, update
@@ -151,6 +152,7 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -178,6 +180,10 @@ REDUCTION_GRACE_DAYS: int = 1
 # page sized exactly to the caller's limit could yield fewer due ids than the
 # old full-table scan did.
 _DUE_SCAN_PAGE: int = 500
+
+# Ledger rows read and written at a time. A purge holds one group in memory, so
+# a larger group costs memory and saves only a few statements.
+_LEDGER_GROUP: int = 200
 
 # ``auto_purge_exempt_reason`` values. A picture can be frozen by both; the
 # reference-folder protection is the stronger, permanent one and wins.
@@ -899,12 +905,41 @@ def existing_picture_ids_in_session(
     return {int(pid) for pid in rows if pid is not None}
 
 
+def _ledger_rows_by_path(
+    session: Session, path_shas: list[str]
+) -> dict[str, tuple[int, bool]]:
+    """Return ``(id, file_removed)`` of the ledger row of each path that has one.
+
+    The paths go into one statement, so callers pass one group at a time. No
+    constraint makes a path unique in the ledger; the oldest row counts.
+    """
+    rows: dict[str, tuple[int, bool]] = {}
+    for path_sha, row_id, file_removed in session.exec(
+        select(DeletedFileLog.path_sha, DeletedFileLog.id, DeletedFileLog.file_removed)
+        .where(DeletedFileLog.path_sha.in_(path_shas))
+        .order_by(DeletedFileLog.path_sha, DeletedFileLog.id)
+    ):
+        rows.setdefault(path_sha, (row_id, file_removed))
+    return rows
+
+
+def _set_file_removed(session: Session, row_ids: set[int], file_removed: bool) -> None:
+    """Set the flag of the ledger rows *row_ids*, one group of them."""
+    if row_ids:
+        session.exec(
+            update(DeletedFileLog)
+            .where(DeletedFileLog.id.in_(row_ids))
+            .values(file_removed=file_removed)
+        )
+
+
 def purge_rows_in_session(
     session: Session, picture_ids: list[int], log_records: list[dict]
 ) -> tuple[int, set[str], set[int], set[str]]:
     """Write the permanent-deletion ledger and delete the picture rows.
 
     Logged and deleted in the same transaction so the two can never diverge.
+    *log_records* is emptied once its records are in the ledger.
 
     **The ``deleted`` predicate is re-evaluated HERE, in the same session that
     issues the DELETE, and it is the load-bearing safety property of this
@@ -952,9 +987,10 @@ def purge_rows_in_session(
     """
     if not picture_ids:
         return 0, set(), set(), set()
-    requested = {int(pid) for pid in picture_ids if pid is not None}
-    purgeable = still_scrapheaped_ids_in_session(session, list(requested))
-    skipped_ids = requested - purgeable
+    purgeable = still_scrapheaped_ids_in_session(session, picture_ids)
+    skipped_ids = {
+        int(pid) for pid in picture_ids if pid is not None and int(pid) not in purgeable
+    }
     if skipped_ids:
         logger.warning(
             "Delete-forever: SKIPPING %d picture id(s) that left the scrapheap "
@@ -994,45 +1030,60 @@ def purge_rows_in_session(
         )
     kept_path_shas = {DeletedFileLog.hash_path(path) for path in kept_paths}
     owned_path_shas: set[str] = set()
-    for record in log_records:
-        record_id = record.get("picture_id")
-        if record_id is not None and int(record_id) not in purgeable:
-            # Its picture is no longer being destroyed, so asserting a permanent
-            # deletion for its path would be a lie that restore acts on.
-            continue
-        path_sha = record.get("path_sha")
-        if not path_sha:
-            continue
-        already_logged = session.exec(
-            select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
-        ).first()
-        new_file_removed = (
-            record.get("file_removed", True) and path_sha not in kept_path_shas
+    # Only one group of ledger rows is in memory at a time.
+    for group in chunked(log_records, _LEDGER_GROUP):
+        logged = _ledger_rows_by_path(
+            session,
+            [record["path_sha"] for record in group if record.get("path_sha")],
         )
-        if already_logged is None:
-            session.add(
-                DeletedFileLog(
-                    path_sha=path_sha,
-                    pixel_sha=record.get("pixel_sha"),
-                    deleted_at=now,
-                    file_removed=new_file_removed,
-                )
+        new_rows: dict[str, dict] = {}
+        raised_ids: set[int] = set()
+        for record in group:
+            record_id = record.get("picture_id")
+            if record_id is not None and int(record_id) not in purgeable:
+                # Its picture is no longer being destroyed, so asserting a permanent
+                # deletion for its path would be a lie that restore acts on.
+                continue
+            path_sha = record.get("path_sha")
+            if not path_sha:
+                continue
+            already_logged = logged.get(path_sha)
+            new_file_removed = (
+                record.get("file_removed", True) and path_sha not in kept_path_shas
             )
-            owned_path_shas.add(path_sha)
-        elif new_file_removed and not already_logged.file_removed:
-            # A path first logged file_removed=False (protected file kept on
-            # disk) is now being genuinely hard-deleted. Upgrade the stale flag
-            # to True so the ledger stays truthful rather than leaving a False
-            # row that only restore's missing-file net would catch. Only ever
-            # raise False -> True; never downgrade a genuine permanent deletion
-            # back to "kept".
-            already_logged.file_removed = True
-            session.add(already_logged)
-            owned_path_shas.add(path_sha)
-        # else: the row was ALREADY file_removed=True before this call - it
-        # records some earlier purge's permanently destroyed content, not ours.
-        # Deliberately NOT owned, so a failed removal here can never reach back
-        # and downgrade it.
+            if already_logged is None:
+                new_row = new_rows.setdefault(
+                    path_sha,
+                    {
+                        "path_sha": path_sha,
+                        "pixel_sha": record.get("pixel_sha"),
+                        "deleted_at": now,
+                        "file_removed": new_file_removed,
+                    },
+                )
+                # A second picture of the same path only raises False -> True.
+                new_row["file_removed"] = new_row["file_removed"] or new_file_removed
+                owned_path_shas.add(path_sha)
+            elif new_file_removed and not already_logged[1]:
+                # A path first logged file_removed=False (protected file kept on
+                # disk) is now being genuinely hard-deleted. Upgrade the stale flag
+                # to True so the ledger stays truthful rather than leaving a False
+                # row that only restore's missing-file net would catch. Only ever
+                # raise False -> True; never downgrade a genuine permanent deletion
+                # back to "kept".
+                raised_ids.add(already_logged[0])
+                owned_path_shas.add(path_sha)
+            # else: the row was ALREADY file_removed=True before this call - it
+            # records some earlier purge's permanently destroyed content, not ours.
+            # Deliberately NOT owned, so a failed removal here can never reach back
+            # and downgrade it.
+        _set_file_removed(session, raised_ids, True)
+        if new_rows:
+            # One batch. With session.add the ORM reads every new key back, and on
+            # SQLite it then sends one INSERT per row.
+            session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
+    # All of them are handled, so free them before the DELETE needs memory.
+    log_records.clear()
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
     # two statements in this same session.
@@ -1058,11 +1109,10 @@ def purge_rows_in_session(
     session.exec(
         delete(Picture).where(Picture.id.in_(purge_scope), Picture.deleted.is_(True))
     )
-    # The DELETE is authoritative, not the re-check above. Read the removed set
+    # The DELETE is authoritative, not the re-check above. Read the spared rows
     # back BEFORE committing: a row its predicate spared must keep its file and
     # must not be ledgered, which needs identity, not a rowcount.
-    removed_ids = purgeable - existing_picture_ids_in_session(session, purgeable_ids)
-    spared_by_the_delete = purgeable - removed_ids
+    spared_by_the_delete = existing_picture_ids_in_session(session, purgeable_ids)
     if spared_by_the_delete:
         # Only reachable if something committed between the SELECT and the
         # DELETE in this same session, which the single DB worker thread makes
@@ -1081,9 +1131,9 @@ def purge_rows_in_session(
             len(purgeable_ids),
             sorted(spared_by_the_delete),
         )
-        return 0, set(), requested, set()
+        return 0, set(), purgeable | skipped_ids, set()
     session.commit()
-    return len(removed_ids), owned_path_shas, skipped_ids, kept_paths
+    return len(purgeable), owned_path_shas, skipped_ids, kept_paths
 
 
 def locked_scrapheap_picture_ids_in_session(session: Session, picture_ids) -> set[int]:
@@ -1423,16 +1473,27 @@ def other_spellings_in_session(
     a candidate: whether the two are one file is the disk's answer, asked by
     :func:`remove_picture_files` off the writer thread.
     """
-    targets: dict[str, list[str]] = {}
-    for _, path, _, _ in plan.removal_targets:
-        targets.setdefault(_match_key(path.replace("\\", "/")), []).append(path)
+    # A dict, because the table of a set can be up to five times as large.
+    targets = dict.fromkeys(
+        _match_key(path.replace("\\", "/")) for _, path, _, _ in plan.removal_targets
+    )
     if not targets:
         return {}
-    found: dict[str, list[str]] = {}
-    for stored in session.exec(
+    respelled: dict[str, list[str]] = {}
+    # This reads the whole library, so only a part of it is in memory at a time.
+    # It reads on the connection, because the ORM would take half as long again.
+    stored_paths = session.connection().execute(
         select(Picture.file_path).where(Picture.file_path.is_not(None))
-    ):
-        for path in targets.get(_match_key(stored.replace("\\", "/")), ()):
+    )
+    for stored in chain.from_iterable(stored_paths.scalars().partitions(1000)):
+        key = _match_key(stored.replace("\\", "/"))
+        if key in targets:
+            respelled.setdefault(key, []).append(stored)
+    if not respelled:
+        return {}
+    found: dict[str, list[str]] = {}
+    for _, path, _, _ in plan.removal_targets:
+        for stored in respelled.get(_match_key(path.replace("\\", "/")), ()):
             if stored != path:
                 found.setdefault(path, []).append(stored)
     return found
@@ -1491,6 +1552,8 @@ def plan_and_purge_in_session(
     plan = build_purge_plan(
         rows, no_delete_folder_ids, locked_ids, include_protected, retention_guard
     )
+    # The plan has all that is needed from here on, so free the rows.
+    del rows
     # Before the DELETE: the prompt, the hashes and the paths live on the rows
     # that are about to stop existing.
     candidates = collect_ghost_candidates_in_session(session, plan.picture_ids)
@@ -2232,25 +2295,25 @@ def mark_files_kept_in_session(
     if not path_shas:
         return 0
     corrected = 0
-    for path_sha in path_shas:
-        if path_sha not in owned_path_shas:
-            # Not written by this purge: it records an earlier permanent
-            # deletion of some other content that happened to share this path.
-            logger.warning(
-                "Delete-forever: NOT downgrading permanent-deletion ledger row "
-                "%s - it predates this purge, so it describes content this call "
-                "did not destroy and must keep asserting file_removed=True",
-                path_sha,
-            )
-            continue
-        row = session.exec(
-            select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
-        ).first()
-        if row is None or not row.file_removed:
-            continue
-        row.file_removed = False
-        session.add(row)
-        corrected += 1
+    for group in chunked(path_shas, _LEDGER_GROUP):
+        logged = _ledger_rows_by_path(session, group)
+        kept_ids: set[int] = set()
+        for path_sha in group:
+            if path_sha not in owned_path_shas:
+                # Not written by this purge: it records an earlier permanent
+                # deletion of some other content that happened to share this path.
+                logger.warning(
+                    "Delete-forever: NOT downgrading permanent-deletion ledger row "
+                    "%s - it predates this purge, so it describes content this call "
+                    "did not destroy and must keep asserting file_removed=True",
+                    path_sha,
+                )
+                continue
+            row_id, file_removed = logged.get(path_sha, (None, False))
+            if file_removed:
+                kept_ids.add(row_id)
+        _set_file_removed(session, kept_ids, False)
+        corrected += len(kept_ids)
     session.commit()
     if corrected:
         logger.error(

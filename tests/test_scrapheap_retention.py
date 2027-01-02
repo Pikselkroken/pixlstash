@@ -12,6 +12,7 @@ purge that ever runs is the one a test drives explicitly.
 
 import contextlib
 import errno
+import gc
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import tracemalloc
 import zipfile
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -27,7 +29,7 @@ import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
 from sqlmodel import Session, delete, select
-from sqlalchemy import event
+from sqlalchemy import event, insert
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import (
@@ -2365,6 +2367,472 @@ def test_failed_removal_downgrades_a_row_this_purge_raised_from_false(
         "this purge raised the row to True, so it owns the claim and must "
         "retract it when the removal fails"
     )
+
+
+@pytest.mark.parametrize("unplugged", [False, True])
+def test_delete_forever_reads_and_writes_the_ledger_in_groups(
+    server, tmp_path, unplugged
+):
+    """The statements of one purge do not grow with its pictures, neither where
+    the files are gone nor where their drive is unplugged and every ledger row
+    is corrected."""
+    client = _client(server)
+    folder = tmp_path / "drive"
+    if not unplugged:
+        folder.mkdir()
+        (folder / "still-here.txt").write_text("the drive is there")
+
+    def _insert_folder(session: Session):
+        row = ReferenceFolder(
+            folder=str(folder), allow_delete_file=True, status="active"
+        )
+        session.add(row)
+        session.commit()
+        return row.id
+
+    folder_id = server.vault.db.run_task(_insert_folder)
+
+    def _purge(count):
+        paths = [str(folder / f"{count}-{n}.png") for n in range(count)]
+
+        def _insert(session: Session):
+            session.add_all(
+                Picture(
+                    file_path=path,
+                    reference_folder_id=folder_id,
+                    format="PNG",
+                    deleted=True,
+                    deleted_at=datetime.now(timezone.utc),
+                )
+                for path in paths
+            )
+            session.commit()
+
+        server.vault.db.run_task(_insert)
+        token = _confirm_token(client)
+        statements = []
+
+        def _record(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement)
+
+        engine = server.vault.db._engine
+        event.listen(engine, "before_cursor_execute", _record)
+        try:
+            body = _delete_forever(client, False, confirm_token=token)
+        finally:
+            event.remove(engine, "before_cursor_execute", _record)
+        assert body["deleted_count"] == count, body
+        flags = [_ledger_flags_for(server, path) for path in paths]
+        assert flags == [[not unplugged]] * count
+        return len(statements)
+
+    few, many = _purge(20), _purge(200)
+    assert many - few < 20, f"{few} statements for 20 pictures, {many} for 200"
+
+
+def test_the_ledger_lookup_uses_the_path_index_after_analyze(server):
+    """Nothing in the app runs ``ANALYZE``, but a user can. With its figures
+    SQLite must not read the whole ledger for each group of paths."""
+
+    def _plan(session: Session):
+        session.add_all(
+            DeletedFileLog(
+                path_sha=f"{n:064x}",
+                deleted_at=datetime.now(timezone.utc),
+                file_removed=True,
+            )
+            for n in range(1000)
+        )
+        session.flush()
+        seen = []
+
+        def _record(_conn, _cursor, statement, params, _context, _many):
+            seen.append((statement, params))
+
+        connection = session.connection()
+        connection.exec_driver_sql("ANALYZE")
+        event.listen(connection, "before_cursor_execute", _record)
+        try:
+            found = scrapheap_service._ledger_rows_by_path(
+                session, [f"{n:064x}" for n in range(scrapheap_service._LEDGER_GROUP)]
+            )
+        finally:
+            event.remove(connection, "before_cursor_execute", _record)
+        ((statement, params),) = seen
+        plan = connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", params)
+        details = [row[3] for row in plan]
+        session.rollback()
+        return len(found), details
+
+    found, details = server.vault.db.run_task(_plan)
+    assert found == scrapheap_service._LEDGER_GROUP
+    assert details[0].startswith("SEARCH deleted_file_log USING"), details
+    assert "path_sha" in details[0], details
+
+
+def test_purge_rows_writes_raises_or_keeps_the_ledger_row_of_each_path(server):
+    """A new path gets one row, an earlier "file kept" row is raised, and an
+    earlier permanent deletion stays as it is. The purge names more paths than
+    one SQLite statement can bind."""
+    earlier = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    # (path, pixel_sha, file_removed) of each record, in the order of the purge.
+    asked = [
+        ("raised.png", "pixel-raised", True),
+        ("kept.png", "pixel-kept", False),
+        ("twice.png", "pixel-first", False),
+        ("twice.png", "pixel-second", True),
+        ("stays.png", "pixel-stays", True),
+        ("stays.png", "pixel-later", False),
+        ("Case.png", "pixel-upper", True),
+        ("case.png", None, True),
+        ("apart.png", "pixel-near", False),
+        ("settled.png", "pixel-near", True),
+        *((f"many-{n}.png", f"pixel-{n}", True) for n in range(1000)),
+        ("apart.png", "pixel-far", True),
+        ("settled.png", "pixel-far", False),
+        ("gone-before.png", "pixel-now", True),
+        ("raised-last.png", "pixel-raised-last", True),
+    ]
+    logged_before = [
+        ("raised.png", "old", False),
+        # Nothing makes a path unique, and the first row is the one that counts.
+        ("raised.png", "old-duplicate", False),
+        ("gone-before.png", "old", True),
+        ("raised-last.png", "old", False),
+    ]
+
+    def _insert(session: Session):
+        session.add_all(
+            DeletedFileLog(
+                path_sha=DeletedFileLog.hash_path(path),
+                pixel_sha=pixel_sha,
+                deleted_at=earlier,
+                file_removed=file_removed,
+            )
+            for path, pixel_sha, file_removed in logged_before
+        )
+        pictures = [
+            Picture(
+                file_path=path,
+                pixel_sha=pixel_sha,
+                format="PNG",
+                deleted=True,
+                deleted_at=earlier,
+            )
+            for path, pixel_sha, _ in [*asked, (None, "pixel-pathless", True)]
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [picture.id for picture in pictures]
+
+    ids = server.vault.db.run_task(_insert)
+    records = [
+        {
+            "picture_id": picture_id,
+            "path_sha": DeletedFileLog.hash_path(path),
+            "pixel_sha": pixel_sha,
+            "file_removed": file_removed,
+        }
+        for picture_id, (path, pixel_sha, file_removed) in zip(ids, asked)
+    ]
+    records.append(
+        {"picture_id": ids[-1], "path_sha": None, "pixel_sha": "pixel-pathless"}
+    )
+
+    started = datetime.now(timezone.utc)
+    with sqlite_variable_limit(server):
+        deleted_count, owned, skipped, kept = server.vault.db.run_task(
+            scrapheap_service.purge_rows_in_session, ids, records
+        )
+
+    assert (deleted_count, skipped, kept) == (len(ids), set(), set())
+    rows = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(DeletedFileLog).order_by(DeletedFileLog.id)
+        ).all()
+    )
+    expected = [
+        ("raised.png", "old", True),
+        ("raised.png", "old-duplicate", False),
+        ("gone-before.png", "old", True),
+        ("raised-last.png", "old", True),
+        ("kept.png", "pixel-kept", False),
+        ("twice.png", "pixel-first", True),
+        ("stays.png", "pixel-stays", True),
+        ("Case.png", "pixel-upper", True),
+        ("case.png", None, True),
+        ("apart.png", "pixel-near", True),
+        ("settled.png", "pixel-near", True),
+        *((f"many-{n}.png", f"pixel-{n}", True) for n in range(1000)),
+    ]
+    assert [(row.path_sha, row.pixel_sha, row.file_removed) for row in rows] == [
+        (DeletedFileLog.hash_path(path), pixel_sha, file_removed)
+        for path, pixel_sha, file_removed in expected
+    ]
+    assert {row.deleted_at for row in rows[:4]} == {earlier}
+    assert all(row.deleted_at >= started for row in rows[4:])
+    assert owned == {
+        DeletedFileLog.hash_path(path)
+        for path, _, _ in asked
+        if path != "gone-before.png"
+    }
+
+
+def test_correcting_the_ledger_changes_the_first_row_of_each_owned_path(server):
+    """A removal that failed sets the row that counts to "file kept", once for
+    each path, and no row of an earlier purge. The call names more paths than
+    one SQLite statement can bind."""
+    many = [f"many-{n}.png" for n in range(1000)]
+    # (path, file_removed) of the ledger, oldest first.
+    logged = [
+        ("duplicate.png", True),
+        ("duplicate.png", True),
+        ("earlier-purge.png", True),
+        ("kept-already.png", False),
+        *((path, True) for path in many),
+        ("last.png", True),
+        ("not-asked.png", True),
+    ]
+    asked = [
+        "duplicate.png",
+        "earlier-purge.png",
+        "kept-already.png",
+        "no-row.png",
+        "duplicate.png",
+        *many,
+        "last.png",
+        "duplicate.png",
+    ]
+    owned = {
+        DeletedFileLog.hash_path(path)
+        for path, _ in [*logged, ("no-row.png", True)]
+        if path != "earlier-purge.png"
+    }
+
+    def _insert(session: Session):
+        session.add_all(
+            DeletedFileLog(
+                path_sha=DeletedFileLog.hash_path(path),
+                deleted_at=datetime.now(timezone.utc),
+                file_removed=file_removed,
+            )
+            for path, file_removed in logged
+        )
+        session.commit()
+
+    server.vault.db.run_task(_insert)
+    path_shas = [DeletedFileLog.hash_path(path) for path in asked]
+    with sqlite_variable_limit(server):
+        corrected, again = (
+            server.vault.db.run_task(
+                scrapheap_service.mark_files_kept_in_session, path_shas, owned
+            )
+            for _ in range(2)
+        )
+
+    assert (corrected, again) == (len(many) + 2, 0)
+    flags = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(DeletedFileLog.file_removed).order_by(DeletedFileLog.id)
+        ).all()
+    )
+    assert flags == [False, True, True, False, *[False] * len(many), False, True]
+
+
+def _heap_peak(session: Session, work, *args):
+    """Run *work* and return its result with the top of the Python heap in MiB."""
+    tracemalloc.start()
+    try:
+        result = work(session, *args)
+        return result, tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("logged_before", [False, True])
+def test_a_purge_holds_the_ledger_rows_of_one_group_at_a_time(server, logged_before):
+    """The memory for the ledger does not grow with the pictures, neither for
+    new rows, nor for rows to raise, nor for rows to correct afterwards."""
+    count = 2000
+    now = datetime.now(timezone.utc)
+    path_shas = [DeletedFileLog.hash_path(f"{n}.png") for n in range(count)]
+
+    def _insert(session: Session):
+        pictures = [
+            Picture(file_path=f"{n}.png", format="PNG", deleted=True, deleted_at=now)
+            for n in range(count)
+        ]
+        session.add_all(pictures)
+        if logged_before:
+            session.add_all(
+                DeletedFileLog(path_sha=path_sha, deleted_at=now, file_removed=False)
+                for path_sha in path_shas
+            )
+        session.commit()
+        return [picture.id for picture in pictures]
+
+    ids = server.vault.db.run_task(_insert)
+    records = [
+        {"picture_id": picture_id, "path_sha": path_sha}
+        for picture_id, path_sha in zip(ids, path_shas)
+    ]
+    inserted = []
+
+    def _record(_conn, _cursor, statement, params, _context, many):
+        if statement.startswith("INSERT INTO deleted_file_log"):
+            inserted.append(len(params) if many else 1)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        (deleted_count, owned, _, _), purge_mib = server.vault.db.run_task(
+            _heap_peak, scrapheap_service.purge_rows_in_session, ids, records
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+    corrected, correction_mib = server.vault.db.run_task(
+        _heap_peak, scrapheap_service.mark_files_kept_in_session, path_shas, owned
+    )
+
+    assert (deleted_count, owned, corrected) == (count, set(path_shas), count)
+    assert sum(inserted) == (0 if logged_before else count)
+    assert max(inserted, default=0) <= count / 2
+    assert purge_mib < 2, "one object for each row is over 4 MiB"
+    assert correction_mib < 1, "one object for each row is over 4 MiB"
+
+
+def test_a_purge_reads_pictures_in_parts(server, monkeypatch):
+    """A purge reads the paths of all pictures that remain, and the workflow data
+    of all pictures that it deletes. Neither is in memory as a whole. The rows
+    that the plan is made from are freed before anything is deleted, and the
+    records for the ledger as soon as they are written. The ids and the paths of
+    the deleted pictures are held fewer times, and a hash that many share is held
+    once."""
+    count = 20000
+    paths = [f"{'folder/' * 20}{n}.png" for n in range(count)]
+
+    def _insert(session: Session):
+        session.execute(
+            insert(Picture),
+            [
+                {
+                    "file_path": path,
+                    "format": "PNG",
+                    "deleted": True,
+                    "workflow_instance_hash": f"instance {n}" if n < 2 else None,
+                    "workflow_structural_hash": "the same workflow",
+                }
+                for n, path in enumerate(paths)
+            ],
+        )
+        session.commit()
+        return session.exec(select(Picture.id).order_by(Picture.id)).all()
+
+    ids = server.vault.db.run_task(_insert)
+    first, last = paths[0], paths[-1]
+    plan = scrapheap_service.ScrapheapPurgePlan(
+        removal_targets=[
+            (None, path, False, None)
+            for path in (first.upper(), last.upper(), paths[3000], "not-there.png")
+        ]
+    )
+
+    found, paths_mib = server.vault.db.run_task(
+        _heap_peak, scrapheap_service.other_spellings_in_session, plan
+    )
+    candidates, workflows_mib = server.vault.db.run_task(
+        _heap_peak, scrapheap_service.collect_ghost_candidates_in_session, ids
+    )
+
+    assert found == {first.upper(): [first], last.upper(): [last]}
+    assert [candidate.picture_id for candidate in candidates] == ids[:2]
+    assert candidates[0].structural_hash is candidates[1].structural_hash
+    assert paths_mib < 2, "the paths of all pictures at once are over 5 MiB"
+    assert workflows_mib < 5, "the data of all pictures at once is over 9 MiB"
+
+    purge_rows = scrapheap_service.purge_rows_in_session
+    held = []
+
+    def _purge_rows(session, picture_ids, log_records):
+        gc.collect()
+        rows = sum(
+            type(one) is scrapheap_service.ScrapheapRow for one in gc.get_objects()
+        )
+        held.extend((rows, log_records))
+        return purge_rows(session, picture_ids, log_records)
+
+    def _stop(_session, picture_ids):
+        raise RuntimeError(f"{len(picture_ids)} pictures to delete")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(scrapheap_service, "purge_rows_in_session", _purge_rows)
+        patched.setattr(scrapheap_service, "clear_links_to_source_pictures", _stop)
+        with pytest.raises(RuntimeError, match="^20000 pictures to delete$"):
+            scrapheap_service.purge_scrapheap_pictures(server.vault, None, False)
+    assert held[0] == 0, "the rows that the plan was made from are still there"
+    assert len(held[1]) == 0, "the records are still there after they were written"
+
+    outcome, ids_mib = server.vault.db.run_task(_heap_peak, purge_rows, ids, [])
+    plan.removal_targets = [(None, path, False, None) for path in paths]
+    found, targets_mib = server.vault.db.run_task(
+        _heap_peak, scrapheap_service.other_spellings_in_session, plan
+    )
+
+    assert (outcome, found) == ((count, set(), set(), set()), {})
+    assert ids_mib < 8, "with a second set of all the ids it is over 9 MiB"
+    assert targets_mib < 5, "with a list for each path it is over 5 MiB"
+
+
+def test_a_purge_that_fails_half_way_leaves_pictures_and_ledger_as_they_were(
+    server, tmp_path, monkeypatch
+):
+    """An error after the ledger is written takes the new row and the raised row
+    back with the pictures."""
+    client = _client(server)
+    ids, paths = zip(
+        *(
+            _make_reference_picture(
+                server, str(tmp_path / name), f"{name}.png", allow_delete=True
+            )
+            for name in ("fresh", "kept-before")
+        )
+    )
+    for pic_id in ids:
+        assert client.delete(f"/pictures/{pic_id}").status_code == 200
+
+    def _seed(session: Session):
+        session.add(
+            DeletedFileLog(
+                path_sha=DeletedFileLog.hash_path(paths[1]),
+                deleted_at=datetime.now(timezone.utc),
+                file_removed=False,
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+    seen = []
+
+    def _fail(session, _picture_ids):
+        seen.extend(
+            session.exec(
+                select(DeletedFileLog.file_removed).order_by(DeletedFileLog.id)
+            ).all()
+        )
+        raise RuntimeError("the purge stops here")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scrapheap_service, "clear_links_to_source_pictures", _fail)
+        with pytest.raises(RuntimeError, match="the purge stops here"):
+            scrapheap_service.purge_scrapheap_pictures(server.vault, None, False)
+
+    assert seen == [True, True], "the ledger was written before the error"
+    assert [_ledger_flags_for(server, path) for path in paths] == [[], [False]]
+    assert all(_get_picture(server, pic_id).deleted for pic_id in ids)
+    assert all(os.path.isfile(path) for path in paths)
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert [_ledger_flags_for(server, path) for path in paths] == [[True], [True]]
 
 
 def test_unreachable_location_corrects_the_ledger_to_file_kept(server, tmp_path):
