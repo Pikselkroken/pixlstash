@@ -1,5 +1,6 @@
 import time
 
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture
@@ -113,8 +114,14 @@ class MissingFilePurgeFinder(BaseTaskFinder):
         # A picture already in the Scrapheap is left to its retention: the sweep
         # moves a vanished picture there, and deleting it on the next pass
         # would undo the point of keeping it.
-        query = select(Picture).where(
-            Picture.id > cursor_id, Picture.deleted.is_(False)
+        #
+        # Only the columns the purge task reads; it gets the rows detached.
+        # A pass reads every picture, and the full row carries the embedding
+        # and likeness blobs.
+        query = (
+            select(Picture)
+            .where(Picture.id > cursor_id, Picture.deleted.is_(False))
+            .options(load_only(Picture.id, Picture.file_path))
         )
         if skip_root_owned:
             # Left to the library-root scan; see ``is_ready``.

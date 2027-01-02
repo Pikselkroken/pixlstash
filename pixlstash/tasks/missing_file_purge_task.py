@@ -50,7 +50,7 @@ class MissingFilePurgeTask(BaseTask):
         Args:
             database: The application database instance.
             pictures: Sequence of picture rows returned by the finder (must
-                expose ``id``, ``file_path``, and ``pixel_sha`` attributes).
+                expose ``id`` and ``file_path`` attributes).
             revoke_removed: ``Vault.revoke_share_links``, called the moment
                 pictures are moved to the Scrapheap. A share link does not
                 follow a picture into the Scrapheap, and the file is gone.
