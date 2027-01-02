@@ -260,6 +260,9 @@ export const useNoticeStore = defineStore("notice", () => {
       entry.handle = null;
       entry.startedAt = 0;
       entry.remaining = notice.timeout;
+      // Its card is gone, and no mouseleave or focusout follows a removed
+      // element. A pause kept here would never end once the card came back.
+      entry.paused = false;
       timers.set(notice.id, entry);
       notice.running = false;
     }
@@ -398,6 +401,14 @@ export const useNoticeStore = defineStore("notice", () => {
         startedAt: 0,
         paused: wasPaused,
       });
+      // "Errors outrank" holds for a waiting card that has become an error too.
+      if (safeLevel === "error" && !isVisible(existing.id)) {
+        const idx = notices.value.indexOf(existing);
+        notices.value.splice(idx, 1);
+        if (!insertErrorIntoVisibleWindow(existing)) {
+          notices.value.splice(idx, 0, existing);
+        }
+      }
       reconcileTimers();
       return existing.id;
     }

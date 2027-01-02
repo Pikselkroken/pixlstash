@@ -57,6 +57,23 @@ describe("useInboxStore counts", () => {
     await store.refreshCount();
     expect(store.counts).toEqual({ "14d": 5 });
   });
+
+  it("keeps the later read's count when an earlier read answers last", async () => {
+    const { apiClient } = await import("../utils/apiClient");
+    const answers = [];
+    apiClient.get.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const store = useInboxStore();
+    const first = store.refreshCount();
+    const second = store.refreshCount();
+    answers[1]({ data: { count: 12 } });
+    await second;
+    expect(store.count).toBe(12);
+    answers[0]({ data: { count: 3 } });
+    await first;
+    expect(store.count).toBe(12);
+  });
 });
 
 describe("useInboxStore refreshSoon", () => {

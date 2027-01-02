@@ -108,6 +108,10 @@ export const useInboxStore = defineStore("inbox", () => {
   const counts = ref({});
   let countedScope = null;
   let epoch = 0;
+  // Reads overlap while pictures arrive. `readSeq` numbers them and
+  // `shownSeq` holds, per period, the number of the read on show.
+  let readSeq = 0;
+  let shownSeq = {};
   let refreshTimer = null;
 
   const periodInfo = computed(
@@ -147,7 +151,9 @@ export const useInboxStore = defineStore("inbox", () => {
       countedScope = scope;
       epoch += 1;
       counts.value = {};
+      shownSeq = {};
     }
+    const seq = (readSeq += 1);
     const requestEpoch = epoch;
     const results = await Promise.all(
       ids.map((id) =>
@@ -162,7 +168,12 @@ export const useInboxStore = defineStore("inbox", () => {
     );
     if (requestEpoch !== epoch) return;
     const next = { ...counts.value };
-    for (const result of results) if (result) next[result[0]] = result[1];
+    for (const result of results) {
+      // A slow read must not replace what a later one already brought.
+      if (!result || seq < (shownSeq[result[0]] ?? 0)) continue;
+      next[result[0]] = result[1];
+      shownSeq[result[0]] = seq;
+    }
     counts.value = next;
   }
 
@@ -195,6 +206,7 @@ export const useInboxStore = defineStore("inbox", () => {
     epoch += 1;
     countedScope = null;
     counts.value = {};
+    shownSeq = {};
   }
 
   const unsubscribeSessionReset = onSessionReset(reset);

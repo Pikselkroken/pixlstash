@@ -99,6 +99,44 @@ describe("D2 (fixed) - coalescing preserves a hover/focus pause (§9.3)", () => 
   });
 });
 
+describe("a card that leaves the screen under the pointer (§9.2, §9.3)", () => {
+  // The removed card sends no mouseleave, so nothing calls resume() for it.
+  it("counts down again once it is back on screen", () => {
+    const store = useNoticeStore();
+    const hovered = store.info("hovered", { key: "hovered" });
+    store.info("second", { key: "second" });
+    store.info("third", { key: "third" });
+    store.pause(hovered);
+    store.error("failed", { key: "failed" });
+    expect(store.visible.map((n) => n.id)).not.toContain(hovered);
+    vi.advanceTimersByTime(60000);
+    expect(store.notices).toEqual([]);
+  });
+});
+
+describe("a waiting card that becomes an error (§5)", () => {
+  it("moves into the visible window", () => {
+    const store = useNoticeStore();
+    for (const key of ["a", "b", "c"]) store.info(key, { key });
+    store.info("Reading faces", { key: "job" });
+    expect(store.visible.map((n) => n.key)).toEqual(["a", "b", "c"]);
+    store.error("Could not read faces", { key: "job" });
+    expect(store.visible.map((n) => n.key)).toEqual(["b", "c", "job"]);
+    expect(store.pending.map((n) => n.key)).toEqual(["a"]);
+  });
+
+  it("waits its turn when only errors are on show", () => {
+    const store = useNoticeStore();
+    for (const key of ["a", "b", "c"]) store.error(key, { key });
+    store.info("waiting", { key: "waiting" });
+    store.info("Reading faces", { key: "job" });
+    store.error("Could not read faces", { key: "job" });
+    expect(store.notices.map((n) => n.key)).toEqual([
+      "a", "b", "c", "waiting", "job",
+    ]);
+  });
+});
+
 describe("D3 (fixed) - a demoted notice's timer is stopped (§9.2)", () => {
   // The bug: the timer reconcile only ever STARTED timers for the currently
   // visible window; it never stopped the timer of a notice just pushed out of
