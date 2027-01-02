@@ -22,14 +22,15 @@ is awkward there:
 
 | File | Platform | Size | Notes |
 |------|----------|------|-------|
-| `pixlstash-server-*-windows-x64.exe` | Windows | ~9 MB | Needs Python 3.11+; installs into a managed virtualenv. Digitally signed |
+| `pixlstash-server-*-windows-x64.exe` | Windows | ~9 MB | Needs Python 3.11 to 3.14; installs into a managed virtualenv. Digitally signed |
 
 On **Linux and macOS**, where that is already easy, there is no separate
 download — use whichever fits your setup:
 
 - **Docker:** `docker pull ghcr.io/pikselkroken/pixlstash` (CPU) or
   `…:X.Y.Z-gpu` (NVIDIA CUDA)
-- **PyPI:** `pip install pixlstash`, then run `pixlstash-server` and open
+- **PyPI:** needs Python 3.11 to 3.14.
+  `pip install pixlstash`, then run `pixlstash-server` and open
   <http://localhost:9537> (the default port) in a browser. The PyPI package
   is the server only: for the desktop window, use the downloads above.
 
