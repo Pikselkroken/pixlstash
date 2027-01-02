@@ -88,6 +88,10 @@ It is idempotent where it already ran. Do not optimise it away on the grounds
 that the queue does it: the queue is not the only way stacks get made.
 
 * **Tags** union onto the cover; **score** lifts to the stack's best.
+* **Heart and description** come over from a copy that leaves: the cover becomes
+  a favourite when a copy is one, and takes the first copy's description when it
+  has none. A text on the cover is never replaced. Stacking alone spreads
+  neither, because there the copy stays.
 * **Characters:** the union deliberately refuses to guess when members reference
   more than one character. Under stacking that is right, because nothing is lost.
   Here it means a character link can be **destroyed** when the only picture

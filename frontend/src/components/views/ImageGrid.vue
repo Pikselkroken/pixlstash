@@ -4836,6 +4836,14 @@ async function runKeepCoverOnly() {
     // THIS tab as well as any other and routes to `refreshStackFacets`
     // (useGridRealtimeSync's stack-facet branch). One mechanism, so the undo
     // and a second tab converge through exactly the same path.
+    //
+    // What the covers took over is not in that announcement, and this tab
+    // ignores its own metadata event, so the heart and the stars are read here.
+    if (result?.covers_gaining_metadata) {
+      void refreshStackFacets(result.cover_picture_ids, { ratings: true });
+      coversToBringIn.push(...result.cover_picture_ids);
+      if (!ghostsInGrid.value) bringInCovers();
+    }
     keepCoverOnlyOpen.value = false;
     keepCoverOnlyPreview.value = null;
     keepCoverOnlyTargetStackIds.value = [];
@@ -7539,6 +7547,11 @@ watch(
   (change) => {
     const ids = change?.ids ?? [];
     if (!ids.length) return;
+    // A read of these cards that is still under way may answer with the values
+    // from before this change, so it may no longer write them.
+    for (const id of ids) {
+      latestCardRefresh.set(getPictureId(id), ++cardRefreshSeq);
+    }
     if (lightboxOpen.value) {
       pendingLightboxGridRefresh.value = true;
       return;
@@ -7714,6 +7727,7 @@ watch(
 const {
   setScore,
   setFavourite,
+  isFavouriteBeingSaved,
   toggleFavourite,
   setGuestScore,
   handleGuestConsentAccepted,
@@ -7843,8 +7857,9 @@ function invalidateThumbnailIndex(index) {
   );
 }
 
-// The newest read started for each card. Reads of one card can finish out of
-// order (two undos in a row each re-read it), so only the latest one may write.
+// The newest read started for each card, or the undo or redo that made older
+// reads of it out of date. Reads of one card can finish out of order (two undos
+// in a row each re-read it), so only the latest one may write.
 let cardRefreshSeq = 0;
 const latestCardRefresh = new Map();
 
@@ -7872,12 +7887,13 @@ async function refreshGridImage(imageId, options = {}) {
   // The card as the read found it, to tell a local edit made during the read
   // (a star or a heart) from a value the read is meant to replace.
   const before = { ...allGridImages.value[startIdx] };
+  // A heart is drawn before it is saved, so this read can still miss it.
+  const heartUnsaved = isFavouriteBeingSaved(dId);
   const latestInfo = await fetchImageInfo(imageId, {
     smartScore: options?.smartScore === true || isSmartScoreSortActive(),
     force: options?.force === true,
   });
   if (latestCardRefresh.get(dId) !== seq) return;
-  latestCardRefresh.delete(dId);
   // Find the card again: a refetch that landed during the read rebuilt the
   // grid, so the old index may hold another picture, or this one may be gone.
   const idx = findCard();
@@ -7891,12 +7907,15 @@ async function refreshGridImage(imageId, options = {}) {
         merged[key] = current[key];
       }
     }
+    // After an undo or redo only the ratings it set come from the server.
     if (Array.isArray(options.serverRating)) {
       for (const key of ["score", "favourite"]) {
         if (key in current && !options.serverRating.includes(key)) {
           merged[key] = current[key];
         }
       }
+    } else if (heartUnsaved) {
+      merged.favourite = current.favourite;
     }
     const nextImages = allGridImages.value.slice();
     nextImages[idx] = {
@@ -7962,9 +7981,17 @@ const STACK_FACET_CHUNK = 200;
  * them the one-click undo they advertise.
  *
  * @param {Array<number|string>} pictureIds - any members of the stacks to fix.
+ * @param {Object} [options]
+ * @param {boolean} [options.ratings] - take `score` and `favourite` of the
+ *   pictures read, and leave the count alone: the server announces that itself,
+ *   after an undo too, and this read may answer later than that one. Only for
+ *   pictures this tab just changed on the server: a star given just before any
+ *   other read may not be saved yet. A star or heart given during the read
+ *   stays, and so does a heart still being saved when the read starts, and the
+ *   result of a newer card read.
  * @returns {Promise<void>}
  */
-async function refreshStackFacets(pictureIds) {
+async function refreshStackFacets(pictureIds, { ratings = false } = {}) {
   const wanted = [
     ...new Set(
       (Array.isArray(pictureIds) ? pictureIds : [])
@@ -7975,6 +8002,19 @@ async function refreshStackFacets(pictureIds) {
   if (!wanted.length) return;
 
   const countByStackId = new Map();
+  const ratingByPictureId = new Map();
+  const seq = ++cardRefreshSeq;
+  // The rows as the read found them, to tell a rating given during the read
+  // from one the read is meant to replace (as in refreshGridImage).
+  const rowsBefore = new Map(
+    (ratings ? lastFetchedGridImages.value : []).map((img) => [
+      getPictureId(img?.id),
+      img,
+    ]),
+  );
+  const unsavedHearts = new Set(
+    ratings ? wanted.filter(isFavouriteBeingSaved) : [],
+  );
   for (let i = 0; i < wanted.length; i += STACK_FACET_CHUNK) {
     const chunk = wanted.slice(i, i + STACK_FACET_CHUNK);
     let rows;
@@ -7991,6 +8031,13 @@ async function refreshStackFacets(pictureIds) {
       continue;
     }
     for (const row of Array.isArray(rows) ? rows : []) {
+      if (ratings) {
+        ratingByPictureId.set(getPictureId(row?.id), {
+          score: row?.score,
+          favourite: row?.favourite,
+        });
+        continue;
+      }
       const stackId = getPictureStackId(row);
       if (!stackId) continue;
       const count = Number(row?.stack_count ?? row?.stackCount);
@@ -7998,22 +8045,34 @@ async function refreshStackFacets(pictureIds) {
       countByStackId.set(stackId, count);
     }
   }
-  if (!countByStackId.size) return;
+  if (!countByStackId.size && !ratingByPictureId.size) return;
 
   let changed = false;
   const source = Array.isArray(lastFetchedGridImages.value)
     ? lastFetchedGridImages.value
     : [];
   const next = source.map((img) => {
-    const stackId = getPictureStackId(img);
-    if (!stackId || !countByStackId.has(stackId)) return img;
-    const count = countByStackId.get(stackId);
-    if (getStackBadgeCount(img) === count) return img;
+    const patch = {};
+    const count = countByStackId.get(getPictureStackId(img));
+    if (count !== undefined && getStackBadgeCount(img) !== count) {
+      // Both spellings. The fetched row carries `stack_count`;
+      // `collapseStackImages` writes the card's `stackCount`, which would
+      // otherwise win over the fresh value on the next rebuild.
+      patch.stack_count = count;
+      patch.stackCount = count;
+    }
+    const id = getPictureId(img?.id);
+    const outdated = latestCardRefresh.get(id) > seq;
+    const rating = (!outdated && ratingByPictureId.get(id)) || {};
+    for (const key of Object.keys(rating)) {
+      if (key === "favourite" && unsavedHearts.has(id)) continue;
+      if (rating[key] !== img[key] && img[key] === rowsBefore.get(id)?.[key]) {
+        patch[key] = rating[key];
+      }
+    }
+    if (!Object.keys(patch).length) return img;
     changed = true;
-    // Both spellings. The fetched row carries `stack_count`; `collapseStackImages`
-    // writes the card's `stackCount`, which would otherwise win over the fresh
-    // value on the next rebuild.
-    return { ...img, stack_count: count, stackCount: count };
+    return { ...img, ...patch };
   });
   // No rebuild when nothing moved: the rebuild reassigns `allGridImages`, which
   // several watchers read as "the grid changed under you".
@@ -10163,16 +10222,17 @@ watch(ghostedIdSet, (set) => {
 // Any full refetch rebuilds the grid without the scrapheaped pictures, so there
 // is nothing left to grey out. Forget the set SILENTLY - no collapse, and the
 // receipt is untouched, because undo is still on offer, it just has no tiles to
-// put back in this view any more.
+// put back in this view any more. One tile that is still here keeps the set: a
+// closed stack's copies are ghosted too and never had a tile.
 watch(allGridImages, () => {
   if (operationStore.ghostState !== GHOST_PENDING) return;
   const present = new Set(
     rawRows(allGridImages.value).map((img) => String(getPictureId(img?.id))),
   );
-  const anyGone = operationStore.ghostPictureIds.some(
-    (id) => !present.has(String(getPictureId(id))),
+  const anyLeft = operationStore.ghostPictureIds.some((id) =>
+    present.has(String(getPictureId(id))),
   );
-  if (anyGone) operationStore.dropGhosts();
+  if (!anyLeft) operationStore.dropGhosts();
 });
 
 // The store hands back the ids whose window has closed. Behind an open
@@ -10209,6 +10269,29 @@ watch(
   },
 );
 onUnmounted(() => clearTimeout(ghostCollapseTimer));
+
+// A filtered view can show a stack by one of its copies. After "Keep cover
+// only" the cover may have what the filter asks for, so it is read in through
+// the view's own listing. It waits for the copy's ghosted tile to go: with both
+// in the grid, the stack folds into one card that counts both. Behind an open
+// lightbox the tile stays past its undo window, in `collapsingPictureIds`.
+let coversToBringIn = [];
+
+const ghostsInGrid = computed(
+  () =>
+    operationStore.ghostState === GHOST_PENDING ||
+    operationStore.collapsingPictureIds.length > 0,
+);
+
+function bringInCovers() {
+  const ids = coversToBringIn;
+  coversToBringIn = [];
+  void insertGridImagesById(ids, { highlight: false });
+}
+
+watch(ghostsInGrid, (waiting) => {
+  if (!waiting) bringInCovers();
+});
 
 /** Pixel top of a grid item, in whichever layout mode is active. */
 function gridItemTopOffset(index) {

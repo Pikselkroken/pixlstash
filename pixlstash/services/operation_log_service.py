@@ -2298,6 +2298,7 @@ def apply_state_in_session(
     applied: Optional[list] = None,
     skipped: Optional[dict] = None,
     changed: Optional[set[int]] = None,
+    described: Optional[set[int]] = None,
 ) -> list[int]:
     """Write a recorded metadata state back onto its pictures.
 
@@ -2346,6 +2347,8 @@ def apply_state_in_session(
             skips, does not count; a tag, prediction, stack, file or Scrapheap
             write always does. The caller reads it to tell an undo that changed
             nothing, without reading the pictures' state again.
+        described: Optional collector of the pictures whose description this
+            restore changed. Their caption files still hold the other text.
 
     Returns:
         The picture ids actually written.
@@ -2443,7 +2446,10 @@ def apply_state_in_session(
             wrote = False
             for facet, value in (facets or {}).items():
                 if facet == FACET_DESCRIPTION:
-                    wrote |= picture.description != value
+                    if picture.description != value:
+                        wrote = True
+                        if described is not None:
+                            described.add(picture_id)
                     picture.description = value
                     session.add(picture)
                 elif facet == FACET_SCORE:
@@ -3048,8 +3054,9 @@ def _restore(
         announce them as ``removed`` / ``restored`` instead of ``updated`` -
         plus the ``stack_siblings`` and ``restacked`` ids :func:`_emit`
         announces, plus ``skipped`` (one sentence per kind of part that had
-        nothing left to write to, from :func:`_skipped_summary`) and
-        ``nothing_applied`` (something was skipped and no picture changed).
+        nothing left to write to, from :func:`_skipped_summary`),
+        ``nothing_applied`` (something was skipped and no picture changed) and
+        ``described`` (the pictures whose description changed).
 
     ``nothing_applied`` comes from what the appliers report they changed
     (``changed`` on :func:`apply_state_in_session`), so it reads no picture
@@ -3069,6 +3076,7 @@ def _restore(
     )
     skipped: dict = {}
     changed: set[int] = set()
+    described: set[int] = set()
     touched: set[int] = set()
     facets: set[str] = set()
     scrapheaped: set[int] = set()
@@ -3107,6 +3115,7 @@ def _restore(
                 applied=applied,
                 skipped=skipped,
                 changed=changed,
+                described=described,
             )
         )
         for picture_id, picture_facets in state.items():
@@ -3132,6 +3141,7 @@ def _restore(
         "restacked": sorted(restacked) if FACET_STACK in facets else [],
         "skipped": _skipped_summary(skipped),
         "nothing_applied": bool(skipped and only_picture_states and not changed),
+        "described": sorted(described),
     }
     return sorted(touched), facets, lifecycle
 
@@ -3726,6 +3736,9 @@ def _finish(
         # whether that left nothing to change, for the undo receipt.
         "skipped": list((lifecycle or {}).get("skipped") or []),
         "nothing_applied": bool((lifecycle or {}).get("nothing_applied")),
+        # For the route, which takes it out of the response and writes these
+        # pictures' caption files.
+        "described_picture_ids": list((lifecycle or {}).get("described") or []),
     }
 
 

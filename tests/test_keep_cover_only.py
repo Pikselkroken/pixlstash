@@ -43,6 +43,8 @@ from pixlstash.db_models import (
     PictureStack,
     Tag,
 )
+from pixlstash.db_models.tag import make_description_sentinel
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.services import (
@@ -71,7 +73,8 @@ def _make_stack(server, members: list[dict]) -> tuple[int, list[int]]:
     """Insert one stack. ``members[0]`` becomes the cover (position 0).
 
     Each entry may carry ``tags`` (list[str]), ``score`` (int),
-    ``size_bytes`` (int) and ``reference_folder_id``.
+    ``size_bytes`` (int), ``reference_folder_id``, ``favourite`` (bool) and
+    ``description`` (str).
     """
 
     def insert(session):
@@ -87,6 +90,8 @@ def _make_stack(server, members: list[dict]) -> tuple[int, list[int]]:
                 height=1000,
                 size_bytes=spec.get("size_bytes", 1000),
                 score=spec.get("score"),
+                favourite=spec.get("favourite", False),
+                description=spec.get("description"),
                 reference_folder_id=spec.get("reference_folder_id"),
                 stack_id=int(stack.id),
                 stack_position=position,
@@ -321,6 +326,69 @@ def test_survivor_keeps_its_stack_and_one_undo_restores_the_stack():
         assert {rows[pid][1] for pid in pics} == {stack_id}
         assert rows[cover][2] == 0
         assert _tags_of(server, cover) == {"a"}
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_the_heart_and_a_missing_description_move_to_the_cover():
+    """What only a leaving copy holds is kept, and one undo takes it back.
+
+    A cover's own text is never replaced, and a caption that is only pending is
+    not a text: it neither blocks the copy's nor is handed over.
+    """
+    temp_dir, client, server = _env()
+    try:
+        pending = make_description_sentinel()
+        empty, empty_pics = _make_stack(
+            server,
+            [
+                {"description": ""},
+                {"favourite": True, "description": pending},
+                {"description": "My note"},
+                {"description": "A later note"},
+            ],
+        )
+        waiting, waiting_pics = _make_stack(
+            server,
+            [{"description": pending, "tags": ["a"]}, {"description": "Kept"}],
+        )
+        written, written_pics = _make_stack(
+            server, [{"description": "Mine"}, {"description": "Other"}]
+        )
+        stacks = {"stack_ids": [empty, waiting, written]}
+        covers = [empty_pics[0], waiting_pics[0], written_pics[0]]
+
+        def curation(session):
+            return [
+                (pic.favourite, pic.description)
+                for pic in (session.get(Picture, pid) for pid in covers)
+            ]
+
+        before = _run(server, curation)
+        preview = client.post(PREVIEW_URL, json=stacks).json()
+        assert preview["covers_gaining_metadata"] == 2
+        emitted = _capture_events(server)
+
+        body = client.post(COLLAPSE_URL, json=stacks).json()
+        assert _run(server, curation) == [
+            (True, "My note"),
+            (False, "Kept"),
+            (False, "Mine"),
+        ]
+        assert body["covers_gaining_metadata"] == 2
+        described = [
+            data["picture_ids"]
+            for event, data in emitted
+            if event == EventType.CHANGED_DESCRIPTIONS
+        ]
+        assert described == [covers[:2]]
+        # No cover gained a tag. A tag event makes a grid with a tag filter
+        # reload, which takes the removed copies off the screen too early.
+        assert EventType.CHANGED_TAGS not in [event for event, _data in emitted]
+
+        undo = client.post(f"{API}/operations/batches/{body['batch_id']}/undo")
+        assert undo.status_code == 200, undo.text
+        assert _run(server, curation) == before
     finally:
         _teardown(temp_dir, server)
 
@@ -773,6 +841,8 @@ def test_a_union_that_did_something_keeps_its_own_unnarrowed_announcement():
         assert len(cover_events) == 2, cover_events
         assert [ev.get("fields") for ev in cover_events].count(None) == 1
         assert [ev.get("fields") for ev in cover_events].count(["stack_count"]) == 1
+        # A tag did change here, so the tag event goes out as well.
+        assert [event for event, _data in emitted].count(EventType.CHANGED_TAGS) == 1
     finally:
         _teardown(temp_dir, server)
 

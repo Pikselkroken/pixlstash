@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException, Request, Query
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case
 
@@ -47,6 +47,7 @@ from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.request_origin import require_client_batch_id
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 from pixlstash.utils.service.filter_helpers import (
     attach_picture_set_ids,
     fetch_scope_allowed_picture_ids,
@@ -351,9 +352,10 @@ class KeepCoverOnlyPreviewResponse(BaseModel):
     )
     covers_gaining_metadata: int = Field(
         description=(
-            "Eligible stacks whose cover gains tags **or** score, the union "
-            "of the two counts above, and the row the dialog shows. Not their "
-            "sum: a cover can gain both. Example: `12`."
+            "Eligible stacks whose cover gains tags, score, the heart **or** "
+            "a description it lacked from a copy that leaves, and the row the "
+            "dialog shows. Not a sum of the counts above: a cover can gain "
+            "more than one. Example: `12`."
         ),
         examples=[12],
     )
@@ -509,7 +511,8 @@ class KeepCoverOnlyResponse(BaseModel):
     )
     covers_gaining_metadata: int = Field(
         description=(
-            "Covers that gained tags or score from a copy in this run. Example: `12`."
+            "Covers that gained tags, score, the heart or a description from a "
+            "copy in this run. Example: `12`."
         ),
         examples=[12],
     )
@@ -1795,6 +1798,7 @@ def create_router(server) -> APIRouter:
     )
     def post_keep_cover_only(
         request: Request,
+        background_tasks: BackgroundTasks,
         payload: Optional[KeepCoverOnlyRequest] = Body(default=None),
     ):
         _ensure_secure_when_required(request)
@@ -1853,6 +1857,8 @@ def create_router(server) -> APIRouter:
         except keep_cover_only_service.KeepCoverOnlyPlanGrew as exc:
             logger.info("[keep-cover-only] refused: %s", exc)
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        for cover_id in result.pop("described_cover_ids"):
+            background_tasks.add_task(sync_picture_sidecar, server, cover_id)
         if recipes is not None:
             result["ghost_retention"] = server.vault.ghost_retention
         return result

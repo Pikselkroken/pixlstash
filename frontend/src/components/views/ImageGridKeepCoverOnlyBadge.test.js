@@ -17,9 +17,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { ref, computed } from "vue";
+import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
 import { useOperationStore } from "../../stores/useOperationStore.js";
+import { useWsStore } from "../../stores/useWsStore.js";
 import { getStackBadgeCount, shouldShowStackBadge } from "../../utils/stack.js";
 
 const apiGet = vi.fn();
@@ -48,6 +50,7 @@ vi.mock("../../utils/apiClient", () => {
     isReadOnly: computed(() => false),
     login: vi.fn(),
     logout: vi.fn(),
+    newOperationBatchId: () => "cli-test",
     sessionContext,
     setRequestClientId: vi.fn(),
     API_BASE_URL: "/api/v1",
@@ -123,7 +126,7 @@ function cardFor(vm, id) {
  * mounted cards carry exactly the shape the server sends, `stack_count`
  * included.
  */
-async function mountGrid() {
+async function mountGrid(ids = [COVER_ID, 200]) {
   const selectionStore = useSelectionStore();
   const sortStore = useSortStore();
   selectionStore.selectedCharacter = ALL_PICTURES_ID;
@@ -142,7 +145,7 @@ async function mountGrid() {
     props: { backendUrl: "/api/v1" },
   });
   for (let i = 0; i < 4; i += 1) await wrapper.vm.$nextTick();
-  await wrapper.vm.insertGridImagesById([COVER_ID, 200]);
+  await wrapper.vm.insertGridImagesById(ids);
   for (let i = 0; i < 4; i += 1) await wrapper.vm.$nextTick();
   return wrapper;
 }
@@ -298,6 +301,382 @@ describe("the stack badge after a collapse and after its undo", () => {
 
     wrapper.unmount();
   });
+
+  it("shows the heart and stars a cover took over, in the tab that ran it", async () => {
+    const wrapper = await mountGrid();
+    const operationStore = useOperationStore();
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBeFalsy();
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+
+    apiGet.mockClear();
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.includes("/pictures?")) {
+        const [row] = stackRow(1);
+        return Promise.resolve({
+          data: [{ ...row, score: 5, favourite: true }],
+        });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    apiPost.mockResolvedValue({
+      data: {
+        picture_ids_moved: [200],
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    await wrapper.vm.runKeepCoverOnly();
+
+    // The server's own event for this change is ignored in the acting tab.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID)).toMatchObject({
+        score: 5,
+        favourite: true,
+      }),
+    );
+    // And the removed picture on screen keeps its ghosted tile, with the undo.
+    expect(gridQueryCount()).toBe(0);
+    expect(operationStore.ghostPictureIds).toEqual([200]);
+
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["once the ghosts end", false],
+    // Their tiles stay a second longer there (#4156).
+    ["once the ghosts are gone behind an open lightbox", true],
+  ])("shows a cover that only now belongs in Favourites, %s", async (_when, lightbox) => {
+    const [cover, loose] = seededPictures();
+    // Favourites lists the stack by its first favourite, here a copy.
+    const copy = {
+      ...cover,
+      id: COPY_IDS[0],
+      stack_position: 1,
+      favourite: true,
+    };
+    let library = [copy, { ...loose, favourite: true }];
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (!u.includes("/pictures?")) return Promise.resolve({ data: [] });
+      return Promise.resolve({
+        data: library.filter((row) => u.includes(`id=${row.id}`)),
+      });
+    });
+    useFilterStore().favouriteOnlyFilter = true;
+    const wrapper = await mountGrid([copy.id, 200]);
+    const operationStore = useOperationStore();
+    expect(cardFor(wrapper.vm, COVER_ID)).toBeUndefined();
+    wrapper.vm.selectedImageIds = [copy.id];
+    await wrapper.vm.openKeepCoverOnly();
+
+    library = [{ ...cover, stack_count: 1, score: 5, favourite: true }];
+    apiGet.mockClear();
+    apiPost.mockResolvedValue({
+      data: {
+        // Only the first of them has a tile in this view.
+        picture_ids_moved: COPY_IDS,
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    vi.useFakeTimers();
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await wrapper.vm.runKeepCoverOnly();
+      // The server's announcement of the new count.
+      await wrapper.vm.refreshStackFacets([COVER_ID]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getStackBadgeCount(cardFor(wrapper.vm, copy.id))).toBe(1);
+      expect(operationStore.ghostPictureIds).toEqual(COPY_IDS);
+
+      if (lightbox) {
+        wrapper.vm.lightboxOpen = true;
+        // The window has ended. The copy's tile is still in the grid.
+        await vi.advanceTimersByTimeAsync(2600);
+        expect(operationStore.ghostPictureIds).toEqual([]);
+        expect(cardFor(wrapper.vm, COVER_ID)).toBeUndefined();
+        expect(getStackBadgeCount(cardFor(wrapper.vm, copy.id))).toBe(1);
+      }
+
+      // No receipt takes the ghosts in this test, so their window ends here.
+      await vi.advanceTimersByTimeAsync(5000);
+    } finally {
+      vi.useRealTimers();
+      warnings.mockRestore();
+    }
+
+    expect(cardFor(wrapper.vm, copy.id)).toBeUndefined();
+    expect(cardFor(wrapper.vm, COVER_ID)).toMatchObject({
+      score: 5,
+      favourite: true,
+    });
+    expect(shouldShowStackBadge(cardFor(wrapper.vm, COVER_ID))).toBe(false);
+    expect(gridQueryCount()).toBe(0);
+
+    wrapper.unmount();
+  });
+
+  it("keeps a rating given while the covers are being read again", async () => {
+    const wrapper = await mountGrid();
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+
+    let answerRead;
+    apiGet.mockImplementation((url) =>
+      String(url ?? "").includes("/pictures?")
+        ? new Promise((resolve) => {
+            answerRead = resolve;
+          })
+        : Promise.resolve({ data: [] }),
+    );
+    apiPost.mockResolvedValue({
+      data: {
+        picture_ids_moved: [200],
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    await wrapper.vm.runKeepCoverOnly();
+    expect(answerRead).toBeTypeOf("function");
+
+    await wrapper.vm.applyScore(cardFor(wrapper.vm, COVER_ID), 4);
+    const [row] = stackRow(1);
+    answerRead({ data: [{ ...row, score: 5, favourite: true }] });
+
+    // The heart is the server's. The stars are the person's, given later.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true),
+    );
+    expect(cardFor(wrapper.vm, COVER_ID).score).toBe(4);
+
+    wrapper.unmount();
+  });
+
+  it("keeps a heart that is still being saved when the covers are read", async () => {
+    const wrapper = await mountGrid();
+    let answerHeart;
+    apiPost.mockImplementation((url) =>
+      String(url ?? "").includes("favourite")
+        ? new Promise((resolve) => {
+            answerHeart = resolve;
+          })
+        : Promise.resolve({
+            data: {
+              picture_ids_moved: COPY_IDS,
+              cover_picture_ids: [COVER_ID],
+              covers_gaining_metadata: 1,
+            },
+          }),
+    );
+    const saved = wrapper.vm.setFavourite([COVER_ID], true);
+    expect(answerHeart).toBeTypeOf("function");
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+    // The covers are read before the heart is stored, so the read has none.
+    const [row] = stackRow(1);
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes("/pictures?")
+          ? [{ ...row, score: 5, favourite: false }]
+          : [],
+      }),
+    );
+    await wrapper.vm.runKeepCoverOnly();
+
+    // The stars show that the read was used. The heart is the person's.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).score).toBe(5),
+    );
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    answerHeart({ data: { updated_ids: [COVER_ID] } });
+    expect(await saved).toBe(true);
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    wrapper.unmount();
+  });
+
+  it("keeps a heart that is still being saved when a new description re-reads the card", async () => {
+    const wrapper = await mountGrid();
+    let answerHeart;
+    apiPost.mockImplementation((url) =>
+      String(url ?? "").includes("favourite")
+        ? new Promise((resolve) => {
+            answerHeart = resolve;
+          })
+        : Promise.resolve({ data: {} }),
+    );
+    const saved = wrapper.vm.setFavourite([COVER_ID], true);
+    expect(answerHeart).toBeTypeOf("function");
+
+    // The card is read before the heart is stored, so the read has none.
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes(`/pictures/${COVER_ID}/metadata`)
+          ? { id: COVER_ID, score: 5, favourite: false }
+          : [],
+      }),
+    );
+    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: [COVER_ID] };
+
+    // The stars show that the read was used. The heart is the person's.
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).score).toBe(5),
+    );
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    answerHeart({ data: { updated_ids: [COVER_ID] } });
+    expect(await saved).toBe(true);
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    wrapper.unmount();
+  });
+
+  it("takes the heart an undo set, also while its save has no answer yet", async () => {
+    const wrapper = await mountGrid();
+    // The server has stored the heart, but its answer has not come back yet.
+    apiPost.mockImplementation(() => new Promise(() => {}));
+    void wrapper.vm.setFavourite([COVER_ID], true);
+    expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true);
+
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes(`/pictures/${COVER_ID}/metadata`)
+          ? { id: COVER_ID, favourite: false }
+          : [],
+      }),
+    );
+    useOperationStore().lastHistoryChange = {
+      ids: [COVER_ID],
+      ratingFields: { [COVER_ID]: ["favourite"] },
+    };
+
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(false),
+    );
+
+    wrapper.unmount();
+  });
+
+  /** Collapse the seeded stack; the cover takes over a heart and five stars. */
+  async function collapse(wrapper) {
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.openKeepCoverOnly();
+    apiPost.mockResolvedValue({
+      data: {
+        picture_ids_moved: COPY_IDS,
+        cover_picture_ids: [COVER_ID],
+        covers_gaining_metadata: 1,
+      },
+    });
+    await wrapper.vm.runKeepCoverOnly();
+  }
+
+  /** Undo that collapse in this tab. The server's rows are as before it. */
+  async function undoCollapse(changedIds = [COVER_ID]) {
+    const operationStore = useOperationStore();
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.includes(`/pictures/${COVER_ID}/metadata`)) {
+        return Promise.resolve({
+          data: { id: COVER_ID, score: 3, favourite: false },
+        });
+      }
+      if (u.includes("/pictures/count"))
+        return Promise.resolve({ data: { count: 2 } });
+      if (u.includes("/pictures/stream"))
+        return Promise.resolve({ data: { pictures: seededPictures() } });
+      return Promise.resolve({ data: [] });
+    });
+    const operation = {
+      id: 9,
+      op_type: "stack.keep_cover_only",
+      target_type: "picture",
+      target_ids: [COVER_ID, ...COPY_IDS],
+      status: "undone",
+    };
+    apiPost.mockResolvedValue({
+      data: {
+        operations: [operation],
+        picture_ids: [...changedIds, ...COPY_IDS],
+        restored_picture_ids: COPY_IDS,
+      },
+    });
+    operationStore.canUndo = true;
+    operationStore.nextUndo = operation;
+    expect(await operationStore.undo()).not.toBeNull();
+  }
+
+  it("takes the heart and stars off the cover again on undo", async () => {
+    const wrapper = await mountGrid();
+    const [row] = stackRow(1);
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url ?? "").includes("/pictures?")
+          ? [{ ...row, score: 5, favourite: true }]
+          : [],
+      }),
+    );
+    await collapse(wrapper);
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBe(true),
+    );
+
+    await undoCollapse();
+
+    await vi.waitFor(() =>
+      expect(cardFor(wrapper.vm, COVER_ID)).toMatchObject({
+        score: 3,
+        favourite: false,
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["the card", [COVER_ID]],
+    // Above 50 changed pictures the undo reads the whole grid again.
+    [
+      "the whole grid",
+      [COVER_ID, ...Array.from({ length: 50 }, (_, i) => 1000 + i)],
+    ],
+  ])(
+    "ignores a read of the covers that answers after the undo read %s",
+    async (_what, changedIds) => {
+      const wrapper = await mountGrid();
+      let answerRead;
+      apiGet.mockImplementation((url) =>
+        String(url ?? "").includes("/pictures?")
+          ? new Promise((resolve) => {
+              answerRead = resolve;
+            })
+          : Promise.resolve({ data: [] }),
+      );
+      await collapse(wrapper);
+      expect(answerRead).toBeTypeOf("function");
+
+      apiGet.mockClear();
+      await undoCollapse(changedIds);
+      await vi.waitFor(() =>
+        expect(gridQueryCount() > 0).toBe(changedIds.length > 50),
+      );
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+      const [row] = stackRow(1);
+      answerRead({ data: [{ ...row, score: 5, favourite: true }] });
+      // A timer runs after every step of a promise that is ready, so the late
+      // answer has landed by then.
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(getStackBadgeCount(cardFor(wrapper.vm, COVER_ID))).toBe(5);
+      expect(cardFor(wrapper.vm, COVER_ID).score).toBe(3);
+      expect(cardFor(wrapper.vm, COVER_ID).favourite).toBeFalsy();
+      wrapper.unmount();
+    },
+  );
 
   it("does not touch the grid at all when the count has not moved", async () => {
     const wrapper = await mountGrid();

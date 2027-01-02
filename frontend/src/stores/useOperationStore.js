@@ -120,13 +120,16 @@ const MAX_QUEUED_STEPS = 5;
 const SELF_RECONCILED_OP_TYPES = new Set(["pictures.rotate"]);
 
 /**
- * History operations that set a rating or a heart, and the card field each one
- * sets. An open lightbox takes only these fields from the server after an undo:
- * any other rating or heart it shows may be an edit still being saved.
+ * History operations that set a rating or a heart, and the card fields each one
+ * sets. Cards and an open lightbox take only these fields from the server after
+ * an undo: any other rating or heart shown may be an edit still being saved.
  */
-const RATING_FIELD_BY_OP_TYPE = {
-  "pictures.score": "score",
-  "pictures.favourite": "favourite",
+const RATING_FIELDS_BY_OP_TYPE = {
+  "pictures.score": ["score"],
+  "pictures.favourite": ["favourite"],
+  // The cover takes over the best score and the heart of the copies that leave.
+  "stack.keep_cover_only": ["score", "favourite"],
+  "stack.keep_recipes_only": ["score", "favourite"],
 };
 
 /**
@@ -1278,10 +1281,10 @@ export const useOperationStore = defineStore("operation", () => {
     for (const op of ops) {
       if (op?.target_type !== "picture") continue;
       const into = SELF_RECONCILED_OP_TYPES.has(op?.op_type) ? reconciled : other;
-      const field = RATING_FIELD_BY_OP_TYPE[op?.op_type];
+      const fields = RATING_FIELDS_BY_OP_TYPE[op?.op_type];
       for (const id of op?.target_ids ?? []) {
         into.add(id);
-        if (field) (ratingFields[String(id)] ??= []).push(field);
+        if (fields) (ratingFields[String(id)] ??= []).push(...fields);
       }
     }
     const changed = (result?.picture_ids ?? []).filter(

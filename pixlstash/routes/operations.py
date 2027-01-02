@@ -18,13 +18,14 @@ See :mod:`pixlstash.services.operation_log_service` for the semantics.
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from pixlstash.db_models.operation import VALID_STATUSES
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
 from pixlstash.services.operation_log_service import OperationLogError
+from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 
 logger = get_logger(__name__)
 
@@ -124,6 +125,13 @@ def create_router(server) -> APIRouter:
         # Read at request time, on the request's own task, and passed explicitly
         # from here on (§15 threading caveat).
         return getattr(request.state, "origin_client_id", None)
+
+    def _write_caption_files(result: dict, background_tasks: BackgroundTasks) -> dict:
+        # The edit being undone or replayed wrote these pictures' caption files,
+        # and a scan leaves alone a file PixlStash wrote itself.
+        for picture_id in result.pop("described_picture_ids"):
+            background_tasks.add_task(sync_picture_sidecar, server, picture_id)
+        return result
 
     @router.get(
         "/operations",
@@ -231,15 +239,20 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def undo_operation(request: Request, payload: UndoRequest | None = None):
+    def undo_operation(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        payload: UndoRequest | None = None,
+    ):
         try:
-            return operation_log_service.undo(
+            result = operation_log_service.undo(
                 server.vault,
                 operation_id=(payload.operation_id if payload else None),
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _write_caption_files(result, background_tasks)
 
     # Registered before /operations/{operation_id}/undo: "batches" would
     # otherwise be matched against the int id template and 422.
@@ -256,15 +269,16 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def undo_batch(request: Request, batch_id: str):
+    def undo_batch(request: Request, background_tasks: BackgroundTasks, batch_id: str):
         try:
-            return operation_log_service.undo_batch(
+            result = operation_log_service.undo_batch(
                 server.vault,
                 batch_id,
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _write_caption_files(result, background_tasks)
 
     @router.post(
         "/operations/{operation_id}/undo",
@@ -276,15 +290,18 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def undo_specific_operation(request: Request, operation_id: int):
+    def undo_specific_operation(
+        request: Request, background_tasks: BackgroundTasks, operation_id: int
+    ):
         try:
-            return operation_log_service.undo(
+            result = operation_log_service.undo(
                 server.vault,
                 operation_id=operation_id,
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _write_caption_files(result, background_tasks)
 
     @router.post(
         "/operations/redo",
@@ -299,14 +316,19 @@ def create_router(server) -> APIRouter:
         ),
         response_model=UndoResultResponse,
     )
-    def redo_operation(request: Request, payload: RedoRequest | None = None):
+    def redo_operation(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        payload: RedoRequest | None = None,
+    ):
         try:
-            return operation_log_service.redo(
+            result = operation_log_service.redo(
                 server.vault,
                 origin_client_id=_origin(request),
                 operation_id=(payload.operation_id if payload else None),
             )
         except OperationLogError as exc:
             raise HTTPException(status_code=409, detail=exc.detail)
+        return _write_caption_files(result, background_tasks)
 
     return router

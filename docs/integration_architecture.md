@@ -371,7 +371,8 @@ Shapes and rules the frontend depends on:
   so it never includes a skipped stack's members. `picture_ids_moving` is the id
   list behind it, for marking cards.
 - **`covers_gaining_metadata` is a union, not a sum**, of
-  `covers_gaining_tags` and `covers_gaining_score`: a cover can gain both.
+  `covers_gaining_tags`, `covers_gaining_score` and the covers that take over
+  the heart or a description they lacked: a cover can gain more than one.
 - **`bytes_held_by_copies` is held, not freed.** Never render it as freed,
   reclaimed or saved space, and never as a figure block; it is a *sentence*
   about what could later be reclaimed. Nothing is freed until the Scrapheap is
@@ -421,10 +422,14 @@ number as its stack badge.
   `tags_added or scores_lifted`, which tests the wrong property: a collapse
   whose metadata union found nothing new said nothing at all about the cover, so
   every view went on drawing a stack of five around a picture that was alone.
-- The metadata union keeps its **own** `updated` event, with no `fields`,
-  emitted only when it did something. Two events, because narrowing the union's
-  announcement to `stack_count` would tell a client sorting by score that the
-  change cannot affect its order, which is false.
+- The metadata keeps its **own** `updated` event, with no `fields`, emitted only
+  when a cover gained something. It stays apart from the `stack_count` one,
+  because narrowing it to that field would tell a client sorting by score that
+  the change cannot affect its order, which is false. A cover that took over a
+  description is also named in a `descriptions_changed` event. `tags_changed`
+  goes out only when a cover gained a tag. The tab that ran the action ignores
+  its own metadata event, so it reads the covers' `score` and `favourite` itself
+  when `covers_gaining_metadata` is not 0.
 - **`stack_count` is the field name because it is the derived, listing-only
   value the client re-reads.** The server computes it per stack over the LIVE
   members the caller can see, in the `fields=grid` projection

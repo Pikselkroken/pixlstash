@@ -19,6 +19,10 @@ in the design review:
    away on the grounds that the queue does it: the queue is not the only way
    stacks get made.
 
+   The heart and the description are carried over here and not in the union,
+   because stacking keeps every copy and must not spread them: see
+   :func:`_plan_one_stack`.
+
 2. **A stack whose only link to a character sits on a non-cover member is
    skipped, counted and named.** The union deliberately refuses to guess when
    the members reference more than one character. Under *stacking* that is
@@ -92,7 +96,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Optional
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture, Tag
-from pixlstash.db_models.tag import is_tag_sentinel
+from pixlstash.db_models.tag import description_caption_content, is_tag_sentinel
 from pixlstash.event_types import EventType
 from pixlstash.hub.workflows import filed_instance_hashes, recipes_missing_a_model
 from pixlstash.pixl_logging import get_logger
@@ -256,6 +260,10 @@ class StackPlan:
             never bytes freed: a soft delete frees nothing.
         gains_tags: The union would copy at least one tag onto the cover.
         gains_score: The union would lift the cover's score.
+        gains_favourite: A leaving copy is a favourite and the cover is not.
+        inherited_description: The description the cover takes over from a
+            leaving copy, or ``None`` when it has a text of its own or no copy
+            has one.
         skip_reason: One of :data:`SKIP_REASONS`, or ``None`` when eligible.
         locked_sets: ``[{"id", "name"}, ...]`` freezing this stack. Non-empty
             only for :data:`SKIP_LOCKED`.
@@ -276,6 +284,8 @@ class StackPlan:
     bytes_held: int
     gains_tags: bool
     gains_score: bool
+    gains_favourite: bool
+    inherited_description: Optional[str]
     skip_reason: Optional[str] = None
     locked_sets: list[dict] = field(default_factory=list)
     lost_characters: list[dict] = field(default_factory=list)
@@ -285,6 +295,16 @@ class StackPlan:
     def eligible(self) -> bool:
         """Whether this stack would actually collapse."""
         return self.skip_reason is None
+
+    @property
+    def gains_metadata(self) -> bool:
+        """Whether the cover takes over anything at all from a leaving copy."""
+        return (
+            self.gains_tags
+            or self.gains_score
+            or self.gains_favourite
+            or self.inherited_description is not None
+        )
 
     def as_dict(self) -> dict[str, Any]:
         """Serialise one row of the dry run, for the confirm dialog."""
@@ -840,6 +860,18 @@ def _plan_one_stack(
     for member in unioned:
         union_tags |= tags_by_picture.get(int(member.id), set())
     best_score = max((int(pic.score or 0) for pic in unioned), default=0)
+    # Additive like the union: a cover's own text is never replaced, so only an
+    # empty (or still pending) one is filled, from the first copy that has one.
+    inherited_description = None
+    if not description_caption_content(cover.description):
+        inherited_description = next(
+            (
+                pic.description
+                for pic in copies
+                if description_caption_content(pic.description)
+            ),
+            None,
+        )
 
     common = {
         "stack_id": stack_id,
@@ -851,6 +883,8 @@ def _plan_one_stack(
         "bytes_held": sum(int(pic.size_bytes or 0) for pic in copies),
         "gains_tags": bool(union_tags - cover_tags),
         "gains_score": best_score > int(cover.score or 0),
+        "gains_favourite": not cover.favourite and any(pic.favourite for pic in copies),
+        "inherited_description": inherited_description,
     }
 
     if len(members) < MIN_STACK_MEMBERS:
@@ -936,9 +970,7 @@ def preview_in_session(
     reference_moving = sorted(pid for row in eligible for pid in row.reference_copy_ids)
     covers_gaining_tags = [row for row in eligible if row.gains_tags]
     covers_gaining_score = [row for row in eligible if row.gains_score]
-    covers_gaining_metadata = [
-        row for row in eligible if row.gains_tags or row.gains_score
-    ]
+    covers_gaining_metadata = [row for row in eligible if row.gains_metadata]
 
     buckets = (
         len(eligible)
@@ -1020,7 +1052,8 @@ def keep_cover_only_in_session(
 
     1. :func:`~pixlstash.services.dedup_verdict_service.apply_metadata_union_in_session`
        over the stack's live members, so the cover carries the union of the
-       tags and the best score **before** any copy leaves;
+       tags and the best score, plus the heart and the description it takes
+       over, **before** any copy leaves;
     2. soft-delete the non-cover members (``deleted`` + ``deleted_at``, the same
        pair the grid's ``Delete`` writes), leaving ``stack_id`` alone;
     3. :func:`~pixlstash.stacking.normalize_stack_positions`, so the cover holds
@@ -1045,7 +1078,8 @@ def keep_cover_only_in_session(
 
     Returns:
         The response body documented on ``POST /api/v1/stacks/keep-cover-only``,
-        plus ``event_picture_ids`` for the vault wrapper's announcement.
+        plus ``event_picture_ids``, ``covers_gaining_tags`` and
+        ``described_cover_ids`` for the vault wrapper's announcements.
     """
     plan = plan_in_session(session, stack_ids, picture_ids, recipes)
     eligible = plan.eligible
@@ -1094,6 +1128,8 @@ def keep_cover_only_in_session(
         ),
         "batch_id": None,
         "event_picture_ids": [],
+        "covers_gaining_tags": 0,
+        "described_cover_ids": [],
     }
     if not eligible:
         logger.info(
@@ -1144,6 +1180,7 @@ def keep_cover_only_in_session(
     tags_added = 0
     scores_lifted = 0
     covers_gaining_metadata = 0
+    described_cover_ids: list[int] = []
     deleted_at = datetime.now(timezone.utc)
     for row in eligible:
         # UNCONDITIONAL, and before anything leaves. Stacks made by hand in the
@@ -1156,8 +1193,16 @@ def keep_cover_only_in_session(
         )
         tags_added += int(union.get("tags_added") or 0)
         scores_lifted += int(union.get("scores_lifted") or 0)
-        if row.gains_tags or row.gains_score:
+        if row.gains_metadata:
             covers_gaining_metadata += 1
+        if row.gains_favourite or row.inherited_description is not None:
+            cover = session.get(Picture, row.cover_picture_id)
+            if row.gains_favourite:
+                cover.favourite = True
+            if row.inherited_description is not None:
+                cover.description = row.inherited_description
+                described_cover_ids.append(row.cover_picture_id)
+            session.add(cover)
         session.flush()
 
         for picture in session.exec(
@@ -1214,13 +1259,16 @@ def keep_cover_only_in_session(
     logger.info(
         "[keep-cover-only] collapsed %d stack(s), moved %d picture(s) to the "
         "Scrapheap (%d in reference folders, nothing removed from disk), "
-        "unioned %d tag(s) and lifted %d score(s) onto covers; skipped %d "
-        "locked and %d character-only-on-a-copy; batch=%s",
+        "unioned %d tag(s) and lifted %d score(s) onto covers, %d cover(s) took "
+        "over a heart and %d a description; skipped %d locked and %d "
+        "character-only-on-a-copy; batch=%s",
         len(eligible),
         len(moving),
         reference_moved,
         tags_added,
         scores_lifted,
+        sum(row.gains_favourite for row in eligible),
+        len(described_cover_ids),
         len(plan.skipped(SKIP_LOCKED)),
         len(plan.skipped(SKIP_CHARACTER_ON_COPY)),
         batch_id,
@@ -1235,6 +1283,8 @@ def keep_cover_only_in_session(
             "reference_folder_pictures_moved": reference_moved,
             "batch_id": batch_id,
             "event_picture_ids": sorted(undo_targets),
+            "covers_gaining_tags": sum(row.gains_tags for row in eligible),
+            "described_cover_ids": described_cover_ids,
         }
     )
     return result
@@ -1272,7 +1322,11 @@ def keep_cover_only(
     expected_picture_ids: Optional[Iterable[int]] = None,
     before_write=None,
 ) -> dict[str, Any]:
-    """Write-path vault wrapper around :func:`keep_cover_only_in_session`."""
+    """Write-path vault wrapper around :func:`keep_cover_only_in_session`.
+
+    The result keeps ``described_cover_ids``, the covers that took over a
+    description, so that the route can write their caption files.
+    """
     result = vault.db.run_task(
         keep_cover_only_in_session,
         list(stack_ids or []),
@@ -1325,10 +1379,14 @@ def keep_cover_only(
                 "source": source,
             },
         )
-    if covers and (result.get("tags_added") or result.get("scores_lifted")):
-        # The union's own announcement, carrying no ``fields`` because a tag or
-        # score change may affect any view. Kept separate from the stack one
-        # above so neither narrows the other.
+    if covers and (
+        result.get("tags_added")
+        or result.get("scores_lifted")
+        or result.get("covers_gaining_metadata")
+    ):
+        # The metadata's own announcement, carrying no ``fields`` because a tag,
+        # score, heart or text change may affect any view. Kept separate from the
+        # stack one above so neither narrows the other.
         vault.notify(
             EventType.CHANGED_PICTURES,
             {
@@ -1338,7 +1396,23 @@ def keep_cover_only(
                 "source": source,
             },
         )
+    if result.pop("covers_gaining_tags"):
+        # Only for a tag on a cover: a grid with a tag filter reloads on this
+        # event, which ends the undo window of the removed copies early.
+        # ``tags_added`` also counts the tags the copies got.
         vault.notify(EventType.CHANGED_TAGS, {"origin_client_id": origin_client_id})
+    described = result["described_cover_ids"]
+    if described:
+        # The grid's rail re-reads a description on this event only.
+        vault.notify(
+            EventType.CHANGED_DESCRIPTIONS,
+            {
+                "picture_ids": sorted(described),
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+                "source": source,
+            },
+        )
     result.pop("event_picture_ids", None)
     return result
 

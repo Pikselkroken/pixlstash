@@ -1639,6 +1639,25 @@ describe("useOperationStore - history card refresh", () => {
     });
   });
 
+  it.each(["stack.keep_cover_only", "stack.keep_recipes_only"])(
+    "names the heart and the stars that the undo of %s took off a cover",
+    async (opType) => {
+      const undone = op({ id: 10, op_type: opType, target_ids: [1, 2], status: "undone" });
+      const store = await primed([op({ id: 10, op_type: opType })]);
+      undoLastOperation.mockResolvedValue({
+        operations: [undone],
+        picture_ids: [1, 2],
+        restored_picture_ids: [2],
+        scrapheaped_picture_ids: [],
+      });
+      serve([undone]);
+      await store.undo();
+
+      expect(store.lastHistoryChange.ids).toEqual([1]);
+      expect(store.lastHistoryChange.ratingFields[1]).toEqual(["score", "favourite"]);
+    },
+  );
+
   it("publishes nothing for the undo of a turn alone", async () => {
     const store = await primed([op({ id: 10 })]);
     undoLastOperation.mockResolvedValue({

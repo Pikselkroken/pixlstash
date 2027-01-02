@@ -7965,6 +7965,8 @@ Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(v
 
 **The undo notice counts a batch, not a row (#3858).** A delete of 1,284 pictures is sent in requests of 1,000, so its newest row says 284. `GET /operations/{operation_id}/pictures` adds up the rows sharing the `batch_id` (and the status), each picture once, and returns the count, how many are favourites, how many are scored 4 or 5, and the seven ids to show: favourites first, then the highest score. For the op types that send pictures to the Scrapheap (`SCRAPHEAPING_OP_TYPES`) it counts only the pictures whose recorded change is the move, because those rows also name stack siblings that stayed.
 
+**A restored description also goes back into its caption file.** The edit wrote the file, and a scan leaves alone a file PixlStash wrote itself, so a restore of the database alone would leave the two different for good. `apply_state_in_session` collects the pictures whose description it changed (`described`), and the four undo and redo routes take them out of the response and run `sync_picture_sidecar` for each in the background. That call follows the folder's or the library's caption settings and leaves a file alone that was edited outside PixlStash. A restore that changes only tags does not write the tags file yet. Pinned by `tests/test_library_caption_sync.py::test_undo_and_redo_of_a_taken_over_description_write_the_caption_file`.
+
 ### Append-only, and what "status" means
 
 Recorded content (`op_type` / `target_ids` / `before_state` / `after_state` / `actor` / `source` / `created_at`) is written once and never rewritten. The only mutable columns are the lifecycle markers `status` (`applied` → `undone` → `superseded`) and `undone_at`, which *append* the fact that an operation was reverted rather than erasing it. Recording a new operation supersedes the redo stack (classic linear undo history) by advancing those markers — no row is deleted. `tests/test_operation_log.py::test_log_is_append_only_across_undo_and_redo` pins this.
@@ -9359,6 +9361,15 @@ soft-deleted to the Scrapheap.
   soft delete**, and is idempotent where it already ran. Do not optimise it away
   on the grounds that the queue does it; the queue is not the only way stacks
   get made.
+- **The heart and the description come over too, but not through the union.**
+  Stacking keeps every copy, so it must not spread either one. Here the copy
+  leaves, so `_plan_one_stack` plans both and the mutation writes them before
+  the soft delete: the cover becomes a favourite when a leaving copy is one, and
+  it takes the first leaving copy's description when it has none itself (NULL,
+  empty or a pending caption). A cover's own text is never replaced. The route
+  then writes the cover's caption file in the background
+  (`sync_picture_sidecar`), because a later scan leaves a file alone that has
+  not changed since it was last read. Undo and redo write it too (§21).
 - **The stack is not dissolved and no member is detached.** A soft-deleted
   picture keeps its `stack_id`, which is what makes undo a flag flip and makes
   `POST /pictures/scrapheap/restore` (which already clears `deleted_at` and
@@ -9421,10 +9432,13 @@ soft-deleted to the Scrapheap.
     property; a collapse whose union found nothing new said nothing at all
     about the cover, so every view went on drawing a stack of five around a
     picture that was alone (the owner's report);
-  * one for the metadata union, with **no** `fields`, emitted only when the
-    union did something (plus `CHANGED_TAGS`). Kept separate because narrowing
-    it to `stack_count` would tell a client sorting by score that the change
-    cannot affect its order, which is false.
+  * one for the metadata, with **no** `fields`, emitted only when the union or
+    the heart and description carry-over did something. `CHANGED_TAGS` goes out
+    beside it only when a cover gained a tag, because a grid with a tag filter
+    reloads on it and drops the ghosted copies before their undo window ends;
+    `CHANGED_DESCRIPTIONS` names the covers that took over a text. Kept separate
+    because narrowing it to `stack_count` would tell a client sorting by score
+    that the change cannot affect its order, which is false.
 
   `stack_count` is the field name because it is the **derived, listing-only**
   value the client re-reads: computed per stack over the live members the

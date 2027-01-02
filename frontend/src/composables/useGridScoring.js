@@ -816,6 +816,15 @@ export function useGridScoring({
 
   // FAVOURITES
   // ============================================================
+  // The sends under way, each as its set of picture ids. A heart is drawn
+  // before it is saved, so a card read meanwhile can bring back the old one.
+  const favouriteSends = new Set();
+
+  function isFavouriteBeingSaved(imageId) {
+    const key = getPictureId(imageId);
+    return [...favouriteSends].some((keys) => keys.has(key));
+  }
+
   // Drawn at once and put back with a notice if the server refuses. The WS
   // echo is skipped like a score's: the change is already on the cards.
   // Resolves false when nothing was stored, so a caller holding its own copy
@@ -843,6 +852,7 @@ export function useGridScoring({
     };
     mark(() => on);
     skipNextWsRefresh.value = true;
+    favouriteSends.add(keys);
     try {
       const body = await setPicturesFavourite([...keys].map(Number), on);
       // Nothing changed (already so, or in the Scrapheap): no WS echo comes
@@ -858,6 +868,8 @@ export function useGridScoring({
         { key: "favourite-set" },
       );
       return false;
+    } finally {
+      favouriteSends.delete(keys);
     }
     // "Favourites only" is the one view an unfavourite throws a picture out of.
     if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
@@ -929,6 +941,7 @@ export function useGridScoring({
   return {
     setScore,
     setFavourite,
+    isFavouriteBeingSaved,
     toggleFavourite,
     setGuestScore,
     handleGuestConsentAccepted,

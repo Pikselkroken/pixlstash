@@ -241,6 +241,97 @@ def test_switching_tags_on_adds_a_files_tags_to_the_pictures_own(env):
     )
 
 
+def test_a_description_a_cover_takes_over_reaches_its_caption_file(env):
+    """Keep cover only gives a cover without a text the one of a copy that
+    leaves. The scan leaves the file of a cleared text alone, so the action has
+    to write it."""
+    server = env["server"]
+    folder = os.path.join(server.vault.image_root, "cover")
+    _make_image(os.path.join(folder, "cover.png"), (7, 9, 1))
+    _make_image(os.path.join(folder, "copy.png"), (7, 9, 2))
+    caption = os.path.join(folder, "cover_caption.txt")
+    _write(caption, "Old words.")
+    _set_sync(
+        server,
+        sync_tags=False,
+        sync_descriptions=True,
+        description_suffix="_caption.txt",
+    )
+    _run_root_scan(server)
+    cover_id, before, _, _ = _picture(server, "cover/cover.png")
+    copy_id, _, _, _ = _picture(server, "cover/copy.png")
+    assert before == "Old words."
+    # The stars make it the cover.
+    cleared = env["owner"].patch(
+        f"{API}/pictures/{cover_id}", json={"description": "", "score": 5}
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert os.path.getsize(caption) == 0
+    _give(server, copy_id, description="A small blue square.")
+
+    made = env["owner"].post(f"{API}/stacks", json={"picture_ids": [cover_id, copy_id]})
+    assert made.status_code == 200, made.text
+    kept = env["owner"].post(
+        f"{API}/stacks/keep-cover-only", json={"stack_ids": [made.json()["id"]]}
+    )
+
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["cover_picture_ids"] == [cover_id]
+    assert _picture(server, "cover/cover.png")[1] == "A small blue square."
+    with open(caption, encoding="utf-8") as fh:
+        assert fh.read().strip() == "A small blue square."
+
+
+def test_undo_and_redo_of_a_taken_over_description_write_the_caption_file(env):
+    """The collapse writes the cover's caption file. Undo and redo changed only
+    the database, and a scan leaves alone a file PixlStash wrote itself, so the
+    file kept the other text."""
+    server = env["server"]
+    folder = os.path.join(server.vault.image_root, "cover-undone")
+    _make_image(os.path.join(folder, "cover.png"), (7, 9, 3))
+    _make_image(os.path.join(folder, "copy.png"), (7, 9, 4))
+    caption = os.path.join(folder, "cover_caption.txt")
+    _write(caption, "Old words.")
+    _set_sync(
+        server,
+        sync_tags=False,
+        sync_descriptions=True,
+        description_suffix="_caption.txt",
+    )
+    _run_root_scan(server)
+    cover_id, before, _, _ = _picture(server, "cover-undone/cover.png")
+    copy_id, _, _, _ = _picture(server, "cover-undone/copy.png")
+    assert before == "Old words."
+    # The stars make it the cover.
+    cleared = env["owner"].patch(
+        f"{API}/pictures/{cover_id}", json={"description": "", "score": 5}
+    )
+    assert cleared.status_code == 200, cleared.text
+    _give(server, copy_id, description="A small green square.")
+    made = env["owner"].post(f"{API}/stacks", json={"picture_ids": [cover_id, copy_id]})
+    assert made.status_code == 200, made.text
+    kept = env["owner"].post(
+        f"{API}/stacks/keep-cover-only", json={"stack_ids": [made.json()["id"]]}
+    )
+    assert kept.status_code == 200, kept.text
+
+    def held():
+        with open(caption, encoding="utf-8") as fh:
+            in_file = fh.read().strip()
+        return _picture(server, "cover-undone/cover.png")[1] or "", in_file
+
+    assert held() == ("A small green square.", "A small green square.")
+
+    undone = env["owner"].post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert "described_picture_ids" not in undone.json()
+    assert held() == ("", "")
+
+    redone = env["owner"].post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    assert held() == ("A small green square.", "A small green square.")
+
+
 def test_an_edit_in_pixlstash_is_written_beside_the_managed_picture(env):
     """The write-back returned early for any picture without a reference
     folder. A managed picture follows the library's settings, a pending
