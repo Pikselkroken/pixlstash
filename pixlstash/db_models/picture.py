@@ -250,7 +250,7 @@ def _scope_predicates_for_leaders(
     return predicates
 
 
-def _picture_id_filter(session, ids, *, repeated: bool):
+def _picture_id_filter(session, ids, *, name: str, repeated: bool):
     """Return an ``id`` filter value one statement can test for any number of ids.
 
     A list, tuple or set becomes a list of ints; an entry that is not an
@@ -260,6 +260,9 @@ def _picture_id_filter(session, ids, *, repeated: bool):
     ``repeated`` says the statement tests the ids more than once (the
     stack-leader and ComfyUI member tests repeat the scope), so the ids always
     go to the table then. A scalar id or a SELECT is returned unchanged.
+    ``name`` is the temp table, and each caller gives its own: a second list
+    written under the same name replaces the first, so a statement still
+    waiting to run would read the wrong ids.
     """
     if not isinstance(ids, (list, tuple, set, frozenset)):
         return ids
@@ -279,7 +282,7 @@ def _picture_id_filter(session, ids, *, repeated: bool):
     # which import this module.
     from pixlstash.utils.service.scope_table import scope_id_subquery
 
-    return scope_id_subquery(session, id_list, name="_pixlstash_find_id_scope")
+    return scope_id_subquery(session, id_list, name=name)
 
 
 @dataclass(frozen=True)
@@ -977,7 +980,12 @@ class Picture(LibraryScoped, table=True):
 
         # The statement tests the candidates twice (tags and pictures).
         candidate_scope = (
-            _picture_id_filter(session, candidate_ids, repeated=True)
+            _picture_id_filter(
+                session,
+                candidate_ids,
+                name="_pixlstash_search_candidate_ids",
+                repeated=True,
+            )
             if candidate_ids
             else None
         )
@@ -1321,7 +1329,10 @@ class Picture(LibraryScoped, table=True):
 
         if "id" in search:
             search["id"] = _picture_id_filter(
-                session, search["id"], repeated=stack_leaders_only
+                session,
+                search["id"],
+                name="_pixlstash_find_ids",
+                repeated=stack_leaders_only,
             )
 
         for attr, value in search.items():
@@ -1693,7 +1704,10 @@ class Picture(LibraryScoped, table=True):
 
         if picture_ids is not None:
             picture_ids = _picture_id_filter(
-                session, picture_ids, repeated=stack_leaders_only
+                session,
+                picture_ids,
+                name="_pixlstash_find_unassigned_ids",
+                repeated=stack_leaders_only,
             )
             query = query.where(Picture.id.in_(picture_ids))
 
@@ -2202,7 +2216,9 @@ class Picture(LibraryScoped, table=True):
         Returns:
             faces_by_pic: dict[picture_id, list[Face]]
         """
-        id_scope = _picture_id_filter(session, picture_ids, repeated=False)
+        id_scope = _picture_id_filter(
+            session, picture_ids, name="_pixlstash_face_picture_ids", repeated=False
+        )
         faces = session.exec(select(Face).where(Face.picture_id.in_(id_scope))).all()
 
         faces_by_pic = {}
