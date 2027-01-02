@@ -268,7 +268,7 @@ def _build_filtered_picture_subquery(
         pic_q = pic_q.where(project_membership_exists_clause(pid_int, Picture))
 
     # Intrinsic-attribute predicates via the shared compiler.  The stats sidebar
-    # uppercases formats and matches a file-path prefix as a whole sub-tree (not just
+    # uppercases formats and matches a file-path prefix as the grid does (just its
     # direct children).  The deleted lifecycle clause was already applied above, and
     # this site never filters on import-excluded / unimported / comfyui / hidden tags.
     pic_q = PredicateFilter(
@@ -281,7 +281,6 @@ def _build_filtered_picture_subquery(
         smart_score_bucket=params.smart_score_bucket,
         resolution_bucket=params.resolution_bucket,
         file_path_prefix=params.file_path_prefix or None,
-        file_path_prefix_children_only=False,
         import_source_folder=params.import_source_folder or None,
         imported_since=params.imported_since,
         created_from=params.created_from,

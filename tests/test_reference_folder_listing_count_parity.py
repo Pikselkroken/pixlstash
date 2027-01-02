@@ -113,3 +113,14 @@ def test_reference_folder_list_matches_count_plus_encoded(browsed):
     seeded, pics, count = _run(browsed, PREFIX.replace(" ", "+"))
     assert count == len(seeded)
     assert len(pics) == count
+
+
+@pytest.mark.parametrize("suffix, expected", [("", 5), ("/**", 6)])
+def test_the_statistics_count_the_folder_the_grid_shows(browsed, suffix, expected):
+    # The bare folder is its own files; with `/**` it is the sub-folders too.
+    client, _seeded = browsed
+    query = f"reference_folder_id=3&file_path_prefix={quote(PREFIX + suffix)}"
+    response = client.get(f"/pictures/stats?{query}")
+    assert response.status_code == 200, response.text
+    assert len(client.get(f"/pictures?{query}").json()) == expected
+    assert response.json()["total"] == expected

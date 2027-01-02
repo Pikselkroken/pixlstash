@@ -578,10 +578,9 @@ class PredicateFilter(BaseModel):
     # a person-tag). Multiple kinds are OR'd. Only ever narrows a scope-enforced listing.
     impossible_sources: Optional[List[str]] = None
     file_path_prefix: Optional[str] = None
-    # ``find()`` browses a folder and shows direct children only (separator-aware,
-    # LIKE-escaped).  The stats sidebar instead aggregates the whole sub-tree under a
-    # prefix.  ``True`` selects the children-only behaviour; ``False`` the sub-tree
-    # behaviour (separator-aware and LIKE-escaped too).
+    # A folder means its direct children only (separator-aware, LIKE-escaped), in
+    # the grid and in its statistics; ``SUBTREE_SUFFIX`` on the prefix asks for the
+    # sub-folders too.  ``False`` takes the whole sub-tree without the suffix.
     file_path_prefix_children_only: bool = True
     import_source_folder: Optional[str] = None
     # Added at or after this time (the Inbox's period, see ``inbox_cutoff``).
@@ -658,7 +657,6 @@ class PredicateFilter(BaseModel):
         # Either separator after the folder, compared case-sensitively: the
         # same rule as the duplicate queue's folder scope (folder_match).
         if not self.file_path_prefix_children_only:
-            # Sub-tree match used by the stats sidebar.
             return [under_folder_clause(target.file_path, self.file_path_prefix)]
         # Only the folder's own files, not those in its sub-folders.
         return [directly_in_folder_clause(target.file_path, self.file_path_prefix)]
