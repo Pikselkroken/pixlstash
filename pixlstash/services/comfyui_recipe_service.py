@@ -137,7 +137,10 @@ PIXLSTASH_MULTI_ADAPTER_LOADER = "PixlStashMultiAdapterLoader"
 # How hard a LoRA slot is applied, reported beside it. ``strength`` is the
 # model-only loaders' single widget, so it fills ``model`` when the two-widget
 # spelling is absent rather than becoming a third key nobody reads.
-_LORA_STRENGTH_FIELDS = (("model", "strength_model"), ("clip", "strength_clip"))
+_LORA_STRENGTH_FIELDS = {
+    "model": ("strength_model", "strength"),
+    "clip": ("strength_clip",),
+}
 
 # The ComfyUI-PixlStash loader: LoraLoader's signature with the file named by
 # digest, so it can go where ComfyUI does not have the file by name (#1376).
@@ -1417,6 +1420,19 @@ def detect_lora_targets(prompt_graph: dict) -> list[dict]:
     return targets
 
 
+def lora_strength_input(inputs: dict, field: str, kind: str) -> str | None:
+    """The input that holds the *kind* strength of the LoRA slot named by *field*.
+
+    *kind* is ``model`` or ``clip``. ``None`` where the node has no such input.
+    """
+    # The row's own number, off whichever field names the slot: a stacker's
+    # `lora_name_2` and the multi-adapter loader's `adapter_sha256_2` alike.
+    row = re.search(r"_\d+$", field)
+    suffix = row.group(0) if row else ""
+    names = [f"{widget}{suffix}" for widget in _LORA_STRENGTH_FIELDS[kind]]
+    return next((name for name in names if inputs.get(name) is not None), None)
+
+
 def _lora_strengths(inputs: dict, field: str) -> dict:
     """The strengths applied beside the LoRA slot named by *field*.
 
@@ -1432,15 +1448,9 @@ def _lora_strengths(inputs: dict, field: str) -> dict:
         ``{"model": float, "clip": float}``, either key absent when the node
         does not carry it.
     """
-    # The row's own number, off whichever field names the slot: a stacker's
-    # `lora_name_2` and the multi-adapter loader's `adapter_sha256_2` alike.
-    row = re.search(r"_\d+$", field)
-    suffix = row.group(0) if row else ""
     strengths: dict[str, float] = {}
-    for key, widget in _LORA_STRENGTH_FIELDS:
-        value = inputs.get(f"{widget}{suffix}")
-        if value is None and key == "model":
-            value = inputs.get(f"strength{suffix}")
+    for key in _LORA_STRENGTH_FIELDS:
+        value = inputs.get(lora_strength_input(inputs, field, key))
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
         # A non-finite strength is refused rather than reported: the graph is

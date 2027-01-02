@@ -780,11 +780,11 @@ export async function discardWorkflowChanges(workflowId) {
  * none of it, so it clears only what waited when the run was made and keeps
  * what was edited in the Workflow tab after it, waiting on the version the
  * save made. The answer says what became of those: `still_waiting` is how
- * many changes are left waiting on the workflow (0 for every other save),
- * and `not_kept` is the ones dropped because the graph this save wrote no
- * longer has the loader they name, a `WorkflowChanges`, or null when there
- * are none. A waiting set that was already stale is left as it is, and is
- * counted whole in `still_waiting`.
+ * many changes are left waiting on the workflow (any other save leaves only
+ * one made in another window meanwhile), and `not_kept` is the ones dropped
+ * because the graph this save wrote has no place for them, a
+ * `WorkflowChanges`, or null when there are none. A waiting set that was
+ * already stale is left as it is, and is counted whole in `still_waiting`.
  *
  * @param {string} workflowId
  * @param {{changes?: Object, version?: ?number, from_run?: boolean,
@@ -804,9 +804,10 @@ export async function saveWorkflow(workflowId, body = {}) {
  * on top, or `changes` alone with `from_run`. This workflow is left as it was
  * and what waited on it is cleared, but for a save with `from_run`, which
  * clears only what waited when the run was made: `still_waiting` is how many
- * changes are left waiting on THIS workflow, the one saved from (0 for every
- * other save). `not_kept` is always null here, since this workflow's graph
- * is not written and can still take every change that waits on it.
+ * changes are left waiting on THIS workflow, the one saved from (any other
+ * save leaves only one made meanwhile). `not_kept` is always null here, since
+ * this workflow's graph is not written and can still take every change that
+ * waits on it.
  *
  * @param {string} workflowId
  * @param {{name: string, changes?: Object, from_run?: boolean,

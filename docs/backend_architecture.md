@@ -4605,23 +4605,23 @@ a stage, a parameter):
   and Save as new leaves this workflow on the one it had: there it waits on
   as it did.
 
-What is kept has to be usable (`_still_applies`, against the graph the save
-wrote). A change the save has just written, a loader removed that the graph
-no longer has, and a model the loader at that address loads by now are
-**done** and dropped: nothing of the owner's is lost, and a waiting change
-that changes nothing would be a phantom *Unsaved*. A LoRA set on a loader
-the graph no longer has (the run removed it), and a model picked for an
-address no loader answers to any more, **cannot be applied** and would
-refuse every later Save (`_refuse_unapplied`): they are dropped, logged, and
-named in the answer's `not_kept`, a `WorkflowChanges`, so the owner is told.
-Stages and parameters are defaults beside the graph and always apply. The
-answer's `still_waiting` is the count left. Three cases are decided on the
-safe side for the owner's edits. **Nothing remembered** (a run's row an
-older build wrote, or one whose workflow got another version since) reads as
-nothing having waited, so everything is kept. **A set that was stale when
-the run was made** is not remembered: no run of that version was made with
-it, so one made afresh afterwards, however alike, is kept. **A set that is
-stale at the save** is left exactly as it is: carried onto the new version
+What is kept has to be usable (`_after_graph`, against the graph the save
+wrote, which follows each change by the id of its node). A change the save
+has just written, a loader removed that the graph no longer has, and a model
+or a LoRA its loader loads by now are **done** and dropped: nothing of the
+owner's is lost, and a waiting change that changes nothing would be a phantom
+*Unsaved*. A LoRA, a model or a parameter whose node the graph no longer has
+(the run removed it), and a stage it no longer has, **cannot be applied** and
+would refuse every later Save (`_refuse_unapplied`): they are dropped,
+logged, and named in the answer's `not_kept`, a `WorkflowChanges`, so the
+owner is told. The answer's `still_waiting` is the count left. Three cases
+are decided on the safe side for the owner's edits. **Nothing remembered** (a
+run's row an older build wrote, or one whose workflow got another version
+since) reads as nothing having waited, so everything is kept. **A set
+that was stale when the run was made** is not remembered: no run of that
+version was made with it, so one made afresh afterwards, however alike, is
+kept. **A set that is stale at the save** is left exactly as it is: carried
+onto the new version
 it would read as made on it, and Save would open for changes nobody made
 against that graph. **What the run saw is the caller's to say.** The Run
 popup lays its form from a read made when it opens, so a waiting change made
@@ -4740,9 +4740,33 @@ not keep the old checkpoint. A credential widget that arrives blank, as
 (`_keep_stored_secrets`), so a round trip does not wipe a key. A workflow that got a version since the
 graph was read is **saved anyway** as the newest (`replaced_newer`): a whole
 graph cannot be mis-applied, and the version before is one step back. And
-`waiting_applied` clears the waiting changes, which the graph already holds;
-without it they are kept, stale. A graph that is the workflow's current one
-stores nothing (`unchanged`).
+`waiting_applied` clears the waiting changes the graph was opened with;
+with neither it nor `opening` (an assistant's save) they are kept, stale. A
+graph that is the workflow's current one stores nothing (`unchanged`).
+
+**A save clears only the waiting changes it has in it** (`_leave_waiting`, for
+`PUT …/graph`, Save and Save as new). What waits is read again inside the
+save's own write, and an edit made after the graph was opened, or after the
+save read the row, stays waiting. `GET …/graph?waiting=true` remembers what it
+handed out by workflow and version (`_remember_opening`, in memory only). A
+save does not say which opening it comes from, so of two openings of one
+version only what both had counts: a stage that only the later one had stays
+waiting. A save without `read_version` has nothing remembered for it. What the
+saved graph itself shows is cleared too, and with nothing remembered, as after
+a restart, only that: a parameter at the value that waits, a loader it no
+longer has, a model or a LoRA it loads. A stage is in no graph, so one is
+cleared only by what is remembered. This holds
+as well where the graph is stored as a new workflow and where it is
+`unchanged`; what is left then waits on as it did, since this workflow has the
+version it had. A save over the workflow puts what is left onto the version it
+made, each edit following its node by id (`_after_graph`): the address of a
+model or of a parameter changes with what is around its node, a LoRA loader
+removed or a pass added too. So does a later save of the same opening
+(`opening`, without `waiting_applied`), so an edit made between two saves does
+not go stale. An edit the saved graph has no place for is never applied to
+another node: its node is gone, or its input is wired since. (Not a size: a run
+cuts that wire, `size_inputs`.) What waits has one version, so then all of it
+stays on the old one, stale: shown, with the reason, and nothing is dropped.
 
 **The canvas is the workflow, less what belongs to a run.** The graph that
 comes back holds whatever the canvas held, so the write decides what of it is
@@ -4769,7 +4793,8 @@ the workflow's:
   read with it applied: a stage is no part of a graph, so one that waited
   switched off would otherwise be on again with nothing left waiting. A graph
   stored as a new workflow gets them as rows of its own, and with
-  `waiting_applied` leaves nothing waiting on the workflow it was opened from.
+  `waiting_applied` leaves only what was edited after it was opened waiting on
+  the workflow it was opened from.
 - **A shelf loader's model is compared as the file its row names**
   (`shelf_filenames`), so rule 2 reads a `checkpoint_id` swap as the
   checkpoint change it is, and the same model by id and by name as no change.
