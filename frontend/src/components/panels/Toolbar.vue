@@ -275,7 +275,10 @@
             </div>
 
             <div class="tbm-section gb-size-section">
-              <div class="gb-size-controls">
+              <!-- A key on the thumb has already moved the slider when it
+                   bubbles here, so it resizes at once; a drag resizes once,
+                   on release (@end). -->
+              <div class="gb-size-controls" @keydown="gbCommitSize">
                 <span class="gb-columns-label">Size</span>
                 <v-slider
                   class="gb-columns-slider"
