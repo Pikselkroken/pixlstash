@@ -49,6 +49,7 @@ from pixlstash.services.run_importer import (
     RunImporter,
 )
 from pixlstash.services.stack_detector import repair_stacks, set_cover
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
@@ -1411,6 +1412,82 @@ def test_a_run_trained_longer_joins_its_stack_and_takes_the_finals_name(shelf):
     ) == file_digest(str(run_dir / "Clementine.safetensors"))
 
 
+def _cut_short_after(monkeypatch, files, bring_in):
+    """Run *bring_in*, and end it like a closed app once *files* have landed."""
+    copy = importer_module.copy_and_digest
+    lands = iter(range(files))
+
+    def copy_or_end(source, partial):
+        if next(lands, None) is None:
+            with open(partial, "wb") as handle:
+                handle.write(b"half a file")
+            raise Crash("the app closed")
+        return copy(source, partial)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(importer_module, "copy_and_digest", copy_or_end)
+        with pytest.raises(Crash):
+            bring_in()
+
+
+def test_an_import_the_app_closed_on_goes_on_with_the_files_left(shelf, monkeypatch):
+    """The next start imports the run again: the files that landed stay as they
+    are, and the others join them in one stack, behind the final as its cover."""
+    hub = shelf["hub"]
+    run_id = _a_training_run(hub)
+    _download_target(shelf)
+    stand_in = _train_longer_stand_in(hub)
+    info = {"id": run_id, "uuid": "run-clementine", "name": "Clementine"}
+
+    def bring_in():
+        return Vault._import_training_run(stand_in, str(shelf["run_dir"]), info)
+
+    _cut_short_after(monkeypatch, 1, bring_in)
+    assert list(_shelf_files(hub, run_id)) == ["Clementine.safetensors"]
+    result = bring_in()
+
+    assert result["imported"] == 3
+    assert _shelf_files(hub, run_id) == {
+        "Clementine.safetensors": (None, 0, result["stack_id"]),
+        "Clementine_000000500.safetensors": (500, 1, result["stack_id"]),
+        "Clementine_000000250.safetensors": (250, 2, result["stack_id"]),
+    }
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE) == {
+        "": "final",
+        "_000000500": "step500",
+        "_000000250": "step250",
+    }
+
+
+@pytest.mark.parametrize("files", [1, 2])
+def test_a_rewind_the_app_closed_on_goes_on_with_the_files_left(
+    shelf, monkeypatch, files
+):
+    """The new take's files that landed keep their names: they are in no take."""
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    take = _rewound(shelf, 250, 750, {500: b"b500", 750: b"b750", None: b"b1000"})
+
+    def bring_in():
+        return _land(shelf, stand_in, info, 250, take, 1000)
+
+    _cut_short_after(monkeypatch, files, bring_in)
+    assert len(_shelf_files(shelf["hub"], run_id)) == 3 + files
+    result = bring_in()
+
+    assert result["imported"] == 3
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE | {b"b500", b"b750", b"b1000"}) == {
+        "_000000250": "step250",
+        "_take-1_000000500": "step500",
+        "_take-1_000000750": "final",
+        "_000000500": "b500",
+        "_000000750": "b750",
+        "": "b1000",
+    }
+    placed = _shelf_files(shelf["hub"], run_id).values()
+    assert {stack for _, _, stack in placed} == {result["stack_id"]}
+    assert sorted(position for _, position, _ in placed) == [0, 1, 2, 3, 4, 5]
+
+
 def test_a_run_trained_longer_over_two_tied_stacks_joins_the_newest(shelf):
     """The owner moved one step into a stack made later and unstacked another,
     so each stack holds one of the run's models."""
@@ -1500,3 +1577,197 @@ def test_a_rewound_run_renames_its_first_takes_copies_into_the_take(shelf):
         "Clementine_take-1_000000750.safetensors",
     ]
     assert files["Clementine_take-1_000000750.safetensors"][:2] == (750, 0)
+
+
+def _rewound(shelf, from_step, final_step, writes):
+    """The run folder as Train longer leaves it, then as the new stretch does.
+
+    The ai-toolkit plugin sets the later steps aside; *writes* is what the
+    trainer then saves, by step, None for the final. Returns the take made.
+    """
+    run_dir = shelf["run_dir"]
+    take = AiToolkitPlugin.carry_on_from(
+        SimpleNamespace(
+            save_root=str(run_dir), loss_db_path=str(run_dir / "loss_log.db")
+        ),
+        from_step,
+        final_step,
+    )
+    for step, seed in writes.items():
+        stamp = "" if step is None else f"_{step:09d}"
+        write_adapter(run_dir / f"Clementine{stamp}.safetensors", seed=seed)
+    return take
+
+
+def _land(shelf, stand_in, info, from_step, take, final_step):
+    """The run's import, and its final given its step as the next try does."""
+    result = Vault._import_training_run(
+        stand_in,
+        str(shelf["run_dir"]),
+        {**info, "continued_from_step": from_step, "set_aside_take": take},
+    )
+    with shelf["hub"].transaction() as conn:
+        conn.execute(
+            "UPDATE model SET training_step = ? "
+            "WHERE training_run_id = ? AND training_step IS NULL",
+            (final_step, info["id"]),
+        )
+    return result
+
+
+def _seeds_on_shelf(shelf, seeds):
+    """Which of *seeds* each shelf file holds, by the name without the run's.
+
+    Asserts the rows and the folder name the same files, and the same bytes.
+    """
+    reference = shelf["output_root"] / "reference.safetensors"
+    seed_of = {}
+    for seed in seeds:
+        write_adapter(reference, seed=seed)
+        seed_of[file_digest(str(reference))] = seed.decode()
+    reference.unlink()
+    rows = {
+        row["relpath"]: row["sha256"]
+        for row in shelf["hub"].fetchall(
+            "SELECT mf.relpath, m.sha256 FROM model_file mf "
+            "JOIN model m ON m.id = mf.model_id WHERE mf.state = 'present'"
+        )
+    }
+    folder = shelf["destination_dir"]
+    assert rows == {
+        name: file_digest(str(folder / name)) for name in os.listdir(folder)
+    }
+    return {
+        name.removeprefix("Clementine").removesuffix(".safetensors"): seed_of[digest]
+        for name, digest in rows.items()
+    }
+
+
+_FIRST_TAKE = {b"step250", b"step500", b"final"}
+
+
+def test_a_run_rewound_again_and_again_keeps_every_take_on_the_shelf(shelf):
+    """Each rewind makes a new take; the takes named before keep their names."""
+    stand_in, info, _ = _imported_then_trained_on(shelf)
+
+    take = _rewound(shelf, 250, 750, {500: b"b500", 750: b"b750", None: b"b1000"})
+    _land(shelf, stand_in, info, 250, take, 1000)
+    take = _rewound(shelf, 250, 1000, {500: b"c500", None: b"c750"})
+    _land(shelf, stand_in, info, 250, take, 750)
+    take = _rewound(shelf, 500, 750, {750: b"d750", None: b"d1000"})
+    _land(shelf, stand_in, info, 500, take, 1000)
+
+    seeds = _FIRST_TAKE | {b"b500", b"b750", b"b1000", b"c500", b"c750"}
+    assert _seeds_on_shelf(shelf, seeds | {b"d750", b"d1000"}) == {
+        "_000000250": "step250",
+        "_take-1_000000500": "step500",
+        "_take-1_000000750": "final",
+        "_take-2_000000500": "b500",
+        "_take-2_000000750": "b750",
+        "_take-2_000001000": "b1000",
+        "_000000500": "c500",
+        "_take-3_000000750": "c750",
+        "_000000750": "d750",
+        "": "d1000",
+    }
+
+
+def test_a_rewind_tried_again_after_it_broke_off_still_names_its_take(shelf):
+    """The second try sets nothing aside: the first did, and never landed."""
+    stand_in, info, _ = _imported_then_trained_on(shelf)
+
+    assert _rewound(shelf, 250, 750, {}) == "take-1"
+    take = _rewound(shelf, 250, 750, {500: b"b500", None: b"b750"})
+    assert take is None
+    _land(shelf, stand_in, info, 250, take, 750)
+
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE | {b"b500", b"b750"}) == {
+        "_000000250": "step250",
+        "_take-1_000000500": "step500",
+        "_take-1_000000750": "final",
+        "_000000500": "b500",
+        "": "b750",
+    }
+
+
+def test_rewinds_that_broke_off_name_each_copy_for_the_take_that_holds_it(shelf):
+    """Two tries from two steps set the first take's files aside in two takes."""
+    stand_in, info, _ = _imported_then_trained_on(shelf)
+
+    assert _rewound(shelf, 500, 750, {}) == "take-1"
+    take = _rewound(shelf, 250, 500, {500: b"b500", None: b"b750"})
+    assert take == "take-2"
+    _land(shelf, stand_in, info, 250, take, 750)
+
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE | {b"b500", b"b750"}) == {
+        "_000000250": "step250",
+        "_take-1_000000750": "final",
+        "_take-2_000000500": "step500",
+        "_000000500": "b500",
+        "": "b750",
+    }
+
+
+def test_a_rewind_that_broke_off_after_a_save_lands_that_step_too(shelf):
+    """Trained on from the new take's own step 500, not the shelf's."""
+    stand_in, info, _ = _imported_then_trained_on(shelf)
+
+    _rewound(shelf, 250, 750, {500: b"b500"})
+    take = _rewound(shelf, 500, 750, {750: b"b750", None: b"b1000"})
+    _land(shelf, stand_in, info, 500, take, 1000)
+
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE | {b"b500", b"b750", b"b1000"}) == {
+        "_000000250": "step250",
+        "_take-1_000000500": "step500",
+        "_take-1_000000750": "final",
+        "_000000500": "b500",
+        "_000000750": "b750",
+        "": "b1000",
+    }
+
+
+def test_a_rewind_after_its_take_folder_was_deleted_takes_the_next_name(shelf):
+    """The folder's number is given out again; the shelf's name is not."""
+    stand_in, info, _ = _imported_then_trained_on(shelf)
+    take = _rewound(shelf, 250, 750, {500: b"b500", None: b"b750"})
+    _land(shelf, stand_in, info, 250, take, 750)
+    shutil.rmtree(shelf["run_dir"] / "take-1")
+
+    take = _rewound(shelf, 250, 750, {500: b"c500", None: b"c750"})
+    assert take == "take-1"
+    _land(shelf, stand_in, info, 250, take, 750)
+
+    seeds = _FIRST_TAKE | {b"b500", b"b750", b"c500", b"c750"}
+    assert _seeds_on_shelf(shelf, seeds) == {
+        "_000000250": "step250",
+        "_take-1_000000500": "step500",
+        "_take-1_000000750": "final",
+        "_take-2_000000500": "b500",
+        "_take-2_000000750": "b750",
+        "_000000500": "c500",
+        "": "c750",
+    }
+
+
+def test_a_rewind_lands_when_the_owner_deleted_a_shelf_copy(shelf):
+    """The scan recorded the file as gone: only its row gives the name up."""
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    (shelf["destination_dir"] / "Clementine_000000500.safetensors").unlink()
+    with shelf["hub"].transaction() as conn:
+        conn.execute(
+            "UPDATE model_file SET state = 'missing' "
+            "WHERE relpath = 'Clementine_000000500.safetensors'"
+        )
+
+    take = _rewound(shelf, 250, 750, {500: b"b500", None: b"b750"})
+    _land(shelf, stand_in, info, 250, take, 750)
+
+    assert _seeds_on_shelf(shelf, _FIRST_TAKE | {b"b500", b"b750"}) == {
+        "_000000250": "step250",
+        "_take-1_000000750": "final",
+        "_000000500": "b500",
+        "": "b750",
+    }
+    assert "Clementine_take-1_000000500.safetensors" in _shelf_files(
+        shelf["hub"], run_id
+    )

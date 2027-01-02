@@ -612,7 +612,11 @@ class TrainingService:
             config = json.loads(run["rendered_config"])
             work_dir = os.path.join(self._training_root, run["uuid"])
             handle = handle_for_run(self._training_root, run)
-            final_step = next((o["step"] for o in options["steps"] if o["final"]), None)
+            # A final the run folder lost is still the shelf's, at the run's end.
+            final_step = next(
+                (o["step"] for o in options["steps"] if o["final"]),
+                run.get("total_steps"),
+            )
             template_path = os.path.join(work_dir, "trained_on_template.json")
             # train_longer_options refused a trainer that cannot.
             trainer = registry.for_run(run)
@@ -652,6 +656,9 @@ class TrainingService:
                         "WHERE training_run_id = ? AND training_step IS NULL",
                         (final_step, run["id"]),
                     )
+            if take is None and run["status"] != "completed":
+                # This tries the last stretch again, so its take still holds.
+                take = run.get("set_aside_take")
             self._update_job(
                 run["uuid"],
                 status="queued",

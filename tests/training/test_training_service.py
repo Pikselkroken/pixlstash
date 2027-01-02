@@ -3065,6 +3065,96 @@ def test_training_longer_from_an_earlier_step_sets_the_later_ones_aside(
     assert _recorded_step(os.path.join(take, f"{stem}.safetensors")) == 4
 
 
+def test_a_rewind_that_broke_off_reaches_the_shelf_when_tried_again_after_a_restart(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """The real import: the first try's take still names the shelf's copies."""
+    loras = tmp_path / "loras"
+    loras.mkdir()
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO model_folder (path, kind, movable, is_download_target, "
+            "created_at) VALUES (?, 'user', 'per_item', 1, "
+            "'2026-08-09T00:00:00+00:00')",
+            (str(loras),),
+        )
+    stand_in = SimpleNamespace(_hub=hub)
+    stand_in._import_trained_longer = lambda *args: Vault._import_trained_longer(
+        stand_in, *args
+    )
+
+    def started():
+        """A service as the app builds one when it opens."""
+        return _make_service(
+            hub,
+            repo_dir,
+            lease=StubLease(grant=True),
+            notify=_CapturingNotify(),
+            dataset_builder=_make_dataset_builder(),
+            # No set: attaching the LoRA needs a whole vault.
+            importer=lambda run_dir, info: Vault._import_training_run(
+                stand_in, run_dir, {**info, "set_id": None}
+            ),
+        )
+
+    service = started()
+    run = _finished_run(hub, repo_dir, service, name="retried")
+    stem = f"retried_{run['uuid'][:8]}"
+
+    monkeypatch.setenv("FAKE_RUN_FAIL", "CUDA out of memory")
+    service.train_longer(run["id"], from_step=2, more_steps=4)
+    service.start()
+    try:
+        assert _poll_until(lambda: _job_status(hub, run["uuid"]).status == "error")
+    finally:
+        service.stop()
+    monkeypatch.delenv("FAKE_RUN_FAIL")
+
+    service = started()
+    service.train_longer(run["id"], from_step=2, more_steps=4)
+    assert _job_status(hub, run["uuid"]).set_aside_take == "take-1"
+    _run_to_finished(hub, service, run["uuid"], total=6)
+    assert sorted(os.listdir(loras)) == [
+        f"{stem}.safetensors",
+        f"{stem}_000000002.safetensors",
+        f"{stem}_000000004.safetensors",
+        f"{stem}_take-1_000000004.safetensors",
+    ]
+
+    # On the shelf now, so the next stretch does not count as that take's.
+    service.train_longer(run["id"], from_step=6, more_steps=2)
+    assert _job_status(hub, run["uuid"]).set_aside_take is None
+
+
+def test_the_shelfs_final_gets_its_step_when_the_run_folder_lost_the_file(
+    hub, repo_dir
+):
+    """Without a step its copy keeps the name the longer-trained final needs."""
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(grant=True),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    run = _finished_run(hub, repo_dir, service, name="lost")
+    stem = f"lost_{run['uuid'][:8]}"
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO model (file_kind, kind, sha256, provenance, "
+            "training_run_id) VALUES ('adapter', 'lora', ?, 'trained', ?)",
+            ("b" * 64, run["id"]),
+        )
+    os.remove(os.path.join(repo_dir, "output", stem, f"{stem}.safetensors"))
+
+    service.train_longer(run["id"], from_step=2, more_steps=4)
+
+    row = hub.fetchone(
+        "SELECT training_step FROM model WHERE training_run_id = ?", (run["id"],)
+    )
+    assert row["training_step"] == 4
+
+
 def test_a_run_is_not_trained_longer_from_a_step_it_did_not_keep_or_while_busy(
     hub, repo_dir
 ):

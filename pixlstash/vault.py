@@ -4,6 +4,7 @@ import platform
 
 import datetime
 import os
+import re
 import time
 import threading
 import numpy as np
@@ -93,7 +94,11 @@ from pixlstash.services.stack_detector import set_cover
 from pixlstash.services import face_clusters, mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
-from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
+from pixlstash.services.model_mover import (
+    SHELF_IO_LOCK,
+    file_digest,
+    publish_no_clobber,
+)
 from pixlstash.utils.training_run_folder import read_run
 from pixlstash.training.registry import DEFAULT_TRAINER
 from pixlstash.services.managed_model_store import (
@@ -128,7 +133,11 @@ from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
 )
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
 from pixlstash.tasks.model_folder_scan_finder import ModelFolderScanFinder
-from pixlstash.services.model_folder_scanner import SHELF_MODEL_SUFFIXES
+from pixlstash.services.model_folder_scanner import (
+    SHELF_MODEL_SUFFIXES,
+    STATE_MISSING,
+    STATE_REMOVED,
+)
 
 
 logger = get_logger(__name__)
@@ -215,6 +224,56 @@ def _move_trained_attachment(
     else:
         return
     move_attachment(vault, entity, old_shas, new_sha)
+
+
+def _take_holding(run_dir: str, names: set[str], sha256: str) -> Optional[str]:
+    """The ``take-<n>`` folder of a run that holds a shelf copy's file, or None.
+
+    Compared by content, because every take writes the same names again.
+    """
+    for folder in sorted(Path(run_dir).glob("take-*")):
+        for path in (folder / name for name in names):
+            if path.is_file() and file_digest(str(path)) == sha256:
+                return folder.name
+    return None
+
+
+def _brought_in(hub, run_dir: str, run_id: int, folder_id: int) -> set[str]:
+    """The files of a run folder that the shelf holds already, under their names.
+
+    Some are there after an import that was cut short, as when the app closed.
+    Compared by content, because a run trained longer writes a name again.
+    """
+    names = set()
+    for row in hub.fetchall(
+        "SELECT mf.relpath, m.sha256 FROM model_file mf "
+        "JOIN model m ON m.id = mf.model_id "
+        "WHERE mf.model_folder_id = ? AND m.training_run_id = ?",
+        (folder_id, run_id),
+    ):
+        name = os.path.basename(row["relpath"])
+        path = os.path.join(run_dir, name)
+        if os.path.isfile(path) and file_digest(path) == row["sha256"]:
+            names.add(name)
+    return names
+
+
+def _stack_to_join(hub, run_id: int) -> dict:
+    """Where the importer adds a run's next files: the stack its models are in,
+    after the last of them. Empty when none of them is in a stack.
+    """
+    stack = hub.fetchone(
+        "SELECT stack_id, MAX(stack_position) AS last FROM model "
+        "WHERE training_run_id = ? AND stack_id IS NOT NULL "
+        "GROUP BY stack_id ORDER BY COUNT(*) DESC, stack_id DESC LIMIT 1",
+        (run_id,),
+    )
+    if stack is None:
+        return {}
+    return {
+        "stack_id": stack["stack_id"],
+        "first_position": (stack["last"] or 0) + 1,
+    }
 
 
 def _uncovered_run_lora(hub, run_id: int):
@@ -2178,6 +2237,9 @@ class Vault:
         LoRA download follows), with provenance ``trained``. The cover (stack
         position 0) is then attached to the job's character or set.
 
+        An import that was cut short, as when the app closed, goes on with the
+        files that did not land, in the same stack.
+
         Args:
             run_dir: The ai-toolkit run folder holding the checkpoints.
             info: The run's fields (``id``, ``name``, ``set_id``,
@@ -2241,19 +2303,26 @@ class Vault:
                 run_dir, info, folder, subfolder, delete_source
             )
         with SHELF_IO_LOCK:
+            brought_in = _brought_in(hub, run_dir, info["id"], folder["id"])
             report = RunImporter(hub).import_run(
                 run_dir,
                 folder["id"],
+                steps=[
+                    c.step
+                    for c in read_run(run_dir).checkpoints
+                    if c.filename not in brought_in
+                ],
                 subfolder=subfolder,
                 delete_source=delete_source,
                 training_run_id=info["id"],
+                **_stack_to_join(hub, info["id"]),
             )
         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
         if not landed:
             raise RuntimeError(f"No checkpoint of {report.run_name} could be imported.")
         return {
             "stack_id": report.stack_id,
-            "imported": len(landed),
+            "imported": len(brought_in) + len(landed),
             "cover_sha256": _settle_trained_cover(self, info, report.stack_id),
         }
 
@@ -2270,11 +2339,13 @@ class Vault:
         The shelf's own copies give their names up first, as the run folder's
         did: the bare final becomes its stamped step, so the longer-trained
         final takes ``<stem>.safetensors`` and everything that loads that name
-        gets it. After a rewind, the copies past the step it trained on from
-        are renamed into the take that set them aside (``<stem>_take-1_<step>``),
-        because the new take writes the same steps again. Only the steps past
-        that one and the new final are imported, after the stack's members, so
-        the cover stays where the owner put it.
+        gets it. After a rewind, the copies of steps set aside are renamed into
+        the take that holds them (``<stem>_take-1_<step>``), because the new
+        take writes the same steps again. That can be more than one take: a
+        rewind whose training broke off set its files aside too. Only the steps
+        past the one it trained on from, the steps set aside and the new final
+        are imported, after the stack's members, so the cover stays where the
+        owner put it.
 
         Returns:
             ``{"stack_id", "imported", "cover_sha256"}`` as
@@ -2288,33 +2359,65 @@ class Vault:
         """
         hub = self._hub
         from_step = int(info["continued_from_step"])
-        take = info.get("set_aside_take")
         stem = os.path.basename(os.path.normpath(run_dir))
+        # The names the trainer writes. A copy named for its take keeps its name.
+        written = re.compile(rf"{re.escape(stem)}(_\d+)?\.safetensors")
+        set_aside_steps = set()
         with SHELF_IO_LOCK:
             locations = hub.fetchall(
-                "SELECT mf.relpath, m.id AS model_id, m.training_step "
+                "SELECT mf.relpath, mf.state, m.id AS model_id, m.sha256, "
+                "m.training_step "
                 "FROM model_file mf JOIN model m ON m.id = mf.model_id "
                 "WHERE mf.model_folder_id = ? AND m.training_run_id = ?",
                 (folder["id"], info["id"]),
             )
+            taken = {os.path.basename(location["relpath"]) for location in locations}
+            brought_in = _brought_in(hub, run_dir, info["id"], folder["id"])
             for location in locations:
                 name = os.path.basename(location["relpath"])
                 step = location["training_step"]
-                if step is None:
+                if step is None or name in brought_in or not written.fullmatch(name):
                     continue
-                if take and step > from_step:
-                    renamed = f"{stem}_{take}_{step:09d}.safetensors"
-                elif name == f"{stem}.safetensors":
-                    renamed = f"{stem}_{step:09d}.safetensors"
+                stamped = f"{stem}_{step:09d}.safetensors"
+                take = _take_holding(run_dir, {name, stamped}, location["sha256"])
+                if take or step > from_step:
+                    if take is None:
+                        take = info.get("set_aside_take") or "take-1"
+                        logger.warning(
+                            "No take folder of run %s holds the file of %s; the "
+                            "copy is named for %s, or for the next free take.",
+                            info["uuid"],
+                            name,
+                            take,
+                        )
+                    # The number of a take folder the owner deleted is given
+                    # out again, so its name can be on the shelf already.
+                    takes = [take, *(f"take-{n + 1}" for n in range(len(taken) + 1))]
+                    renamed = next(
+                        free
+                        for label in takes
+                        if (free := f"{stem}_{label}_{step:09d}.safetensors")
+                        not in taken
+                    )
+                    set_aside_steps.add(step)
+                elif name != stamped:
+                    renamed = stamped
                 else:
                     continue
-                if renamed == name:
-                    continue
+                taken.add(renamed)
                 source = os.path.join(folder["path"], location["relpath"])
                 relpath = os.path.join(os.path.dirname(location["relpath"]), renamed)
                 relpath = relpath.replace(os.sep, "/")
+                # A copy the owner deleted has only its row to rename.
+                gone = not os.path.lexists(source) and location["state"] in (
+                    STATE_MISSING,
+                    STATE_REMOVED,
+                )
                 try:
-                    publish_no_clobber(source, os.path.join(folder["path"], relpath))
+                    if not gone:
+                        publish_no_clobber(
+                            source, os.path.join(folder["path"], relpath)
+                        )
                 except OSError as exc:
                     logger.error(
                         "Could not rename %s to %s on the shelf for run %s: %s",
@@ -2341,7 +2444,8 @@ class Vault:
                 except Exception:
                     # The rows still name the old file: give it its name back.
                     try:
-                        os.rename(os.path.join(folder["path"], relpath), source)
+                        if not gone:
+                            os.rename(os.path.join(folder["path"], relpath), source)
                     except OSError as undo_exc:
                         logger.error(
                             "Could not rename %s back to %s after the shelf rows "
@@ -2353,17 +2457,12 @@ class Vault:
                             undo_exc,
                         )
                     raise
-            stack = hub.fetchone(
-                "SELECT stack_id, MAX(stack_position) AS last FROM model "
-                "WHERE training_run_id = ? AND stack_id IS NOT NULL "
-                "GROUP BY stack_id ORDER BY COUNT(*) DESC, stack_id DESC LIMIT 1",
-                (info["id"],),
-            )
-            steps = [
-                c.step
+            wanted = [
+                c
                 for c in read_run(run_dir).checkpoints
-                if c.step is None or c.step > from_step
+                if c.step is None or c.step > from_step or c.step in set_aside_steps
             ]
+            steps = [c.step for c in wanted if c.filename not in brought_in]
             report = RunImporter(hub).import_run(
                 run_dir,
                 folder["id"],
@@ -2371,15 +2470,14 @@ class Vault:
                 subfolder=subfolder,
                 delete_source=delete_source,
                 training_run_id=info["id"],
-                stack_id=stack["stack_id"] if stack else None,
-                first_position=(stack["last"] or 0) + 1 if stack else 0,
+                **_stack_to_join(hub, info["id"]),
             )
         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
         if not landed:
             raise RuntimeError(f"No checkpoint of {report.run_name} could be imported.")
         return {
             "stack_id": report.stack_id,
-            "imported": len(landed),
+            "imported": len(wanted) - len(steps) + len(landed),
             "cover_sha256": None,
         }
 

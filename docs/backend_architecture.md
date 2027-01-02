@@ -13979,11 +13979,19 @@ worker skips the dataset build and the memory check for it. A checkpoint that
 does not read whole is not offered; the LR schedule is spread over the new
 length, so a decaying one restarts warm (SEAM.md). When it is imported,
 `Vault._import_trained_longer` renames the shelf's own copies out of the way
-(the old final to its stamped step, a rewound take's later steps to
+(the old final to its stamped step, a rewound take's steps to
 `<stem>_take-<n>_<step>`) and adds only the new steps and the new final to the
 run's existing stack, after its members, so the cover and the set's LoRA stay
-where they were. The old final's `model.training_step` is set when the run is
-queued, so the cover maps to its own step meanwhile.
+where they were. It finds a copy's take by content, in the run's `take-<n>`
+folders, and not from `set_aside_take`: tries that broke off set files aside
+too, so the copies can belong to several takes. A copy already named for its
+take keeps that name. The old final's `model.training_step` is set when the run
+is queued, so the cover maps to its own step meanwhile.
+
+An import the app closed on is finished when the worker reconciles the run at
+the next start. The files of the run folder that the shelf holds already under
+the same name, compared by content (`_brought_in`), are neither imported nor
+renamed again; the others join the stack of those that landed.
 
 `/training/jobs*` lists and addresses only the open library's runs; another
 library's run answers as one that does not exist. The worker claims and
