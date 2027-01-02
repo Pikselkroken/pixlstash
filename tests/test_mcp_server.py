@@ -886,6 +886,35 @@ def test_the_collection_tools_answer_the_owner_with_a_list(env, tool):
     assert isinstance(json.loads(result["content"][0]["text"]), list)
 
 
+def test_list_sets_leaves_out_a_characters_reference_pictures(env):
+    """The sidebar's rule: a character's hidden reference set is not a set.
+
+    Its pictures stay within reach, through the id on the character's row.
+    """
+    for path, name in [("/picture_sets", "Holiday"), ("/characters", "Ada")]:
+        status, _type, body = env.owner(path, {}, method="POST", body={"name": name})
+        assert status == 200, body
+
+    [ada] = [
+        row
+        for row in json.loads(_call(env.owner, "list_characters")["content"][0]["text"])
+        if row["name"] == "Ada"
+    ]
+    reference_set_id = ada["reference_picture_set_id"]
+    # The route itself still lists it; only the tool leaves it out.
+    _status, _type, body = env.owner("/picture_sets", {})
+    assert reference_set_id in {row["id"] for row in json.loads(body)}
+
+    result = _call(env.owner, "list_sets")
+    assert result["isError"] is False, result
+    sets = json.loads(result["content"][0]["text"])
+    assert "Holiday" in {row["name"] for row in sets}
+    assert reference_set_id not in {row["id"] for row in sets}
+
+    result = _call(env.owner, "list_pictures", set_id=reference_set_id)
+    assert _picture_ids(result) == set()
+
+
 def test_a_picture_scoped_token_sees_collections_only_where_its_scope_allows(env):
     """Scope is the route's, not the client's, and it is not uniform.
 
