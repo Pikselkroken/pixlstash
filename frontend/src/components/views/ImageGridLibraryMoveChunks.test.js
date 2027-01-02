@@ -497,6 +497,87 @@ describe("removing a selection from the open set", () => {
       useNoticeStore().notices.find((n) => n.key === "set-remove-pictures"),
     ).toMatchObject({ level: "error" });
   });
+
+  // The server takes a stacked picture's whole stack out of a set.
+  const openStack = [
+    { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+    { id: 2, stack_id: 7, stack_position: 1, stack_count: 2, tags: [] },
+  ];
+
+  it("takes a picture out of its open stack before it leaves the set", async () => {
+    const grid = await openSet();
+    wrapper.vm.allGridImages = openStack;
+    grid.expandedStackIds = new Set(["7"]);
+    wrapper.vm.selectedImageIds = [2];
+    const unstacked = Promise.withResolvers();
+    apiDelete.mockImplementation((url) =>
+      url === "/stacks/7/members" ? unstacked.promise : Promise.resolve({ data: {} }),
+    );
+
+    const removing = grid.removeFromGroup();
+    await flushPromises();
+    expect(apiDelete.mock.calls).toEqual([
+      ["/stacks/7/members", { data: { picture_ids: [2] } }],
+    ]);
+
+    unstacked.resolve({ data: {} });
+    await removing;
+    expect(apiDelete.mock.calls.slice(1).map(([url]) => url)).toEqual([
+      "/picture_sets/5/members/2",
+    ]);
+  });
+
+  it("keeps a picture in the set when it cannot leave its open stack", async () => {
+    const grid = await openSet();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    wrapper.vm.allGridImages = [...openStack, { id: 3, stack_id: null, tags: [] }];
+    grid.expandedStackIds = new Set(["7"]);
+    wrapper.vm.selectedImageIds = [2, 3];
+    apiDelete.mockImplementation((url) =>
+      url === "/stacks/7/members"
+        ? Promise.reject({ response: { status: 503, data: { detail: "Library is busy" } } })
+        : Promise.resolve({ data: {} }),
+    );
+
+    await grid.removeFromGroup();
+
+    expect(apiDelete.mock.calls.map(([url]) => url)).toEqual([
+      "/stacks/7/members",
+      "/picture_sets/5/members/3",
+    ]);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "set-remove-stacked"),
+    ).toMatchObject({ level: "error", text: expect.stringContaining("Library is busy") });
+  });
+
+  // Under Random each member of a stack is its own tile, as in an open stack.
+  it("treats one tile of a stack as one picture under the Random sort", async () => {
+    const grid = await openSet();
+    wrapper.vm.allGridImages = openStack;
+    wrapper.vm.selectedImageIds = [2];
+    expect(grid.partialStackGroupingReason).toBeNull();
+    grid.loadFoldsStacks = false;
+    expect(grid.partialStackGroupingReason).toMatch(/^Unstack first/);
+
+    await grid.removeFromGroup();
+
+    expect(apiDelete.mock.calls.map(([url]) => url)).toEqual([
+      "/stacks/7/members",
+      "/picture_sets/5/members/2",
+    ]);
+  });
+
+  it("asks to unstack first when a filter shows one tile of a stack under Random", async () => {
+    const grid = await openSet();
+    wrapper.vm.allGridImages = openStack;
+    wrapper.vm.selectedImageIds = [1, 2];
+    grid.loadFoldsStacks = false;
+    expect(grid.partialStackGroupingReason).toBeNull();
+
+    wrapper.vm.allGridImages = [openStack[1]];
+    wrapper.vm.selectedImageIds = [2];
+    expect(grid.partialStackGroupingReason).toMatch(/^Unstack first/);
+  });
 });
 
 describe("the Scrapheap button's count", () => {

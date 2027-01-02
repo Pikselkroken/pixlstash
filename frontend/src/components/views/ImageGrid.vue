@@ -1561,11 +1561,6 @@ import {
   stackEdgeStripe,
 } from "../../utils/utils.js";
 import {
-  isLockedRefusal,
-  lockedSets,
-  lockedSetsSentence,
-} from "../../utils/dedup.js";
-import {
   hasPenalisedTags,
   penalisedTagsTitle,
   penalisedTagIcon,
@@ -3864,8 +3859,9 @@ async function removeFromGroup() {
     //   Collapsed stack → remove ALL members of that stack from the set;
     //                     leave the stack structure intact (the whole stack
     //                     leaves the set as an atomic unit).
-    //   Expanded stack  → remove only that picture from the set AND
-    //                     remove it from the stack (unstack it).
+    //   Expanded stack  → take only that picture out of its stack, then out
+    //                     of the set. The same goes for a tile of a load that
+    //                     lists every member (the Random sort).
     const idsToRemoveFromSet = new Set();
     const stackRemovalsForExpanded = new Map(); // stackId → [pictureId, ...]
     const collapsedStackIds = new Set();
@@ -3875,7 +3871,7 @@ async function removeFromGroup() {
       const stackId = getPictureStackId(img);
       if (!stackId) {
         idsToRemoveFromSet.add(id);
-      } else if (expandedStackIds.value.has(stackId)) {
+      } else if (!deleteTakesWholeStack(img)) {
         idsToRemoveFromSet.add(id);
         const arr = stackRemovalsForExpanded.get(stackId) ?? [];
         arr.push(id);
@@ -3918,6 +3914,24 @@ async function removeFromGroup() {
     }
 
     try {
+      // Unstack first: the server takes a stacked picture's whole stack out of
+      // the set, so a picture still in its stack stays in the set too.
+      await Promise.all(
+        [...stackRemovalsForExpanded].map(([stackId, ids]) =>
+          removeStackMembers(stackId, ids).catch((err) => {
+            console.error(
+              `Failed to take pictures ${ids} out of stack ${stackId}; leaving them in set ${setId}`,
+              err,
+            );
+            ids.forEach((id) => idsToRemoveFromSet.delete(id));
+            noticeStore.error(
+              `Couldn't take those pictures out of their stack, so they stay in the set. ${errorDetail(err)}`,
+              { key: "set-remove-stacked" },
+            );
+          }),
+        ),
+      );
+
       // Remove from picture set (all affected IDs in parallel). A refusal waits
       // for the others, so the refresh below reads what the server ended with.
       const removalIds = [...idsToRemoveFromSet];
@@ -3930,36 +3944,6 @@ async function removeFromGroup() {
           .filter((_, i) => removals[i].status === "fulfilled")
           .map(String),
       );
-
-      // For expanded stacks: also remove the selected picture(s) that left the
-      // set from the stack itself, so they become standalone images. A refusal
-      // of another picture does not keep these in their stack.
-      const unstacks = [...stackRemovalsForExpanded.entries()]
-        .map(([stackId, ids]) => [stackId, ids.filter((id) => left.has(String(id)))])
-        .filter(([, ids]) => ids.length);
-      if (unstacks.length) {
-        await Promise.all(
-          unstacks.map(([stackId, ids]) =>
-            removeStackMembers(stackId, ids).catch(
-              (err) => {
-                console.error("Failed to remove from stack:", err);
-                // The set removal below still runs, so the user sees the
-                // pictures leave the set while the stack detach silently did
-                // not happen. A locked set is the one refusal nobody can
-                // diagnose without being told which set froze it.
-                if (isLockedRefusal(err)) {
-                  const sets = lockedSetsSentence(lockedSets(err));
-                  noticeStore.error(
-                    sets
-                      ? `They left the set, but could not leave their stack: ${sets}`
-                      : "They left the set, but could not leave their stack: a locked set freezes it.",
-                  );
-                }
-              },
-            ),
-          ),
-        );
-      }
 
       // Optimistic grid update: remove everything that left the set.
       allGridImages.value = allGridImages.value.filter(
@@ -4440,7 +4424,8 @@ function showLibraryMoveNotice(library, counts) {
  * stands for every member. A loose picture, a stack opened in the grid or in
  * `expandedStacks`, or a load that keeps every member as its own tile (the
  * Random sort, #3822) takes the tile alone. The Scrapheap button's count asks
- * the same question, so it names what the delete will take.
+ * the same question, so it names what the delete will take, and so does
+ * removing a selection from a set.
  */
 function deleteTakesWholeStack(img, expandedStacks = null) {
   const stackId = getPictureStackId(img);
@@ -5660,14 +5645,16 @@ const partialStackGroupingReason = computed(() => {
 
   for (const stackId of stackIds) {
     // A collapsed stack tile represents the whole stack → allowed.
-    if (!expandedStackIds.value.has(stackId)) continue;
-    // An expanded stack is whole-stack only when every rendered member is
-    // selected.
+    if (loadFoldsStacks.value && !expandedStackIds.value.has(stackId)) continue;
+    // An expanded stack, or one whose members each have a tile (the Random
+    // sort), is whole-stack only when every rendered member is selected. A lone
+    // tile under Random is never the whole stack: a filter hides the rest.
     const memberIds = (gridCardsByStackId.value.get(stackId) || []).map(
       (img) => Number(img.id),
     );
     const allSelected =
-      memberIds.length > 0 && memberIds.every((mid) => idSet.has(mid));
+      memberIds.length > (loadFoldsStacks.value ? 0 : 1) &&
+      memberIds.every((mid) => idSet.has(mid));
     if (!allSelected) return PARTIAL_STACK_GROUPING_MESSAGE;
   }
   return null;
