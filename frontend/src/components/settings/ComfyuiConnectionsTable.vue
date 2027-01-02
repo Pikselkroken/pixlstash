@@ -15,7 +15,7 @@
 // A row with `unsupported` (the server's reason: a ComfyUI on another computer,
 // kept from an older version) says so on its status. It is not offered for Run
 // on, Test or Link; it can still be moved to this computer or removed.
-import { computed, nextTick, reactive, ref } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { VIcon, VMenu, VProgressCircular } from "vuetify/components";
 import {
   probeComfyui,
@@ -193,6 +193,24 @@ async function test(row) {
     testing[row.id] = false;
   }
 }
+
+// The server has no answer for an address that was only just saved: Connect,
+// Edit address and Add connection all save it after any probe. So a row
+// without a status is tested when it is shown, once while it stays listed: an
+// answer that could not be stored must not ask again on every read of the list.
+let askedUrls = new Set();
+watch(
+  () => props.connections,
+  (connections) => {
+    const unchecked = connections.filter(
+      (row) => !row.status && !row.unsupported,
+    );
+    const fresh = unchecked.filter((row) => !askedUrls.has(row.url));
+    askedUrls = new Set(unchecked.map((row) => row.url));
+    fresh.forEach(test);
+  },
+  { immediate: true },
+);
 
 // ── Rename and edit address, in place ──────────────────────────────────────
 
