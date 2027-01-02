@@ -21,6 +21,7 @@ from sqlmodel import (
     select,
     Session,
     UTCDateTime,
+    and_,
 )
 from typing import ClassVar, Optional, List, Union, TYPE_CHECKING
 
@@ -45,6 +46,8 @@ from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from .library import LibraryScoped
 
 if TYPE_CHECKING:
+    from pixlstash.utils.query.predicate_filter import PredicateFilter
+
     from .character import Character
     from .detection import Detection
     from .picture_likeness import PictureLikeness
@@ -203,51 +206,29 @@ class ExportType(Enum):
 
 
 def _scope_predicates_for_leaders(
-    *,
-    file_path_prefix: Optional[str] = None,
-    face_filter: Optional[str] = None,
-    favourite_only: bool = False,
-    colour_filter: Optional[List[str]] = None,
-    created_from: Optional[datetime] = None,
-    created_before: Optional[datetime] = None,
+    predicate_filter: "PredicateFilter",
+    stack_scope: Optional[ColumnElement] = None,
 ) -> list:
-    """The intrinsic narrowings a stack-leader collapse has to know about.
+    """The narrowings of a grid's own filter that a stack-leader collapse needs.
 
-    Compiled from :class:`~pixlstash.utils.query.predicate_filter.PredicateFilter`
-    rather than restated, so the clause that decides which member represents the
-    stack is character-for-character the clause that decides which members show.
-    A second spelling is how the leader and the members get to disagree.
+    A stack shows when at least one of its visible pictures passes every filter
+    of the grid, and its best-ranked such picture represents it. So the collapse
+    gets the caller's whole filter, compiled by the same method as the outer
+    query: a filter left out here drops every stack whose cover fails it, and a
+    second spelling of one lets the leader and the members disagree.
 
-    Only the predicates that can hide a stack's global position-0 member belong
-    here. A score range or a tag filter can too, in principle - they are left
-    out deliberately, because both are already applied to every member and a
-    stack whose every member fails them has no row to show either way. A FOLDER
-    and a FACE facet are different: they are *where the picture is* and *what is
-    in it*, and a stack routinely straddles both. "Favourites only" is the same
-    kind: the heart is often on a variant, not the cover, and that stack must
-    still show, represented by its favourite.
+    Two filters are left out, because no choice of leader depends on them. This
+    keeps the unfiltered and the stacked-only grid on the fast path:
+
+    * the deleted filter: ``Picture.stack_leader_filter`` ranks live members
+      only;
+    * ``stacked`` and ``unstacked``: every live member of a stack gives the same
+      answer.
     """
-    from pixlstash.utils.query.predicate_filter import PredicateFilter
-
-    predicates: list = []
-    if file_path_prefix is not None:
-        predicates += PredicateFilter(
-            file_path_prefix=file_path_prefix
-        ).file_path_prefix_predicates()
-    if face_filter in ("with_face", "without_face"):
-        predicates += PredicateFilter(face_filter=face_filter).face_predicates()
-    if favourite_only:
-        predicates += PredicateFilter(favourite_only=True).favourite_predicates()
-    if colour_filter:
-        # The same kind as the heart: the blue picture of a stack is often a
-        # variant, and its stack must still show, represented by it (#2151).
-        predicates += PredicateFilter(colour_filter=colour_filter).colour_predicates()
-    # The same kind again: a stack's members are often made on different days,
-    # and a stack with one inside the range must show, represented by it.
-    predicates += PredicateFilter(
-        created_from=created_from, created_before=created_before
-    ).created_predicates()
-    return predicates
+    left_out: dict = {"apply_deleted_filter": False}
+    if predicate_filter.stack_state in ("stacked", "unstacked"):
+        left_out["stack_state"] = None
+    return predicate_filter.model_copy(update=left_out).predicates(stack_scope)
 
 
 def _picture_id_filter(session, ids, *, repeated: bool):
@@ -1319,6 +1300,10 @@ class Picture(LibraryScoped, table=True):
         # was redundant (idempotent AND, no row drift) and is removed so the
         # filter has a single owner.
 
+        # The plain column filters (a reference folder, an import source). They
+        # can hide a stack's cover like any other filter, so the stack-leader
+        # collapse below needs them too; it adds the ids on its own.
+        column_clauses: list = []
         if "id" in search:
             search["id"] = _picture_id_filter(
                 session, search["id"], repeated=stack_leaders_only
@@ -1349,10 +1334,15 @@ class Picture(LibraryScoped, table=True):
                     )
                 continue
             if hasattr(cls, attr):
-                if isinstance(value, (list, Select)):
-                    query = query.where(getattr(cls, attr).in_(value))
-                else:
-                    query = query.where(getattr(cls, attr) == value)
+                column = getattr(cls, attr)
+                clause = (
+                    column.in_(value)
+                    if isinstance(value, (list, Select))
+                    else column == value
+                )
+                query = query.where(clause)
+                if attr != "id":
+                    column_clauses.append(clause)
 
         # All lifecycle + intrinsic-attribute predicates are compiled by the shared
         # PredicateFilter (the single source of truth for the WHERE logic that used
@@ -1421,14 +1411,8 @@ class Picture(LibraryScoped, table=True):
                         )
                     )
                 )
-            leader_scope += _scope_predicates_for_leaders(
-                file_path_prefix=file_path_prefix,
-                face_filter=face_filter,
-                favourite_only=favourite_only,
-                colour_filter=colour_filter,
-                created_from=created_from,
-                created_before=created_before,
-            )
+            leader_scope += column_clauses
+            leader_scope += _scope_predicates_for_leaders(predicate_filter, stack_scope)
 
             if not leader_scope:
                 # Unscoped (or multi-project) grid: fast path - the leader is
@@ -1724,7 +1708,7 @@ class Picture(LibraryScoped, table=True):
         # "About your library" unsorted-pile finding opens on: without it the
         # grid answered with every unassigned picture in the library under a
         # header naming one folder.
-        query = PredicateFilter(
+        predicate_filter = PredicateFilter(
             format=format,
             min_score=min_score,
             max_score=max_score,
@@ -1748,7 +1732,8 @@ class Picture(LibraryScoped, table=True):
             imported_since=imported_since,
             workflow_structural_hashes=workflow_structural_hashes,
             apply_deleted_filter=False,
-        ).apply(query, stack_scope)
+        )
+        query = predicate_filter.apply(query, stack_scope)
 
         leader_scope: list = []
         if stack_leaders_only:
@@ -1770,14 +1755,7 @@ class Picture(LibraryScoped, table=True):
                         )
                     )
                 )
-            leader_scope += _scope_predicates_for_leaders(
-                file_path_prefix=file_path_prefix,
-                face_filter=face_filter,
-                favourite_only=favourite_only,
-                colour_filter=colour_filter,
-                created_from=created_from,
-                created_before=created_before,
-            )
+            leader_scope += _scope_predicates_for_leaders(predicate_filter, stack_scope)
 
             if not leader_scope:
                 query = query.where(
@@ -1887,47 +1865,48 @@ class Picture(LibraryScoped, table=True):
     ) -> list:
         """WHERE clauses for the ComfyUI checkpoint and LoRA filters.
 
-        One clause per list, ANDed by the caller: ticking a checkpoint and a
-        LoRA narrows to pictures made with both. Within one list the names are
-        ORed, since a picture records one checkpoint and "either of these" is
-        the only useful reading of two. Both list-reading paths (`find` and
-        `find_unassigned`) take them from here, so a scope cannot drop them.
+        The two lists are ANDed: ticking a checkpoint and a LoRA narrows to
+        pictures made with both. Within one list the names are ORed, since a
+        picture records one checkpoint and "either of these" is the only useful
+        reading of two. Both list-reading paths (`find` and `find_unassigned`)
+        take them from here, so a scope cannot drop them.
 
         With ``stack_leaders_only`` a leader also matches when a live member of
-        its stack does, not only when the leader row itself does. Only members
-        inside ``leader_scope``, the predicates the caller hands
-        `stack_leader_filter`, count: under a share link a member outside it
-        would tell the link what a picture it cannot see was made with.
+        its stack does, not only when the leader row itself does. One member has
+        to match both lists and every other filter of the grid: a checkpoint on
+        one picture and a LoRA on another do not add up. Only members inside
+        ``leader_scope``, the predicates the caller hands `stack_leader_filter`,
+        count: under a share link a member outside it would tell the link what a
+        picture it cannot see was made with.
         """
         # Imported lazily: predicate_filter imports Picture.
         from pixlstash.utils.query.predicate_filter import comfyui_leaf_parts
 
-        clauses = []
+        self_matches = []
         for models, loras in ((models_filter, None), (None, loras_filter)):
             self_parts, bind_params = comfyui_leaf_parts(models, loras)
-            if not self_parts:
-                continue
-            # ``text()`` is opaque, so SQLAlchemy adds no parentheses of its
-            # own, and SQL ``AND`` binds tighter than ``OR``.
-            self_match = text(f"({' OR '.join(self_parts)})").bindparams(**bind_params)
-            if not stack_leaders_only:
-                clauses.append(self_match)
-                continue
-            # Uncorrelated, so SQLite lists the matching stacks once rather
-            # than probing the scope again for every candidate row; inside it,
-            # ``self_match`` and the scope test the member rows, not the leader.
-            matching_stacks = (
-                select(cls.stack_id)
-                .where(
-                    cls.stack_id.is_not(None),
-                    cls.deleted.is_(False),
-                    self_match,
-                    *leader_scope,
+            if self_parts:
+                # ``text()`` is opaque, so SQLAlchemy adds no parentheses of its
+                # own, and SQL ``AND`` binds tighter than ``OR``.
+                self_matches.append(
+                    text(f"({' OR '.join(self_parts)})").bindparams(**bind_params)
                 )
-                .correlate(None)
+        if not self_matches or not stack_leaders_only:
+            return self_matches
+        # Uncorrelated, so SQLite lists the matching stacks once rather than
+        # probing the scope again for every candidate row; inside it,
+        # ``self_matches`` and the scope test the member rows, not the leader.
+        matching_stacks = (
+            select(cls.stack_id)
+            .where(
+                cls.stack_id.is_not(None),
+                cls.deleted.is_(False),
+                *self_matches,
+                *leader_scope,
             )
-            clauses.append(or_(self_match, cls.stack_id.in_(matching_stacks)))
-        return clauses
+            .correlate(None)
+        )
+        return [or_(and_(*self_matches), cls.stack_id.in_(matching_stacks))]
 
     @classmethod
     def stack_leader_filter(cls, scope_predicates: list):

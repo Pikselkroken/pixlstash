@@ -366,6 +366,36 @@ def test_a_checkpoint_and_a_lora_narrow_each_other(session):
         )
 
 
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"comfyui_models_filter": ["flux"], "comfyui_loras_filter": ["detail"]},
+        {"comfyui_models_filter": ["flux"], "min_score": 4},
+    ],
+    ids=["checkpoint and LoRA", "checkpoint and score"],
+)
+def test_one_picture_of_a_stack_has_to_match_every_filter(session, filters):
+    """A filter met by one picture and another met by its neighbour show nothing."""
+    split = _new_stack(session)
+    _add_picture(session, stack_id=split, stack_position=0, loras=["detail"], score=5)
+    _add_picture(session, stack_id=split, stack_position=1, models=["flux"], score=1)
+    whole = _new_stack(session)
+    _add_picture(session, stack_id=whole, stack_position=0)
+    match = _add_picture(
+        session,
+        stack_id=whole,
+        stack_position=1,
+        models=["flux"],
+        loras=["detail"],
+        score=5,
+    )
+
+    for found in (_found_ids, _unassigned_ids):
+        ids = found(session, stack_leaders_only=True, **filters)
+        assert len(ids) == 1
+        assert session.get(Picture, ids.pop()).stack_id == match.stack_id
+
+
 def test_two_checkpoints_mean_either(session):
     flux = _add_picture(session, models=["flux"])
     sdxl = _add_picture(session, models=["sdxl"])

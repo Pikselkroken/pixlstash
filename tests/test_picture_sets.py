@@ -157,9 +157,9 @@ def test_a_set_read_applies_the_listings_filters(set_read_server):
 
 
 def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_read_server):
-    """With stacks collapsed, a stack matches the ComfyUI filters when its
-    members do between them, as in the grid; with a project, the stack is
-    represented by its member inside the project."""
+    """With stacks collapsed, a stack matches the ComfyUI filters when one of
+    its members matches them all, as in the grid, and its cover represents it;
+    with a project, its member inside the project does."""
     client, server = set_read_server
     from pixlstash.db_models import (
         Picture,
@@ -172,27 +172,43 @@ def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_read_server):
 
     def seed(session):
         stack, project = PictureStack(), Project(name="Shoot")
+        split = PictureStack()
         picture_set = PictureSet(name="Stacked")
-        session.add_all([stack, project, picture_set])
+        session.add_all([stack, split, project, picture_set])
         session.flush()
         cover = Picture(
             file_path="cover.jpg",
             stack_id=stack.id,
             stack_position=0,
-            comfyui_models=json.dumps(["A"]),
+            comfyui_models=json.dumps(["B"]),
         )
-        # A picture with no model list is queued for ComfyUI extraction,
-        # which would write "[]" over its LoRAs.
         second = Picture(
             file_path="second.jpg",
             stack_id=stack.id,
             stack_position=1,
+            comfyui_models=json.dumps(["A"]),
+            comfyui_loras=json.dumps(["X"]),
+        )
+        # The model on one picture and the LoRA on another do not add up.
+        split_cover = Picture(
+            file_path="split-cover.jpg",
+            stack_id=split.id,
+            stack_position=0,
+            comfyui_models=json.dumps(["A"]),
+        )
+        # A picture with no model list is queued for ComfyUI extraction,
+        # which would write "[]" over its LoRAs.
+        split_second = Picture(
+            file_path="split-second.jpg",
+            stack_id=split.id,
+            stack_position=1,
             comfyui_models=json.dumps([]),
             comfyui_loras=json.dumps(["X"]),
         )
-        session.add_all([cover, second])
+        members = [cover, second, split_cover, split_second]
+        session.add_all(members)
         session.flush()
-        for picture in (cover, second):
+        for picture in members:
             session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
         session.add(PictureProjectMember(picture_id=second.id, project_id=project.id))
         ids = picture_set.id, project.id, cover.id, second.id

@@ -42,6 +42,8 @@ from sqlmodel import Session, SQLModel, create_engine, exists, insert, select
 
 # Importing the models registers them on SQLModel.metadata.
 from pixlstash.db_models import Picture, PictureStack, SortMechanism
+from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.db_models.tag import Tag
 
 _file_names = itertools.count()
 
@@ -276,6 +278,100 @@ def test_unassigned_grid_keeps_a_stack_whose_cover_is_outside_the_id_filter(
     # The listing route hands the id filter over as a list of ids.
     assert unassigned_leaders([member.id]) == {member.id}
     assert unassigned_leaders() == {cover.id}
+
+
+# --- every filter of the grid decides which member represents a stack --------
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"min_score": 4},
+        {"smart_score_bucket": "4-5"},
+        {"resolution_bucket": "16plus"},
+        {"format": ["JPEG"]},
+        {"tags_filter": ["cat"]},
+        {"tags_rejected_filter": ["dog"]},
+        {"hidden_tags_filter": ["dog"]},
+        {"import_source_folder": "/drop"},
+        {"min_score": 4, "tags_filter": ["cat"], "format": ["JPEG"]},
+        {"stack_state": "stacked", "min_score": 4},
+    ],
+    ids=lambda filters: "+".join(filters),
+)
+def test_a_stack_shows_by_its_member_that_passes_the_filter(session, filters):
+    """The cover fails the filter and another member passes: one tile, by it."""
+    stack = _new_stack(session)
+    cover = _add_picture(
+        session,
+        stack_id=stack,
+        stack_position=0,
+        score=1,
+        smart_score=1.2,
+        width=512,
+        height=512,
+        format="PNG",
+    )
+    members = [
+        _add_picture(
+            session,
+            stack_id=stack,
+            stack_position=position,
+            score=5,
+            smart_score=4.5,
+            width=4096,
+            height=4096,
+            format="JPEG",
+            import_source_folder="/drop",
+        )
+        for position in (1, 2)
+    ]
+    session.add(Tag(picture_id=cover.id, tag="dog"))
+    session.add_all(Tag(picture_id=member.id, tag="cat") for member in members)
+    session.commit()
+
+    for query in (Picture.find, Picture.find_unassigned):
+        found = query(session, stack_leaders_only=True, **filters)
+        assert [pic.id for pic in found] == [members[0].id], query.__name__
+        assert query(session, stack_leaders_only=True, count_only=True, **filters) == 1
+
+    # Two filters met by two different pictures do not show the stack.
+    assert not Picture.find(
+        session, stack_leaders_only=True, min_score=4, tags_filter=["dog"]
+    )
+
+
+def test_a_stack_shows_by_its_member_in_the_reference_folder(session):
+    session.add(ReferenceFolder(id=3, folder="/ref"))
+    session.commit()
+    stack = _new_stack(session)
+    _add_picture(session, stack_id=stack, stack_position=0)
+    member = _add_picture(
+        session, stack_id=stack, stack_position=1, reference_folder_id=3
+    )
+
+    # The route hands the folder over as a string or a list of them.
+    for value in ("3", ["3"]):
+        found = Picture.find(
+            session, stack_leaders_only=True, reference_folder_id=value
+        )
+        assert [pic.id for pic in found] == [member.id]
+
+
+def test_the_plain_and_the_stacked_only_grid_do_not_rank_the_stacks(session):
+    """Neither can hide a cover that another member would stand in for, so both
+    stay on the indexed position-0 test instead of ranking every stack."""
+    statements: list[str] = []
+
+    @event.listens_for(session.get_bind(), "before_cursor_execute")
+    def _record(_conn, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    for query in (Picture.find, Picture.find_unassigned):
+        query(session, stack_leaders_only=True)
+        query(session, stack_leaders_only=True, stack_state="stacked")
+    assert len(statements) >= 4
+    assert not [sql for sql in statements if "row_number" in sql.lower()]
 
 
 def test_unstacked_pictures_are_never_collapsed(session):
