@@ -351,6 +351,7 @@ import {
   formatStrength,
   loraBase,
   loraStem,
+  optionsNamedApart,
 } from "../../utils/loraChain";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
@@ -525,7 +526,7 @@ function adapterLabel(adapter) {
 
 const pickerOptions = computed(() => [
   { value: "", label: "Pick a LoRA from your shelf…" },
-  ...shelf.value.map((adapter) => ({
+  ...optionsNamedApart(shelf.value, (adapter) => ({
     value: String(adapter.sha256),
     label: adapterLabel(adapter),
   })),

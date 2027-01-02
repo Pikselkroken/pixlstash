@@ -1,0 +1,1 @@
+- Fixed: when several LoRAs share one name, as the saved steps of a training do, the LoRA lists in Run, Edit LoRAs and Character sheet now show the file name of each.

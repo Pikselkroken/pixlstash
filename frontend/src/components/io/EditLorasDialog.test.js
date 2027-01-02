@@ -402,6 +402,25 @@ describe("Add a LoRA", () => {
     ]);
   });
 
+  it("names the file of LoRAs that share a name, as a training's steps do", async () => {
+    listAdapters.mockResolvedValue([
+      { display_name: "Anna", filename: "Anna-000002.safetensors", sha256: "s1" },
+      { display_name: "Anna", filename: "runs/7.safetensors", sha256: "s2" },
+      { display_name: "Grain", filename: "grain.safetensors", sha256: "s3" },
+    ]);
+    const wrapper = await mountDialog();
+    await button(wrapper, "Add a LoRA").trigger("click");
+    await flushPromises();
+
+    const select = wrapper.findAll(".eld-row").at(-1).find("select");
+    expect(select.findAll("option").map((option) => option.text())).toEqual([
+      "Pick a LoRA from your shelf…",
+      "Anna-000002",
+      "Anna · 7",
+      "Grain",
+    ]);
+  });
+
   it("appends one picker row at the end, and sends only a picked LoRA", async () => {
     const wrapper = await mountDialog();
     await button(wrapper, "Add a LoRA").trigger("click");

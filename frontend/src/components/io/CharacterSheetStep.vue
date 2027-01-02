@@ -869,6 +869,7 @@ import {
   withRecent,
   writeChoices,
 } from "../../utils/recentValues";
+import { optionsNamedApart } from "../../utils/loraChain";
 import { HANDLES, moveBox, nudgeBox, resizeBox } from "../../utils/sheetCuts";
 import { reducedMotion } from "../../utils/reducedMotion";
 import {
@@ -1338,7 +1339,7 @@ const loraName = computed(() =>
 
 const loraOptions = computed(() => [
   { value: "", label: "No LoRA" },
-  ...loras.value.map((lora) => {
+  ...optionsNamedApart(loras.value, (lora) => {
     const fits = engine.value.fits(lora);
     return {
       value: lora.sha256,

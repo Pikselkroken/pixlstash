@@ -28,6 +28,28 @@ export function loraStem(filename) {
 }
 
 /**
+ * The options of a LoRA picker, with the file named where a name repeats.
+ *
+ * Every saved step of one training shares a name, so a list of them would show
+ * the same words over and over and leave the pick to chance.
+ *
+ * @param {Array<{filename: ?string}>} loras
+ * @param {function} toOption - builds `{value, label}` for one LoRA.
+ * @returns {Array<Object>}
+ */
+export function optionsNamedApart(loras, toOption) {
+  const options = loras.map(toOption);
+  const uses = new Map();
+  for (const { label } of options) uses.set(label, (uses.get(label) || 0) + 1);
+  return options.map((option, index) => {
+    const file = loraStem(loras[index].filename);
+    if (uses.get(option.label) < 2 || !file) return option;
+    const label = file.startsWith(option.label) ? file : `${option.label} · ${file}`;
+    return { ...option, label };
+  });
+}
+
+/**
  * The comparable form of a filename: lowercase, no folder.
  *
  * The shelf match is case-folded (`apply_adapter`), so a picture naming
