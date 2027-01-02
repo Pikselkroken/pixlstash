@@ -545,6 +545,53 @@ def test_bulk_delete_skips_locked_and_reports():
         gc.collect()
 
 
+def test_batch_rating_skips_locked_and_reports():
+    """The stars and the number keys rate through this route, not the PATCH."""
+    temp_dir, client, server = _setup()
+    try:
+        locked_pic, sibling, free_pic = _first_n_pictures(server, 3)
+        _seed_stack_directly(server, [locked_pic, sibling])
+        assert client.patch(f"/pictures/{locked_pic}", json={"score": 5}).is_success
+        set_id = _create_set(client, "RatingFreeze")
+        _add_member_directly(server, set_id, locked_pic)
+        _set_locked(client, set_id, True)
+
+        def rate(score):
+            resp = client.post(
+                "/pictures/apply-scores",
+                json={
+                    "scores": {
+                        str(pid): score for pid in (locked_pic, sibling, free_pic)
+                    },
+                    "only_unscored": False,
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+        def stored():
+            return [
+                client.get(f"/pictures/{pid}/metadata").json()["score"]
+                for pid in (locked_pic, sibling, free_pic)
+            ]
+
+        body = rate(1)
+        assert body["updated_ids"] == [free_pic]
+        assert body["skipped_locked"] == sorted([locked_pic, sibling])
+        assert stored() == [5, None, 1]
+        latest = client.get("/operations").json()[0]
+        assert latest["summary"] == "Rated 1 picture(s)"
+
+        # Unlocked again, every one of them takes the rating.
+        _set_locked(client, set_id, False)
+        assert rate(2)["skipped_locked"] == []
+        assert stored() == [2, 2, 2]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # 6. Locked-members endpoint + metadata locked_by_sets
 # ---------------------------------------------------------------------------

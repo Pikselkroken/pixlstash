@@ -14,6 +14,7 @@ import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorDetail } from "../utils/apiError";
+import { lockedSkipSentence } from "../utils/dedup";
 import { reducedMotion } from "../utils/reducedMotion.js";
 
 // The most new pictures one insert reads by id. Every id goes into one query
@@ -627,9 +628,11 @@ export function useGridScoring({
     }
   }
 
-  async function applyScoresByEntries(entries, options = {}) {
+  // Resolves to the entries that were stored: the server leaves the pictures a
+  // locked set freezes as they were, and their cards must keep the old score.
+  async function applyScoresByEntries(requested, options = {}) {
     const { updateSort = true, emitRefreshSidebar = true } = options;
-    if (!Array.isArray(entries) || !entries.length) return;
+    if (!Array.isArray(requested) || !requested.length) return [];
 
     // Score updates are applied locally below (including score-sort reordering),
     // so the immediate WS gridVersion refresh would be redundant and can clear
@@ -637,11 +640,26 @@ export function useGridScoring({
     skipNextWsRefresh.value = true;
 
     const scoresPayload = {};
-    for (const [id, score] of entries) {
+    for (const [id, score] of requested) {
       scoresPayload[String(id)] = Number(score);
     }
 
-    await applyScores(scoresPayload);
+    const result = await applyScores(scoresPayload);
+    // Nothing stored (locked, or already that score): no WS echo comes back to
+    // consume the skip, and it would eat the next real refresh.
+    if (!result?.updated_ids?.length && !result?.reset_triggered) {
+      skipNextWsRefresh.value = false;
+    }
+
+    const locked = new Set((result?.skipped_locked ?? []).map(String));
+    const entries = requested.filter(([id]) => !locked.has(String(id)));
+    if (locked.size) {
+      noticeStore.warning(
+        lockedSkipSentence("Rated", entries.length, locked.size),
+        { key: "score-locked" },
+      );
+    }
+    if (!entries.length) return entries;
 
     const scoreMap = new Map(
       entries.map(([id, score]) => [String(id), Number(score)]),
@@ -721,6 +739,7 @@ export function useGridScoring({
     if (emitRefreshSidebar) {
       emit("refresh-sidebar");
     }
+    return entries;
   }
 
   // Resolves false when the score was not stored, so a caller holding its own
@@ -740,10 +759,11 @@ export function useGridScoring({
       // Suppress the WS-driven gridVersion reload that the score apply triggers;
       // the score update is already applied locally by applyScoresByEntries.
       skipNextWsRefresh.value = true;
-      await applyScoresByEntries([[String(imageId), newScore]], {
+      const stored = await applyScoresByEntries([[String(imageId), newScore]], {
         updateSort: false,
         emitRefreshSidebar: false,
       });
+      if (!stored.length) return false;
 
       if (isScoreSortActive()) {
         if (lightboxOpen.value) {

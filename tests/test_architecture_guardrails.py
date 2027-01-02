@@ -459,7 +459,8 @@ _LABEL_SINK_RE = re.compile(
     r"|record_human_label(?:_if_relevant)?\("  # write the human POS/NEG ledger
     r"|clear_human_label\("  # clear a human ledger entry
     r"|\.deleted\s*=\s*True"  # soft-delete a picture
-    r"|\.(?:description|score)\s*=\s(?!=))"  # overwrite description / user score
+    r"|\.(?:description|score)\s*=\s(?!=)"  # overwrite description / user score
+    r"|\.values\(.*\b(?:description|score)\s*=)"  # the same in a bulk UPDATE
 )
 
 # The description/score sink is only a *picture* label sink when the receiver is a
@@ -546,6 +547,12 @@ _DOCUMENTED_NON_SINKS = frozenset(
 
 _SINK_SCAN_FILES = [ROUTES_DIR, SERVICES_DIR, TASKS_DIR]
 
+# These hold every handler of their module, so a guard in one route would count
+# for a write in another. Only the functions inside them can guard a sink.
+_ROUTE_REGISTRARS = frozenset(
+    {"create_router", "register_routes", "register_picture_routes"}
+)
+
 
 def _innermost_enclosing_functions(tree: ast.AST, lineno: int) -> list[ast.AST]:
     """Return the function nodes spanning ``lineno``, outermost→innermost."""
@@ -590,6 +597,7 @@ def _scan_label_sinks():
             guarded = any(
                 token in func_src[node]
                 for node in chain
+                if node.name not in _ROUTE_REGISTRARS
                 for token in _LOCK_GUARD_TOKENS
             )
             yield rel, lineno, name, guarded, stripped

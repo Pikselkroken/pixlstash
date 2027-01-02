@@ -134,6 +134,7 @@ class ApplyScoresResponse(BaseModel):
     updated_count: int
     skipped_ids: list[int] = []
     skipped_count: int
+    skipped_locked: list[int] = []
     missing_ids: list[int] = []
     missing_count: int
     reset_triggered: bool
@@ -746,7 +747,11 @@ def register_routes(router, server):
     @router.post(
         "/pictures/apply-scores",
         summary="Batch apply manual scores",
-        description="Applies 0-5 manual scores to multiple pictures in one request while optionally enforcing only-unscored updates.",
+        description=(
+            "Applies 0-5 manual scores to multiple pictures in one request while "
+            "optionally enforcing only-unscored updates. Pictures frozen by a "
+            "locked set keep their score and are returned in `skipped_locked`."
+        ),
         response_model=ApplyScoresResponse,
     )
     def apply_scores_for_pictures(request: Request, payload: dict = Body(...)):
@@ -829,9 +834,14 @@ def register_routes(router, server):
                 .where(Picture.deleted.is_(False))
             ).all()
 
+            # A rating is label data: skip the pictures a locked set freezes and
+            # report them, as the bulk delete does.
+            locked = locked_picture_ids(session, picture_ids)
+
             found_ids: set[int] = set()
             updated_ids: list[int] = []
             skipped_ids: list[int] = []
+            skipped_locked: list[int] = []
             # The new rating, then the pictures that take it.
             score_updates: dict[int, list[int]] = {}
 
@@ -848,6 +858,10 @@ def register_routes(router, server):
 
                 new_score = picture_scores[pic_id]
                 if old_score == new_score:
+                    continue
+
+                if pic_id in locked:
+                    skipped_locked.append(pic_id)
                     continue
 
                 score_updates.setdefault(new_score, []).append(pic_id)
@@ -875,6 +889,7 @@ def register_routes(router, server):
             return (
                 sorted(updated_ids),
                 sorted(skipped_ids),
+                sorted(skipped_locked),
                 sorted(missing_ids),
                 reset_triggered,
             )
@@ -882,7 +897,7 @@ def register_routes(router, server):
         # Recorded as ONE operation so Ctrl+Z reverts the whole batch of ratings
         # rather than one picture at a time.
         (
-            (updated_ids, skipped_ids, missing_ids, reset_triggered),
+            (updated_ids, skipped_ids, skipped_locked, missing_ids, reset_triggered),
             _,
         ) = operation_log_service.run_recorded_metadata_task(
             server.vault,
@@ -892,7 +907,8 @@ def register_routes(router, server):
             only_unscored,
             op_type="pictures.score",
             picture_ids=ordered_picture_ids,
-            summary=f"Rated {len(ordered_picture_ids)} picture(s)",
+            # Counted from the change, so skipped pictures are not claimed.
+            summary=lambda _before, after: f"Rated {len(after)} picture(s)",
             **operation_log_service.request_context(request),
         )
 
@@ -913,6 +929,7 @@ def register_routes(router, server):
             "updated_count": len(updated_ids),
             "skipped_ids": skipped_ids,
             "skipped_count": len(skipped_ids),
+            "skipped_locked": skipped_locked,
             "missing_ids": missing_ids,
             "missing_count": len(missing_ids),
             "reset_triggered": bool(reset_triggered),

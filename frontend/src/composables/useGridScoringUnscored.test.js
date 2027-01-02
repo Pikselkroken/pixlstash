@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 import { useFilterStore } from "../stores/useFilterStore.js";
+import { useNoticeStore } from "../stores/useNoticeStore.js";
 import { useGridScoring } from "./useGridScoring.js";
 import { applyScores } from "../api/pictures";
 
@@ -119,5 +120,38 @@ describe("a rating the server refuses", () => {
     expect(await h.scoring.applyScore({ id: 2 }, 4)).toBe(false);
     expect(h.skipNextWsRefresh.value).toBe(false);
     expect(h.allGridImages.value.find((i) => i.id === 2).score).toBe(0);
+  });
+
+  it("keeps the old score on a picture a locked set freezes, and says so", async () => {
+    const h = makeHarness();
+    const notices = useNoticeStore();
+    const warning = vi.spyOn(notices, "warning");
+    const scores = () => h.allGridImages.value.map((i) => i.score);
+
+    applyScores.mockResolvedValueOnce({ skipped_locked: [2] });
+    await h.scoring.applyScoresForSelection([1, 2], 4);
+    expect(scores()).toEqual([4, 0, null]);
+    expect(warning.mock.lastCall[0]).toBe(
+      "Rated 1 picture; 1 is in a locked set and was skipped.",
+    );
+
+    applyScores.mockResolvedValueOnce({ skipped_locked: [2] });
+    expect(await h.scoring.applyScore({ id: 2 }, 5)).toBe(false);
+    expect(scores()).toEqual([4, 0, null]);
+    expect(h.skipNextWsRefresh.value).toBe(false);
+    expect(warning.mock.lastCall[0]).toBe(
+      "Nothing was rated; the picture is in a locked set.",
+    );
+  });
+
+  it("leaves the next live refresh alone when the others had that score already", async () => {
+    const h = makeHarness();
+    applyScores.mockResolvedValueOnce({ updated_ids: [1], skipped_locked: [2] });
+    await h.scoring.applyScoresByEntries([["1", 3], ["2", 3]]);
+    expect(h.skipNextWsRefresh.value).toBe(true);
+
+    applyScores.mockResolvedValueOnce({ updated_ids: [], skipped_locked: [2] });
+    await h.scoring.applyScoresByEntries([["1", 3], ["2", 3]]);
+    expect(h.skipNextWsRefresh.value).toBe(false);
   });
 });
