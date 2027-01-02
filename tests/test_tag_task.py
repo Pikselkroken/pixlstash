@@ -316,7 +316,7 @@ def test_a_video_read_while_out_of_file_handles_is_never_held(
         raise OSError(code, os.strerror(code))
 
     monkeypatch.setattr(
-        "pixlstash.utils.unprocessable_image_registry.open", _no_handles, raising=False
+        "pixlstash.utils.image_processing.image_utils.open", _no_handles, raising=False
     )
     registry = UnprocessableImageRegistry()
     task = _task_for(_FakeDb(str(tmp_path), registry))

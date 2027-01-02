@@ -143,6 +143,25 @@ describe("useVirtualScroll justified layout", () => {
     }
   });
 
+  it("moves the visible range of a second grid right after the first scrolled", async () => {
+    vi.useFakeTimers();
+    try {
+      makeHarness().vs.onGridScroll();
+
+      const { vs, aspectRatios, scrollWrapper } = makeHarness();
+      vs.updateRowHeightFromGrid();
+      aspectRatios.value = Array.from({ length: 2000 }, () => 1.5);
+      await nextTick();
+      const startBefore = vs.visibleStart.value;
+      scrollWrapper.value.scrollTop = 2000;
+      vs.onGridScroll();
+      vi.advanceTimersByTime(50);
+      expect(vs.visibleStart.value).toBeGreaterThan(startBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("packs full rows inside the edge gutter on both sides", async () => {
     const { vs, aspectRatios } = makeHarness();
     vs.updateRowHeightFromGrid();
