@@ -162,6 +162,13 @@ def test_a_busy_shelf_is_a_retry_not_a_refusal(hub, folders):
     assert os.path.exists(source)
 
 
+def test_a_header_nested_too_deep_to_parse_is_not_complete(tmp_path):
+    body = b"[" * 40000 + b"]" * 40000
+    deep = tmp_path / "deep.safetensors"
+    deep.write_bytes(len(body).to_bytes(8, "little") + body)
+    assert not safetensors_complete(str(deep))
+
+
 def test_a_truncated_safetensors_is_not_complete(tmp_path):
     whole = write_complete_adapter(tmp_path / "whole.safetensors")
     assert safetensors_complete(whole)

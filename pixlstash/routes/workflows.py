@@ -432,6 +432,7 @@ from pixlstash.utils.known_base_models import (
 from pixlstash.utils.model_utils import quant_from_filename
 from pixlstash.utils.comfyui_utilities import NotAWorkflowError, check_comfy_workflow
 from pixlstash.hub.workflow_origin import FILE_ORIGIN, INBOX_ORIGIN
+from pixlstash.utils.serialization_utils import storable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX, WORKFLOW_ID_PATTERN
 from send2trash import TrashPermissionError
@@ -15845,6 +15846,7 @@ def create_router(server) -> APIRouter:
         # ComfyUI's port with the key ComfyUI holds.
         try:
             _within_the_cap(payload.workflow)
+            payload.workflow = storable(payload.workflow)
         except RecursionError as exc:
             raise HTTPException(
                 status_code=409,
@@ -15860,6 +15862,7 @@ def create_router(server) -> APIRouter:
                     raise NotAWorkflowError("it is an API-format graph")
                 check_comfy_workflow(payload.editor)
                 _within_the_cap(payload.editor)
+                payload.editor = storable(payload.editor)
             except NotAWorkflowError as exc:
                 raise HTTPException(
                     status_code=422,

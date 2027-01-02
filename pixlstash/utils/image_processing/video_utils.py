@@ -3,7 +3,6 @@
 import bisect
 import ctypes
 import cv2
-import json
 import os
 import struct
 import sys
@@ -14,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.serialization_utils import loads_storable
 from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
@@ -411,7 +411,7 @@ class VideoUtils:
         comment = tags.get("comment", "")
         if comment.lstrip().startswith("{"):
             try:
-                envelope = json.loads(comment)
+                envelope = loads_storable(comment)
             except (ValueError, RecursionError):
                 # Somebody's own comment that happens to open with a brace.
                 envelope = None

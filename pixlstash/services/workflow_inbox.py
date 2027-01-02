@@ -28,6 +28,7 @@ from watchdog.observers import Observer
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import workflow_bindings
+from pixlstash.utils.serialization_utils import loads_storable
 from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
@@ -125,7 +126,7 @@ def reconcile(folder: str, store: Callable[[str, dict], dict]) -> int:
             path = os.path.join(folder, entry)
             try:
                 with open(path, "r", encoding="utf-8") as handle:
-                    workflow = json.load(handle)
+                    workflow = loads_storable(handle.read())
                 if not isinstance(workflow, dict):
                     raise ValueError("not a JSON object")
                 stem, _old_hash = _split(entry)
@@ -203,7 +204,7 @@ def _file_hash(path: str) -> str | None:
     """The hash of what an inbox file holds, or None when it is not a workflow."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            workflow = json.load(handle)
+            workflow = loads_storable(handle.read())
         return content_hash(workflow) if isinstance(workflow, dict) else None
     except (OSError, ValueError, RecursionError) as exc:
         logger.warning(

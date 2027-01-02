@@ -393,6 +393,7 @@ class ComfyUIExtractionTask(BaseTask):
         """
         if self._hub is None:
             return
+        run_tag = None
         try:
             run_tag = self._run_workflow_tag(picture_id, embedded_metadata)
             editor_hash = _editor_content_hash(picture_id, embedded_metadata)
@@ -414,9 +415,10 @@ class ComfyUIExtractionTask(BaseTask):
                 keys = record_api_graph(
                     self._hub, api_graph, self._library_uuid, revisit=revisit
                 )
-        except WorkflowGraphError as exc:
+        except (WorkflowGraphError, RecursionError) as exc:
             # A graph WAS embedded and the hash layer refused it -- malformed
-            # `class_type`, non-mapping `inputs`, a cycle. That is permanent, so
+            # `class_type`, non-mapping `inputs`, a cycle, an input nested too
+            # deep to walk. That is permanent, so
             # the picture is marked rather than handed back forever, but it is
             # NOT the same event as carrying no graph and does not get the same
             # silence: the library under-counts by one and somebody has to be

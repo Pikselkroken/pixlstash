@@ -1822,6 +1822,119 @@ def test_a_comfyui_webp_is_filed_exactly_as_a_png_of_the_same_graph(store):
     )
 
 
+# Half of an emoji's two UTF-16 units, as a tool leaves it that shortens a text
+# by counting them. JSON can escape it; SQLite cannot store it.
+CUT = "\ud83d"
+
+
+def _graph_with(positive="a lighthouse at dusk", checkpoint="sdxl.safetensors"):
+    """TXT2IMG's API graph as JSON text, with these two values in it."""
+    graph = api_graph(TXT2IMG)
+    for node in graph.values():
+        if node["inputs"].get("text") == "a lighthouse at dusk":
+            node["inputs"]["text"] = positive
+        if "ckpt_name" in node["inputs"]:
+            node["inputs"]["ckpt_name"] = checkpoint
+    return json.dumps(graph)
+
+
+def _nested(levels):
+    return "[" * levels + "]" * levels
+
+
+_A1111 = "a cat\nSteps: 20, Sampler: Euler a, CFG scale: 7, Seed: 1, Size: 64x64, "
+
+ODD_CHUNKS = {
+    "cut-prompt": {"prompt": _graph_with(positive=f"a cat {CUT}")},
+    "cut-checkpoint": {"prompt": _graph_with(checkpoint=f"{CUT}.safetensors")},
+    "cut-a1111-model": {"parameters": _A1111 + r'Model: "cat\ud83d"'},
+    "deep-input": {
+        "prompt": _graph_with()[:-1]
+        + ', "77": {"class_type": "Any", "inputs": {"v": %s}}}' % _nested(2000)
+    },
+    "too-deep-to-parse": {"prompt": _nested(40000)},
+    "too-deep-editor-graph": {
+        "prompt": _graph_with(),
+        "workflow": '{"nodes": [], "links": [], "extra": %s}' % _nested(40000),
+    },
+}
+
+
+@pytest.mark.parametrize("odd", sorted(ODD_CHUNKS))
+def test_one_odd_document_does_not_keep_its_batch_unfiled(store, odd):
+    """Wrong if the batch fails, or reads as a hub that cannot be written.
+
+    Either one costs the pictures beside it: the batch is lost, or the
+    workflow scan stands down until the app is started again.
+    """
+    info = PngInfo()
+    for key, text in ODD_CHUNKS[odd].items():
+        info.add_text(key, text)
+    name = f"odd-{odd}.png"
+    Image.new("RGB", (4, 4), "black").save(Path(store.image_root) / name, pnginfo=info)
+    beside = write_png(
+        Path(store.image_root), f"beside-{odd}.png", api=api_graph(TXT2IMG)
+    )
+    ids = [add_picture(store, name), add_picture(store, beside)]
+    stood_down = []
+
+    run_extraction(store, ids, on_hub_failure=lambda: stood_down.append(True))
+
+    assert stood_down == []
+    filed = [read_picture(store, picture_id) for picture_id in ids]
+    assert [p.workflow_hash_version for p in filed] == [HASH_VERSION, HASH_VERSION]
+    assert filed[1].workflow_instance_hash == instance_hash(api_graph(TXT2IMG))
+
+
+def test_a_cut_character_is_read_as_the_replacement_character(store):
+    """The rest of the prompt and the file name is kept, and so is the graph."""
+    text = _graph_with(positive=f"a cat {CUT}", checkpoint=f"cat{CUT}.safetensors")
+    name = write_png(Path(store.image_root), "cut.png", api=json.loads(text))
+    picture_id = add_picture(store, name)
+
+    run_extraction(store, [picture_id])
+
+    picture = read_picture(store, picture_id)
+    assert picture.comfyui_positive_prompt == "a cat \ufffd"
+    assert json.loads(picture.comfyui_models) == ["cat\ufffd.safetensors"]
+    assert get_document(store.hub, picture.workflow_structural_hash) is not None
+
+
+def test_a_cut_character_in_a_videos_comment_is_replaced_too(store):
+    """VideoHelperSuite's comment is JSON of its own around both graphs."""
+    workflow = ui_workflow(TXT2IMG)
+    workflow["nodes"][0]["title"] = f"cat {CUT}"
+    comment = _vhs_comment(json.loads(_graph_with(positive=f"cat {CUT}")), workflow)
+    path = Path(store.image_root) / "vhs-cut.mp4"
+    path.write_bytes(mp4_bytes(comment=comment))
+    picture_id = add_picture(store, path.name)
+
+    result = run_extraction(store, [picture_id])
+
+    assert result["found_workflow"] == 1
+    assert read_picture(store, picture_id).comfyui_positive_prompt == "cat \ufffd"
+    embedded = ImageUtils.extract_embedded_metadata(str(path))
+    assert find_comfy_workflow(embedded)["nodes"][0]["title"] == "cat \ufffd"
+
+
+def test_a_video_wrapped_too_often_does_not_keep_its_batch_unfiled(store):
+    """Finding its editor workflow fails before there is a run tag to file."""
+    comment = '{"workflow": ' * 2000 + "{}" + "}" * 2000
+    path = Path(store.image_root) / "wrapped.mp4"
+    path.write_bytes(mp4_bytes(comment=comment))
+    beside = write_png(
+        Path(store.image_root), "beside-wrapped.png", api=api_graph(TXT2IMG)
+    )
+    ids = [add_picture(store, path.name), add_picture(store, beside)]
+    stood_down = []
+
+    run_extraction(store, ids, on_hub_failure=lambda: stood_down.append(True))
+
+    assert stood_down == []
+    filed = [read_picture(store, picture_id) for picture_id in ids]
+    assert [p.workflow_hash_version for p in filed] == [HASH_VERSION, HASH_VERSION]
+
+
 @pytest.mark.parametrize(
     "name, content",
     [

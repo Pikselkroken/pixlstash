@@ -131,6 +131,7 @@ from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
 from pixlstash.utils.watermark import request_requires_metadata_strip
+from pixlstash.utils.serialization_utils import storable
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX
 
 # ComfyUI workflow-execution orchestration and the output-import pipeline live in
@@ -4013,6 +4014,7 @@ def create_router(server) -> APIRouter:
         hub = require_hub(server, "The workflow library is not open.")
         try:
             check_comfy_workflow(workflow)
+            workflow = storable(workflow)
             existing = manual_workflow_running(
                 hub,
                 workflow_bindings.runnable_identity(
@@ -4113,6 +4115,7 @@ def create_router(server) -> APIRouter:
         try:
             # Before anything walks it: the cap is what bounds the work.
             _within_the_cap(output)
+            output, workflow = storable(output), storable(workflow)
             # Rule 4 of #1846, as for a graph saved over a workflow: a
             # person's LoRA is taken out of the graph that is stored, row by
             # row, and the loader for picking people comes off with nobody

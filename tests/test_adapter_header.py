@@ -133,6 +133,42 @@ def test_header_that_is_json_but_not_an_object_is_rejected(tmp_path):
     assert read_safetensors_header(str(path)) is None
 
 
+def test_header_nested_too_deep_to_parse_is_rejected_not_raised(tmp_path):
+    path = tmp_path / "deep.safetensors"
+    body = b'{"__metadata__": ' + b"[" * 40000 + b"]" * 40000 + b"}"
+    path.write_bytes(struct.pack("<Q", len(body)) + body)
+    assert read_safetensors_header(str(path)) is None
+
+
+def test_metadata_nested_too_deep_to_parse_leaves_the_rest_readable(tmp_path):
+    deep = "[" * 40000 + "]" * 40000
+    path = _write_safetensors(
+        tmp_path / "deep-metadata.safetensors",
+        ["a.lora_A.weight", "a.lora_B.weight"],
+        {"ss_tag_frequency": deep, "software": deep, "ss_output_name": "Cat"},
+    )
+    described = describe_adapter(str(path))
+    assert (described.kind, described.display_name) == ("lora", "Cat")
+    assert described.trigger_words == []
+
+
+def test_half_an_emoji_in_the_metadata_is_replaced(tmp_path):
+    """JSON can escape half of a UTF-16 pair; the hub cannot store it."""
+    path = _write_safetensors(
+        tmp_path / "cut.safetensors",
+        ["a.lora_A.weight", "a.lora_B.weight"],
+        {
+            "ss_output_name": "Cat \ud83d",
+            "ss_tag_frequency": json.dumps({"1_cat": {"cat \ud83d": 3}}),
+            "software": json.dumps({"name": "trainer \ud83d"}),
+        },
+    )
+    described = describe_adapter(str(path))
+    assert described.display_name == "Cat \ufffd"
+    assert described.trigger_words == ["cat \ufffd"]
+    assert described.trained_by == "trainer \ufffd"
+
+
 def test_file_too_short_for_a_prefix(tmp_path):
     path = tmp_path / "tiny.safetensors"
     path.write_bytes(b"\x00\x01")
