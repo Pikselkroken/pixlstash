@@ -1505,6 +1505,184 @@ def test_restore_follows_a_file_into_its_reference_folder(
     assert folder.mount_points == json.dumps(["drive"])
 
 
+def _owner_client(server):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(server.api)
+    login = client.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    return client
+
+
+def _add_folder_with_a_and_b(server, path, sha_b="sha-b", **folder_fields):
+    """Add a reference folder at *path* that holds a.jpg and b.jpg.
+
+    Returns the folder's id and the two picture ids.
+    """
+
+    def _add(session):
+        folder = ReferenceFolder(
+            folder=str(path), label="refs", status="active", **folder_fields
+        )
+        session.add(folder)
+        session.flush()
+        pics = []
+        for name, sha in (("a", "sha-a"), ("b", sha_b)):
+            (path / f"{name}.jpg").write_bytes(name.encode())
+            (path / f"{name}.txt").write_text(name)
+            pics.append(
+                Picture(
+                    file_path=str(path / f"{name}.jpg"),
+                    tags_file=str(path / f"{name}.txt"),
+                    reference_folder_id=folder.id,
+                    pixel_sha=sha,
+                    description="before",
+                )
+            )
+        session.add_all(pics)
+        session.commit()
+        return folder.id, [pic.id for pic in pics]
+
+    return server.vault.db.run_task(_add)
+
+
+@pytest.mark.parametrize("mode", ["full", "picture"])
+@pytest.mark.parametrize(
+    "change", ["pointed at a copy", "pointed at a copy inside it", "moved by the app"]
+)
+def test_restore_keeps_a_removed_picture_in_its_folder_at_the_new_place(
+    server, tmp_path, change, mode
+):
+    """b.jpg was removed from the library and its file was kept. Then the folder
+    got a new place. No live row says where the file is now, but the restored
+    folder is at the new place, and the picture must be inside it."""
+    old = tmp_path / "old"
+    new = (old if change.endswith("inside it") else tmp_path) / "new"
+    old.mkdir()
+
+    folder_id, (kept_id, removed_id) = _add_folder_with_a_and_b(server, old)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _remove(session):
+        session.delete(session.get(Picture, removed_id))
+        session.commit()
+
+    server.vault.db.run_task(_remove)
+    client = _owner_client(server)
+    url = f"/api/v1/reference-folders/{folder_id}"
+    if change != "moved by the app":
+        shutil.copytree(old, new)
+        response = client.patch(url, json={"folder": str(new)})
+    else:
+        response = client.post(f"{url}/relocate", json={"destination_folder": str(new)})
+    assert response.status_code == 200, response.text
+
+    if mode == "full":
+        report = server.vault.restore_service.restore_full(cp.id)
+    else:
+        report = server.vault.restore_service.restore_resource(
+            cp.id, "picture", removed_id
+        )
+
+    assert report.missing_files_count == 0
+    pic = _get_picture(server, removed_id)
+    assert (pic.description, pic.file_path, pic.tags_file) == (
+        "before",
+        str(new / "b.jpg"),
+        str(new / "b.txt"),
+    )
+    assert server.vault.library_picture_path(pic.file_path) == str(new / "b.jpg")
+    assert _get_picture(server, kept_id).file_path == str(new / "a.jpg")
+
+
+@pytest.mark.parametrize("mode", ["full", "picture"])
+def test_restore_does_not_give_a_removed_picture_the_file_that_took_its_name(
+    server, tmp_path, mode
+):
+    """The folder got a new place, and there the name of the removed b.jpg
+    belongs to a picture that was added since."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    folder_id, (kept_id, removed_id) = _add_folder_with_a_and_b(server, old)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    shutil.copytree(old, new)
+    (new / "b.jpg").write_bytes(b"other")
+
+    def _replace(session):
+        session.delete(session.get(Picture, removed_id))
+        session.get(ReferenceFolder, folder_id).folder = str(new)
+        session.get(Picture, kept_id).file_path = str(new / "a.jpg")
+        session.add(
+            Picture(
+                id=removed_id + 1,
+                file_path=str(new / "b.jpg"),
+                reference_folder_id=folder_id,
+                pixel_sha="sha-other",
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_replace)
+
+    if mode == "full":
+        report = server.vault.restore_service.restore_full(cp.id)
+    else:
+        report = server.vault.restore_service.restore_resource(
+            cp.id, "picture", removed_id
+        )
+
+    assert report.missing_files_count == 1
+    assert _get_picture(server, removed_id) is None
+
+
+@pytest.mark.parametrize("mode", ["full", "picture"])
+@pytest.mark.parametrize("deleted_forever", [True, False])
+def test_restore_leaves_out_a_picture_deleted_forever_before_its_folder_moved(
+    server, tmp_path, deleted_forever, mode
+):
+    """The snapshot is older than the content hash of b.jpg, so the old path is
+    all that says it was deleted forever. The copy at the folder's new place,
+    made before that, still has the file. Without a hash the purge keeps the
+    file and logs it as kept, and then the picture does come back."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    folder_id, (kept_id, removed_id) = _add_folder_with_a_and_b(
+        server, old, sha_b=None, allow_delete_file=True
+    )
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    shutil.copytree(old, new)
+
+    def _discard(session):
+        pic = session.get(Picture, removed_id)
+        assert pic.pixel_sha is None
+        pic.deleted = True
+        if deleted_forever:
+            pic.pixel_sha = ImageUtils.calculate_hash_from_file_path(pic.file_path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_discard)
+    _empty_scrapheap_via_http(server)
+    assert _count_deleted_log(server, str(old / "b.jpg")) == 1
+    assert (old / "b.jpg").exists() is not deleted_forever
+    response = _owner_client(server).patch(
+        f"/api/v1/reference-folders/{folder_id}", json={"folder": str(new)}
+    )
+    assert response.status_code == 200, response.text
+
+    if mode == "full":
+        server.vault.restore_service.restore_full(cp.id)
+    else:
+        server.vault.restore_service.restore_resource(cp.id, "picture", removed_id)
+
+    pic = _get_picture(server, removed_id)
+    assert (pic and pic.file_path) == (None if deleted_forever else str(new / "b.jpg"))
+    assert _get_picture(server, kept_id).file_path == str(new / "a.jpg")
+
+
 @pytest.mark.parametrize("mode", ["full", "picture"])
 @pytest.mark.parametrize("at_old_place", ["itself", "another picture"])
 def test_restore_keeps_a_file_moved_back_from_a_drive_that_is_away(

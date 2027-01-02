@@ -29,6 +29,7 @@ from sqlalchemy.engine import URL
 
 from pixlstash import schema_compat
 from pixlstash.database import _HASH_SKIP_COLS, create_configured_engine
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
@@ -40,6 +41,7 @@ from pixlstash.services.scrapheap_service import (
     unstorable_rename_check,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.path_utils import lexically_within, real_path
 from pixlstash.utils.reference_folder_validator import canonical_path
 from pixlstash.utils.sqlite_uri import sqlite_url
@@ -423,6 +425,9 @@ class SchemaUpgradeMixin:
         its folder must still be there: one row names one directory, so beside a
         folder that stays on the drive the picture would be in no folder.
 
+        A folder whose row gets a new place this way takes the rest of its
+        pictures along (:meth:`_move_pictures_with_their_folder`).
+
         No picture protected in the live library may come out of this in a folder
         that allows deleting originals.
 
@@ -528,6 +533,9 @@ class SchemaUpgradeMixin:
                     if not moved:
                         break
                     moved_back -= moved
+                moved_along = self._move_pictures_with_their_folder(
+                    connection, pictures, homes, folders
+                )
                 protected = {
                     pictures[pid]["reference_folder_id"]
                     for pid, live in same.items()
@@ -546,7 +554,7 @@ class SchemaUpgradeMixin:
             logger.info(
                 "RestoreService: %d picture(s) moved since the snapshot; "
                 "their rows keep the current place.",
-                len(followed),
+                len(followed) + moved_along,
             )
         if installs_folders:
             self._merge_readded_folders(snapshot_path)
@@ -558,6 +566,72 @@ class SchemaUpgradeMixin:
         return _on_another_pictures_file(
             image_root, pictures, live_pictures, followed, placed
         )
+
+    def _move_pictures_with_their_folder(
+        self,
+        connection,
+        pictures: dict[int, dict],
+        homes: dict[int, str],
+        folders: dict[int, dict],
+    ) -> int:
+        """Give the pictures of a folder that has a new place their path in it.
+
+        :func:`_bring_folder` repoints a folder's row for the pictures that are
+        followed. The others in it, such as one removed from the library with
+        its file kept, have no live row to follow, and their old path is in no
+        folder any more.
+
+        One deleted forever keeps its old path. The restore matches the
+        permanent-deletion ledger after this, and for a row without a content
+        hash that path is all the ledger can know it by.
+
+        Args:
+            connection: Open transaction on the scratch copy.
+            pictures: The copy's picture rows by id, kept up to date here.
+            homes: The directory each folder had in the snapshot, by id.
+            folders: The copy's folder rows by id, as they are now.
+
+        Returns:
+            How many pictures were moved.
+        """
+        # Folder rows hold host paths and picture rows container paths.
+        mapper = self._vault._path_mapper or PathMapper()
+        places = {
+            folder_id: (
+                Path(mapper.resolve(home)),
+                Path(mapper.resolve(folders[folder_id]["folder"])),
+            )
+            for folder_id, home in homes.items()
+            if folders[folder_id]["folder"] != home
+        }
+        if not places:
+            return 0
+        deleted_paths, _ = self._load_deleted_file_index()
+        table, moved = Picture.__table__, 0
+        for pid, snap in pictures.items():
+            if (
+                snap["reference_folder_id"] not in places
+                or DeletedFileLog.hash_path(snap["file_path"]) in deleted_paths
+            ):
+                continue
+            old, new = places[snap["reference_folder_id"]]
+            changed = {
+                name: str(new / Path(snap[name]).relative_to(old))
+                for name in ("file_path", "tags_file", "description_file")
+                if snap[name]
+                and Path(snap[name]).is_relative_to(old)
+                and not Path(snap[name]).is_relative_to(new)
+            }
+            if not changed:
+                continue
+            snap.update(changed)
+            if changed.keys() - _HASH_SKIP_COLS:
+                changed["metadata_hash"] = None
+            connection.execute(
+                sa_update(table).where(table.c.id == pid).values(changed)
+            )
+            moved += 1
+        return moved
 
     def _merge_readded_folders(self, snapshot_path: str) -> None:
         """Leave one reference folder per directory in a full restore's copy.
