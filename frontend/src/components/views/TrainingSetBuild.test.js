@@ -17,6 +17,8 @@ const api = vi.hoisted(() => ({
   fetchCharacterSetSuggestion: vi.fn(),
   patchPictureSet: vi.fn(async () => ({ status: "success" })),
   bulkAddPicturesToSet: vi.fn(),
+  // The set holds every pick asked about.
+  getPictureSetMembership: vi.fn(async (ids) => ({ 55: ids })),
   deletePictureSet: vi.fn(),
 }));
 
@@ -26,6 +28,7 @@ vi.mock("../../api/training", () => ({
 vi.mock("../../api/pictureSets", () => ({
   patchPictureSet: api.patchPictureSet,
   bulkAddPicturesToSet: api.bulkAddPicturesToSet,
+  getPictureSetMembership: api.getPictureSetMembership,
   deletePictureSet: api.deletePictureSet,
 }));
 vi.mock("../../api/pictures", () => ({
@@ -579,14 +582,52 @@ describe("TrainingSetBuild", () => {
   it("does not finish the set when none of the picks could be added", async () => {
     api.fetchCharacterSetSuggestion.mockResolvedValue(suggestion());
     api.bulkAddPicturesToSet.mockResolvedValue({ added: 0 });
+    // One pick is in another set, which says nothing about this one.
+    api.getPictureSetMembership.mockResolvedValueOnce({ 9: [100] });
     const wrapper = mountDialog();
     await flushPromises();
     await button(wrapper, "Create set of").trigger("click");
     await flushPromises();
+    expect(wrapper.find('[role="alert"]').text()).toContain(
+      "None of the picked pictures could be added; they may have been deleted.",
+    );
     expect(api.patchPictureSet).not.toHaveBeenCalledWith(55, { building: null });
     expect(wrapper.emitted("finished")).toBeUndefined();
     wrapper.unmount();
   });
+
+  // The add counts only new members, so a second try answers 0 for the picks
+  // the first one left in the set, or 1 when one more was picked in between.
+  it.each([0, 1])(
+    "finishes the set on a second try that adds %i pictures",
+    async (added) => {
+      api.fetchCharacterSetSuggestion.mockResolvedValue(suggestion());
+      api.bulkAddPicturesToSet
+        .mockResolvedValueOnce({ added: 15 - added })
+        .mockResolvedValue({ added });
+      let finishes = 0;
+      api.patchPictureSet.mockImplementation(async (_id, body) => {
+        if (body.building === null && ++finishes === 1) throw new Error("boom");
+        return { status: "success" };
+      });
+      const wrapper = mountDialog();
+      await flushPromises();
+      await button(wrapper, "Create set of").trigger("click");
+      await flushPromises();
+      expect(wrapper.find('[role="alert"]').text()).toContain(
+        "Couldn't create the set.",
+      );
+      expect(wrapper.emitted("finished")).toBeUndefined();
+
+      await button(wrapper, "Create set of").trigger("click");
+      await flushPromises();
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+      expect(wrapper.emitted("finished")).toEqual([
+        [{ id: 55, name: "Anna training set", members: 15 }],
+      ]);
+      wrapper.unmount();
+    },
+  );
 
   it("fills the set with what was submitted, and locks the slider meanwhile", async () => {
     api.fetchCharacterSetSuggestion.mockResolvedValue(suggestion());

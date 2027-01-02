@@ -1907,7 +1907,10 @@ Escape and Enter do nothing here: cancelling deletes a set.
   `building: null`; the set is an ordinary child set of the person from then
   on, App shows its grid, and a notice offers *Train a LoRA on it*
   (`handleTrainLora`). A failed add says so and leaves the set and its build
-  as they were. **Cancel set** asks once (`useConfirm`, naming the sheet runs
+  as they were. The add counts only new members, so what the set holds comes
+  from `POST /picture_sets/membership`: when an earlier try added the picks and
+  could not finish the set, the next one finishes it. **Cancel set** asks once
+  (`useConfirm`, naming the sheet runs
   it stops) and deletes the set: the backend stops the runs `run_keys` names
   (backend `cancel_runs`), the drawn sheets stay in the Scrapheap and pictures
   already cut stay on the person; App goes to the person.

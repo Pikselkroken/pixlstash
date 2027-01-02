@@ -517,6 +517,7 @@ import { pictureThumbnailUrl } from "../../api/pictures";
 import {
   bulkAddPicturesToSet,
   deletePictureSet,
+  getPictureSetMembership,
   patchPictureSet,
 } from "../../api/pictureSets";
 import { fetchCharacterSetSuggestion } from "../../api/training";
@@ -1182,14 +1183,17 @@ async function create() {
   let why;
   try {
     await stopSaving();
-    const added = await bulkAddPicturesToSet(id, ids);
-    if (added.added === 0) {
+    await bulkAddPicturesToSet(id, ids);
+    // The add counts only new members, so it answers 0 for picks that an
+    // earlier try left in the set. The set itself says which picks it holds.
+    const members = (await getPictureSetMembership(ids))[id] ?? [];
+    if (!members.length) {
       why = "None of the picked pictures could be added; they may have been deleted.";
     } else {
       // Filled: the set is finished, and its build goes. A failure here
       // leaves the picks in the set and the build to finish again.
       await patchPictureSet(id, { building: null });
-      created.value = { id, name, members: added.added ?? ids.length };
+      created.value = { id, name, members: members.length };
       busy.value = false;
       emit("finished", created.value);
       return;
