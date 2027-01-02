@@ -606,20 +606,6 @@
               </template>
               <template v-if="lightboxReady && !paintActive">
                 <div
-                  v-if="
-                    boxesAll && !faceBboxes.length && !detectionBboxes.length
-                  "
-                  class="face-bbox-empty"
-                >
-                  No faces or objects found
-                </div>
-                <div
-                  v-else-if="showDetections && !detectionBboxes.length"
-                  class="face-bbox-empty"
-                >
-                  No objects found
-                </div>
-                <div
                   v-for="(face, idx) in faceBboxes"
                   v-show="
                     boxesAll ||
@@ -830,6 +816,40 @@
               </div>
             </div>
           </div>
+
+          <!-- No boxes to draw. Outside the transformed media, so the note
+               and its button keep their size and place at every zoom. -->
+          <template v-if="lightboxReady && !paintActive && !compareShown">
+            <div
+              v-if="boxesAll && !faceBboxes.length && !detectionBboxes.length"
+              class="face-bbox-empty"
+            >
+              No faces or objects found
+            </div>
+            <div
+              v-else-if="showDetections && !detectionBboxes.length"
+              class="face-bbox-empty"
+              @dblclick.stop
+            >
+              <template v-if="segmentStartedIds.has(String(image?.id))">
+                Object detection started
+              </template>
+              <template v-else>
+                No objects found
+                <AppButton
+                  v-if="canSegment"
+                  class="lightbox-segment-btn"
+                  size="sm"
+                  on-dark
+                  icon-left="shape-outline"
+                  tooltip="Detect objects and store bounding boxes"
+                  @click.stop="emit('segment', image)"
+                >
+                  Segment
+                </AppButton>
+              </template>
+            </div>
+          </template>
 
           <!-- A skin detail preview being drawn (Edit tab). Styled with the
                preview, in SkinDetailSection. -->
@@ -2636,6 +2656,8 @@ const emit = defineEmits([
   "edit-more-options",
   // Delete / Backspace on the picture on screen (#2346).
   "delete-picture",
+  // The empty Segmentation boxes note's Segment: the grid owns the dialog.
+  "segment",
 ]);
 
 const descriptionPanelRef = ref(null);
@@ -4985,13 +5007,13 @@ function addToLastSet() {
   }
 }
 
-/** Q (0) and R (1): switch the key's tag on this picture, wherever the pane is.
- * With no tag yet, the pane opens on the field that chooses one. */
+/** Q (0) and R (1): switch the key's tags on this picture, wherever the pane
+ * is. With no tag yet, the pane opens on the field that chooses one. */
 function pressTagKey(index) {
   if (!userPrefsStore.tagShortcutsLoaded) return;
-  const tag = userPrefsStore.tagShortcuts[index];
-  if (tag) {
-    void railPictureRef.value?.switchTag(image.value.id, tag);
+  const tags = userPrefsStore.tagShortcuts[index];
+  if (tags.length) {
+    void railPictureRef.value?.switchTag(image.value.id, tags);
     return;
   }
   openSidebar();
@@ -5520,6 +5542,19 @@ function nameFacesFromSkinDetail() {
 const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
+// Detection reads still images only, and the server refuses a deleted one.
+const canSegment = computed(
+  () =>
+    !isReadOnly.value &&
+    !props.inScrapheap &&
+    !!image.value &&
+    !isSupportedVideoFile(getLightboxFormat(image.value)),
+);
+// Pictures a Segment run was started on. The note says "started", not
+// "running": a run that fails sends no signal to take an id out again.
+const segmentStartedIds = ref(new Set());
+// Reopening offers Segment again, also after a run that failed.
+watch(open, () => segmentStartedIds.value.clear());
 
 /** The labels the object detector found, folded for matching against tags. */
 const detectionLabels = computed(
@@ -8719,7 +8754,18 @@ onPictureSignal(smartScoreUpdate, "any", fetchLightboxMetadata);
 // completing in one Vue flush coalesce to the later payload, which can omit the
 // open card. fetchDetections is requestId-deduped and drops a response for a card
 // that is no longer displayed, so a redundant fetch is one cheap call, not a race.
-onPictureSignal(detectionUpdate, "any", fetchDetections);
+let detectionsRead = null;
+onPictureSignal(detectionUpdate, "any", (id) => {
+  detectionsRead = fetchDetections(id);
+});
+
+/** A Segment run answered for these pictures: the note stops saying "started". */
+async function segmentationFinished(ids) {
+  // Boxes first, so the note does not say "No objects found" in between.
+  await nextTick();
+  await detectionsRead;
+  for (const id of ids) segmentStartedIds.value.delete(String(id));
+}
 
 // OCR finished (or was cleared for a re-read) for some pictures. Unlike the
 // detection signal this one is gated on the open picture: a text read is one
@@ -9189,16 +9235,38 @@ function canvasToBlob(canvas, type) {
 /**
  * The frame on screen as a new picture: the built-in `extract_frame` plugin
  * reads it from the original at the video's current time, as a JPEG dated
- * like the video, in this video's stack.
+ * like the video, in this video's stack. The plugin counts that time from the
+ * clip's first frame, so the time sent is from `videoOrigin`; without it the
+ * frame on screen cannot be named, and nothing is extracted. A browser that
+ * never reports a frame's time counts from 0, where most clips start.
  */
 function extractFrame(target = null) {
   const info = mediaActionInfo(target);
   if (info?.mediaKind !== "video") return;
   if (String(info.id) !== String(image.value?.id)) return;
+  const video = videoRef.value;
+  let origin = videoOrigin.value;
+  if (origin === null && video && !("requestVideoFrameCallback" in video)) {
+    console.warn(
+      "Extract frame: this browser cannot report a video frame's time, so the clip is taken to start at 0 s; if it starts later, a later frame is extracted",
+    );
+    origin = 0;
+  }
+  if (origin === null) {
+    console.warn(
+      "Extract frame: the video's first frame time is not known, so the frame on screen cannot be named",
+    );
+    noticeStore.error(
+      "Couldn't extract the frame. Close and reopen the video, then try again.",
+      { key: "extract-lightbox-frame" },
+    );
+    return;
+  }
+  const time = Math.max(0, (video?.currentTime || 0) - origin);
   emit("run-plugin", {
     pluginName: "extract_frame",
     pictureIds: [info.id],
-    parameters: { time: videoRef.value?.currentTime || 0 },
+    parameters: { time },
     stack: true,
   });
 }
@@ -9227,6 +9295,8 @@ watch(editPanelRef, (panel) => {
 function restoreHandoff(state) {
   if (!state) return;
   if (state.tab) chosenSidebarTab.value = state.tab;
+  // Only a reload onto the same picture carries this (`editDraft` below).
+  if (state.editDraft) paint.restoreDraft(state.editDraft);
   pendingInstruction = state.instruction || "";
   if (editPanelRef.value && pendingInstruction) {
     editPanelRef.value.setInstruction(pendingInstruction);
@@ -9239,6 +9309,8 @@ defineExpose({
   currentPicture: () => image.value,
   handoffState,
   restoreHandoff,
+  // The detached window keeps it over a reload onto a new listing.
+  editDraft: () => paint.draftState(),
   saveMedia,
   saveMediaAs,
   copyMedia,
@@ -9252,9 +9324,11 @@ defineExpose({
   // Stacks opened here: a delete of one of their members takes just that one.
   expandedStackIds: () => new Set(lightboxExpandedStackIds.value),
   // A Segment run started: press the toggle so its boxes show when they land.
-  showSegmentation: () => {
+  showSegmentation: (ids = []) => {
     showDetections.value = true;
+    for (const id of ids) segmentStartedIds.value.add(String(id));
   },
+  segmentationFinished,
   restoreRating,
   forgetFilmstripThumbs,
 });

@@ -519,6 +519,7 @@ jobs:
           tests/test_authz_library_pin.py
           tests/test_backend_order_stability.py
           tests/test_batch_character_likeness_scope.py
+          tests/test_build_desktop_runtime.py
           tests/test_builtin_models.py
           tests/test_bulk_tag_remove.py
           tests/test_camera_filter_plugin.py

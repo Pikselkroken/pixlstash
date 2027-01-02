@@ -22,9 +22,10 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   const gridOpenGesture = ref("double");
   const viewerWheelAction = ref("zoom");
   const fontSize = ref("medium");
-  // The tags the lightbox's Q and R switch (#3898), Q's and then R's; "" for
-  // a key with none. Not loaded reads as unknown, not as "no tag".
-  const tagShortcuts = ref(["", ""]);
+  // The tags the lightbox's Q and R switch (#3898), Q's and then R's; a list
+  // per key, empty for a key with none. Not loaded reads as unknown, not as
+  // "no tag".
+  const tagShortcuts = ref([[], []]);
   const tagShortcutsLoaded = ref(false);
   const hiddenTags = ref([]);
   const applyTagFilter = ref(false);
@@ -125,9 +126,21 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     }
   }
 
+  /** A key's tags, trimmed, from a list or a lone tag ("" for none), each
+   * once whatever its case, as the server keeps them. */
+  const keyTags = (key) =>
+    (Array.isArray(key) ? key : [key])
+      .map((t) => String(t || "").trim())
+      .filter(
+        (t, i, all) =>
+          t && all.findIndex((o) => o.toLowerCase() === t.toLowerCase()) === i,
+      );
+  // By value: the stored lists come back as reactive proxies.
+  const sameKey = (a, b) => a.join("\n") === b.join("\n");
+
   function storedTagShortcuts(cfg) {
     const tags = Array.isArray(cfg?.tag_shortcuts) ? cfg.tag_shortcuts : [];
-    return [0, 1].map((i) => String(tags[i] || "").trim());
+    return [0, 1].map((i) => keyTags(tags[i]));
   }
 
   function hydrateTagShortcuts(cfg) {
@@ -136,16 +149,18 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   }
 
   /**
-   * Give Q (0) or R (1) its tag; "" empties the key. Put back if the server
-   * refuses it, so a key never switches a tag that is not the stored one.
-   * The server stores the pair, so the other key's tag is read first: another
-   * window may have changed it.
-   * @returns {Promise<boolean>} whether the key has the tag now.
+   * Give Q (0) or R (1) its tags; an empty list empties the key. Put back if
+   * the server refuses them, so a key never switches tags that are not the
+   * stored ones. The server stores the pair, so the other key's tags are read
+   * first: another window may have changed them.
+   * @param {0|1} index
+   * @param {string[]|string} tags
+   * @returns {Promise<boolean>} whether the key has the tags now.
    */
-  async function setTagShortcut(index, tag) {
+  async function setTagShortcut(index, tags) {
     const before = tagShortcuts.value;
-    const next = before.map((t, i) => (i === index ? String(tag).trim() : t));
-    if (next[index] === before[index]) return true;
+    const next = before.map((t, i) => (i === index ? keyTags(tags) : t));
+    if (sameKey(next[index], before[index])) return true;
     if (isReadOnly.value) return false;
     tagShortcuts.value = next;
     try {
@@ -156,7 +171,7 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
         return pair;
       });
       const other = index ? 0 : 1;
-      if (tagShortcuts.value[other] === before[other]) {
+      if (sameKey(tagShortcuts.value[other], before[other])) {
         tagShortcuts.value = stored.map((t, i) =>
           i === index ? tagShortcuts.value[i] : t,
         );
@@ -164,14 +179,14 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
       return true;
     } catch (e) {
       console.error("Failed to save the tags for Q and R:", next, e);
-      if (tagShortcuts.value[index] === next[index]) {
+      if (sameKey(tagShortcuts.value[index], next[index])) {
         tagShortcuts.value = tagShortcuts.value.map((t, i) =>
           i === index ? before[i] : t,
         );
       }
       useNoticeStore().push({
         level: "error",
-        text: `Couldn't save the tag for ${index ? "R" : "Q"}.`,
+        text: `Couldn't save the tags for ${index ? "R" : "Q"}.`,
         key: "tag-shortcuts-save",
       });
       return false;

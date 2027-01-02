@@ -93,14 +93,19 @@ describe("the tags for Q and R (#3898)", () => {
     prefs.hydrateTagShortcuts({ tag_shortcuts: ["portfolio", ""] });
     expect(prefs.tagShortcutsLoaded).toBe(true);
 
-    expect(await prefs.setTagShortcut(1, " retouch ")).toBe(true);
+    expect(prefs.tagShortcuts).toEqual([["portfolio"], []]);
+
+    expect(await prefs.setTagShortcut(1, [" retouch ", "", "hero", "Hero"])).toBe(true);
     expect(patchUserConfig).toHaveBeenLastCalledWith({
-      tag_shortcuts: ["portfolio", "retouch"],
+      tag_shortcuts: [["portfolio"], ["retouch", "hero"]],
     });
+    // The same tags again are no save.
+    expect(await prefs.setTagShortcut(1, ["retouch", "hero"])).toBe(true);
+    expect(patchUserConfig).toHaveBeenCalledTimes(1);
 
     patchUserConfig.mockRejectedValue(new Error("refused"));
-    expect(await prefs.setTagShortcut(0, "__tag")).toBe(false);
-    expect(prefs.tagShortcuts).toEqual(["portfolio", "retouch"]);
+    expect(await prefs.setTagShortcut(0, ["__tag"])).toBe(false);
+    expect(prefs.tagShortcuts).toEqual([["portfolio"], ["retouch", "hero"]]);
   });
 
   it("keep the other key as another window left it", async () => {
@@ -112,9 +117,9 @@ describe("the tags for Q and R (#3898)", () => {
     expect(await prefs.setTagShortcut(1, "retouch")).toBe(true);
 
     expect(patchUserConfig).toHaveBeenCalledWith({
-      tag_shortcuts: ["sky", "retouch"],
+      tag_shortcuts: [["sky"], ["retouch"]],
     });
-    expect(prefs.tagShortcuts).toEqual(["sky", "retouch"]);
+    expect(prefs.tagShortcuts).toEqual([["sky"], ["retouch"]]);
   });
 });
 

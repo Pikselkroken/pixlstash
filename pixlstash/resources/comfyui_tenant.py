@@ -7,8 +7,8 @@ every platform and inside Docker:
   has its name and size, *and* ComfyUI's free memory tracks that card's within
   ``SAME_HOST_FREE_TOLERANCE_MB`` on two reads a moment apart. The address
   alone cannot say: PixlStash in Docker reaches a host ComfyUI through
-  ``host.docker.internal``, and a remote box can have the same card. A remote
-  ComfyUI has no card here, and its runs are granted at once;
+  ``host.docker.internal``, and a container NVML cannot see into has no card
+  here. A ComfyUI with no card here has its runs granted at once;
 * **what it holds**: ``/system_stats`` ``devices[].torch_vram_total``,
   ComfyUI's reserved allocator bytes, cache included, or, for a ComfyUI on
   this machine, its process's memory as NVML reports it when that is more.
@@ -68,7 +68,7 @@ PEAK_SAMPLE_S = 0.5
 QUIT_WAIT_S = 30.0
 
 _MB = 1024 * 1024
-# What ``_map_device`` answers when a read failed partway: unknown, not remote.
+# What ``_map_device`` answers when a read failed partway: unknown, not cardless.
 _UNREAD = object()
 _NO_PROXY = {"http": None, "https": None, "all": None}
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
@@ -193,7 +193,8 @@ class ComfyUIProbe:
     # ── TenantProbe ──────────────────────────────────────────────────────
 
     def device(self) -> str | None:
-        """The UUID of the card this ComfyUI runs on, or None for a remote one."""
+        """The UUID of the card this ComfyUI runs on, or None for one with no
+        card here."""
         if self._base_url is None:
             return None
         checked_at, mapped = self._mapping
@@ -201,7 +202,7 @@ class ComfyUIProbe:
             return mapped
         generation = self._generation
         if self.stats() is None:
-            # Unreachable is not remote: keep the last answer and ask again,
+            # Unreachable is not cardless: keep the last answer and ask again,
             # rather than admit this ComfyUI's runs unchecked for a minute.
             return self._unread_answer(checked_at, mapped)
         found = self._map_device()
@@ -215,7 +216,7 @@ class ComfyUIProbe:
     @staticmethod
     def _unread_answer(checked_at: float, mapped: str | None) -> str | None:
         """The card to assume when ComfyUI cannot be read: the last one found,
-        or, never found yet, PixlStash's own. None would read as remote, whose
+        or, never found yet, PixlStash's own. None would read as no card here, whose
         runs are granted unchecked; sharing PixlStash's card keeps them
         fit-checked until a read says otherwise."""
         return mapped if checked_at else ledger().pixlstash_device()
@@ -248,8 +249,9 @@ class ComfyUIProbe:
         if loopback:
             # Proof rather than likeness: the process on the card that listens
             # on ComfyUI's port. Free memory cannot tell while a model loads,
-            # and a miss there reads as remote, granted unchecked. Loopback
-            # only: a remote ComfyUI may share its port with a local one.
+            # and a miss there reads as no card here, granted unchecked.
+            # Loopback only: on the Docker host the port is the host's, and a
+            # process in this container may share it.
             for card in candidates:
                 if self._listening_pid(ledger().processes(card.uuid)) is not None:
                     logger.info(
@@ -317,7 +319,7 @@ class ComfyUIProbe:
     def can_quit(self) -> bool:
         """Whether PixlStash knows ComfyUI's process here and could end it.
 
-        False for a remote ComfyUI, one in Docker or one NVML cannot attribute
+        False for a ComfyUI on the Docker host, one in Docker or one NVML cannot attribute
         (no pid listening on its port on its card).
         """
         return self._pid is not None
