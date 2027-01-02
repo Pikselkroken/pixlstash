@@ -743,11 +743,11 @@ class ReferenceFolderScanTask(BaseTask):
         # nothing. Without this the picture would stay binned until retention
         # empties it and removes the file the owner put back.
         returned_picture_ids, replaced_paths = self._settle_returned_paths(
-            existing_by_path, disk_paths
+            existing_by_path, disk_paths, settle_before
         )
         # Before move pairing: a file renamed onto a replaced path is a move of
         # its own picture, which pairing only sees once the path is new.
-        new_paths |= replaced_paths
+        new_paths.update(replaced_paths)
 
         # --- Follow moved files before anything is deleted ---
         # A file moved inside the folder is one path in ``removed_paths`` and
@@ -1299,6 +1299,8 @@ class ReferenceFolderScanTask(BaseTask):
             # Vanished pictures whose files are back, taken out of the Scrapheap
             # where they waited, at the same path or followed to a new one.
             "returned_picture_ids": returned_picture_ids + moved_back_picture_ids,
+            # Vanished pictures deleted because another file took their path.
+            "replaced_picture_ids": list(replaced_paths.values()),
             "caption_updated_count": len(caption_updated_picture_ids),
             "caption_updated_picture_ids": caption_updated_picture_ids,
             # The subset whose description was read in, for descriptions_changed.
@@ -1315,8 +1317,11 @@ class ReferenceFolderScanTask(BaseTask):
         }
 
     def _settle_returned_paths(
-        self, existing_by_path: dict[str, Picture], disk_paths: set[str]
-    ) -> tuple[list[int], set[str]]:
+        self,
+        existing_by_path: dict[str, Picture],
+        disk_paths: set[str],
+        settle_before: float,
+    ) -> tuple[list[int], dict[str, int]]:
         """Restore vanished pictures whose files are back; free replaced paths.
 
         A vanished picture (``is_vanished``) whose path holds a file again is
@@ -1325,11 +1330,13 @@ class ReferenceFolderScanTask(BaseTask):
         compare. A different file there is not the picture's: the row is
         deleted, its share links ended and its cached renders removed, so the
         new file is imported in this pass instead of hiding behind the binned
-        row.
+        row. A file written after *settle_before* may be the picture's own,
+        still being copied back, so its bytes decide nothing until a later scan.
 
         Returns:
             ``(restored_ids, replaced_paths)``: the pictures taken out of the
-            Scrapheap, and the on-disk paths now free to import.
+            Scrapheap, and the on-disk paths now free to import, each with the
+            id of the picture deleted for it.
         """
         same: list[tuple[int, str]] = []
         different: list[tuple[int, str, str]] = []
@@ -1339,6 +1346,9 @@ class ReferenceFolderScanTask(BaseTask):
             if not is_vanished(picture):
                 continue
             try:
+                # Before the bytes: a copy tool can set the old date as it
+                # finishes, and a half-read file would then look settled.
+                last_write = _last_write(path)
                 key = (
                     ImageUtils.calculate_hash_from_file_path(path),
                     os.path.getsize(path),
@@ -1361,6 +1371,15 @@ class ReferenceFolderScanTask(BaseTask):
                 key[0] == picture.pixel_sha and picture.size_bytes in (None, key[1])
             ):
                 same.append((picture.id, picture.file_path))
+            elif last_write > settle_before:
+                logger.debug(
+                    "Reference folder %s: %s, back at the path of picture %d in "
+                    "the Scrapheap, may still be being written; leaving it there "
+                    "until the next scan.",
+                    self._folder_path,
+                    path,
+                    picture.id,
+                )
             else:
                 different.append((picture.id, picture.file_path, path))
 
@@ -1373,7 +1392,7 @@ class ReferenceFolderScanTask(BaseTask):
                 who,
                 priority=DBPriority.LOW,
             )
-        replaced: set[str] = set()
+        replaced: dict[str, int] = {}
         if different:
             decisions = [(pic_id, stored) for pic_id, stored, _ in different]
             # A file at a render's name may be a picture and stays, as for a
@@ -1410,7 +1429,7 @@ class ReferenceFolderScanTask(BaseTask):
                     lambda name: name.casefold() in pictures,
                     sibling=False,
                 )
-                replaced.add(path)
+                replaced[path] = pic_id
         return restored, replaced
 
     def _on_disk(self, stored: str) -> str:

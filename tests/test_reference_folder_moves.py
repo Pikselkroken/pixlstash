@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,6 +37,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.operation import Operation
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services import move_reconciliation_service
@@ -47,6 +49,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType, reference_folder_scan_task
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from tests.utils import named_pipe
@@ -708,6 +711,37 @@ def test_a_vanished_picture_comes_back_when_its_file_returns(server, tmp_path):
     ], "the file is the picture's again, not a second import"
 
 
+def test_a_file_still_being_copied_back_keeps_its_picture(server, tmp_path):
+    """Half a file does not match its picture yet. Read as a different file, it
+    would delete the picture with its tags, score and sets."""
+    folder_id, folder_dir, pic_id, _set_id, home, away = _vanish_curated(
+        server, tmp_path
+    )
+    _run_scan(server, folder_id, folder_dir)
+    curation = _curation(server, pic_id)
+    with open(away, "rb") as fh:
+        whole = fh.read()
+
+    with open(home, "wb") as fh:
+        fh.write(whole[: len(whole) // 2])
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [], result
+    assert _curation(server, pic_id) == curation
+    assert _scrapheap_state(server, pic_id)[0] is True
+    assert [p.id for p in _pictures(server, folder_dir) if p.file_path == home] == [
+        pic_id
+    ], "nor is half a file imported"
+
+    with open(home, "ab") as fh:
+        fh.write(whole[len(whole) // 2 :])
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [pic_id], result
+    assert _scrapheap_state(server, pic_id) == (False, None, None)
+    assert _curation(server, pic_id) == curation
+
+
 def test_a_vanished_picture_follows_its_file_back_under_a_new_name(server, tmp_path):
     folder_id, folder_dir, pic_id, set_id, _home, away = _vanish_curated(
         server, tmp_path
@@ -730,10 +764,13 @@ def test_a_vanished_picture_follows_its_file_back_under_a_new_name(server, tmp_p
     ]
 
 
-def test_a_different_file_at_a_vanished_pictures_path_is_imported(server, tmp_path):
+def test_a_different_file_at_a_vanished_pictures_path_is_imported(
+    server, tmp_path, monkeypatch
+):
     """A new file at a vanished picture's path is not that picture. It must
     not bring the binned picture back, and must not hide behind its row: Delete
-    forever would later remove it as the row's own file."""
+    forever would later remove it as the row's own file. An open Scrapheap is
+    told that the binned picture is gone."""
     folder_id, folder_dir, pic_id, _set_id, home, _away = _vanish_curated(
         server, tmp_path
     )
@@ -748,6 +785,21 @@ def test_a_different_file_at_a_vanished_pictures_path_is_imported(server, tmp_pa
     [newcomer] = [p for p in _live(server, folder_dir) if p.file_path == home]
     assert newcomer.id != pic_id and newcomer.description is None
     assert os.path.isfile(home)
+
+    announced = []
+    monkeypatch.setattr(
+        server.vault, "notify", lambda event, data=None: announced.append((event, data))
+    )
+    server.vault._on_task_completed(
+        SimpleNamespace(
+            type="ReferenceFolderScanTask", status=TaskStatus.COMPLETED, result=result
+        ),
+        None,
+    )
+    assert (
+        EventType.CHANGED_PICTURES,
+        {"picture_ids": [pic_id], "origin_client_id": None, "change_kind": "removed"},
+    ) in announced
 
 
 def test_a_file_renamed_onto_a_vanished_pictures_path_keeps_its_own_picture(
