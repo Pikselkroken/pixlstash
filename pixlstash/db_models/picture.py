@@ -1280,22 +1280,31 @@ class Picture(LibraryScoped, table=True):
         guest_session_id: Optional[str] = None,
         guest_token_public_id: Optional[str] = None,
         count_only: bool = False,
+        ids_only: bool = False,
         **search,
-    ) -> Union[List["Picture"], int]:
+    ) -> Union[List["Picture"], List[int], int]:
         """
         Find pictures based on provided filters.
 
         When count_only=True, returns the integer count of matching pictures
         instead of the picture objects.  Sort, offset, and limit are ignored.
+        When ids_only=True, returns the matching ids in the same order, sort,
+        offset and limit applied, without building a Picture per row;
+        ``select_fields`` is ignored.
         """
         # Imported lazily: predicate_filter imports Picture, so a module-level
         # import here would be circular.
         from pixlstash.utils.query.predicate_filter import PredicateFilter
 
-        query = select(func.count(cls.id)) if count_only else select(cls)
+        if count_only:
+            query = select(func.count(cls.id))
+        elif ids_only:
+            query = select(cls.id)
+        else:
+            query = select(cls)
 
         logger.debug("Got search parameters: %s", search)
-        if select_fields and not count_only:
+        if select_fields and not count_only and not ids_only:
             # Always include 'id' in select_fields
             select_fields = list(set(select_fields) | {"id"})
             # Use load_only for scalar fields
@@ -1673,11 +1682,17 @@ class Picture(LibraryScoped, table=True):
         guest_session_id: Optional[str] = None,
         guest_token_public_id: Optional[str] = None,
         count_only: bool = False,
+        ids_only: bool = False,
     ):
         # Imported lazily to avoid a circular import (predicate_filter imports Picture).
         from pixlstash.utils.query.predicate_filter import PredicateFilter
 
-        query = select(func.count(cls.id)) if count_only else select(Picture)
+        if count_only:
+            query = select(func.count(cls.id))
+        elif ids_only:
+            query = select(Picture.id)
+        else:
+            query = select(Picture)
         unassigned_conditions = cls.build_unassigned_conditions(
             enforce_stack_assignment=True,
             assignment_project_id=project_id,
@@ -1796,7 +1811,7 @@ class Picture(LibraryScoped, table=True):
         select_fields = metadata_fields or cls.metadata_fields()
         if count_only:
             return session.execute(query).scalar_one()
-        if select_fields:
+        if select_fields and not ids_only:
             select_fields = list(set(select_fields) | {"id"})
             scalar_attrs = [
                 getattr(Picture, field)

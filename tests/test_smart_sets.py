@@ -197,6 +197,29 @@ def test_a_smart_set_holds_what_its_filter_matches_and_follows_it(env):
     assert _members(client, set_id) == {low, high}
 
 
+def test_a_rule_is_listed_without_building_a_picture_per_row(env):
+    """A rule can match the whole library, where one Picture entity per row
+    costs seconds. "No character" is listed by its own finder, so it is read
+    too."""
+    server, _ = env
+    ids = set(_pictures(server, "smart-ids-only", [3, 4]))
+    loaded = []
+
+    def count(target, _context):
+        loaded.append(target.id)
+
+    event.listen(Picture, "load", count)
+    try:
+        for rule in (
+            "tag=smart-ids-only",
+            "tag=smart-ids-only&character_id=UNASSIGNED",
+        ):
+            assert smart_set_refresher.rule_picture_ids(server, rule, []) == ids
+    finally:
+        event.remove(Picture, "load", count)
+    assert loaded == []
+
+
 def test_an_empty_filter_is_refused(env):
     _, client = env
     r = client.post(
