@@ -744,6 +744,35 @@ def test_a_reroute_is_stepped_through():
     assert ui_topology_hash(workflow) == topology_hash(api_graph(TXT2IMG))
 
 
+def _prompt_wired_from(class_type):
+    """TXT2IMG with its positive prompt held by a *class_type* node (8)."""
+    encoder = (2, "CLIPTextEncode", [("clip", 1, 1), ("text", 8, 0)], {})
+    holder = (8, class_type, [], {"value": "a lighthouse at dusk"})
+    return [TXT2IMG[0], encoder, *TXT2IMG[2:], holder]
+
+
+@pytest.mark.parametrize(
+    "class_type",
+    [
+        "PrimitiveString",
+        "PrimitiveStringMultiline",
+        "PrimitiveInt",
+        "PrimitiveFloat",
+        "PrimitiveBoolean",
+    ],
+)
+def test_a_primitive_comfyui_runs_is_in_both_keys(class_type):
+    """ComfyUI runs these, so its API graph holds the node and the wire."""
+    spec = _prompt_wired_from(class_type)
+    assert ui_topology_hash(ui_workflow(spec)) == topology_hash(api_graph(spec))
+
+
+def test_the_editors_own_primitive_does_not_reach_the_key():
+    """``PrimitiveNode`` is a widget's value; the API graph has no such node."""
+    workflow = ui_workflow(_prompt_wired_from("PrimitiveNode"))
+    assert ui_topology_hash(workflow) == topology_hash(api_graph(TXT2IMG))
+
+
 # ---------------------------------------------------------------------------
 # Portability on real pairs (#1440 plan §2.2)
 #
