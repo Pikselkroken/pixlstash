@@ -308,6 +308,28 @@ describe("useVirtualScroll render window (square mode)", () => {
 
     expect(vs.renderEnd.value).toBe(0);
   });
+
+  it("scrolls a cursor row clear of the strip the host marks as covered", () => {
+    // The grid's action pill floats over the bottom edge and ImageGrid says so
+    // with scroll-padding-bottom. A row under the pill is not on screen.
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    const covered = 80;
+    const el = document.createElement("div");
+    el.style.scrollPaddingBottom = `${covered}px`;
+    Object.defineProperty(el, "clientHeight", { value: VIEWPORT_H });
+    el.scrollTop = 0;
+    vs.scrollWrapper.value = el;
+    const cols = useGridStore().columns;
+    // The last row that ends inside the viewport but reaches into the strip.
+    const row = Math.floor(VIEWPORT_H / rowH) - 1;
+    expect((row + 1) * rowH).toBeGreaterThan(VIEWPORT_H - covered);
+    expect((row + 1) * rowH).toBeLessThanOrEqual(VIEWPORT_H);
+
+    vs.scrollCursorIntoView(row * cols);
+    expect(el.scrollTop).toBe((row + 1) * rowH - (VIEWPORT_H - covered));
+  });
 });
 
 // #3333: with a row only just showing at the top, the square grid shook up and

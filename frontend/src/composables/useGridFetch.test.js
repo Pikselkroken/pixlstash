@@ -668,6 +668,22 @@ describe("useGridFetch: the Inbox and Imported from", () => {
     const base = new URLSearchParams(grid.buildFilterCountBaseQuery());
     expect(base.has("import_source_folder")).toBe(false);
   });
+
+  it("counts the menu's base in the grid's units: stacks fold except under Random", () => {
+    const { grid } = makeHarness({ selectedSort: "DATE" });
+    expect(
+      new URLSearchParams(grid.buildFilterCountBaseQuery()).get(
+        "stack_leaders_only",
+      ),
+    ).toBe("true");
+    // Random shows every stack member as its own tile, so "of N" counts them.
+    const random = makeHarness({ selectedSort: "RANDOM" });
+    expect(
+      new URLSearchParams(random.grid.buildFilterCountBaseQuery()).has(
+        "stack_leaders_only",
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("useGridFetch: a re-read's scroll place stays with its view", () => {
