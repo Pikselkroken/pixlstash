@@ -1,8 +1,10 @@
 import tempfile
 import os
 import time
+from datetime import datetime, timezone
 
 import numpy as np
+import pytest
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
@@ -439,6 +441,7 @@ def test_a_picture_with_many_lookalikes_keeps_only_its_closest_pairs():
         emb_norm=emb_norm,
         phash_vec=np.zeros(count + 1, np.uint64),
         id_to_idx={int(pid): row for row, pid in enumerate(ids)},
+        read_at=datetime.now(timezone.utc),
     )
 
     pairs = helper.compute_bulk_likeness([1], bulk)
@@ -506,6 +509,18 @@ def _add_look_alikes(vault, names) -> list[int]:
     return vault.db.run_task(seed)
 
 
+def _partners(vault, picture_id) -> set[int]:
+    """The pictures stored in a likeness pair with ``picture_id``."""
+
+    def read(session):
+        pairs = session.exec(
+            select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
+        ).all()
+        return {b if a == picture_id else a for a, b in pairs if picture_id in (a, b)}
+
+    return vault.db.run_task(read)
+
+
 def test_a_picture_ready_during_a_sweep_is_paired(tmp_path):
     """A sweep scores every batch against the candidates it read when it
     started. A look-alike that becomes ready after that read, while the sweep
@@ -523,13 +538,88 @@ def test_a_picture_ready_during_a_sweep_is_paired(tmp_path):
         while (task := finder.find_task()) is not None:
             task.run()
 
-        def partners(session):
-            pairs = session.exec(
-                select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
-            ).all()
-            return {b if a == late else a for a, b in pairs if late in (a, b)}
+        assert _partners(vault, late) == {first, second}
 
-        assert vault.db.run_task(partners) == {first, second}
+
+@pytest.mark.parametrize("step", ["compute_bulk_likeness", "write_results"])
+def test_a_batch_cut_off_before_its_pairs_are_stored_is_compared_again(
+    tmp_path, monkeypatch, step
+):
+    """A sweep can end inside a batch, when the app is killed or a write fails.
+    The batch's pictures are compared after the next start, also in a library
+    that already has pairs and so gets no new sweep of everything."""
+
+    def fail(*_args):
+        raise MemoryError("cut off")
+
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        first, second = _add_look_alikes(vault, ["a.png", "b.png"])
+        finder = MissingLikenessFinder(vault.db)
+        assert finder.find_task().run()["pairs_written"] == 1
+
+        (late,) = _add_look_alikes(vault, ["c.png"])
+        vault.db.run_task(LikenessParameterUtils.reset_likeness_for_pictures, [late])
+        with monkeypatch.context() as cut_off:
+            cut_off.setattr(LikenessUtils, step, fail)
+            with pytest.raises(MemoryError):
+                finder.find_task().run()
+
+        finder = MissingLikenessFinder(vault.db)
+        while (task := finder.find_task()) is not None:
+            task.run()
+        assert _partners(vault, late) == {first, second}
+
+
+def test_a_picture_queued_again_while_its_batch_runs_stays_queued(
+    tmp_path, monkeypatch
+):
+    """A picture whose embedding or parameters change while its batch is being
+    compared is compared once more: the batch used the old values."""
+    real = LikenessUtils.compute_bulk_likeness
+
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        first, _ = _add_look_alikes(vault, ["a.png", "b.png"])
+
+        def compute(self, queued_ids, bulk):
+            pairs = real(self, queued_ids, bulk)
+            vault.db.run_task(
+                LikenessParameterUtils.reset_likeness_for_pictures, [first]
+            )
+            return pairs
+
+        finder = MissingLikenessFinder(vault.db)
+        monkeypatch.setattr(LikenessUtils, "compute_bulk_likeness", compute)
+        finder.find_task().run()
+
+        queued = vault.db.run_task(
+            lambda s: s.exec(select(PictureLikenessQueue.picture_id)).all()
+        )
+        assert queued == [first]
+
+
+def test_a_picture_changed_during_a_sweep_is_compared_by_its_new_values(tmp_path):
+    """A sweep reads the embeddings when it starts. A picture that gets a new
+    embedding after that read, for example because it was rotated, is compared
+    by the new one. The pictures that did not change still pair."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        first, second, changed = _add_look_alikes(vault, ["a.png", "b.png", "c.png"])
+        finder = MissingLikenessFinder(vault.db)
+        task = finder.find_task()
+
+        def change(session):
+            unlike = np.array([1, -1] * 4, dtype=np.float32)
+            session.get(Picture, changed).image_embedding = unlike.tobytes()
+            session.commit()
+            PictureLikenessQueue.enqueue(session, [changed])
+            session.commit()
+
+        vault.db.run_task(change)
+        task.run()
+        while (task := finder.find_task()) is not None:
+            task.run()
+
+        assert _partners(vault, changed) == set()
+        assert _partners(vault, first) == {second}
 
 
 def test_write_blob_updates_skips_hard_deleted_pictures():

@@ -42,15 +42,24 @@ class LikenessTask(BaseTask):
             return {"changed_count": 0, "changed": [], "pairs_written": 0}
 
         queued_ids = [int(item[0]) for item in work_items]
+        queued_until = max(item[-1] for item in work_items)
 
         # Use the arrays the finder read at the start of the sweep, unless a
-        # picture in this batch became ready after that read: scored against
-        # arrays without it, it would get no pairs and is not queued again.
+        # picture in this batch became ready or was queued again after that
+        # read: they hold nothing for it, or the values from before its change,
+        # and it is not queued once more.
         bulk = self._bulk_arrays
-        if bulk is None or any(pid not in bulk.id_to_idx for pid in queued_ids):
+        if (
+            bulk is None
+            or queued_until > bulk.read_at
+            or any(pid not in bulk.id_to_idx for pid in queued_ids)
+        ):
             bulk = self._db.run_immediate_read_task(LikenessUtils.build_bulk_arrays)
 
         if bulk is None:
+            submit_low(
+                LikenessUtils.write_results, [], helper.TOP_K, queued_ids, queued_until
+            )
             return {"changed_count": 0, "changed": [], "pairs_written": 0}
 
         logger.info(
@@ -65,12 +74,13 @@ class LikenessTask(BaseTask):
             len(queued_ids),
         )
 
-        if likeness_results:
-            submit_low(
-                LikenessUtils.write_results,
-                likeness_results,
-                helper.TOP_K,
-            )
+        submit_low(
+            LikenessUtils.write_results,
+            likeness_results,
+            helper.TOP_K,
+            queued_ids,
+            queued_until,
+        )
 
         changed = [(PictureLikenessQueue, pid, "queue", None) for pid in queued_ids]
         return {

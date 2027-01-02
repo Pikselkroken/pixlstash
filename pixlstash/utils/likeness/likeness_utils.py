@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -35,6 +36,7 @@ class BulkCandidateArrays:
     emb_norm: np.ndarray  # (N, emb_dim) float32 - L2-normalised
     phash_vec: np.ndarray  # (N,) uint64 - integer phash values for vectorised XOR
     id_to_idx: Dict[int, int]  # id → row index in the arrays
+    read_at: datetime  # just before the rows were read
 
 
 class LikenessUtils:
@@ -70,8 +72,10 @@ class LikenessUtils:
     def get_next_work_batch(session: Session, max_a: int) -> List[Tuple]:
         """Fetch the next batch of pictures from the likeness queue.
 
-        Binned pictures leave the queue without being returned: they are not
-        likeness candidates.
+        The batch stays queued until ``write_results`` stores its pairs, so a
+        batch that fails or is cut off is read again. Binned pictures leave
+        the queue here without being returned: they are not likeness
+        candidates.
         """
         rows = session.exec(
             select(
@@ -84,6 +88,7 @@ class LikenessUtils:
                 Picture.created_at,
                 Picture.image_embedding,
                 Picture.deleted,
+                PictureLikenessQueue.queued_at,
             )
             .join(Picture, Picture.id == PictureLikenessQueue.picture_id)
             .where(Picture.image_embedding.is_not(None))
@@ -95,11 +100,11 @@ class LikenessUtils:
         if not rows:
             return []
 
-        queued_ids = [int(row[0]) for row in rows]
-        if queued_ids:
+        binned_ids = [int(row.picture_id) for row in rows if row.deleted]
+        if binned_ids:
             session.exec(
                 delete(PictureLikenessQueue).where(
-                    PictureLikenessQueue.picture_id.in_(queued_ids)
+                    PictureLikenessQueue.picture_id.in_(binned_ids)
                 )
             )
             session.commit()
@@ -116,6 +121,7 @@ class LikenessUtils:
                 created_at,
                 emb_blob,
                 deleted,
+                queued_at,
             ) = row
             if deleted:
                 continue
@@ -131,6 +137,7 @@ class LikenessUtils:
                     params_blob,
                     created_at,
                     emb_blob,
+                    queued_at,
                 )
             )
 
@@ -160,11 +167,14 @@ class LikenessUtils:
         embedding blobs (2 KB each) takes ~200-500 ms; caching removes this
         cost from every subsequent task in the same sweep.
         """
+        read_at = datetime.now(timezone.utc)
         rows = LikenessUtils.fetch_bulk_candidate_data(session)
-        return LikenessUtils._decode_bulk_rows(rows)
+        return LikenessUtils._decode_bulk_rows(rows, read_at)
 
     @staticmethod
-    def _decode_bulk_rows(rows: List[Tuple]) -> Optional["BulkCandidateArrays"]:
+    def _decode_bulk_rows(
+        rows: List[Tuple], read_at: datetime
+    ) -> Optional["BulkCandidateArrays"]:
         """Decode raw DB rows into a ``BulkCandidateArrays`` struct."""
         if not rows:
             return None
@@ -209,6 +219,7 @@ class LikenessUtils:
             emb_norm=emb_norm,
             phash_vec=phash_vec,
             id_to_idx=id_to_idx,
+            read_at=read_at,
         )
 
     def compute_bulk_likeness(
@@ -307,8 +318,14 @@ class LikenessUtils:
         session: Session,
         likeness_results: List[PictureLikeness],
         top_k: int,
+        queued_ids: List[int],
+        queued_until: datetime,
     ) -> None:
-        """Persist likeness results and prune below top-k in a single batched SQL."""
+        """Persist likeness results, prune below top-k and dequeue the batch.
+
+        One transaction: ``queued_ids`` leave the queue only with their pairs
+        stored. A picture queued again after ``queued_until`` stays queued.
+        """
         logger.debug(
             "LikenessTask: writing %d candidate pairs (top_k=%d, unique_a=%d)",
             len(likeness_results),
@@ -319,6 +336,7 @@ class LikenessUtils:
         processed_as = list({pl.picture_id_a for pl in likeness_results})
         if processed_as:
             PictureLikeness.bulk_prune_below_top_k(session, processed_as, top_k)
+        PictureLikenessQueue.dequeue(session, queued_ids, queued_until)
         session.commit()
 
     @staticmethod

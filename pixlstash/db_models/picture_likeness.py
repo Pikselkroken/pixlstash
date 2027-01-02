@@ -212,7 +212,8 @@ class PictureLikenessQueue(LibraryScoped, table=True):
     def enqueue(cls, session: Session, picture_ids: List[int]) -> None:
         """Queue pictures for likeness pairs, skipping ids whose picture no
         longer exists (a caller's ids can predate a delete for good, and a
-        foreign key failure would fail the whole insert)."""
+        foreign key failure would fail the whole insert). A picture already
+        queued gets the new time, so the batch it is in does not dequeue it."""
         if not picture_ids:
             return
         rows = [
@@ -225,22 +226,30 @@ class PictureLikenessQueue(LibraryScoped, table=True):
         session.exec(
             text(
                 """
-                INSERT OR IGNORE INTO picturelikenessqueue (picture_id, queued_at)
+                INSERT INTO picturelikenessqueue (picture_id, queued_at)
                 SELECT :picture_id, :queued_at
                 WHERE EXISTS (SELECT 1 FROM picture WHERE id = :picture_id)
+                ON CONFLICT (picture_id) DO UPDATE SET queued_at = excluded.queued_at
                 """
             ).bindparams(bindparam("queued_at", type_=UTCDateTime())),
             params=rows,
         )
 
     @classmethod
-    def dequeue(cls, session: Session, picture_ids: List[int]) -> None:
+    def dequeue(
+        cls, session: Session, picture_ids: List[int], queued_until: datetime
+    ) -> None:
+        """Take pictures off the queue, except one queued after ``queued_until``."""
         if not picture_ids:
             return
         ids = [int(pid) for pid in picture_ids if pid is not None]
         if not ids:
             return
-        session.exec(delete(cls).where(cls.picture_id.in_(ids)))
+        session.exec(
+            delete(cls)
+            .where(cls.picture_id.in_(ids))
+            .where(cls.queued_at <= queued_until)
+        )
 
 
 class PictureLikenessFrontier(LibraryScoped, table=True):
