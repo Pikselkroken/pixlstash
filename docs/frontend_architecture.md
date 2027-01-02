@@ -5792,7 +5792,9 @@ neither edge moves on a workspace switch.
   choosing, with the commission disclosure under it. A muted line says
   workflows run on the ComfyUI chosen in Settings, since they do not follow
   the slot yet. *Vast.ai settings…* opens `dialogs/VastSettingsDialog.vue`
-  (connect with a key, then places, preference, the run's limit by Cost or
+  (connect: it asks first whether the owner is new to Vast.ai, the sign-up
+  card with the logo and the amber referral link beside "I have an account",
+  then the key; once connected, places, preference, the run's limit by Cost or
   by Time, and how long a finished run's machine waits for PixlStash before
   it stops: 30 min, 2 h, 4 h, 8 h or Never), which `App.vue` mounts. The
   quote card's Limit shows the limit and what it fixes on that machine.
