@@ -222,7 +222,7 @@
             :open="filterMenuOpen"
             aria-haspopup="menu"
             :aria-expanded="filterMenuOpen"
-            :aria-label="filterCount ? `${filterCount} Filter` : 'Filter'"
+            :aria-label="filterButtonName"
             tooltip="Filter"
             ><span class="wfv-filter-label">Filter</span></AppBarButton
           >
@@ -660,6 +660,7 @@ import {
 } from "../../stores/useWorkflowTemplatesStore";
 import { errorMessage } from "../../utils/apiError";
 import { saveJsonAs } from "../../utils/downloadFile";
+import { plural } from "../../utils/lockedDelete";
 import { isInternalImageDrag, isWorkflowFile } from "../../utils/media";
 import { outputNoun } from "../../utils/workflowCard";
 import { operationById } from "../../utils/workflowOperations";
@@ -842,6 +843,12 @@ function directionIcon(direction) {
 const filterCount = computed(() =>
   onTemplates.value ? templates.activeFilterCount : store.filterChips.length,
 );
+
+/** Its name, which says the count the badge shows, as the shelf's Show does. */
+const filterButtonName = computed(() => {
+  const n = filterCount.value;
+  return n ? `Filter: ${n} ${plural(n, "filter", "filters")} active` : "Filter";
+});
 
 /** Show one source. Showing Templates reads its list (the watch below). */
 function showSource(which) {
