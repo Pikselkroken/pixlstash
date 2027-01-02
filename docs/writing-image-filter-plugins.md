@@ -260,16 +260,26 @@ writes them back as an animation in the source's format, with each frame's durat
 loop count and the transparency (`transparency` applies to each frame as it does to a
 still). A GIF keeps one bit of transparency: a pixel under half opacity is clear.
 
-Leave it `False` (the default) when the frames would not belong together, for example a
-filter that picks a random pattern per call. A one-frame GIF is a still and needs nothing.
+Leave it `False` (the default) when the frames would not belong together. A one-frame GIF
+is a still and needs nothing.
+
+`run()` cannot tell the frames of one animation from separate pictures. When the frames
+must share something, such as one random pattern, override `run_animation(images, **kwargs)`.
+It is called in place of `run()` for an animation, with the same keywords, and by default
+only calls `run()`. The built-in camera filter uses it to draw the same grain on every
+frame.
 
 An animated picture the plugin cannot keep whole is **left out of the run**. It stays as it
 was, so the plugin never stores a still of the first frame in its place, and the rest of
 the selection is filtered. This happens when:
 
 - the plugin does not set `supports_animation`;
-- the frames together hold more pixels than Pillow opens in one picture (about 179
-  million: 86 frames at 1920x1080, or 716 at 500x500);
+- the frames and the outputs together hold more pixels than Pillow opens in one picture
+  (about 179 million). That leaves about 89 million for the frames: 43 at 1920x1080, or
+  357 at 500x500. It is half as many when a frame has transparency, as those frames are
+  held four times. A plugin whose outputs are larger than its frames can count them in
+  `run_animation()` with `check_pixels()` from `pixlstash.utils.image_processing.animation`,
+  as the built-in scaling filter does;
 - the file's frames cannot be read;
 - the plugin calls `report_error` for one of the frames;
 - the plugin returns frames of different sizes.

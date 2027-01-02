@@ -1845,6 +1845,42 @@ def test_an_animation_over_the_pixel_limit_is_refused_before_it_is_read(
         assert len(animation.animation_frames(img)[0]) == 3
 
 
+@pytest.mark.parametrize(
+    ("clear", "plugin_name", "params", "copies"),
+    [
+        pytest.param(False, "brightness_contrast", {"brightness": 0.5}, 2, id="opaque"),
+        pytest.param(
+            True, "brightness_contrast", {"brightness": 0.5}, 4, id="transparent"
+        ),
+        # The frames, and outputs of four times their pixels.
+        pytest.param(False, "scaling", {"scale_factor": "2.0"}, 5, id="enlarged"),
+    ],
+)
+def test_the_pixel_limit_counts_every_copy_a_filter_run_holds(
+    monkeypatch, tmp_path, clear, plugin_name, params, copies
+):
+    """The outputs are held next to the frames, so they share the limit."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin(plugin_name)
+    source = str(tmp_path / "moving.webp")
+    if clear:
+        _write_animation(source, "WEBP")
+    else:
+        solid = [Image.new("RGB", (24, 16), name) for name in ("red", "lime", "blue")]
+        solid[0].save(source, save_all=True, append_images=solid[1:], duration=100)
+    # Three 24x16 frames are 1152 pixels, and the limit is twice this value.
+    fits = 1152 * copies // 2
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", fits)
+    result, entries = _run_on_files(monkeypatch, plugin, [source], params)
+    assert (len(entries), result["skipped"]) == (1, [])
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", fits - 1)
+    monkeypatch.setattr(plugin, "run", lambda *_a, **_k: pytest.fail("filtered"))
+    with pytest.raises(ValueError, match="too many or too large"):
+        _run_on_files(monkeypatch, plugin, [source], params)
+
+
 # 18: the wider last frame takes the total over the limit. 76: that frame alone
 # is over it, and Pillow refuses to open it.
 @pytest.mark.parametrize("left", [18, 76])

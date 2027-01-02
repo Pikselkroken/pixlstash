@@ -37,6 +37,26 @@ def test_camera_filter_gives_the_same_picture_the_same_output():
     assert not np.array_equal(np.asarray(first), np.asarray(picture))
 
 
+def test_camera_filter_draws_one_grain_on_all_frames_of_an_animation():
+    """New grain on each frame would flicker. Separate pictures keep their own."""
+    plugin = _camera_filter()
+    # Equal but for one corner pixel, which the fringing does not spread.
+    frames = [Image.new("RGB", (160, 90), (120, 120, 120)) for _ in range(3)]
+    for place, frame in enumerate(frames):
+        frame.putpixel((0, 0), (place, 0, 0))
+
+    def middles(outputs):
+        return [np.asarray(output)[20:70, 40:120] for output in outputs]
+
+    first, *others = middles(plugin.run_animation(frames))
+    assert first.std() > 0
+    assert all(np.array_equal(first, other) for other in others)
+
+    stills = middles(plugin.run(frames))
+    assert np.array_equal(stills[0], first)
+    assert not np.array_equal(stills[0], stills[1])
+
+
 def test_camera_filter_without_a_light_draws_no_flare():
     """Empty fields (as the form sends them) or none at all: grain and fringing
     only. A light brightens the picture around it."""

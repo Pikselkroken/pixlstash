@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import math
 import os
 import struct
 import uuid
@@ -33,6 +34,7 @@ from pixlstash.utils.image_processing.animation import (
     ANIMATED_FORMATS,
     AnimationTooLargeError,
     animation_frames,
+    check_pixels,
     save_animation,
 )
 from pixlstash.utils.image_processing.colour_profile import convert_for_display
@@ -52,6 +54,9 @@ from pixlstash.stacking import (
 logger = get_logger(__name__)
 
 _VIDEO_FORMATS = {"MP4", "WEBM", "MOV", "AVI", "MKV"}
+
+# Why an animation over the pixel limit is skipped.
+_FRAMES_TOO_LARGE = "the frames are too many or too large"
 
 _ANIMATION_EXTENSIONS = {"GIF": ".gif", "WEBP": ".webp", "PNG": ".png"}
 
@@ -163,7 +168,14 @@ def _read_animation(source_path: str, picture_id: int | None) -> _Animation:
             # Read before the frames: walking them can change ``img.info``.
             loop = img.info.get("loop")
             poster = img.format == "PNG" and bool(img.info.get("default_image"))
-            frames, durations = animation_frames(img, upright=True)
+            # The limit is for all a run holds at once: the frames and the
+            # filter's outputs, and for transparent frames also the RGB frames
+            # most filters are given and the outputs with their alpha back.
+            # (A filter that enlarges the frames counts its larger outputs
+            # itself, see ScalingPlugin.run_animation.)
+            frames, durations = animation_frames(img, upright=True, copies=2)
+            if frames[0].mode == "RGBA":
+                check_pixels(sum(math.prod(frame.size) for frame in frames), 4)
             return _Animation(img.format, frames, durations, loop, poster)
     except (AnimationTooLargeError, Image.DecompressionBombError) as exc:
         logger.warning(
@@ -172,7 +184,7 @@ def _read_animation(source_path: str, picture_id: int | None) -> _Animation:
             source_path,
             exc,
         )
-        raise _AnimationSkipped("the frames are too many or too large") from exc
+        raise _AnimationSkipped(_FRAMES_TOO_LARGE) from exc
     except Exception as exc:
         # Pillow raises whatever its parser hit on a damaged file: OSError,
         # ValueError, SyntaxError, IndexError and struct.error have been seen.
@@ -207,7 +219,8 @@ def _run_on_animation(
 
     Raises:
         _AnimationSkipped: The plugin reported an error for a frame, which it
-            then hands back unfiltered, or gave frames of different sizes.
+            then hands back unfiltered, gave frames of different sizes, or
+            would make frames too large to hold.
         ValueError: The plugin did not return one image for each frame.
     """
     frames = [_plugin_input(frame, plugin) for frame in animation.frames]
@@ -217,15 +230,24 @@ def _run_on_animation(
             server, [picture_id] * len(frames), frames
         )
     frame_errors: list[dict[str, Any]] = []
-    outputs = plugin.run(
-        frames,
-        parameters=parameters,
-        # The caller counts pictures, and this is one however many frames it has.
-        progress_callback=lambda _payload: None,
-        error_callback=frame_errors.append,
-        captions=[caption] * len(frames),
-        **extra,
-    )
+    try:
+        outputs = plugin.run_animation(
+            frames,
+            parameters=parameters,
+            # The caller counts pictures, and this is one however many frames it has.
+            progress_callback=lambda _payload: None,
+            error_callback=frame_errors.append,
+            captions=[caption] * len(frames),
+            **extra,
+        )
+    except AnimationTooLargeError as exc:
+        logger.warning(
+            "Plugin '%s' would make the frames of picture %s too large: %s",
+            plugin.name,
+            picture_id,
+            exc,
+        )
+        raise _AnimationSkipped(_FRAMES_TOO_LARGE) from exc
     drawn_layers = {
         layer_id
         for context in extra.get("picture_context") or []

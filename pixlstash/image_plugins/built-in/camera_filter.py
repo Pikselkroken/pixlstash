@@ -5,8 +5,10 @@ settled strengths unchanged:
 
 - **Grain** about 2 pixels across, stronger in the mid-tones than in shadows and
   highlights. Its seed is the SHA-256 of the picture's own pixels, so the same
-  picture always gets the same grain. Skies and other flat bright areas get
-  no further weakening: idea 297 tried it and it looked plasticky.
+  picture always gets the same grain. The frames of an animation share the
+  grain of the first one, as grain that changes with each frame flickers. Skies
+  and other flat bright areas get no further weakening: idea 297 tried it and
+  it looked plasticky.
 - **Chromatic aberration**: red drawn larger and blue smaller about the centre,
   each moved about 2 pixels at the corners (so about 4 apart), as a real lens
   does.
@@ -130,7 +132,9 @@ def flare(f: np.ndarray, x: float, y: float, col: np.ndarray) -> np.ndarray:
 
 
 def camera_filter(
-    rgb8: np.ndarray, light: tuple[float, float] | None = None
+    rgb8: np.ndarray,
+    light: tuple[float, float] | None = None,
+    seed: int | None = None,
 ) -> np.ndarray:
     """Grain, aberration and, when *light* is given, a flare.
 
@@ -138,9 +142,10 @@ def camera_filter(
         rgb8: HxWx3 uint8 RGB pixels.
         light: The main light as (x, y) shares of the frame, which may lie
             outside 0-1 for a light off frame; ``None`` for no flare.
+        seed: The grain seed; ``None`` for the picture's own.
     """
     f = rgb8.astype(np.float32) / 255.0
-    f = chromatic(grain(f, grain_seed(rgb8)))
+    f = chromatic(grain(f, grain_seed(rgb8) if seed is None else seed))
     if light is not None:
         H, W = f.shape[:2]
         x, y = light[0] * W, light[1] * H
@@ -212,6 +217,7 @@ class CameraFilterPlugin(ImagePlugin):
         progress_callback=None,
         error_callback=None,
         captions: list[str] | None = None,
+        seed: int | None = None,
     ) -> list[Image.Image]:
         params = parameters or {}
         x, y = _percent(params, "light_x"), _percent(params, "light_y")
@@ -226,7 +232,7 @@ class CameraFilterPlugin(ImagePlugin):
         for idx, image in enumerate(images):
             try:
                 rgb8 = np.asarray(image.convert("RGB"))
-                out.append(Image.fromarray(camera_filter(rgb8, light)))
+                out.append(Image.fromarray(camera_filter(rgb8, light, seed)))
                 self.report_progress(
                     progress_callback,
                     current=idx + 1,
@@ -242,3 +248,8 @@ class CameraFilterPlugin(ImagePlugin):
                 )
                 out.append(image.copy())
         return out
+
+    def run_animation(self, images: list[Image.Image], **kwargs) -> list[Image.Image]:
+        """``run`` with the first frame's grain on every frame."""
+        seed = grain_seed(np.asarray(images[0].convert("RGB")))
+        return self.run(images, seed=seed, **kwargs)

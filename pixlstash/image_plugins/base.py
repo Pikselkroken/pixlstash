@@ -87,7 +87,8 @@ class ImagePlugin(ABC):
             service then writes the outputs back as an animation with the
             source's frame timings and loop count. False (the default) leaves
             an animated picture out of the run, so the plugin never turns one
-            into a still.
+            into a still. Override ``run_animation`` when the frames need
+            something a batch of separate pictures does not.
         needs_picture_context: Whether ``run`` takes a ``picture_context``
             keyword. A plugin that sets this True is called with one context
             dict per image, in the same order as ``images``, built by the
@@ -230,6 +231,23 @@ class ImagePlugin(ABC):
         Returns:
             Transformed images in the same order as ``images``.
         """
+
+    def run_animation(self, images: list[Image.Image], **kwargs) -> list[Image.Image]:
+        """Apply the plugin transform to every frame of one animated picture.
+
+        Called in place of ``run``, with the same keywords, when
+        ``supports_animation`` is True. The default is ``run``. Override it
+        when the frames must share something that separate pictures do not,
+        such as one random pattern.
+
+        Args:
+            images: The whole frames of one animation, in order.
+            **kwargs: The keywords of ``run``.
+
+        Returns:
+            One transformed frame for each of ``images``, in the same order.
+        """
+        return self.run(images, **kwargs)
 
     def get_bbox_transform(
         self,

@@ -7,6 +7,7 @@ from typing import Any
 from PIL import Image
 
 from pixlstash.image_plugins.base import ImagePlugin
+from pixlstash.utils.image_processing.animation import check_pixels
 
 
 if hasattr(Image, "Resampling"):
@@ -87,16 +88,12 @@ class ScalingPlugin(ImagePlugin):
     ) -> list[Image.Image]:
         params = parameters or {}
         algorithm = str(params.get("algorithm") or "lanczos").strip().lower()
-        scale_factor_raw = str(params.get("scale_factor") or "2.0").strip()
 
         if algorithm not in self.RESAMPLERS:
             algorithm = "lanczos"
 
-        if scale_factor_raw not in self.SCALE_FACTORS:
-            scale_factor_raw = "2.0"
-
         resampler = self.RESAMPLERS[algorithm]
-        scale_factor = float(scale_factor_raw)
+        scale_factor = self._scale_factor(params)
 
         out: list[Image.Image] = []
         total = len(images)
@@ -120,3 +117,16 @@ class ScalingPlugin(ImagePlugin):
                 )
                 out.append(image.copy())
         return out
+
+    def run_animation(
+        self, images: list[Image.Image], parameters=None, **kwargs
+    ) -> list[Image.Image]:
+        """``run``, unless the frames and the larger outputs, held together, are
+        over the pixel limit for one picture (``AnimationTooLargeError``)."""
+        pixels = sum(image.width * image.height for image in images)
+        check_pixels(int(pixels * (1 + self._scale_factor(parameters or {}) ** 2)))
+        return self.run(images, parameters=parameters, **kwargs)
+
+    def _scale_factor(self, params: dict[str, Any]) -> float:
+        raw = str(params.get("scale_factor") or "2.0").strip()
+        return float(raw if raw in self.SCALE_FACTORS else "2.0")

@@ -27,7 +27,7 @@ class AnimationTooLargeError(ValueError):
 
 
 def animation_frames(
-    img: Image.Image, scale: float = 1.0, *, upright: bool = False
+    img: Image.Image, scale: float = 1.0, *, upright: bool = False, copies: int = 1
 ) -> tuple[list[Image.Image], list[int]]:
     """Every frame of animated *img*, scaled by *scale*, and its duration.
 
@@ -42,14 +42,17 @@ def animation_frames(
             the size.
         upright: Turn every frame by the file's EXIF orientation, as the
             loader turns a still. False keeps the frames as stored.
+        copies: How many times the caller will hold the frames at once. The
+            limit is for all copies together.
 
     Returns:
         ``(frames, durations)``: the frames in order, and each one's display
         time in milliseconds (0 where the file gives none).
 
     Raises:
-        AnimationTooLargeError: The scaled frames together hold more pixels
-            than one picture may (:meth:`VideoUtils.frame_pixel_limit`).
+        AnimationTooLargeError: The copies of the scaled frames together hold
+            more pixels than one picture may
+            (:meth:`VideoUtils.frame_pixel_limit`).
     """
 
     def scaled(size: tuple[int, int]) -> tuple[int, int]:
@@ -59,7 +62,7 @@ def animation_frames(
 
     # Every frame is in memory at once, so the limit is on all of them. The
     # file's own frame count and size refuse most before a frame is decoded.
-    _check_pixels(img.n_frames * math.prod(scaled(img.size)))
+    check_pixels(img.n_frames * math.prod(scaled(img.size)), copies)
     frames = []
     durations = []
     pixels = 0
@@ -67,7 +70,7 @@ def animation_frames(
         # Counted again as they come: a GIF frame that reaches outside the
         # picture makes it larger from there on.
         pixels += math.prod(scaled(frame.size))
-        _check_pixels(pixels)
+        check_pixels(pixels, copies)
         whole = (exif_transposed(frame) if upright else frame).convert("RGBA")
         # After the decode: the WebP reader sets a frame's duration then.
         durations.append(frame.info.get("duration", 0))
@@ -134,9 +137,10 @@ def save_animation(
     frames[0].save(buffer, format=fmt, **kwargs)
 
 
-def _check_pixels(pixels: int) -> None:
-    """Refuse *pixels* over the limit for one picture."""
-    limit = VideoUtils.frame_pixel_limit()
+def check_pixels(pixels: int, copies: int = 1) -> None:
+    """Refuse frames of *pixels* in all, held *copies* times at once, when that
+    is over the limit for one picture."""
+    limit = VideoUtils.frame_pixel_limit() // copies
     if pixels > limit:
         raise AnimationTooLargeError(
             f"its frames hold {pixels} pixels or more, over the limit of {limit}"
