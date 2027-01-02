@@ -8,6 +8,14 @@ export function isDescriptionSentinel(value) {
 }
 
 /**
+ * Whether generating a new description could lose text. A value that is not
+ * known (undefined) counts as text; none, a cleared one and a marker do not.
+ */
+export function mayHoldDescription(value) {
+  return value !== null && value !== "" && !isDescriptionSentinel(value);
+}
+
+/**
  * Returns a user-friendly display label for a description value.
  * Sentinel values are converted to readable strings; all others are returned unchanged.
  *   '__description::'         → 'Generating description…'

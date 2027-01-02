@@ -5,7 +5,7 @@
 // which rightly defers to typing targets - stayed dead until a click. Ending
 // an edit must blur the field and tell the parent, which refocuses its canvas.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 
@@ -37,6 +37,12 @@ import LightboxDescriptionPanel from "./LightboxDescriptionPanel.vue";
 import FoldList from "../widgets/FoldList.vue";
 import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import {
+  activeConfirm,
+  registerConfirmHost,
+  resolveConfirm,
+  unregisterConfirmHost,
+} from "../../composables/useConfirm";
 
 const IMAGE = { id: 7, description: "a quiet harbour" };
 
@@ -942,6 +948,87 @@ describe("LightboxDescriptionPanel - reading the text again (#1197)", () => {
     expect(w.find(".picture-text").attributes("aria-busy")).toBe("true");
     expect(w.find(".picture-text-reading").exists()).toBe(true);
     expect(w.findAll(".picture-text-word")).toHaveLength(0);
+  });
+});
+
+describe("LightboxDescriptionPanel - regenerate with a specific model", () => {
+  // This request records no operation, so Undo cannot bring the text back.
+  const OPEN_MENU = {
+    global: {
+      stubs: {
+        "v-menu": {
+          template: '<span><slot name="activator" :props="{}" /><slot /></span>',
+        },
+      },
+    },
+  };
+  let w;
+
+  async function pickModel(image) {
+    listTaggers.mockResolvedValue({
+      plugins: [{ name: "florence", supports_descriptions: true }],
+    });
+    w = mountPanel({ image }, OPEN_MENU);
+    await w
+      .find('button[aria-label="Regenerate description with a specific model..."]')
+      .trigger("click");
+    await flush();
+    await w.find('[role="menuitem"]').trigger("click");
+    await flush();
+  }
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    registerConfirmHost();
+    resetPictureDescription.mockResolvedValue({});
+  });
+  afterEach(() => {
+    w.unmount();
+    unregisterConfirmHost();
+  });
+
+  it("asks before it replaces a description, and cancel keeps it", async () => {
+    await pickModel(IMAGE);
+    expect(activeConfirm.value?.options.title).toBe("Generate a new description?");
+    expect(resetPictureDescription).not.toHaveBeenCalled();
+
+    resolveConfirm(false);
+    await flush();
+    expect(resetPictureDescription).not.toHaveBeenCalled();
+    expect(w.emitted("update-description")).toBeUndefined();
+  });
+
+  it("replaces the description of the picture it asked about", async () => {
+    await pickModel(IMAGE);
+    await w.setProps({ image: { id: 8, description: "a loud harbour" } });
+    expect(resetPictureDescription).not.toHaveBeenCalled();
+
+    resolveConfirm(true);
+    await flush();
+    expect(resetPictureDescription.mock.calls).toEqual([
+      [7, { model: "florence" }],
+    ]);
+    expect(w.emitted("update-description")).toEqual([[7, null]]);
+  });
+
+  it.each([null, "", "__description::joycaption"])(
+    "starts at once when there is no description to lose (%j)",
+    async (description) => {
+      await pickModel({ id: 7, description });
+      expect(activeConfirm.value).toBeNull();
+      expect(resetPictureDescription.mock.calls).toEqual([
+        [7, { model: "florence" }],
+      ]);
+    },
+  );
+
+  it("the plain button does not ask: Undo brings that description back", async () => {
+    w = mountPanel({}, OPEN_MENU);
+    await w.find('button[aria-label^="Regenerate description - "]').trigger("click");
+    await flush();
+    expect(activeConfirm.value).toBeNull();
+    expect(patchPicture).toHaveBeenCalledWith(7, { description: null });
   });
 });
 

@@ -423,11 +423,13 @@ import { errorDetail } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import Tooltip from "../widgets/Tooltip.vue";
 import FoldSection from "../widgets/FoldSection.vue";
+import { confirmRedescribe } from "../../composables/confirmRedescribe";
 import { openSection } from "../../composables/useFoldSections";
 import {
   isDescriptionSentinel,
   formatDescriptionSentinel,
   findInDescription,
+  mayHoldDescription,
 } from "../../utils/descriptions";
 import {
   DESCRIPTION_TAB,
@@ -957,8 +959,17 @@ async function fetchDescPlugins() {
 
 async function refreshDescription(model = null) {
   if (!props.image?.id || !props.backendUrl || !canRegenerate.value) return;
-  isDescriptionRefreshing.value = true;
   const capturedImageId = props.image.id;
+  // Only the reset with a model is not recorded for Undo. The dialog may
+  // outlast the picture shown here; the answer is about the captured one.
+  if (
+    model &&
+    mayHoldDescription(props.image.description) &&
+    !(await confirmRedescribe(1))
+  ) {
+    return;
+  }
+  isDescriptionRefreshing.value = true;
   try {
     if (model) {
       await resetPictureDescription(

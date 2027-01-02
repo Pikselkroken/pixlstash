@@ -1380,12 +1380,14 @@ import {
   useOperationStore,
 } from "../../stores/useOperationStore";
 import { useNoticeStore, DEFAULT_TIMEOUTS } from "../../stores/useNoticeStore";
+import { confirmRedescribe } from "../../composables/confirmRedescribe";
 import { confirmRetag } from "../../composables/confirmRetag";
 import { useBreadcrumb } from "../../composables/useBreadcrumb";
 import {
   useAnchorHeight,
   useBottomAnchor,
 } from "../../composables/useBottomAnchor";
+import { mayHoldDescription } from "../../utils/descriptions";
 import { FLOATING_BOTTOM_GAP_PX } from "../../utils/floatingBottom";
 import { COVER_OUTLINE } from "../../utils/iconPaths";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
@@ -2104,9 +2106,27 @@ async function handleAutoTag({ model } = {}) {
   }
 }
 
+// Grid rows carry no description, so one picture is read first. No read answers
+// for several at once, so those always ask.
+async function mayReplaceDescriptions(ids) {
+  if (ids.length === 1) {
+    try {
+      const { description } = await getPictureMetadata(ids[0]);
+      if (!mayHoldDescription(description)) return true;
+    } catch (err) {
+      console.warn(
+        `Could not read the description of picture ${ids[0]}, asking first:`,
+        err,
+      );
+    }
+  }
+  return confirmRedescribe(ids.length);
+}
+
 async function handleGenerateDescription({ model } = {}) {
   const ids = selectedPictureIds();
   if (!ids.length || !props.backendUrl) return;
+  if (!(await mayReplaceDescriptions(ids))) return;
   try {
     // One request marks the whole selection; each finished caption arrives
     // over descriptions_changed and refreshes its own card. No grid reload:
