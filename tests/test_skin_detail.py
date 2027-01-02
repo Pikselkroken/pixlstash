@@ -19,6 +19,8 @@ import cv2
 import numpy as np
 import pytest
 import torch
+import urllib3
+from PIL import Image
 
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import colour as C
@@ -1761,6 +1763,28 @@ def test_the_parser_reads_a_square_round_the_face_and_maps_hair_back(
     assert not FP.parse_hair(img, face, [16]).any()
 
 
+def test_glasses_are_read_on_the_biggest_face(monkeypatch):
+    def seen(paint):
+        def net(x):
+            out = torch.zeros((1, 19) + tuple(x.shape[2:]))
+            out[:, 0] = 1.0  # background
+            for label, rows, cols in paint:
+                out[:, label, rows, cols] = 2.0 + label  # a later class wins
+            return out
+
+        monkeypatch.setattr(FP, "_net", lambda: net)
+        return FP.shows_glasses(Image.new("RGB", (704, 704)))
+
+    skin = (1, slice(100, 400), slice(100, 400))
+    assert seen([skin, (6, slice(180, 220), slice(120, 380))]) is True
+    assert seen([skin]) is False
+    # A stray speck, or the glasses of a face in a photo on the wall.
+    assert seen([skin, (6, slice(180, 190), slice(120, 140))]) is False
+    wall = [(1, slice(0, 40), slice(440, 500)), (6, slice(10, 20), slice(445, 495))]
+    assert seen([skin, *wall]) is False
+    assert seen([]) is None
+
+
 def test_the_hairline_fade_without_the_centre_rule_adds_upper_freckles_too(tall):
     """A rule may hold the hairline entry without the centre one: the upper freckles then take the forehead
     part's density by area alone."""
@@ -1795,6 +1819,22 @@ def test_a_parser_that_cannot_be_had_is_not_fetched_again_at_once(
     with pytest.raises(ValueError):
         FP._net()
     assert len(calls) == 2
+
+
+def test_a_parser_download_cut_short_is_a_parser_that_cannot_be_had(
+    tmp_path, monkeypatch
+):
+    """The body is read from urllib3's response, whose errors are not requests' own."""
+
+    def cut(_path):
+        raise urllib3.exceptions.ProtocolError("Connection broken")
+
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(tmp_path / FP.PARSER_FILENAME))
+    monkeypatch.setattr(FP, "_download", cut)
+    with pytest.raises(FP.HairFinderError):
+        FP.shows_glasses(Image.new("RGB", (64, 64)))
 
 
 def _parser_file(tmp_path, monkeypatch, weights):

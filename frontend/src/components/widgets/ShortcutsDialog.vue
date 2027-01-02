@@ -229,8 +229,9 @@ const open = computed(() => props.modelValue);
             <kbd>{{ key }}</kbd>
           </td>
           <td>
-            <template v-if="userPrefs.tagShortcuts[i]"
-              >Add or remove the tag “{{ userPrefs.tagShortcuts[i] }}”</template
+            <template v-if="userPrefs.tagShortcuts[i].length"
+              >Add or remove the {{ userPrefs.tagShortcuts[i].length > 1 ? "tags" : "tag" }}
+              {{ userPrefs.tagShortcuts[i].map((t) => `“${t}”`).join(", ") }}</template
             ><template v-else
               >Add or remove a tag you choose: press {{ key }} to choose
               it</template
@@ -252,6 +253,10 @@ const open = computed(() => props.modelValue);
         <tr>
           <td><KeyCap k="Ctrl" /><kbd>C</kbd></td>
           <td>Copy the selected tags</td>
+        </tr>
+        <tr :class="{ 'shortcut-disabled': isReadOnly }">
+          <td><kbd>Q</kbd> / <kbd class="kbd-or">R</kbd></td>
+          <td>Give the key the selected tags</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><KeyCap k="Ctrl" /><kbd>V</kbd></td>

@@ -330,6 +330,12 @@ class TrainerBackend(ABC):
         return None
 
     @staticmethod
+    def fetching(info: str | None) -> dict | None:
+        """``{"done": k, "total": n}`` while a run's files come back from
+        another computer in a catch-up, else None."""
+        return None
+
+    @staticmethod
     def downloading(log_path: str) -> bool:
         """Whether the trainer is fetching a model, from its log."""
         return False

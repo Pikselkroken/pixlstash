@@ -1,51 +1,60 @@
 <template>
   <!-- Several selected pictures in the grid's rail, tag-first: who they are
        (one row of thumbnails that scrolls sideways, so hundreds cost the
-       height of six), how their ratings spread, then the tag field T focuses
-       with the tags they carry and the tags rejected across them. -->
+       height of six) and the tag field T focuses, then a line each for the
+       tags they carry, the tags rejected across them and how their ratings
+       spread. -->
   <div class="rail-pictures">
-    <div class="rail-pictures__thumbs" aria-label="Selected pictures">
-      <img
-        v-for="card in shownCards"
-        :key="card.id"
-        :src="card.thumbnail || pictureThumbnailUrl(card.id)"
-        alt=""
-        draggable="false"
-        loading="lazy"
-      />
-      <span v-if="ids.length > shownCards.length" class="rail-pictures__more"
-        >+{{ (ids.length - shownCards.length).toLocaleString() }}</span
-      >
-    </div>
-
-    <!-- One column per rating, the count over each, in the score hue. Read
-         from the loaded cards: a select-all past what the grid has read
-         counts what it has. -->
-    <div class="rail-hist" role="img" :aria-label="histLabel">
-      <span v-for="col in histogram" :key="col.label" class="rail-hist__col">
-        <span class="rail-hist__n">{{ col.count }}</span>
-        <i
-          :class="{ 'rail-hist__bar--zero': !col.count }"
-          class="rail-hist__bar"
-          :style="{ height: `${col.height}px` }"
-        ></i>
-      </span>
-    </div>
-    <div class="rail-hist__labels" aria-hidden="true">
-      <span v-for="col in histogram" :key="col.label">{{ col.label }}</span>
-    </div>
-
     <RailTags
       :ids="ids"
       takes-tag-key
+      pane
       @tags-applied="emit('tags-applied', $event)"
-    />
+    >
+      <template #lead>
+        <div class="rail-pictures__thumbs" aria-label="Selected pictures">
+          <img
+            v-for="card in shownCards"
+            :key="card.id"
+            :src="card.thumbnail || pictureThumbnailUrl(card.id)"
+            alt=""
+            draggable="false"
+            loading="lazy"
+          />
+          <span v-if="ids.length > shownCards.length" class="rail-pictures__more"
+            >+{{ (ids.length - shownCards.length).toLocaleString() }}</span
+          >
+        </div>
+      </template>
+      <template #sections>
+        <FoldSection name="ratings" label="Ratings" :rank="2">
+          <template #summary>{{ ratingSummary }}</template>
+          <!-- One column per rating, the count over each. Read from the
+               loaded cards: a select-all past what the grid has read counts
+               what it has. -->
+          <div class="rail-hist" role="img" :aria-label="histLabel">
+            <span v-for="col in histogram" :key="col.label" class="rail-hist__col">
+              <span class="rail-hist__n">{{ col.count }}</span>
+              <i
+                :class="{ 'rail-hist__bar--zero': !col.count }"
+                class="rail-hist__bar"
+                :style="{ height: `${col.height}px` }"
+              ></i>
+            </span>
+          </div>
+          <div class="rail-hist__labels" aria-hidden="true">
+            <span v-for="col in histogram" :key="col.label">{{ col.label }}</span>
+          </div>
+        </FoldSection>
+      </template>
+    </RailTags>
   </div>
 </template>
 
 <script setup>
 import { computed } from "vue";
 import { pictureThumbnailUrl } from "../../api/pictures";
+import FoldSection from "../widgets/FoldSection.vue";
 import RailTags from "./RailTags.vue";
 
 const props = defineProps({
@@ -81,13 +90,27 @@ const histogram = computed(() => {
 const histLabel = computed(() =>
   histogram.value.map((col) => `${col.label}: ${col.count}`).join(", "),
 );
+
+/** "10 of 12 rated, average 3.4", over the loaded cards as the bars are. */
+const ratingSummary = computed(() => {
+  const counts = histogram.value.map((col) => col.count);
+  const total = counts.reduce((a, b) => a + b, 0);
+  const rated = total - counts[0];
+  // No card is loaded yet: nothing is known about the ratings.
+  if (!total) return "";
+  if (!rated) return "None rated";
+  const sum = counts.reduce((a, count, score) => a + count * score, 0);
+  return `${rated.toLocaleString()} of ${total.toLocaleString()} rated, average ${(sum / rated).toFixed(1)}`;
+});
 </script>
 
 <style scoped>
 .rail-pictures {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
   font-size: var(--text-xs);
 }
 
@@ -119,9 +142,9 @@ const histLabel = computed(() =>
 
 .rail-pictures__thumbs img {
   flex: none;
-  width: 56px;
-  height: 56px;
-  border-radius: var(--radius-md);
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
   object-fit: cover;
   object-position: top center;
 }
@@ -176,7 +199,6 @@ const histLabel = computed(() =>
 }
 
 .rail-hist__labels {
-  margin-top: calc(-1 * var(--space-2));
   padding-top: var(--space-2);
   border-top: 1px solid rgb(var(--v-theme-divider));
   text-align: center;
