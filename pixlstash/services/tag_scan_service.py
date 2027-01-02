@@ -70,6 +70,7 @@ from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.services.tag_health_service import EST_MISSING_MIN_CONF
+from pixlstash.utils.model_utils import trim_process_memory
 from pixlstash.utils.service.anomaly_thresholds import load_label_thresholds
 from pixlstash.utils.service.label_ledger import HUMAN, NEG
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -469,18 +470,6 @@ def scan_tag(
     if len(ids) < 2:
         return empty
 
-    # uint64 so the full 64-bit dhash range round-trips for the XOR/popcount Hamming.
-    phash_ints = np.array(phash_values, dtype=np.uint64)
-    valid_mask = np.array(phash_valid, dtype=bool)
-
-    emb = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(
-        len(ids), EMBEDDING_DIM
-    )
-    norms = np.linalg.norm(emb, axis=1, keepdims=True)
-    norms[norms == 0] = 1.0
-    emb = (emb / norms).astype(np.float32)
-
-    has_literal = np.array([pid in literal for pid in ids], dtype=bool)
     has_concept = np.array([pid in concept for pid in ids], dtype=bool)
     n_ground_truth = int(has_concept.sum())
 
@@ -555,6 +544,27 @@ def scan_tag(
                 max(_BASE_RATE_CLAMP_LOW, p_clamped - BASE_RATE_THRESHOLD_MARGIN),
             )
         )
+
+        # Only the vote reads these arrays, so the confidence fallback above
+        # never builds them.
+        # uint64 so the full 64-bit dhash range round-trips for the XOR/popcount
+        # Hamming.
+        phash_ints = np.array(phash_values, dtype=np.uint64)
+        valid_mask = np.array(phash_valid, dtype=bool)
+
+        emb = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(
+            len(ids), EMBEDDING_DIM
+        )
+        # Let the rows' blobs go once joined: kept, they would hold a second
+        # copy of every embedding until the scan returns. The allocator keeps
+        # blocks this small for reuse, so ask it to hand them back.
+        del emb_rows, blobs
+        trim_process_memory()
+        norms = np.linalg.norm(emb, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        emb = emb / norms
+
+        has_literal = np.array([pid in literal for pid in ids], dtype=bool)
 
         pos_frac, twin_idx, twin_sim, neighbor_idx = knn_disagreement_with_neighbors(
             emb, has_concept, k
