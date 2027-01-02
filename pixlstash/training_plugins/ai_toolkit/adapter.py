@@ -795,7 +795,9 @@ class AiToolkitPlugin(TrainerBackend):
         output_path = os.path.join(handle.work_dir, _TRAINER_OUTPUT_NAME)
         try:
             # The child keeps its own copy of the descriptor; ours closes here.
-            with open(output_path, "wb") as output:
+            # Appended: Train Longer launches again in this work dir, and what the
+            # earlier launch printed before ai-toolkit's log.txt began is only here.
+            with open(output_path, "ab") as output:
                 if _ORPHAN_TRAINER:
                     pid = self._launch_orphan(cmd, env, output)
                 else:

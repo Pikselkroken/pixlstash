@@ -249,6 +249,27 @@ def test_a_run_outlives_the_backend_and_its_closed_streams(tmp_path, monkeypatch
         backend.cancel(handle)
 
 
+def test_train_longer_keeps_the_earlier_launchs_trainer_output(tmp_path):
+    """A second launch in one work dir (Train Longer) appends to
+    trainer_output.log, which alone holds what a launch printed before
+    ai-toolkit's log.txt began."""
+    backend = make_backend()
+
+    def run(steps):
+        spec = make_spec(tmp_path, steps=steps, save_every=0)
+        handle = backend.prepare(spec)
+        backend.submit(handle, spec)
+        assert poll_until(lambda: not backend.is_alive(handle), timeout=30)
+        return handle.work_dir
+
+    run(6)
+    work_dir = run(9)
+    with open(os.path.join(work_dir, "trainer_output.log")) as fh:
+        output = fh.read()
+    assert "step 6/6" in output
+    assert "step 9/9" in output
+
+
 def test_cancel_midrun_stops_job_and_kills_process(tmp_path, monkeypatch):
     """cancel() mid-run leaves Job status 'stopped' and the process dead."""
     backend = make_backend()
