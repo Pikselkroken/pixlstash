@@ -21,6 +21,7 @@ import { VSwitch } from "vuetify/components";
 import { createToken, setTokenLibraries } from "../../api/users";
 import { copyText } from "../../utils/clipboard";
 import { errorDetail } from "../../utils/apiError";
+import { isLoopbackHost } from "../../utils/serverLocation";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import Segmented from "../widgets/Segmented.vue";
@@ -48,10 +49,7 @@ const emit = defineEmits(["close", "created"]);
 // server-config.json to read, so the default would resolve to the *agent's*
 // own 127.0.0.1 and quietly find nothing. There the address is the only
 // correct answer, and this page's own origin is it.
-const LOOPBACK = ["localhost", "127.0.0.1", "[::1]", "::1"];
-const isLoopback = computed(() =>
-  LOOPBACK.includes(window.location.hostname.toLowerCase()),
-);
+const isLoopback = computed(() => isLoopbackHost(window.location.hostname));
 const remoteUrl = computed(() =>
   isLoopback.value ? "" : window.location.origin,
 );

@@ -254,6 +254,17 @@ describe("a read-only share made from Settings", () => {
     expect(reveal).not.toMatch(/selected resource/i);
   });
 
+  it("says when the link only works on this computer, until a public URL is set", async () => {
+    const WARNING = "This link only works on this computer";
+    expect((await createShare(null)).reveal).toContain(WARNING);
+    prefs.publicUrl = "https://pics.example.com";
+    try {
+      expect((await createShare(null)).reveal).not.toContain(WARNING);
+    } finally {
+      prefs.publicUrl = null;
+    }
+  });
+
   it("opens a set link on that set, whatever page was behind Settings", async () => {
     const { formText, url, reveal } = await createShare({ type: "picture_set", id: 7 });
     expect(formText).not.toMatch(/whole library/i);

@@ -291,6 +291,7 @@
       :public-url="userPrefsStore.publicUrl"
       @update:embed-watermark="userPrefsStore.embedWatermark = $event"
       @created="onSharePicCreated"
+      @open-settings="emit('open-settings', $event)"
     />
     <EmptyScrapHeap
       v-if="showScrapheapBar"
