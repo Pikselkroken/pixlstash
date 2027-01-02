@@ -1683,7 +1683,7 @@ A device with no NVML (`measurable: false`: Metal, ROCm) runs heavy work one at 
 - `Vault.stop` leaves the models where they are.
 - The ledger's NVML binding (`_GatedNvml`) answers from `nvidia-smi` (`SmiNvml`). `HardwareMonitor` and the GPU picker read through the same binding.
 
-The device calls made outside a lease are counted in flight with `cuda_checkpoint.enter_device_call`: NVML through the ledger, a search's query encode (on CPU copies while suspended, `InferenceEngine.query_services`), `TagTask`'s model preload and the planner's utilisation sample. A suspend waits for them to drain and turns new ones away. A drain or lock that times out is retried on the next pass; a failed checkpoint is not retried for that lease. A driver that refuses the lock as unsupported (CUresult 801, WSL's libcuda) is treated as one without the API until a restart. The process is not suspended where the card cannot be measured or torch has no CUDA context. UVM and CUDA IPC memory cannot be checkpointed, and nothing in the server uses either; `expandable_segments` allocations restore fine.
+The device calls made outside a lease are counted in flight with `cuda_checkpoint.enter_device_call`: NVML through the ledger, a search's query encode (on CPU copies while suspended, `InferenceEngine.query_services`) and the planner's utilisation sample. A suspend waits for them to drain and turns new ones away. A drain or lock that times out is retried on the next pass; a failed checkpoint is not retried for that lease. A driver that refuses the lock as unsupported (CUresult 801, WSL's libcuda) is treated as one without the API until a restart. The process is not suspended where the card cannot be measured or torch has no CUDA context. UVM and CUDA IPC memory cannot be checkpointed, and nothing in the server uses either; `expandable_segments` allocations restore fine.
 
 **Rollback:** `VRAM_ORCHESTRATION_ENFORCING = False` in `resources/arbiter.py` grants every request at once; decisions are still computed and logged. `CUDA_SUSPEND_ENABLED = False` in `resources/cuda_checkpoint.py` keeps the CUDA context on the card during training.
 
@@ -2589,7 +2589,9 @@ declared":
   `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
   workflow's own floors (1200 and 256 MiB) to stand, so a plugin that declares nothing
   is billed as before. The plugin's figure includes its weights, so while it is resident
-  the incremental charge is an over-charge, the safe direction.
+  the incremental charge is an over-charge, the safe direction. A built-in tagger is
+  charged for its weights only while it is not loaded. `TagTask` passes its
+  `engine_override` too, so a retag is billed for the tagger it was asked to run.
 - **`generate_descriptions` gets a `stop_event`** on both paths, so a plugin that honours
   it stops between images instead of running the batch out.
 
@@ -2694,8 +2696,8 @@ rather than synchronised, and two more are routed onto the GPU worker: the
 anomaly-region route, and every model unload, whose device-cache flush is
 queued as a `DeviceReleaseTask` (the idle sweep, making room, the face finder's
 end-of-work release; `Vault.stop()` skips the flush if a worker outlived the
-stop). The rest — the tagger preload, image plugins, and a few allocator calls
-— are listed under "Not covered" in that document.
+stop). The rest — image plugins and a few allocator calls — are listed under
+"Not covered" in that document.
 
 **Loading.** transformers reads and casts weights on a pool of
 `min(4, cpu_count)` threads, so *merely loading a model* trips it — measured at
