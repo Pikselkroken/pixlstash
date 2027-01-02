@@ -2632,6 +2632,124 @@ def _stored_memberships(server):
     return _run(server, read)
 
 
+def _run_requested_scan_in_one_session(server, policy):
+    progress = _run(server, tiers.request_scan_in_session, policy, None)
+    return _run(server, DedupScanTask.run_scan_in_session, progress["scan_id"])
+
+
+@pytest.mark.parametrize("folder_size, status", [(3, "complete"), (4, "partial")])
+@pytest.mark.parametrize(
+    "run_scan", [_run_requested_scan, _run_requested_scan_in_one_session]
+)
+def test_a_scan_gives_an_older_decision_to_its_finished_groups_only(
+    server, monkeypatch, run_scan, folder_size, status
+):
+    """A part of a group, stored while the buckets still chain, gets no decision.
+
+    A row for the part would outlive a clear of the finished group and answer
+    for the same pictures later, when the group has shrunk to that part. A
+    folder too large for one bucket makes the scan partial, and a partial scan
+    keeps the stored parts.
+    """
+    monkeypatch.setattr(tiers, "MAX_BUCKET_MEMBERS", 3)
+    unlike = ("f" * 16, "0" * 8 + "f" * 8, "0f" * 8, "3c" * 8)[:folder_size]
+    ids = _seed(
+        server,
+        [
+            {"perceptual_hash": phash, "width": side, "height": side, "file_path": path}
+            for phash, side, path in (
+                (PHASH_ZERO, 100, "/a/one.png"),
+                (PHASH_ONE_BIT, 100, "/b/two.png"),
+                (PHASH_FOUR_BITS, 200, "/b/three.png"),
+                (PHASH_FOUR_BITS, 200, "/b/four.png"),
+                *(
+                    (phash, 300 + index, f"/large/{index}.png")
+                    for index, phash in enumerate(unlike)
+                ),
+            )
+        ],
+    )
+    near = TierPolicy(near_enabled=True)
+
+    def scan(*picture_ids):
+        """Scan, then return the group of these pictures: signature, resolved."""
+        assert run_scan(server, near)["status"] == status
+
+        def read(session):
+            for group in session.exec(select(DedupGroup)).all():
+                members = session.exec(
+                    select(tiers.DedupGroupMember.picture_id).where(
+                        tiers.DedupGroupMember.group_id == group.id
+                    )
+                ).all()
+                if set(members) == set(picture_ids):
+                    return group.signature, group.resolved
+            raise AssertionError(f"no group of {picture_ids}")
+
+        return _run(server, read)
+
+    whole, _resolved = scan(*ids[:4])
+    _run(server, verdicts.apply_keep_separate_in_session, whole, None)
+    _soft_delete(server, ids[3])
+    left, resolved = scan(*ids[:3])
+    assert resolved
+    decided = _run(
+        server, lambda session: session.exec(select(DedupVerdict.signature)).all()
+    )
+    assert sorted(decided) == sorted([whole, left])
+
+    _run(server, verdicts.reopen_verdict_in_session, left)
+    _soft_delete(server, ids[0])
+    _signature, resolved = scan(*ids[1:3])
+    assert not resolved
+
+
+def test_a_decision_is_carried_only_for_the_content_it_was_made_on(server):
+    """Pictures saved over since a decision are a new question.
+
+    A saved-over file keeps its picture id. The decision still holds for the
+    copies that are left when one is deleted for good, whose content can no
+    longer be read.
+    """
+    ids = _seed(
+        server,
+        [{"pixel_sha": "first", "size_bytes": 100}] * 3
+        + [{"pixel_sha": "second", "size_bytes": 100}] * 3,
+    )
+    _run_requested_scan(server)
+
+    def signature_and_resolved(session):
+        """Each stored group's signature and answer, by its picture ids."""
+        found = {}
+        for group in session.exec(select(DedupGroup)).all():
+            members = session.exec(
+                select(tiers.DedupGroupMember.picture_id).where(
+                    tiers.DedupGroupMember.group_id == group.id
+                )
+            ).all()
+            found[tuple(sorted(members))] = (group.signature, group.resolved)
+        return found
+
+    for signature, _resolved in _run(server, signature_and_resolved).values():
+        _run(server, verdicts.apply_keep_separate_in_session, signature, None)
+
+    def save_over_two_and_delete_one(session):
+        for picture_id in ids[:2]:
+            session.get(Picture, picture_id).pixel_sha = "saved over"
+        session.delete(session.get(Picture, ids[5]))
+        session.commit()
+
+    _run(server, save_over_two_and_delete_one)
+    _run_requested_scan(server)
+
+    assert {
+        members: resolved
+        for members, (_signature, resolved) in _run(
+            server, signature_and_resolved
+        ).items()
+    } == {tuple(ids[:2]): False, tuple(ids[3:5]): True}
+
+
 def test_each_exact_page_is_built_from_the_pictures_as_they_are_now(
     server, monkeypatch
 ):

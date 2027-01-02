@@ -2729,36 +2729,43 @@ RESTORE_REDO = "redo"
 # halves disagreeing. The hook runs inside the restore's own transaction, after
 # every state has been applied, so the decision and the pictures commit together
 # or not at all.
-_POST_RESTORE_HOOKS: dict[str, Callable[[Session, list[Operation], str], None]] = {}
+PostRestoreHook = Callable[[Session, list[Operation], str], Optional[Iterable[int]]]
+_POST_RESTORE_HOOKS: dict[str, PostRestoreHook] = {}
 
 
-def register_post_restore_hook(
-    op_type: str, hook: Callable[[Session, list[Operation], str], None]
-) -> None:
+def register_post_restore_hook(op_type: str, hook: PostRestoreHook) -> None:
     """Register *hook* to run after an ``op_type`` operation is undone or redone.
 
     Args:
         op_type: The ``Operation.op_type`` this hook owns.
-        hook: ``(session, operations, direction) -> None``, called **once** per
+        hook: ``(session, operations, direction)``, called **once** per
             restore with every operation of this type in that restore (so a
             batch of 2 700 rows is one call, not 2 700). *direction* is
             :data:`RESTORE_UNDO` or :data:`RESTORE_REDO`. It runs on the
             restore's session, before the commit, and must not commit: raising
             aborts the whole undo, which is the intended fail-closed behaviour.
+            It may return ids of pictures to announce that the recorded state
+            does not name.
     """
     _POST_RESTORE_HOOKS[str(op_type)] = hook
 
 
 def _run_post_restore_hooks(
     session: Session, operations: list[Operation], direction: str
-) -> None:
-    """Dispatch the registered hooks for *operations*, grouped by ``op_type``."""
+) -> set[int]:
+    """Dispatch the registered hooks for *operations*, grouped by ``op_type``.
+
+    Returns:
+        The pictures the hooks asked to announce.
+    """
     by_type: dict[str, list[Operation]] = {}
     for operation in operations:
         if operation.op_type in _POST_RESTORE_HOOKS:
             by_type.setdefault(operation.op_type, []).append(operation)
+    announce: set[int] = set()
     for op_type, members in by_type.items():
-        _POST_RESTORE_HOOKS[op_type](session, members, direction)
+        announce.update(_POST_RESTORE_HOOKS[op_type](session, members, direction) or ())
+    return announce
 
 
 # ---------------------------------------------------------------------------
@@ -3032,7 +3039,8 @@ def _restore(
     Once every state is written, the registered post-restore hooks run on this
     same session (see :func:`register_post_restore_hook`) so an operation that
     also decided something outside the picture facets can reopen that decision in
-    the same transaction. A hook that raises aborts the restore.
+    the same transaction. A hook that raises aborts the restore. The pictures the
+    hooks name are in ``lifecycle["hook_ids"]``, for :func:`_emit` to announce.
 
     Stacks the restore empties are then deleted (:func:`delete_emptied_stacks`),
     the mirror of :func:`_apply_stack` recreating a dissolved stack's row. The
@@ -3116,7 +3124,7 @@ def _restore(
         moved_out, moved_in = lifecycle_split(state)
         scrapheaped.update(moved_out)
         restored.update(moved_in)
-    _run_post_restore_hooks(
+    hook_ids = _run_post_restore_hooks(
         session, operations, RESTORE_UNDO if to_before else RESTORE_REDO
     )
     delete_emptied_stacks(session, vacated_stack_ids)
@@ -3130,6 +3138,7 @@ def _restore(
         # contributes no phantom survivors.
         "stack_siblings": _stack_siblings_in_session(session, scrapheaped | restored),
         "restacked": sorted(restacked) if FACET_STACK in facets else [],
+        "hook_ids": sorted(hook_ids),
         "skipped": _skipped_summary(skipped),
         "nothing_applied": bool(skipped and only_picture_states and not changed),
     }
@@ -3176,7 +3185,12 @@ def _emit(
     routes use, but with **no** ``origin_client_id``: the tab that pressed Undo
     has not applied the change to its own grid, so for it too this is news and
     not the echo of its own write (#4015).
+
+    A hook can change what the queue asks about pictures the recorded state does
+    not name, such as a copy left out of a stack. ``lifecycle["hook_ids"]`` adds
+    them, also when every recorded picture was deleted for good since.
     """
+    picture_ids = sorted({*picture_ids, *((lifecycle or {}).get("hook_ids") or [])})
     if not picture_ids:
         return
     scrapheaped = list((lifecycle or {}).get("scrapheaped") or [])

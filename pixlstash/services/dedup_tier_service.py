@@ -1941,6 +1941,164 @@ def verdict_signatures_in_session(
     return found
 
 
+def carry_verdicts_in_session(
+    session: Session, scan_id: Optional[int], signatures: set[str]
+) -> int:
+    """Give what is left of a decided group the decision it already has.
+
+    A signature names one exact set of files, so a decided group that loses a
+    picture comes back under a signature no verdict knows. Each group of
+    *scan_id* without a row of its own takes the decision of the smallest larger
+    group that held all of its pictures, as a new row. When that smallest group
+    was cleared, nothing is carried and the group is asked. The same holds when a
+    picture of that group no longer has the content that was judged.
+
+    From then on the row stands for itself: a clear changes only the row it
+    names. The ``batch_id`` is copied, so an undo of the decision still reaches
+    every row it made. The ``stack_id`` is not: the stack belongs to the decision
+    itself, so a clear of a carried row takes no stack apart.
+
+    A ``stacked`` verdict only says something about the pictures left out of the
+    stack. It is carried while one of those is in the group and the stacked ones
+    still share a stack.
+
+    Args:
+        session: The session of the scan's last step.
+        scan_id: The scan whose groups are looked at.
+        signatures: The groups the scan ended with. A near scan also stores parts
+            of a group while its buckets still chain, and a partial scan keeps
+            those. A row for such a part would keep answering for it after the
+            whole group is cleared.
+
+    Returns:
+        The number of verdicts added. The caller commits.
+    """
+    group_ids: dict[str, int] = {}
+    stack_of: dict[str, dict[int, Optional[int]]] = {}
+    for group_id, signature, picture_id, stack_id in session.exec(
+        select(DedupGroup.id, DedupGroup.signature, Picture.id, Picture.stack_id)
+        .join(DedupGroupMember, DedupGroupMember.group_id == DedupGroup.id)
+        .join(Picture, Picture.id == DedupGroupMember.picture_id)
+        .where(
+            DedupGroup.scan_id == scan_id,
+            DedupGroup.signature.not_in(select(DedupVerdict.signature)),
+        )
+    ).all():
+        if signature not in signatures:
+            continue
+        group_ids[signature] = group_id
+        stack_of.setdefault(signature, {})[picture_id] = stack_id
+    if not group_ids:
+        return 0
+
+    # A verdict that holds a whole group holds its first picture, so only those
+    # are asked for. The member lists are JSON without an index: this reads the
+    # verdict table once, inside SQLite.
+    first_ids = {min(stacks) for stacks in stack_of.values()}
+    asked = func.json_each(json.dumps(sorted(first_ids))).table_valued("value")
+
+    def holds_an_asked_picture(column):
+        held = func.json_each(column).table_valued("value")
+        return select(held.c.value).where(held.c.value.in_(select(asked.c.value)))
+
+    decided: dict[int, list[tuple[DedupVerdict, set[int], set[int]]]] = {}
+    for verdict in session.exec(
+        select(DedupVerdict)
+        .where(
+            holds_an_asked_picture(DedupVerdict.picture_ids).exists()
+            | holds_an_asked_picture(DedupVerdict.excluded_picture_ids).exists()
+        )
+        # Smallest first. Of two the same size a cleared one, then the newest.
+        .order_by(
+            func.json_array_length(DedupVerdict.picture_ids)
+            + func.json_array_length(DedupVerdict.excluded_picture_ids),
+            DedupVerdict.reopened_at.is_(None),
+            DedupVerdict.decided_at.desc(),
+            DedupVerdict.id.desc(),
+        )
+    ).all():
+        included = set(json.loads(verdict.picture_ids))
+        excluded = set(json.loads(verdict.excluded_picture_ids))
+        for picture_id in first_ids & (included | excluded):
+            decided.setdefault(picture_id, []).append((verdict, included, excluded))
+
+    # A file can be saved over while its picture keeps its id. The rows store no
+    # content, but their signature was made from it. The Scrapheap keeps the
+    # content of a deleted picture.
+    judged_ids = {
+        picture_id
+        for entries in decided.values()
+        for _verdict, included, excluded in entries
+        for picture_id in included | excluded
+    }
+    judged = func.json_each(json.dumps(sorted(judged_ids))).table_valued("value")
+    content_keys = {
+        picture_id: CandidateMember(
+            id=picture_id, pixel_sha=pixel_sha, size_bytes=size_bytes
+        ).content_key
+        for picture_id, pixel_sha, size_bytes in session.exec(
+            select(Picture.id, Picture.pixel_sha, Picture.size_bytes).where(
+                Picture.id.in_(select(judged.c.value))
+            )
+        ).all()
+    }
+
+    carried: list[str] = []
+    for signature, stacks in stack_of.items():
+        member_ids = set(stacks)
+        verdict, included, excluded = next(
+            (
+                entry
+                for entry in decided.get(min(member_ids), [])
+                if member_ids < entry[1] | entry[2]
+            ),
+            (None, set(), set()),
+        )
+        if verdict is None or verdict.reopened_at is not None:
+            continue
+        # A picture deleted for good is read as a copy of the first one. Unless it
+        # was one, the signature differs and the group is asked.
+        first_key = content_keys[min(member_ids)]
+        if verdict.signature != group_signature(
+            content_keys.get(picture_id, first_key)
+            for picture_id in included | excluded
+        ):
+            continue
+        if verdict.verdict == VERDICT_STACKED:
+            stack_units = {
+                stacks[picture_id] or -picture_id
+                for picture_id in member_ids & included
+            }
+            if member_ids <= included or len(stack_units) > 1:
+                continue
+        session.add(
+            DedupVerdict(
+                signature=signature,
+                verdict=verdict.verdict,
+                picture_ids=json.dumps(sorted(member_ids & included)),
+                excluded_picture_ids=json.dumps(sorted(member_ids & excluded)),
+                cover_picture_id=(
+                    verdict.cover_picture_id
+                    if verdict.cover_picture_id in member_ids
+                    else None
+                ),
+                batch_id=verdict.batch_id,
+                decided_at=verdict.decided_at,
+            )
+        )
+        carried.append(signature)
+    if carried:
+        session.execute(
+            update(DedupGroup),
+            [{"id": group_ids[signature], "resolved": True} for signature in carried],
+        )
+        logger.info(
+            "[dedup] %d group(s) keep the decision made before they lost a picture",
+            len(carried),
+        )
+    return len(carried)
+
+
 def persist_groups_in_session(
     session: Session,
     groups: list[DetectedGroup],
@@ -3110,6 +3268,7 @@ def run_scan_now_in_session(
     scope = scope or DedupScope()
     prune_stale_groups_in_session(session)
     found = 0
+    signatures: set[str] = set()
     for tier in iter_tiers(policy):
         if tier is DedupTier.EXACT:
             groups = find_exact_groups_in_session(session, scope)
@@ -3118,6 +3277,9 @@ def run_scan_now_in_session(
         else:
             groups = find_embedding_groups_in_session(session, policy, scope)
         found += persist_groups_in_session(session, groups)
+        signatures.update(group.signature for group in groups)
+    found -= carry_verdicts_in_session(session, None, signatures)
+    session.commit()
     return {
         "scope": scope.as_dict(),
         "policy": policy.as_dict(),
@@ -3320,6 +3482,7 @@ __all__ = [
     "build_group_evidence",
     "build_group_stacks",
     "build_near_buckets",
+    "carry_verdicts_in_session",
     "count_by_tier_in_session",
     "count_decided_by_verdict_in_session",
     "count_unresolved",

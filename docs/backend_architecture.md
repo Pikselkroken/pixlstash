@@ -8108,6 +8108,8 @@ whole restore and the operation stays `applied`.
   `op_type` in that restore (`(session, operations, direction)`), so a 2 700-row
   batch undo is one call, not 2 700.
 - `direction` is `RESTORE_UNDO` / `RESTORE_REDO`.
+- A hook may return picture ids. `_emit` announces them with the restored ones,
+  because a decision can cover pictures the recorded state does not name.
 - **The op-log core imports no feature module.** Registration lives in the
   feature that owns the `op_type` — `dedup_verdict_service` registers at import
   time and is imported by `routes/dedup.py`, which `Server` mounts at startup.
@@ -8595,6 +8597,31 @@ would make the deck an N+1 on the one query the queue page is measured by
   `reopened_at` marks a verdict as no longer live; the row is kept so the
   decision history survives.
 
+  **What is left of a decided group keeps the decision.** A group that loses a
+  picture has a new signature, so a scan gives it a verdict row of its own as its
+  last step (`carry_verdicts_in_session`). The row copies the
+  decision of the smallest larger group that held all of its pictures (by picture
+  id). When that one was cleared, nothing is copied and the group is asked. The
+  group is also asked when a picture of the larger one was saved over since, as
+  the file keeps its picture id. A verdict row stores no content, but its
+  signature is made from it, so the scan makes the signature again from what the
+  pictures hold now, the ones in the Scrapheap too. A picture deleted for good
+  counts as one more copy of the others. When it was not one, the signature
+  differs and the group is asked. A `stacked` verdict is copied only while a
+  picture that was left out is in the group and the stacked ones still share a
+  stack. Every row stands for itself: a
+  clear changes only the row it names, and a group that has a row, live or
+  cleared, keeps it. The copy has the same `batch_id`, so an undo of the decision
+  reopens every row it made. It has no `stack_id`: a clear of a copy only asks
+  about its group again. The stack stays, and the clear records no operation.
+  Only the groups the scan ended with get a copy. A near scan also stores parts
+  of a group while its buckets still chain, a partial scan keeps those parts, and
+  a row for such a part would outlive a clear of the group. Pinned by
+  `test_a_decision_holds_for_what_is_left_of_a_group`,
+  `test_a_decision_is_carried_only_for_the_content_it_was_made_on`,
+  `test_a_clear_of_a_carried_decision_takes_no_stack_apart` and
+  `test_a_scan_gives_an_older_decision_to_its_finished_groups_only`.
+
   **The size co-key is not optional.** Identity has to match detection: tier 1
   groups on `(pixel_sha, size_bytes)` precisely because the digest is sampled
   above 128 KiB. A signature over the digest alone was not injective over groups
@@ -9027,7 +9054,8 @@ Every verdict — stack **and** keep-separate — records **exactly one**
   span two units again, after which the clear needs no picture mutation and
   succeeds (records nothing, `batch_id: null`). A keep-separate clear is
   likewise picture-neutral and unrecorded. Every clear path emits the standard
-  `pictures_changed` announcement over the affected members. Because the
+  `pictures_changed` announcement over the affected members, with the copies the
+  decision left out: they can be all that is left of the group. Because the
   verdict's row may leave out members it only renumbered, the clear captures
   every current member of the stacks the recorded state names, and the
   announcement includes the siblings the restore renumbered back.

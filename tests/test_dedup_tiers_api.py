@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import select
+from sqlmodel import delete, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureSet, PictureSetMember, PictureStack
@@ -1537,6 +1537,471 @@ def test_undo_returns_a_kept_separate_group_to_the_queue():
         assert _run(
             server, lambda session: [session.get(Picture, pid).stack_id for pid in ids]
         ) == [None, None, None]
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_decision_holds_for_what_is_left_of_a_group():
+    """Deleting one picture of a decided group does not ask about the rest again.
+
+    What is left has a signature of its own, so the scan gives it the decision:
+    for pictures kept apart, and for a copy left out of a stack. Once cleared it
+    keeps asking, also when it loses another picture. The clear does not reach
+    the decision on the whole group, which holds when its pictures return.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def rescan():
+        def forget_groups(session):
+            session.execute(delete(DedupGroup))
+            session.commit()
+
+        # The scan task also drops the groups it no longer finds.
+        _run(server, forget_groups)
+        _rescan(server)
+
+    def discard(*picture_ids):
+        for picture_id in picture_ids:
+            deleted = client.delete(f"{API}/pictures/{picture_id}")
+            assert deleted.status_code == 200, deleted.text
+        rescan()
+
+    def listed(**params):
+        return {
+            tuple(sorted(c["picture_id"] for c in group["candidates"])): group
+            for group in client.get(GROUPS_URL, params=params).json()["groups"]
+        }
+
+    try:
+        (pair,) = listed()
+        apart, stacked = _add_exact_groups(server, count=2, members=4)
+        _rescan(server)
+        whole = listed()
+        kept = client.post(
+            KEEP_SEPARATE_URL, json={"signature": whole[tuple(apart)]["signature"]}
+        )
+        assert kept.status_code == 200, kept.text
+        stack = client.post(
+            STACK_URL,
+            json={
+                "signature": whole[tuple(stacked)]["signature"],
+                "cover_picture_id": stacked[0],
+                "excluded_picture_ids": [stacked[3]],
+            },
+        )
+        assert stack.status_code == 200, stack.text
+        assert set(listed()) == {pair}
+
+        discard(apart[3], stacked[2])
+
+        assert set(listed()) == {pair}
+        left = listed(decided=True)
+        apart_left = tuple(apart[:3])
+        stacked_left = (stacked[0], stacked[1], stacked[3])
+        assert {ids: group["verdict"] for ids, group in left.items()} == {
+            apart_left: "keep_separate",
+            stacked_left: "stacked",
+        }
+
+        for group in left.values():
+            reopened = client.post(REOPEN_URL, json={"signature": group["signature"]})
+            assert reopened.status_code == 200, reopened.text
+        rescan()
+        assert set(listed()) == {pair, apart_left, stacked_left}
+        discard(apart[2])
+        assert set(listed()) == {pair, tuple(apart[:2]), stacked_left}
+
+        restored = client.post(
+            f"{API}/pictures/scrapheap/restore",
+            json={"picture_ids": [apart[2], apart[3]]},
+        )
+        assert restored.status_code == 200, restored.text
+        rescan()
+        assert set(listed()) == {pair, stacked_left}
+        assert set(listed(decided=True)) == {tuple(apart)}
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_clear_of_one_part_of_a_split_group_reaches_no_other_decision():
+    """Two parts of one stacked group each hold the decision for themselves.
+
+    Deleting the picture that joined them splits the group in two. A clear of
+    one part leaves the whole decision and the other part decided, and moves no
+    picture out of the stack they share.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def insert_chain(session):
+        created = [
+            Picture(
+                file_path=f"/vault/chain_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bin_index=(100 << 32) + 100,
+                size_bytes=900 + index,
+                pixel_sha=f"chain-{index}",
+                perceptual_hash=perceptual_hash,
+            )
+            # Four bits apart from each neighbour, eight from end to end.
+            for index, perceptual_hash in enumerate(
+                ["0" * 16] * 3 + ["0" * 15 + "f"] + ["0" * 14 + "ff"] * 2
+            )
+        ]
+        session.add_all(created)
+        session.commit()
+        return [int(picture.id) for picture in created]
+
+    def rescan():
+        _run(
+            server,
+            tiers.run_scan_now_in_session,
+            TierPolicy(near_enabled=True),
+            None,
+        )
+
+    def decisions():
+        """Which pictures each stored decision covers, and whether it is live."""
+        return _run(
+            server,
+            lambda session: {
+                tuple(
+                    sorted(
+                        json.loads(row.picture_ids)
+                        + json.loads(row.excluded_picture_ids)
+                    )
+                ): (row.signature, row.reopened_at is None)
+                for row in session.exec(select(DedupVerdict)).all()
+            },
+        )
+
+    def stacked_pictures():
+        return _run(
+            server,
+            lambda session: set(
+                session.exec(
+                    select(Picture.id).where(Picture.stack_id.is_not(None))
+                ).all()
+            ),
+        )
+
+    try:
+        chain = _run(server, insert_chain)
+        rescan()
+        (signature,) = _run(
+            server,
+            lambda session: session.exec(
+                select(DedupGroup.signature).where(DedupGroup.member_count == 6)
+            ).all(),
+        )
+        stack = client.post(
+            STACK_URL,
+            json={
+                "signature": signature,
+                "cover_picture_id": chain[0],
+                "excluded_picture_ids": [chain[2], chain[5]],
+            },
+        )
+        assert stack.status_code == 200, stack.text
+        deleted = client.delete(f"{API}/pictures/{chain[3]}")
+        assert deleted.status_code == 200, deleted.text
+        rescan()
+
+        whole, part, other = tuple(chain), tuple(chain[:3]), tuple(chain[4:])
+        before = decisions()
+        assert {ids: live for ids, (_signature, live) in before.items()} == {
+            whole: True,
+            part: True,
+            other: True,
+        }
+        in_a_stack = stacked_pictures()
+        assert {chain[0], chain[1], chain[4]} <= in_a_stack
+
+        reopened = client.post(REOPEN_URL, json={"signature": before[part][0]})
+        assert reopened.status_code == 200, reopened.text
+        assert decisions() == {**before, part: (before[part][0], False)}
+        assert stacked_pictures() == in_a_stack
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_clear_of_a_carried_decision_takes_no_stack_apart():
+    """The pair was stacked first and the third copy added, as one gesture.
+
+    What is left after a deletion names the pair only, and so does the first
+    stacking. A clear asks about what is left again, and undoes neither.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def rescan():
+        def forget_groups(session):
+            session.execute(delete(DedupGroup))
+            session.commit()
+
+        # The scan task also drops the groups it no longer finds.
+        _run(server, forget_groups)
+        _rescan(server)
+
+    def group_of(*picture_ids, decided):
+        for group in client.get(GROUPS_URL, params={"decided": decided}).json()[
+            "groups"
+        ]:
+            if {c["picture_id"] for c in group["candidates"]} == set(picture_ids):
+                return group["signature"]
+        raise AssertionError(f"no group of {picture_ids}, decided={decided}")
+
+    def stack(signature, **body):
+        response = client.post(
+            STACK_URL,
+            json={"signature": signature, "batch_id": "cli-one-gesture", **body},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["stack_id"]
+
+    def make_copies(session):
+        original = session.get(Picture, pair[0])
+        for picture_id in later:
+            picture = session.get(Picture, picture_id)
+            picture.pixel_sha = original.pixel_sha
+            picture.size_bytes = original.size_bytes
+            session.add(picture)
+        session.commit()
+
+    try:
+        (pair,) = _add_exact_groups(server, count=1)
+        (later,) = _add_exact_groups(server, count=1, sha_prefix="later")
+        rescan()
+        stack(group_of(*pair, decided=False))
+        _run(server, make_copies)
+        rescan()
+        whole = group_of(*pair, *later, decided=False)
+        stack_id = stack(whole, excluded_picture_ids=[later[1]])
+        deleted = client.delete(f"{API}/pictures/{later[0]}")
+        assert deleted.status_code == 200, deleted.text
+        rescan()
+        left = group_of(*pair, later[1], decided=True)
+
+        reopened = client.post(REOPEN_URL, json={"signature": left})
+
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json()["batch_id"] is None
+        assert _run(
+            server, lambda session: [session.get(Picture, i).stack_id for i in pair]
+        ) == [stack_id, stack_id]
+        assert group_of(*pair, later[1], decided=False) == left
+        assert _verdict_row(server, whole).reopened_at is None
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_reopened_group_is_announced_by_the_copies_left_out_of_the_stack():
+    """Both stacked pictures are gone for good, and two left-out copies remain.
+
+    Other windows count the queue again when they hear of a changed picture, and
+    the copies are the only pictures of the group that are left to name.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+    real_notify = server.vault.notify
+    announced: set[int] = set()
+
+    def capture(event_type, data=None):
+        if isinstance(data, dict) and not data.get("fields"):
+            announced.update(data.get("picture_ids") or [])
+        return real_notify(event_type, data)
+
+    def lose_the_stacked(session):
+        session.execute(delete(DedupGroup))
+        session.execute(delete(Picture).where(Picture.id.in_(members[:2])))
+        session.commit()
+
+    try:
+        (members,) = _add_exact_groups(server, count=1, members=4)
+        _rescan(server)
+        (whole,) = (
+            group["signature"]
+            for group in client.get(GROUPS_URL).json()["groups"]
+            if len(group["candidates"]) == 4
+        )
+        stack = client.post(
+            STACK_URL,
+            json={
+                "signature": whole,
+                "cover_picture_id": members[0],
+                "excluded_picture_ids": members[2:],
+            },
+        )
+        assert stack.status_code == 200, stack.text
+        _run(server, lose_the_stacked)
+        _rescan(server)
+        left = _run(
+            server,
+            lambda session: session.exec(
+                select(DedupVerdict.signature).where(DedupVerdict.signature != whole)
+            ).one(),
+        )
+
+        server.vault.notify = capture
+        named = {}
+        for step, url, body in (
+            ("undo", f"{API}/operations/undo", {}),
+            ("redo", f"{API}/operations/redo", {}),
+            ("clear", REOPEN_URL, {"signature": left}),
+        ):
+            announced.clear()
+            response = client.post(url, json=body)
+            assert response.status_code == 200, response.text
+            reopened = _verdict_row(server, left).reopened_at is not None
+            named[step] = (reopened, set(members[2:]) <= announced)
+
+        assert named == {
+            "undo": (True, True),
+            "redo": (False, True),
+            "clear": (True, True),
+        }
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_clear_leaves_another_decision_made_at_the_same_time():
+    """A redo of one gesture stamps all its decisions with one time.
+
+    That time says nothing about which decisions belong together: a clear of the
+    pair leaves the later decision on the pair and its third copy alone.
+    """
+    temp_dir, client, server, ids, _token, _set_id = _env()
+    try:
+        gesture = "cli-same-time-644"
+        signatures = [_signature(client)]
+        kept = client.post(
+            KEEP_SEPARATE_URL,
+            json={"signature": signatures[0], "batch_id": gesture},
+        )
+        assert kept.status_code == 200, kept.text
+
+        def make_third_copy(session):
+            first, third = (session.get(Picture, ids[index]) for index in (0, 2))
+            third.pixel_sha, third.size_bytes = first.pixel_sha, first.size_bytes
+            session.add(third)
+            session.commit()
+
+        _run(server, make_third_copy)
+        _rescan(server)
+        signatures.append(_signature(client))
+        kept = client.post(
+            KEEP_SEPARATE_URL,
+            json={"signature": signatures[1], "batch_id": gesture},
+        )
+        assert kept.status_code == 200, kept.text
+        for step in ("undo", "redo"):
+            replayed = client.post(f"{API}/operations/{step}", json={})
+            assert replayed.status_code == 200, replayed.text
+        pair, trio = (_verdict_row(server, signature) for signature in signatures)
+        assert pair.decided_at == trio.decided_at
+        assert pair.reopened_at is None and trio.reopened_at is None
+
+        reopened = client.post(REOPEN_URL, json={"signature": signatures[0]})
+        assert reopened.status_code == 200, reopened.text
+
+        assert _verdict_row(server, signatures[0]).reopened_at is not None
+        assert _verdict_row(server, signatures[1]).reopened_at is None
+    finally:
+        _teardown(temp_dir, server)
+
+
+@pytest.mark.parametrize("first_cleared", ["left", "whole"])
+def test_every_undo_past_a_clear_changes_its_own_decision_only(first_cleared):
+    """Clear what is left of a group and the whole group, decide both again, undo.
+
+    The two decisions hold the same pictures, but each step back and forward
+    changes only the one its operation recorded, whichever was cleared first. A
+    clear that moves no picture records no operation, so no undo takes it back.
+    """
+    temp_dir, client, server, _ids, _token, _set_id = _env()
+
+    def post(url, **body):
+        response = client.post(url, json=body)
+        assert response.status_code == 200, response.text
+
+    def rescan():
+        def forget_groups(session):
+            session.execute(delete(DedupGroup))
+            session.commit()
+
+        # The scan task also drops the groups it no longer finds.
+        _run(server, forget_groups)
+        _rescan(server)
+
+    def group_of(*picture_ids, decided):
+        for group in client.get(GROUPS_URL, params={"decided": decided}).json()[
+            "groups"
+        ]:
+            if {c["picture_id"] for c in group["candidates"]} == set(picture_ids):
+                return group["signature"]
+        raise AssertionError(f"no group of {picture_ids}, decided={decided}")
+
+    def state():
+        """The live decisions, and whether the pictures are stacked."""
+
+        live = {}
+        for name, signature in signatures.items():
+            row = _verdict_row(server, signature)
+            if row is not None and row.reopened_at is None:
+                live[name] = row.verdict
+        stack_id = _run(
+            server, lambda session: session.get(Picture, members[0]).stack_id
+        )
+        return live, stack_id is not None
+
+    try:
+        (members,) = _add_exact_groups(server, count=1, members=4)
+        rescan()
+        signatures = {"whole": group_of(*members, decided=False)}
+        post(
+            STACK_URL,
+            signature=signatures["whole"],
+            cover_picture_id=members[0],
+            excluded_picture_ids=[members[2]],
+        )
+        deleted = client.delete(f"{API}/pictures/{members[3]}")
+        assert deleted.status_code == 200, deleted.text
+        rescan()
+        signatures["left"] = group_of(*members[:3], decided=True)
+        both = {"whole": "stacked", "left": "stacked"}
+        assert state() == (both, True)
+
+        second_cleared = "whole" if first_cleared == "left" else "left"
+        post(REOPEN_URL, signature=signatures[first_cleared])
+        # Only the clear of the decision that made the stack takes it apart.
+        assert state() == ({second_cleared: "stacked"}, first_cleared == "left")
+        post(REOPEN_URL, signature=signatures[second_cleared])
+        assert state() == ({}, False)
+
+        post(KEEP_SEPARATE_URL, signature=signatures["left"])
+        assert state() == ({"left": "keep_separate"}, False)
+        post(f"{API}/pictures/scrapheap/restore", picture_ids=[members[3]])
+        rescan()
+        assert group_of(*members, decided=False) == signatures["whole"]
+        post(STACK_URL, signature=signatures["whole"])
+        decided_again = ({"left": "keep_separate", "whole": "stacked"}, True)
+        assert state() == decided_again
+
+        undone = []
+        while client.get(f"{API}/operations/undo-state").json()["can_undo"]:
+            post(f"{API}/operations/undo")
+            undone.append(state())
+        given_back = ({"whole": "stacked"}, True)
+        assert undone == [
+            ({"left": "keep_separate"}, False),  # the second stack
+            ({"left": "keep_separate"}, False),  # the restore
+            ({}, False),  # the keep separate
+            given_back,  # the clear of the whole group
+            given_back,  # the delete
+            ({}, False),  # the first stack
+        ]
+        for _step in undone:
+            post(f"{API}/operations/redo")
+        assert state() == decided_again
     finally:
         _teardown(temp_dir, server)
 
