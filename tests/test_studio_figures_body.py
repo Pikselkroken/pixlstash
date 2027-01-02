@@ -226,12 +226,16 @@ def test_the_gender_vote_is_the_person_s_own_face_in_a_group_picture(
     assert F._gender_votes([path], {path: [[384.0, 384.0, 512.0, 512.0]]}) == []
 
 
-def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
+def test_unique_refs_drops_a_repeated_path_and_keeps_two_names_alike(tmp_path: Path):
     a = tmp_path / "a" / "ann_ref.png"
     b = tmp_path / "b" / "ann_ref.png"
-    assert list(F._unique_refs([a, a, tmp_path / "c.png"])) == ["ann_ref", "c"]
-    with pytest.raises(ValueError, match="both named"):
-        F._unique_refs([a, b])
+    c = tmp_path / "b" / "ann_ref.jpg"
+    assert F._unique_refs([a, a, b, c, tmp_path / "c.png"]) == {
+        "ann_ref": a,
+        "ann_ref (2)": b,
+        "ann_ref (3)": c,
+        "c": tmp_path / "c.png",
+    }
 
 
 def _flat_figure(metres: float = 5.0) -> F.Figure:
