@@ -57,10 +57,19 @@ jobs:
           fi
 
           # PR number <TAB> author <TAB> head sha, approved authors only, shuffled.
+          # A waiting fork run names no PR (its pull_requests list is empty), so
+          # it is found by head sha. Anyone can open a PR from an approved
+          # contributor's branch, and then two PRs share that sha. Skip a sha
+          # that any open PR by an unapproved author also has.
           gh pr list --repo "$REPO" --state open --limit 5000 \
             --json number,author,headRefOid \
             --jq '.[] | [.number, (.author.login | ascii_downcase), .headRefOid] | @tsv' \
-            | awk -F'\t' 'NR==FNR { ok[$1]=1; next } ok[$2]' <(echo "$allowed") - \
+            > open.tsv
+          # Three passes: the allowed logins, the shas to skip, then the PRs to keep.
+          awk -F'\t' 'FNR==1 { pass++ }
+                      pass==1 { ok[$1]=1; next }
+                      pass==2 { if (!ok[$2]) bad[$3]=1; next }
+                      ok[$2] && !bad[$3]' <(echo "$allowed") open.tsv open.tsv \
             | shuf > prs.tsv
 
           approved=0
