@@ -29,8 +29,10 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from pixlstash.auth import AuthService, WebSocketAuth
+from pixlstash.db_models import Picture
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.ws import broadcaster as broadcaster_module
 from pixlstash.ws.broadcaster import _MAX_PENDING_SENDS
 from tests.utils import ensure_share_target
@@ -702,6 +704,39 @@ def test_external_import_is_source_external_origin_null(server):
     assert payload["source"] == "external"
     assert payload["origin_client_id"] is None
     assert "change_kind" not in payload  # not set for external imports
+
+
+def test_only_work_that_records_no_undo_step_says_so(server, monkeypatch):
+    """Tagging and captions tell the tab that its undo history stands.
+
+    Every other event leaves the field out, and the tab re-reads the history:
+    a user's edit, and a layout move, which records a step of its own.
+    """
+    vault = server.vault
+    sent = []
+    monkeypatch.setattr(vault, "notify", lambda *event: sent.append(event))
+    vault._changed_tags_pending_ids.add(7)
+    vault._flush_changed_tags_notification()
+    for task_type, result in (
+        ("DescriptionTask", {"changed": [(Picture, 7, "description", None)]}),
+        ("OcrTask", {"changed": [(Picture, 7, "ocr_text", None)]}),
+        ("DrawnFaceTask", {"picture_ids": [7]}),
+        ("ReferenceFolderScanTask", {"description_updated_picture_ids": [7]}),
+    ):
+        task = types.SimpleNamespace(
+            type=task_type, status=TaskStatus.COMPLETED, result=result, params={}
+        )
+        vault._on_task_completed(task, None)
+
+    assert len(sent) == 5
+    for event_type, data in sent:
+        payload = _broadcast_capture(server, event_type, data)
+        assert payload["picture_ids"] == [7]
+        assert payload["history_unchanged"] is True, (event_type, data)
+
+    for data in ([7], {"picture_ids": [7], "origin_client_id": "tab-edit"}):
+        payload = _broadcast_capture(server, EventType.CHANGED_PICTURES, data)
+        assert "history_unchanged" not in payload
 
 
 def test_delete_carries_change_kind_removed(server):

@@ -479,6 +479,10 @@ class WsBroadcasterMixin:
         change_kind = self._change_kind_from(data)
         if change_kind:
             payload["change_kind"] = change_kind
+        # Background work that records no undo step says so, and the tab leaves
+        # its undo history as it is.
+        if isinstance(data, dict) and data.get("history_unchanged") is True:
+            payload["history_unchanged"] = True
         # Encoded once, as a socket's send would encode it, because a send that
         # fails below drops its socket as dead. A plugin fills the progress
         # payload, so a value it cannot carry fails the broadcast here instead.

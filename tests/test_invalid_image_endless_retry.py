@@ -1498,7 +1498,11 @@ def test_a_held_picture_does_not_keep_the_backfill_from_draining(tmp_path):
         assert events == [
             (
                 EventType.CHANGED_PICTURES,
-                {"picture_ids": [scored], "fields": ["smart_score"]},
+                {
+                    "picture_ids": [scored],
+                    "fields": ["smart_score"],
+                    "history_unchanged": True,
+                },
             )
         ]
 

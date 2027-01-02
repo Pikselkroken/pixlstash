@@ -224,9 +224,11 @@ def _announced_descriptions(server, monkeypatch):
     real_notify = server.vault.notify
 
     def _capture(event_type, data=None):
-        # A caption run still going from the import sends a bare id list; a
-        # reset sends a dict. Only the reset's announcement is under test.
-        if event_type == EventType.CHANGED_DESCRIPTIONS and isinstance(data, dict):
+        # A caption run still going from the import says it records no undo
+        # step; a reset does not. Only the reset's announcement is under test.
+        if event_type == EventType.CHANGED_DESCRIPTIONS and not data.get(
+            "history_unchanged"
+        ):
             announced.append(sorted(data["picture_ids"]))
         return real_notify(event_type, data)
 

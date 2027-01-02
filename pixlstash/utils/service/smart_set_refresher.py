@@ -220,6 +220,7 @@ def _refresh_smart_sets_locked(
                 "source": SMART_SET_SOURCE,
                 "origin_client_id": origin_client_id,
                 "change_kind": "updated",
+                "history_unchanged": True,
             },
         )
         # The cards' set tabs read the listing-only `set_ids`.
@@ -230,6 +231,7 @@ def _refresh_smart_sets_locked(
                 "source": SMART_SET_SOURCE,
                 "origin_client_id": origin_client_id,
                 "change_kind": "updated",
+                "history_unchanged": True,
                 "fields": ["set_ids"],
             },
         )

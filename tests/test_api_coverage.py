@@ -480,7 +480,14 @@ def test_smart_score_task_notifies_picture_change_when_queue_drained():
     # The event is tagged with the changed field so the SPA can skip a grid
     # reload when it isn't sorting/filtering by smart_score.
     assert emitted_events == [
-        (EventType.CHANGED_PICTURES, {"picture_ids": [201], "fields": ["smart_score"]})
+        (
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": [201],
+                "fields": ["smart_score"],
+                "history_unchanged": True,
+            },
+        )
     ]
 
 

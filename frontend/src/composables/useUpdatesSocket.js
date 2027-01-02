@@ -434,7 +434,12 @@ export function useUpdatesSocket({
       // signal the undo stack may have moved. Origin is read from the event
       // `data` (never a contextvar) and only decides whether the change may
       // narrate itself; an external one updates the stack silently.
-      if (OPERATION_BEARING_EVENTS.has(payload?.type)) {
+      // `history_unchanged` marks background work (tagging, captions, scores)
+      // that recorded no undo step, so there is nothing to re-read.
+      if (
+        OPERATION_BEARING_EVENTS.has(payload?.type) &&
+        payload.history_unchanged !== true
+      ) {
         operationStore.onPictureEvent(payload);
       }
       // The Duplicates queue holds a snapshot of a server read that a scrapheap

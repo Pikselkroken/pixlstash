@@ -2157,6 +2157,34 @@ def test_history_lookups_build_only_the_operation_they_act_on(client, server):
     assert one not in loaded
 
 
+def test_reading_the_history_leaves_the_recorded_state_on_disk(client, server):
+    """The history list and undo state name steps; the state they saved, which
+    can cover a whole library, is read when a step is undone."""
+    picture_id = _upload(client)
+    for tag in ("one", "two"):
+        response = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": tag})
+        assert response.status_code == 200, response.text
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    statements = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "FROM operation" in statement:
+            statements.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        listed = client.get(f"{API}/operations").json()
+        state = client.get(f"{API}/operations/undo-state").json()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert {op["status"] for op in listed} >= {"applied", "undone"}
+    assert state["can_undo"] and state["can_redo"]
+    assert statements
+    assert [s for s in statements if "before_state" in s or "after_state" in s] == []
+
+
 def test_stale_batch_check_builds_only_the_newest_blocking_operation(client, server):
     """The interleaved-batch refusal names, and builds, one blocking row."""
     picture_id = _upload(client)

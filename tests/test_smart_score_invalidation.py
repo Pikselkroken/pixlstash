@@ -1260,13 +1260,18 @@ def _fake_smart_score_completion(picture_ids, persisted_ids):
 
 
 def _capture_smart_score_events(server):
-    """Record every ``CHANGED_PICTURES`` event carrying the ``smart_score`` field."""
+    """Record every ``CHANGED_PICTURES`` event carrying the ``smart_score`` field.
+
+    Without ``history_unchanged``, which all of them carry.
+    """
     events: list[dict] = []
 
     def _listen(event_type, data):
         if event_type is EventType.CHANGED_PICTURES and isinstance(data, dict):
             if "smart_score" in (data.get("fields") or []):
-                events.append(data)
+                events.append(
+                    {k: v for k, v in data.items() if k != "history_unchanged"}
+                )
 
     server.vault.add_event_listener(_listen)
     return events

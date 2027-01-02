@@ -468,6 +468,36 @@ describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
   });
 });
 
+// The re-read asks for the undo state and two lists of 50 steps, and tagging a new
+// library sends an event every few seconds for hours.
+describe("useUpdatesSocket: the undo history follows recorded changes", () => {
+  const types = ["pictures_changed", "tags_changed", "descriptions_changed"];
+
+  it("leaves it alone for background work that recorded no step", () => {
+    const onPictureEvent = vi
+      .spyOn(useOperationStore(), "onPictureEvent")
+      .mockResolvedValue();
+    connect();
+    for (const type of types) {
+      receive({ type, picture_ids: [7], history_unchanged: true });
+    }
+    expect(onPictureEvent).not.toHaveBeenCalled();
+    // The views still hear about the pictures.
+    expect(handleMessage).toHaveBeenCalledTimes(1);
+    expect(useWsStore().wsTagUpdate.pictureIds).toEqual([7]);
+    expect(useWsStore().wsDescriptionUpdate.pictureIds).toEqual([7]);
+  });
+
+  it("re-reads it for every other change", () => {
+    const onPictureEvent = vi
+      .spyOn(useOperationStore(), "onPictureEvent")
+      .mockResolvedValue();
+    connect();
+    for (const type of types) receive({ type, picture_ids: [7] });
+    expect(onPictureEvent).toHaveBeenCalledTimes(types.length);
+  });
+});
+
 describe("useUpdatesSocket: connection lifecycle", () => {
   it("opens the socket on the configured backend origin", () => {
     connect();
