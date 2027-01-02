@@ -1244,7 +1244,7 @@ def _link_pictures(
         suffix is the shape migrations 0010-0012 already use for exactly this
         collision.
         """
-        taken = select(model).where(func.lower(model.name) == name.lower())
+        taken = select(model).where(func.unicode_lower(model.name) == name.lower())
         if project_id is not None and model is not Project:
             taken = taken.where(model.project_id == project_id)
         if session.exec(taken).first() is None:
@@ -1252,7 +1252,9 @@ def _link_pictures(
         counter = 2
         while True:
             candidate = f"{name} ({counter})"
-            probe = select(model).where(func.lower(model.name) == candidate.lower())
+            probe = select(model).where(
+                func.unicode_lower(model.name) == candidate.lower()
+            )
             if project_id is not None and model is not Project:
                 probe = probe.where(model.project_id == project_id)
             if session.exec(probe).first() is None:

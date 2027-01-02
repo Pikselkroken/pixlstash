@@ -1046,6 +1046,16 @@ SQLITE_POOL_SIZE = 5
 SQLITE_POOL_MAX_OVERFLOW = 10
 
 
+def unicode_lower(value):
+    """Lower-case *value* the way Python does, for the ``unicode_lower`` SQL function.
+
+    SQLite's built-in ``lower()`` folds ASCII letters only, so ``Ä`` stays ``Ä``.
+    Name comparisons that must treat ``Ärzte`` and ``ärzte`` as one name call
+    this on the column and Python's ``str.lower()`` on the value.
+    """
+    return value.lower() if isinstance(value, str) else value
+
+
 def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None:
     """Apply the documented SQLite connection settings to a raw DBAPI connection.
 
@@ -1068,6 +1078,7 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
     dbapi_conn.create_function("character_face_likeness", 2, character_face_likeness)
     dbapi_conn.create_function("ocr_text_match", 2, ocr_text_match)
     dbapi_conn.create_function("description_text_match", 2, description_text_match)
+    dbapi_conn.create_function("unicode_lower", 1, unicode_lower, deterministic=True)
     dbapi_conn.create_function("prompt_text_match", 2, prompt_text_match)
 
     cursor = dbapi_conn.cursor()
