@@ -653,6 +653,7 @@
           @mouseenter="handleImageMouseEnter(img)"
           @mouseleave="handleImageMouseLeave(img)"
           @contextmenu.prevent="handleImageContextMenu(img, $event)"
+          @keydown="handleImageCardKeydown(img, $event)"
           @touchstart="handleTouchStart(img, img.idx, $event)"
           @touchmove.passive="handleTouchMove"
           @touchend.passive="handleTouchEnd"
@@ -954,6 +955,7 @@
                     @contextmenu.prevent.stop="
                       handleFaceBboxContextMenu(img, overlay, $event)
                     "
+                    @keydown="handleFaceBboxKeydown(img, overlay, $event)"
                     @click.stop="
                       toggleFaceSelection(
                         img.id,
@@ -7797,6 +7799,7 @@ const gridKeyboard = useGridKeyboardNav(
     isSetOverlapView,
     hoveredImageIdx,
     toolbarSelectionMenuOpen,
+    contextMenuOpen: contextMenuVisible,
     isJustifiedMode,
     justifiedLayout,
     isGhosted: isGridIndexGhosted,
@@ -9601,6 +9604,47 @@ function handleImageContextMenu(img, event) {
   contextMenuX.value = event.clientX;
   contextMenuY.value = event.clientY;
   contextMenuVisible.value = true;
+}
+
+function isMenuKey(event) {
+  return event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+}
+
+// The Menu key and Shift+F10 open the menu a right-click on the same element
+// opens, anchored over that element rather than at the pointer. Taken on
+// keydown so the native contextmenu never fires. The menu takes focus itself,
+// as it does for a right-click. `open` gets the anchor point.
+async function openGridMenuFromKey(event, open) {
+  event.preventDefault();
+  const rect = event.currentTarget.getBoundingClientRect();
+  // A menu still open (focus was moved out of it) takes focus only when it
+  // opens: close it first, so the reopen below focuses its first item.
+  if (contextMenuVisible.value) {
+    contextMenuVisible.value = false;
+    await nextTick();
+  }
+  open({
+    clientX: Math.round(rect.left + rect.width / 2),
+    clientY: Math.round(rect.top + rect.height / 2),
+  });
+}
+
+// A focused tile: its picture menu.
+function handleImageCardKeydown(img, event) {
+  if (!isMenuKey(event)) return;
+  return openGridMenuFromKey(event, (point) =>
+    handleImageContextMenu(img, point),
+  );
+}
+
+// A focused face box: that face's menu, as its right-click opens. Stopped
+// here so the tile's handler does not open the tile menu over it.
+function handleFaceBboxKeydown(img, overlay, event) {
+  if (!isMenuKey(event)) return;
+  event.stopPropagation();
+  return openGridMenuFromKey(event, (point) =>
+    handleFaceBboxContextMenu(img, overlay, point),
+  );
 }
 
 function handleFaceBboxContextMenu(img, overlay, event) {

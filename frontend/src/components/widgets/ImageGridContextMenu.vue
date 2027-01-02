@@ -1036,9 +1036,9 @@ const props = defineProps({
   contextImage: { type: Object, default: null },
   contextClickedFace: { type: Object, default: null },
   isShared: { type: Boolean, default: false },
-  // Lightbox mode: renders the restricted lightbox action set,
-  // applies the dark-surface skin, and enables keyboard focus management
-  // (auto-focus first item, arrow roving, focus-return to the invoker on close).
+  // Lightbox mode: renders the restricted lightbox action set and applies the
+  // dark-surface skin. Focus management (auto-focus first item, arrow roving,
+  // focus-return to the invoker on close) applies in both modes.
   lightboxMode: { type: Boolean, default: false },
 });
 
@@ -1348,8 +1348,9 @@ async function clampPosition() {
 
 // Element focused before the menu opened, so Escape / an action can return
 // focus to the invoker (e.g. the lightbox media) instead of dropping it to
-// document.body. Only tracked in lightbox mode (grid right-click keeps its
-// mouse-driven, focus-neutral behaviour).
+// document.body. The menu takes focus however it was opened (right-click, the
+// Menu key, Shift+F10), so while it is open the keys are its own and never
+// reach the grid or the lightbox behind it.
 let previouslyFocused = null;
 
 // The Project / Person / Set triggers are `.ate-btn` (in this flyout placement
@@ -1399,17 +1400,15 @@ watch(
   (val) => {
     if (val) {
       clampPosition();
-      if (props.lightboxMode) {
-        previouslyFocused =
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null;
-        nextTick(focusFirstItem);
-      }
+      previouslyFocused =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      nextTick(focusFirstItem);
     } else {
       // Reset transient submenu state so a reopen starts clean.
       openGroup.value = null;
-      if (props.lightboxMode && previouslyFocused) {
+      if (previouslyFocused) {
         try {
           previouslyFocused.focus();
         } catch {
@@ -1423,12 +1422,12 @@ watch(
 );
 
 // Roving focus for keyboard users: Up/Down move between enabled items, Home/End
-// jump to the ends. Only fires while focus is inside the menu, so the grid menu
-// (never auto-focused) is unaffected. Every keystroke handled here also stops
-// bubbling so it never reaches the lightbox's window-level key handler - which
-// would otherwise navigate prev/next on arrows or toggle chrome on Space while
-// the user is driving the menu. (Escape is intercepted earlier, in the
-// capture-phase document handler.)
+// jump to the ends. Only fires while focus is inside the menu, which it takes on
+// open. Every keystroke handled here also stops bubbling so it never reaches the
+// grid's or the lightbox's window-level key handler - which would otherwise move
+// the cursor or navigate prev/next on arrows, or toggle the selection or the
+// chrome on Space, while the user is driving the menu. (Escape is intercepted
+// earlier, in the capture-phase document handler.)
 async function onMenuKeydown(event) {
   // Inside an open Add-to flyout the control owns the keyboard (it has to: with
   // `floatMenu` its menu is teleported and never bubbles here at all). Only stop

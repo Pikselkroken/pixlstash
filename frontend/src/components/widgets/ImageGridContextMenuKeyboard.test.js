@@ -503,3 +503,44 @@ describe("every submenu answers the keyboard the same way", () => {
     expect(wrap.querySelector(".ctx-submenu")).toBeNull();
   });
 });
+
+// The grid opens this menu from a tile by right-click, the Menu key or
+// Shift+F10. However it opens, it must take focus, or the arrows meant for its
+// rows reach the grid and move the cursor behind it.
+describe("grid context menu takes focus when it opens", () => {
+  async function openFrom(invoker) {
+    invoker.focus();
+    const wrapper = mount(ImageGridContextMenu, {
+      props: {
+        ...REQUIRED,
+        visible: false,
+        selectedImageIds: ["10"],
+        selectedCharacter: "ALL",
+      },
+      attachTo: document.body,
+      global: { stubs: { "v-icon": true, Tooltip: TooltipStub } },
+    });
+    await wrapper.setProps({ visible: true });
+    await flushPromises();
+    return wrapper;
+  }
+
+  let tile;
+  beforeEach(() => {
+    tile = document.createElement("div");
+    tile.tabIndex = 0;
+    document.body.appendChild(tile);
+  });
+  afterEach(() => tile.remove());
+
+  it("focuses its first item, and gives focus back to the tile on close", async () => {
+    const wrapper = await openFrom(tile);
+    const first = menuEl().querySelector(".ctx-item:not([disabled])");
+    expect(document.activeElement).toBe(first);
+
+    await wrapper.setProps({ visible: false });
+    await flushPromises();
+    expect(document.activeElement).toBe(tile);
+    wrapper.unmount();
+  });
+});
