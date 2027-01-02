@@ -22,7 +22,7 @@
         tooltip="Reverse every change this review made, then end it"
         @click="undo"
       >
-        Undo {{ changesLabel }}
+        Undo {{ countLabel }}
       </AppButton>
       <AppButton
         variant="primary"
@@ -30,7 +30,7 @@
         tooltip="End the review; the changes stand and its receipt goes under Archived"
         @click="keep"
       >
-        Keep {{ changesLabel }}
+        Keep {{ countLabel }}
       </AppButton>
     </template>
   </AppDialog>
@@ -54,33 +54,43 @@ const store = useReviewSessionsStore();
 
 // The review being asked about. It stays after the dialog closes, so the
 // leave transition still has its words to draw. `cards` counts decided cards
-// (progress.done); `changes` counts tag changes, and a pair swap is two.
+// (progress.done); `changes` counts tag changes: a pair swap is two, and a
+// card whose tag was left as it was is none.
 const target = ref({ id: null, tag: "", cards: 0, changes: 0, found: 0 });
 const showing = ref(false);
 const cancelRef = ref(null);
 
-const changesLabel = computed(
-  () =>
-    `${target.value.changes} change${target.value.changes === 1 ? "" : "s"}`,
-);
+// What Keep and Undo act on: the tag changes, or the decisions themselves when
+// none of them changed a tag (or the receipt that says so did not load).
+const countLabel = computed(() => {
+  const { changes, cards } = target.value;
+  const [n, noun] = changes ? [changes, "change"] : [cards, "decision"];
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+});
 
-// Zero decided changes means nothing to keep or undo, so the review ends at
+// No decisions means nothing to keep or undo, so the review ends at
 // once with no dialog and no receipt. Otherwise the dialog asks Keep / Undo /
 // Cancel, and focus lands on Cancel so Enter on a stray key never discards
 // anything.
 async function open(id) {
   const s = store.sessions.find((x) => x.id === id);
-  const changes = store.decidedCountFor(id);
-  if (!changes) {
+  if (!store.decidedCountFor(id)) {
     await store.abortSession(id);
     emit("closed");
     return;
+  }
+  // A review not opened in this app run has no receipt here yet. One with a
+  // change already counted does, and reading it again could count it twice.
+  let receipt = store.receiptFor(id);
+  if (!(receipt.removed || receipt.added || receipt.kept)) {
+    await store.fetchDetail(id);
+    receipt = store.receiptFor(id);
   }
   target.value = {
     id,
     tag: s?.tag ?? "",
     cards: s?.progress?.done ?? 0,
-    changes,
+    changes: receipt.removed + receipt.added,
     found: s?.stats?.found ?? 0,
   };
   showing.value = true;
