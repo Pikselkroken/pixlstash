@@ -21,6 +21,7 @@ from fastapi.websockets import WebSocketState
 
 from pixlstash.event_types import EventType
 from pixlstash.utils.request_origin import origin_client_id_var
+from pixlstash.utils.service import picture_stats
 from pixlstash.ws.broadcaster import WsBroadcasterMixin
 
 
@@ -315,6 +316,28 @@ def test_models_arrived_says_whether_the_downloads_intake_moved_them():
 
     assert sent[0]["from_downloads"] is True
     assert sent[1]["from_downloads"] is False
+
+
+@pytest.mark.parametrize(
+    "event", [EventType.RESTORE_COMPLETED, EventType.CHANGED_CHARACTERS]
+)
+def test_an_event_that_moves_the_counts_drops_the_cached_stats(monkeypatch, event):
+    """A restore puts back tags and scores; naming a face adds to a person."""
+    computed: list[int] = []
+
+    def compute(vault, params):
+        computed.append(1)
+        return {"count": len(computed)}
+
+    monkeypatch.setattr(picture_stats, "compute_picture_stats", compute)
+    picture_stats.clear_stats_cache()
+    before = picture_stats.get_cached_picture_stats(None, None, "sidebar")
+    hub = WsBroadcasterMixin()
+    hub._ws_loop = None
+
+    hub.handle_vault_event(event)
+
+    assert picture_stats.get_cached_picture_stats(None, None, "sidebar") != before
 
 
 def _hub_with(ws):
