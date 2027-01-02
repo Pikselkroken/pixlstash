@@ -122,7 +122,6 @@
       :selected-image-ids="selectedImageIds"
       :selected-media-support="selectedMediaSupport"
       :selected-character="String(selectionStore.selectedCharacter)"
-      :selected-group-name="selectedGroupName"
       :selected-sort="sortStore.selectedSort"
       :scrapheap-pictures-id="String(SCRAPHEAP_PICTURES_ID)"
       :comfyui-configured="filterStore.comfyuiConfigured"
@@ -1262,7 +1261,6 @@
           :delete-count="selectedDeleteCount"
           :export-count="selectedExportCount"
           :selected-face-count="selectedFaceIds.length"
-          :selected-group-name="selectedGroupName"
           :selected-sort="sortStore.selectedSort"
           :owns-escape="true"
           :compact="searchResultsActive"
@@ -1540,7 +1538,6 @@ import { nextSetAppearance } from "../../utils/setAppearance.js";
 import { smartSetSummary } from "../../utils/smartSets.js";
 import { getEntityProjectIds } from "../../utils/projectMembership.js";
 import {
-  getPictureSet,
   bulkAddPicturesToSet,
   listPictureSets,
   removePictureFromSet,
@@ -7668,49 +7665,6 @@ _stackOps.syncExpandAllStacksFromFetchedImages =
 _stackOps.reloadStackMembers = reloadStackMembers;
 _stackOps.refreshExpandedStacksAfterFetch = refreshExpandedStacksAfterFetch;
 
-const selectedGroupName = ref("");
-
-async function updateSelectedGroupName() {
-  let name = "";
-  if (
-    selectionStore.selectedCharacter &&
-    selectionStore.selectedCharacter !== `${ALL_PICTURES_ID}` &&
-    selectionStore.selectedCharacter !== `${UNASSIGNED_PICTURES_ID}` &&
-    selectionStore.selectedCharacter !== `${SCRAPHEAP_PICTURES_ID}`
-  ) {
-    try {
-      const char = await getCharacter(selectionStore.selectedCharacter);
-      name = char.name || "";
-    } catch (e) {
-      console.error("Character fetch failed:", e);
-    }
-  } else if (hasSetSelection.value) {
-    if (isSetOverlapView.value) {
-      selectedGroupName.value = `Set Overlap (${normalizedSelectedSetIds.value.length})`;
-      return;
-    }
-    try {
-      const set = await getPictureSet(primarySelectedSetId.value);
-      name = set.set.name || "";
-    } catch (e) {
-      console.error("Set fetch failed:", e);
-    }
-  }
-  selectedGroupName.value = name;
-}
-
-watch(
-  [
-    () => selectionStore.selectedCharacter,
-    () => selectionStore.selectedSet,
-    () => selectionStore.selectedSetIds,
-  ],
-  () => {
-    updateSelectedGroupName();
-  },
-  { immediate: true },
-);
-
 const {
   setScore,
   setFavourite,
@@ -8554,7 +8508,6 @@ watch(
       if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
       _resetGridState({ keepSelection: sortOnly });
     }
-    updateSelectedGroupName();
     // The counts read only the person, the sets and the project (indices 0-2,
     // 7 and 8); a set-overlap view's count is written by the grid fetch below.
     if ([0, 1, 2, 7, 8].some((i) => next[i] !== prev?.[i])) {

@@ -935,7 +935,7 @@
         @click="onAction('remove-from-group')"
       >
         <v-icon class="ctx-icon">mdi-backup-restore</v-icon>
-        {{ removeButtonLabel }}
+        Restore selected
       </button>
       <button
         class="ctx-item ctx-item--danger"
@@ -995,7 +995,6 @@ const props = defineProps({
     default: () => ({ hasImages: false, hasVideos: false }),
   },
   selectedCharacter: { type: String, default: "" },
-  selectedGroupName: { type: String, default: "" },
   selectedSort: { type: String, default: "" },
   scrapheapPicturesId: { type: String, required: true },
   backendUrl: { type: String, default: () => API_BASE_URL },
@@ -1557,12 +1556,6 @@ const showRemoveButton = computed(() => {
   if (!selectedCount.value) return false;
   return isScrapheapView.value;
 });
-
-const removeButtonLabel = computed(() =>
-  isScrapheapView.value
-    ? "Restore selected"
-    : `Remove from ${props.selectedGroupName || "group"}`,
-);
 
 const deleteButtonLabel = computed(() =>
   isScrapheapView.value ? "Permanently delete" : "Delete",

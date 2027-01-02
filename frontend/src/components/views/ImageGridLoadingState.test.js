@@ -373,3 +373,25 @@ describe("stack counts while a view streams in", () => {
     }
   });
 });
+
+describe("opening a picture set", () => {
+  // The set's own route answers with every member's metadata.
+  it("does not read the set itself, only its pictures", async () => {
+    answer({ count: COUNT_FIVE, stream: never });
+    const wrapper = mountGrid();
+    try {
+      const selectionStore = useSelectionStore();
+      selectionStore.selectedCharacter = null;
+      selectionStore.selectedSet = 7;
+      selectionStore.selectedSetIds = [7];
+      await nextTick();
+      await wait(0);
+
+      const urls = apiGet.mock.calls.map(([u]) => String(u));
+      expect(urls.some((u) => u.startsWith("/pictures/stream"))).toBe(true);
+      expect(urls).not.toContain("/picture_sets/7");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+});

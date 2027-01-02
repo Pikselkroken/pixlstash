@@ -528,7 +528,7 @@
       "
     >
       <v-icon class="ctx-icon">mdi-backup-restore</v-icon>
-      {{ removeButtonLabel }}
+      Restore Selected
     </button>
     <button
       class="ctx-item ctx-item--danger"
@@ -578,7 +578,6 @@ const props = defineProps({
   comfyuiConfigured: Boolean,
   hasPluginOptions: Boolean,
   selectedSort: { type: String, default: "" },
-  selectedGroupName: String,
   // What the selection is as far as stacks go (see EditStackMenu's `target`).
   stackEdit: { type: Object, default: null },
   // How many collapsible stacks the selection names. The unit of Keep cover
@@ -701,11 +700,6 @@ const rotateRightTitle = computed(
 const showRemoveButton = computed(() => {
   if (props.selectedCount <= 0) return false;
   return props.isScrapheapView;
-});
-
-const removeButtonLabel = computed(() => {
-  if (props.isScrapheapView) return "Restore Selected";
-  return `Remove from ${props.selectedGroupName ? props.selectedGroupName : "group"}`;
 });
 
 const deleteButtonLabel = computed(() => {

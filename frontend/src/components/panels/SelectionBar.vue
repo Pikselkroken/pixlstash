@@ -266,7 +266,6 @@
             :comfyui-configured="props.comfyuiConfigured"
             :has-plugin-options="pluginOptions.length > 0"
             :selected-sort="props.selectedSort"
-            :selected-group-name="props.selectedGroupName"
             :stack-edit="props.stackEdit"
             :keep-cover-only-stack-count="props.keepCoverOnlyStackCount"
             :keep-cover-only-lock-reason="props.keepCoverOnlyLockReason"
@@ -370,7 +369,6 @@ const props = defineProps({
   // all its pictures when the Export panel includes stack members.
   exportCount: { type: Object, default: () => ({ covers: 0, all: 0 }) },
   selectedFaceCount: { type: Number, default: 0 },
-  selectedGroupName: String,
   selectedSort: { type: String, default: "" },
   /**
    * Esc reaches THIS half. Esc peels one layer per press (open menu → the
