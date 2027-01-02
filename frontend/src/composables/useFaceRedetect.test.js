@@ -52,6 +52,22 @@ describe("useFaceRedetect", () => {
     expect(last.action).toBeNull();
   });
 
+  it("keeps each run's offer on its own card, for its own pictures", async () => {
+    const { api, ws, notices } = setup();
+    await api.detectFacesAgain([1]);
+    await land(ws, { newFaces: 0, ids: [1] });
+    await api.detectFacesAgain([2, 3]);
+    await land(ws, { newFaces: 0, ids: [2, 3] });
+    expect(notices.notices.map((n) => n.text)).toEqual([
+      "No new faces found in this picture.",
+      "No new faces found in these 2 pictures.",
+    ]);
+
+    notices.invokeAction(notices.notices[0].id);
+    await nextTick();
+    expect(detectFaces).toHaveBeenLastCalledWith([1], { sensitive: true });
+  });
+
   it("stays quiet when new faces were found, or the run was another tab's", async () => {
     const { api, ws, notices } = setup();
     await api.detectFacesAgain([1]);
