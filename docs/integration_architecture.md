@@ -1328,18 +1328,23 @@ Five rules the client must not re-derive:
    caption targets **and every other widget a person could have written in**,
    nulls seeds, empties every LoRA slot that does not load a LoRA of the
    workflow's default recipe (#1623; before it, every slot not marked
-   `structural`) — **by filename and by digest** — strips `_meta` titles, blanks picture file
-   names and anything in a widget named like a key or a password, resets output
+   `structural`) — **by filename and by digest** — strips `_meta` titles, blanks the names
+   of the owner's own files on any node (pictures, video, sound, 3D models,
+   documents, and every path from the root of a drive or a home folder)
+   and anything in a widget named like a key or a password, resets output
    paths (`filename_prefix` names a folder on the owner's disk), drops
    `checkpoint_id` (a row id in this machine's database), and drops any model
    name the model shelf cannot vouch for along with the *folder* of the ones it
-   can. A recipe
+   can. A setting picked from a list of ComfyUI's own stays as it is, a space
+   in it or not (`16:9 (Widescreen)`): ComfyUI refuses to run a file with an
+   empty one. That takes ComfyUI's answer, so with ComfyUI off such a
+   setting is blanked. A recipe
    *is* the prompt and the LoRA names, so its export withholds nothing and
    says so in `shares` instead — which is the list the export dialog puts in
    front of the owner before they agree to it.
 2. **`removed` names categories, never values.** "prompts", "seeds", "LoRA
    slots that are part of the look", "node titles", "picture file names",
-   "where the pictures were saved", "the folders your models are filed in",
+   "names of other files and folders", "where the pictures were saved", "the folders your models are filed in",
    "model names this machine does not hold", "values in fields named like a key
    or a password". "node titles" appears only when a title is not ComfyUI's own
    default (the node's class name), so a category in this list always means

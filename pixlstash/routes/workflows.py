@@ -10850,7 +10850,8 @@ def create_router(server) -> APIRouter:
             "LoRA loaders outside the recipe and stages it runs without "
             "bypassed where ComfyUI says how), then prompts and caption "
             "targets blank, seeds nulled, every LoRA slot not in the default "
-            "recipe emptied, node titles stripped, picture file names blanked, "
+            "recipe emptied, node titles stripped, the names of pictures and "
+            "other files of the owner's blanked, "
             "and any model name this machine does not hold left out. Export a "
             "recipe instead to share what was actually run."
         ),
@@ -10864,9 +10865,9 @@ def create_router(server) -> APIRouter:
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow, card = _require_base(hub, workflow_id)
-        # Only a bypass and an editor-format document ask it: without ComfyUI
-        # nothing is bypassed and the scrub empties every LoRA slot outside the
-        # recipe instead.
+        # A bypass, an editor-format document and the scrub ask it. Without
+        # ComfyUI nothing is bypassed, and the scrub empties every LoRA slot
+        # outside the recipe and every setting that has a space in it.
         object_info, _error = _read_object_info(_comfyui_url(_user(request)))
         source = _card_source(
             card, workflow_id=workflow.workflow_id, object_info=object_info
@@ -10883,6 +10884,7 @@ def create_router(server) -> APIRouter:
                 graph,
                 kept_lora_slots=keep,
                 unvouched=unvouched_model_values(hub),
+                object_info=object_info,
             )
             if bypassed and LORA_SLOTS not in removed:
                 # A loader taken out is the same fact as one emptied.
