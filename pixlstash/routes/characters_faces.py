@@ -407,39 +407,44 @@ def create_router(server) -> APIRouter:
                 bootstrap_refs = []
                 deferred_multi_face = []
 
-                for pic_id in selection_picture_ids:
-                    faces = Face.find(session, picture_id=pic_id)
-                    if not faces:
-                        # Face.find excludes sentinel records (face_index == -1),
-                        # so an empty result means either extraction hasn't run yet
-                        # or ran and found nothing.  Check for any record at all.
-                        any_face_id = session.exec(
-                            select(Face.id).where(Face.picture_id == pic_id).limit(1)
-                        ).first()
-                        if any_face_id is None:
-                            # Extraction not yet run; defer assignment until it does.
-                            pic = session.get(Picture, pic_id)
-                            if pic is not None:
-                                pic.pending_character_id = character_id
-                                session.add(pic)
-                                pending_picture_ids.append(int(pic_id))
-                        else:
-                            # Only the sentinel: extraction found no face, so
-                            # there is nothing to assign. Report it rather
-                            # than let the caller count it as assigned.
-                            no_face_picture_ids.append(int(pic_id))
-                        continue
+                # Only pending_character_id changes in this loop and nothing
+                # reads it back, so the changes flush together below.
+                with session.no_autoflush:
+                    for pic_id in selection_picture_ids:
+                        faces = Face.find(session, picture_id=pic_id)
+                        if not faces:
+                            # Face.find excludes sentinel records (face_index == -1),
+                            # so an empty result means either extraction hasn't run yet
+                            # or ran and found nothing.  Check for any record at all.
+                            any_face_id = session.exec(
+                                select(Face.id)
+                                .where(Face.picture_id == pic_id)
+                                .limit(1)
+                            ).first()
+                            if any_face_id is None:
+                                # Extraction not yet run; defer assignment until it does.
+                                pic = session.get(Picture, pic_id)
+                                if pic is not None:
+                                    pic.pending_character_id = character_id
+                                    session.add(pic)
+                                    pending_picture_ids.append(int(pic_id))
+                            else:
+                                # Only the sentinel: extraction found no face, so
+                                # there is nothing to assign. Report it rather
+                                # than let the caller count it as assigned.
+                                no_face_picture_ids.append(int(pic_id))
+                            continue
 
-                    if not reference_faces and len(faces) > 1:
-                        deferred_multi_face.append((pic_id, faces))
-                        continue
+                        if not reference_faces and len(faces) > 1:
+                            deferred_multi_face.append((pic_id, faces))
+                            continue
 
-                    best_face = pick_best_face(
-                        faces, references_of if reference_faces else None
-                    )
-                    record_face(best_face)
-                    if not reference_faces and best_face.features:
-                        bootstrap_refs.append(best_face)
+                        best_face = pick_best_face(
+                            faces, references_of if reference_faces else None
+                        )
+                        record_face(best_face)
+                        if not reference_faces and best_face.features:
+                            bootstrap_refs.append(best_face)
 
                 if deferred_multi_face:
                     deferred_pic_ids = [pic_id for pic_id, _ in deferred_multi_face]
