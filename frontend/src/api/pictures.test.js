@@ -228,20 +228,21 @@ describe("api/pictures", () => {
   it("setPicturesProject omits the mode when setting", async () => {
     apiClient.patch = vi.fn().mockResolvedValue({ data: {} });
     await setPicturesProject([1], 5);
-    expect(apiClient.patch).toHaveBeenCalledWith("/pictures/project", {
-      picture_ids: [1],
-      project_id: 5,
-    });
+    expect(apiClient.patch).toHaveBeenCalledWith(
+      "/pictures/project",
+      { picture_ids: [1], project_id: 5 },
+      { timeout: 0 },
+    );
   });
 
   it("setPicturesProject includes the mode when adding or removing", async () => {
     apiClient.patch = vi.fn().mockResolvedValue({ data: {} });
     await setPicturesProject([1], 5, { mode: "remove" });
-    expect(apiClient.patch).toHaveBeenCalledWith("/pictures/project", {
-      picture_ids: [1],
-      project_id: 5,
-      mode: "remove",
-    });
+    expect(apiClient.patch).toHaveBeenCalledWith(
+      "/pictures/project",
+      { picture_ids: [1], project_id: 5, mode: "remove" },
+      { timeout: 0 },
+    );
   });
 
   // Omitting the ids means "empty the whole heap", so the key must not appear

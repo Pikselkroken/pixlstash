@@ -337,9 +337,11 @@ describe("sidebar drops read the payload kind, not just imageIds", () => {
 
     await fire(row, "drop", transfer(PICTURES));
 
-    expect(apiPost).toHaveBeenCalledWith(`/picture_sets/${SET.id}/members`, {
-      picture_ids: PICTURES.imageIds,
-    });
+    expect(apiPost).toHaveBeenCalledWith(
+      `/picture_sets/${SET.id}/members`,
+      { picture_ids: PICTURES.imageIds },
+      { timeout: 0 },
+    );
     expect(wrapper.emitted("images-moved")?.[0]?.[0]).toEqual({
       imageIds: PICTURES.imageIds,
     });
@@ -399,9 +401,11 @@ describe("a picture drag dropped on a person row", () => {
 
     await fire(row, "drop", transfer(PICTURES));
 
-    expect(apiPost).toHaveBeenCalledWith(`/characters/${ADA.id}/faces`, {
-      picture_ids: PICTURES.imageIds,
-    });
+    expect(apiPost).toHaveBeenCalledWith(
+      `/characters/${ADA.id}/faces`,
+      { picture_ids: PICTURES.imageIds },
+      { timeout: 0 },
+    );
     expect(wrapper.emitted("images-assigned-to-character")).toBeUndefined();
     expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
       "No face found in these 2 pictures",

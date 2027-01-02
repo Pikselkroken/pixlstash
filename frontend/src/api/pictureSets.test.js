@@ -30,9 +30,11 @@ describe("api/pictureSets", () => {
     apiClient.post.mockResolvedValue({ data: { added: 3 } });
     await bulkAddPicturesToSet(7, [1, 2, 3]);
     expect(apiClient.post).toHaveBeenCalledTimes(1);
-    expect(apiClient.post).toHaveBeenCalledWith("/picture_sets/7/members", {
-      picture_ids: [1, 2, 3],
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/picture_sets/7/members",
+      { picture_ids: [1, 2, 3] },
+      { timeout: 0 },
+    );
   });
 
   it("listPictureSets GETs /picture_sets with no config by default", async () => {

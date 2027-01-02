@@ -50,16 +50,22 @@ describe("api/snapshots", () => {
   it("createSnapshot sends the label when given one", async () => {
     apiClient.post.mockResolvedValue({ data: { id: 7 } });
     const result = await createSnapshot("before import");
-    expect(apiClient.post).toHaveBeenCalledWith("/snapshots", {
-      label: "before import",
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/snapshots",
+      { label: "before import" },
+      { timeout: 0 },
+    );
     expect(result).toEqual({ id: 7 });
   });
 
   it("createSnapshot sends an empty body when the label is falsy", async () => {
     apiClient.post.mockResolvedValue({ data: { id: 8 } });
     await createSnapshot("");
-    expect(apiClient.post).toHaveBeenCalledWith("/snapshots", {});
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/snapshots",
+      {},
+      { timeout: 0 },
+    );
   });
 
   it("renameSnapshot PATCHes the label", async () => {

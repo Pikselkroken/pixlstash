@@ -577,6 +577,9 @@ export async function rotatePictures(pictureIds, direction, batchId) {
 
 /**
  * Assign, add or remove a project on a set of pictures.
+ *
+ * No timeout: a large selection outlasts the client's default.
+ *
  * @param {Array<number|string>} pictureIds
  * @param {number|string|null} projectId
  * @param {Object} [options]
@@ -591,7 +594,7 @@ export async function setPicturesProject(
 ) {
   const body = { picture_ids: pictureIds, project_id: projectId };
   if (mode) body.mode = mode;
-  return unwrap(apiClient.patch(`/pictures/project`, body));
+  return unwrap(apiClient.patch(`/pictures/project`, body, { timeout: 0 }));
 }
 
 /**

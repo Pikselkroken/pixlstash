@@ -85,6 +85,10 @@ export async function getOperationPictures(operationId, { signal } = {}) {
  * the named operation is not reversible, and 423 when a locked picture set
  * freezes one of the targets.
  *
+ * The route answers only when every picture is put back, which can take minutes
+ * for a large selection, so the request has no client timeout. The same goes
+ * for the redo and the two other undo calls below.
+ *
  * @param {Object} [options]
  * @param {number|null} [options.operationId=null] - undo this specific
  *   operation instead of the newest reversible one. Sent as a body only when
@@ -119,17 +123,8 @@ export async function redoOperation({ operationId = null, signal } = {}) {
 
 /** POST an undo or redo, naming the step in a body only when one is given. */
 async function postStep(url, operationId, signal) {
-  let res;
-  if (operationId === null) {
-    res = signal
-      ? await apiClient.post(url, undefined, { signal })
-      : await apiClient.post(url);
-  } else {
-    const body = { operation_id: operationId };
-    res = signal
-      ? await apiClient.post(url, body, { signal })
-      : await apiClient.post(url, body);
-  }
+  const body = operationId === null ? undefined : { operation_id: operationId };
+  const res = await apiClient.post(url, body, { signal, timeout: 0 });
   return res.data;
 }
 
@@ -148,9 +143,7 @@ export async function undoOperation(
   { signal } = {},
 ) {
   const url = `/operations/${operationId}/undo`;
-  const res = signal
-    ? await apiClient.post(url, undefined, { signal })
-    : await apiClient.post(url);
+  const res = await apiClient.post(url, undefined, { signal, timeout: 0 });
   return res.data;
 }
 
@@ -168,8 +161,6 @@ export async function undoOperation(
  */
 export async function undoBatch(batchId, { signal } = {}) {
   const url = `/operations/batches/${encodeURIComponent(batchId)}/undo`;
-  const res = signal
-    ? await apiClient.post(url, undefined, { signal })
-    : await apiClient.post(url);
+  const res = await apiClient.post(url, undefined, { signal, timeout: 0 });
   return res.data;
 }

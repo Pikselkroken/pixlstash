@@ -113,6 +113,9 @@ export async function getCharacterMembership(pictureIds) {
 
 /**
  * Assign a character to the faces found in the given pictures.
+ *
+ * No timeout: a large selection outlasts the client's default.
+ *
  * @param {number|string} id
  * @param {Array<number|string>} pictureIds
  * @returns {Promise<Object>} the response body. Besides `face_ids`, it says
@@ -123,9 +126,11 @@ export async function getCharacterMembership(pictureIds) {
  */
 export async function addCharacterFaces(id, pictureIds) {
   return unwrap(
-    apiClient.post(charactersUrl(`/${id}/faces`), {
-      picture_ids: pictureIds,
-    }),
+    apiClient.post(
+      charactersUrl(`/${id}/faces`),
+      { picture_ids: pictureIds },
+      { timeout: 0 },
+    ),
   );
 }
 
@@ -133,7 +138,8 @@ export async function addCharacterFaces(id, pictureIds) {
  * Unassign a character from the faces in the given pictures.
  *
  * The ids travel in a request BODY on a DELETE, which Axios only sends when it
- * is passed as `config.data` - hence the shape below.
+ * is passed as `config.data` - hence the shape below. No timeout: a large
+ * selection outlasts the client's default.
  *
  * @param {number|string} id
  * @param {Array<number|string>} pictureIds
@@ -143,6 +149,7 @@ export async function removeCharacterFaces(id, pictureIds) {
   return unwrap(
     apiClient.delete(charactersUrl(`/${id}/faces`), {
       data: { picture_ids: pictureIds },
+      timeout: 0,
     }),
   );
 }
