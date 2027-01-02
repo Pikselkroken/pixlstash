@@ -1129,6 +1129,10 @@ class ReferenceFolderScanTask(BaseTask):
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
                 continue
+            if file_path not in disk_paths and not os.path.isfile(file_path):
+                # Nor for one whose drive is away: its empty folder would drop
+                # the recorded caption files and get new ones written into it.
+                continue
             update: dict = {"pic_id": pic.id}
             self._reconcile_sidecar(
                 update,
@@ -1158,6 +1162,27 @@ class ReferenceFolderScanTask(BaseTask):
                 sync_tags=sync_tags,
                 sync_descriptions=sync_descriptions,
             )
+            if pic.caption_write_owed and (sync_tags or sync_descriptions):
+                # A caption read in or written above is settled already.
+                update["owed"] = {
+                    sidecar_type: content
+                    for sidecar_type, sync, content in (
+                        (
+                            SIDECAR_TYPE_TAGS,
+                            sync_tags,
+                            ", ".join(tags_by_pic.get(pic.id, [])),
+                        ),
+                        (
+                            SIDECAR_TYPE_DESCRIPTION,
+                            sync_descriptions,
+                            description_caption_content(pic.description),
+                        ),
+                    )
+                    if sync
+                    and f"{sidecar_type}_file" not in update
+                    and sidecar_type not in update.get("restored", ())
+                }
+                update["file_path"] = file_path
             if len(update) > 1:
                 # What this read was made against, for the apply to compare.
                 # With sync off a changed tags file replaces the tags, edits
@@ -1171,11 +1196,13 @@ class ReferenceFolderScanTask(BaseTask):
                     pic.description_file_mtime,
                 )
                 restored = update.get("restored", ())
-                if "new_tags" in update and (
-                    sync_tags or SIDECAR_TYPE_TAGS in restored
+                owed = update.get("owed", ())
+                if SIDECAR_TYPE_TAGS in owed or (
+                    "new_tags" in update
+                    and (sync_tags or SIDECAR_TYPE_TAGS in restored)
                 ):
                     update["read_tags"] = sorted(tags_by_pic.get(pic.id, []))
-                if SIDECAR_TYPE_DESCRIPTION in restored:
+                if SIDECAR_TYPE_DESCRIPTION in (*restored, *owed):
                     update["read_description"] = pic.description
                 caption_updates.append(update)
 
@@ -1258,7 +1285,17 @@ class ReferenceFolderScanTask(BaseTask):
                                 keep_own=bool(u.get("merge_tags")),
                             )
                         self._write_restored_captions(pic_db, u)
-                        applied.append(u["pic_id"])
+                        self._write_owed_captions(pic_db, u)
+                        # An owed write changes only the file, not the picture.
+                        if u.keys() - {
+                            "pic_id",
+                            "read",
+                            "read_tags",
+                            "read_description",
+                            "owed",
+                            "file_path",
+                        }:
+                            applied.append(u["pic_id"])
                     session.flush()
                 session.commit()
                 self._db.tag_resets.mark_reset(retagged)
@@ -1615,24 +1652,56 @@ class ReferenceFolderScanTask(BaseTask):
             if not write_back:
                 continue
             if sidecar_type == SIDECAR_TYPE_TAGS:
-                content, suffix = ", ".join(update["new_tags"]), self._tags_suffix
+                content = ", ".join(update["new_tags"])
             else:
-                content, suffix = update["new_description"], self._description_suffix
-            path_key = f"{sidecar_type}_file"
-            target = writeback_target(
+                content = update["new_description"]
+            self._write_caption(pic_db, update["file_path"], sidecar_type, content)
+
+    def _write_owed_captions(self, pic_db: Picture, update: dict) -> None:
+        """Write the captions an edit left unwritten while *pic_db*'s file was away.
+
+        The mark stays on the picture until every write worked.
+        """
+        if "owed" not in update:
+            return
+        written = [
+            self._write_caption(pic_db, update["file_path"], sidecar_type, content)
+            for sidecar_type, content in update["owed"].items()
+        ]
+        if all(written):
+            pic_db.caption_write_owed = None
+            logger.info(
+                "Picture %s: %s is back, and its caption files hold its last edit",
+                pic_db.id,
                 update["file_path"],
-                sidecar_type,
-                suffix,
-                getattr(pic_db, path_key),
-                getattr(pic_db, f"{path_key}_mtime"),
-                bool(content),
             )
-            if target is None:
-                continue
-            new_mtime = write_sidecar(target, content, self._resolved_path)
-            if new_mtime is not None:
-                setattr(pic_db, path_key, target)
-                setattr(pic_db, f"{path_key}_mtime", new_mtime)
+
+    def _write_caption(
+        self, pic_db: Picture, file_path: str, sidecar_type: str, content: str
+    ) -> bool:
+        """Write one caption file of *pic_db* and record it; ``False`` if it failed.
+
+        A file `writeback_target` keeps from being written is not a failure.
+        """
+        path_key = f"{sidecar_type}_file"
+        target = writeback_target(
+            file_path,
+            sidecar_type,
+            self._tags_suffix
+            if sidecar_type == SIDECAR_TYPE_TAGS
+            else self._description_suffix,
+            getattr(pic_db, path_key),
+            getattr(pic_db, f"{path_key}_mtime"),
+            bool(content),
+        )
+        if target is None:
+            return True
+        new_mtime = write_sidecar(target, content, self._resolved_path)
+        if new_mtime is None:
+            return False
+        setattr(pic_db, path_key, target)
+        setattr(pic_db, f"{path_key}_mtime", new_mtime)
+        return True
 
     def _carry_thumbnail(
         self,

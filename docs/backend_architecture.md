@@ -7550,7 +7550,10 @@ and updates `file_path` on the existing row instead.
   suffix for both kinds is refused everywhere a suffix is stored
   (`suffixes_collide`). An edit writes no caption file while the picture's own
   file is not there: an absent drive leaves its empty folder behind, and a file
-  written into it would make the older one on the drive read as an edit.
+  written into it would make the older one on the drive read as an edit. The
+  picture is marked `caption_write_owed` instead. The next scan that finds the
+  picture writes its caption files and clears the mark. A caption file that
+  another program changed in the meantime is read in as usual.
   **A kind that is off is not read on import either.**
   Every path that brings pictures into the library asks
   `library_settings_service.caption_read_plan`: upload and zip import (one-shot

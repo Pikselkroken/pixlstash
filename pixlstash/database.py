@@ -110,6 +110,9 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         # The sweep's mark on a picture whose file vanished: internal bookkeeping.
         # The move itself shows in ``deleted`` and ``deleted_at``.
         "vanished_at",
+        # The mark on a picture whose caption files the next scan has to write:
+        # internal bookkeeping. The edit itself shows in the tags and description.
+        "caption_write_owed",
         # Workflow fingerprints, recomputed from the embedded ComfyUI workflow.
         # ``run_workflow_version`` stays hashed: it records which version of a
         # workflow made the picture, and nothing can recompute that.

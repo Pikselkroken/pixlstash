@@ -594,6 +594,12 @@ class Picture(LibraryScoped, table=True):
         default=None,
         sa_column=Column("description_file_mtime", Float, default=None, nullable=True),
     )
+    # Set when an edit could not write the caption files because the picture's
+    # own file was not there. The next scan that finds the file writes them.
+    caption_write_owed: Optional[bool] = Field(
+        default=None,
+        sa_column=Column("caption_write_owed", Boolean, default=None, nullable=True),
+    )
     # SHA-256 hex digest of the picture's user-visible metadata (column values
     # + sorted tag strings).  Recomputed automatically via an after_flush hook
     # in database.py whenever Picture/Tag rows change.  NULL means the hash

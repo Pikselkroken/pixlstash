@@ -1935,6 +1935,9 @@ def test_project_references_outside_the_query_chokepoint(built_app):
 _PICTURE_METADATA_FIELDS = {
     "aesthetic_score",
     "anomaly_tag_uncertainty",
+    # Set while the next scan has to write the picture's caption files: a flag,
+    # naming no membership, owner, host or path.
+    "caption_write_owed",
     "comfyui_loras",
     "comfyui_models",
     "comfyui_positive_prompt",

@@ -291,11 +291,6 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
         ) or DEFAULT_DESCRIPTION_SUFFIX
     if rf is None or not (rf.sync_tags or rf.sync_descriptions):
         return None
-    # An absent drive leaves its empty folder behind. A caption file written
-    # there would take over the recorded time, and the next scan would read the
-    # older file on the drive as an edit.
-    if not os.path.isfile(image_path):
-        return None
     # Under a path map the folder is saved by its host path, its pictures by
     # their container paths.
     folder = (
@@ -328,7 +323,11 @@ def read_in_outside_description(server, pic_id: int) -> bool:
     def _read_in(session: Session, _pic_id: int) -> bool:
         pic_db = session.get(Picture, _pic_id)
         owner = _sidecar_owner(server, session, pic_db)
-        if owner is None or not owner[0].sync_descriptions:
+        if (
+            owner is None
+            or not owner[0].sync_descriptions
+            or not os.path.isfile(owner[1])
+        ):
             return False
         recorded = recorded_sidecar(owner[1], pic_db.description_file)
         if not recorded or not changed_since_recorded(
@@ -430,6 +429,22 @@ def sync_picture_sidecar(
         if owner is None:
             return fresh_tags
         rf, image_path, folder, tags_suffix, description_suffix = owner
+
+        # An absent drive leaves its empty folder behind. A caption file written
+        # there would take over the recorded time, and the next scan would read
+        # the older file on the drive as an edit.
+        if not os.path.isfile(image_path):
+            _logger.info(
+                "Picture %s: %s is not there, so its caption files are not "
+                "written now. The next scan that finds it writes them.",
+                _pic_id,
+                image_path,
+            )
+            if not pic_db.caption_write_owed:
+                pic_db.caption_write_owed = True
+                session.add(pic_db)
+                session.commit()
+            return fresh_tags
 
         dirty = False
 
