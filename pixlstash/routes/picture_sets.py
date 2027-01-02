@@ -68,6 +68,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_cross_object_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
+    narrow_set_fields,
     visible_project_ids,
 )
 from pixlstash.utils.field_allowlist import (
@@ -155,7 +156,8 @@ class PictureSetResponse(BaseModel):
             "``custom`` (the owner has edited its members by hand) and "
             "``refused`` (why the listing refused its filter on the last "
             "refresh, so the set no longer changes; null otherwise). Null for "
-            "an ordinary set, and for a scoped caller."
+            "an ordinary set, for a scoped caller, and for a token that does not "
+            "share the generation data (``strip_metadata``)."
         ),
     )
     picture_count: Optional[int] = None
@@ -703,8 +705,11 @@ def create_router(server) -> APIRouter:
                             server.vault.library_uuid, int(s.id), s.smart.get("filter")
                         ),
                     }
-                narrow_project_fields(
-                    set_dict, project_ids_by_set.get(int(s.id), []), visible_projects
+                narrow_set_fields(
+                    request,
+                    set_dict,
+                    project_ids_by_set.get(int(s.id), []),
+                    visible_projects,
                 )
                 set_dict["picture_count"] = counts_by_set.get(int(s.id), 0)
                 set_dict["top_picture_ids"] = top_ids_by_set.get(int(s.id), [])
@@ -831,7 +836,8 @@ def create_router(server) -> APIRouter:
             if picture_set is None:
                 raise HTTPException(status_code=404, detail="Picture set not found")
             payload = safe_model_dict(picture_set)
-            narrow_project_fields(
+            narrow_set_fields(
+                request,
                 payload,
                 picture_set_project_ids(session, int(picture_set.id)),
                 visible_projects,
@@ -1622,7 +1628,7 @@ def create_router(server) -> APIRouter:
 
         if info:
             set_dict = picture_set.dict()
-            narrow_project_fields(set_dict, set_project_ids, visible_projects)
+            narrow_set_fields(request, set_dict, set_project_ids, visible_projects)
             set_dict["picture_count"] = len(picture_ids)
             return set_dict
 
@@ -1646,8 +1652,11 @@ def create_router(server) -> APIRouter:
             _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
-                "set": narrow_project_fields(
-                    safe_model_dict(picture_set), set_project_ids, visible_projects
+                "set": narrow_set_fields(
+                    request,
+                    safe_model_dict(picture_set),
+                    set_project_ids,
+                    visible_projects,
                 ),
             }
 
@@ -1679,8 +1688,11 @@ def create_router(server) -> APIRouter:
             _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
-                "set": narrow_project_fields(
-                    safe_model_dict(picture_set), set_project_ids, visible_projects
+                "set": narrow_set_fields(
+                    request,
+                    safe_model_dict(picture_set),
+                    set_project_ids,
+                    visible_projects,
                 ),
             }
 
@@ -1728,7 +1740,7 @@ def create_router(server) -> APIRouter:
         narrow_picture_project_ids(server, request, pictures)
         _narrow_stack_fields(server, request, pictures)
         set_payload = safe_model_dict(picture_set)
-        narrow_project_fields(set_payload, set_project_ids, visible_projects)
+        narrow_set_fields(request, set_payload, set_project_ids, visible_projects)
         return {"pictures": pictures, "set": set_payload}
 
     @router.patch(

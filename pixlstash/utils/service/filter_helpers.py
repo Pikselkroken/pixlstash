@@ -65,7 +65,7 @@ def combine_likeness_scores(scores: np.ndarray, combine: str) -> np.ndarray:
     return scores.mean(axis=0)
 
 
-def text_search_arguments(vault, query: str) -> dict:
+def text_search_arguments(vault, request, query: str) -> dict:
     """The ``Picture.semantic_search`` arguments that decide which pictures
     answer *query*: both query embeddings, the read-text weight and the match
     floors.
@@ -75,11 +75,27 @@ def text_search_arguments(vault, query: str) -> dict:
     run on the caller's thread; see ``Picture.semantic_search`` for why never
     in a database task.
 
+    A token that must not receive the picture's metadata, or is tied to one
+    object, searches without the text embedding. It is made from the prompt, the
+    models, the LoRAs and the names of the people on the picture as well as the
+    description: a match alone would confirm a guessed name. Tags, the picture
+    itself and the text read in it still answer.
+
     Raises:
         CpuQueryEncodersNotReadyError: The query encoders failed to load.
     """
+    query_embedding = None
+    if not (
+        request_requires_metadata_strip(request) or is_resource_scoped_request(request)
+    ):
+        query_embedding = vault.generate_text_embedding(query)
+        if query_embedding is None:
+            # Without the query: the search text has no business in the log.
+            logger.warning(
+                "Text search: the query got no text embedding; searching without it."
+            )
     return {
-        "query_embedding": vault.generate_text_embedding(query),
+        "query_embedding": query_embedding,
         "clip_query_embedding": vault.generate_clip_text_embedding(query),
         "text_match_weight": OCR_TEXT_MATCH_WEIGHT,
         "match_floors": SEARCH_MATCH_FLOORS,
@@ -613,6 +629,24 @@ def narrow_project_fields(
     return payload
 
 
+def narrow_set_fields(
+    request,
+    payload: dict,
+    project_ids: Iterable[int] | None,
+    visible: set[int] | None,
+) -> dict:
+    """:func:`narrow_project_fields` for a picture set's payload.
+
+    A token that must not receive the picture's metadata also loses a smart
+    set's rule, even when it reads the whole library: the rule can name the
+    model, the LoRA or the workflow its pictures were made with.
+    """
+    narrow_project_fields(payload, project_ids, visible)
+    if "smart" in payload and request_requires_metadata_strip(request):
+        payload["smart"] = None
+    return payload
+
+
 def picture_project_ids_map(
     session: Session, picture_ids: Iterable[int]
 ) -> dict[int, list[int]]:
@@ -751,12 +785,23 @@ def attach_picture_set_ids(server, request, payloads: Iterable[dict]) -> None:
         row["set_ids"] = sorted(membership.get(int(row["id"]), []))
 
 
-#: Picture columns read out of the file's generation data (#3143): what a share
-#: link that removes that data must not hand over as JSON either.
+#: Picture columns read out of the file's generation data, or made from it
+#: (#3143): what a share link that removes that data must not hand over as JSON
+#: either. The workflow keys say which pictures share a workflow and confirm a
+#: guessed model name; the text embedding is made from the prompt too, the prompt
+#: score compares it with the picture, and the metadata hash covers all of them.
 GENERATION_DATA_FIELDS = (
     "comfyui_positive_prompt",
     "comfyui_models",
     "comfyui_loras",
+    "workflow_topology_hash",
+    "workflow_structural_hash",
+    "workflow_instance_hash",
+    "run_workflow_id",
+    "run_workflow_version",
+    "text_embedding",
+    "prompt_match",
+    "metadata_hash",
 )
 
 #: Why such a link is refused one of those fields, or the picture's graph.
