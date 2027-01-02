@@ -18,6 +18,7 @@ from pixlstash.services.comfyui_recipe_service import (
     CONTROLNET_LOADER_DIGEST,
     PIXLSTASH_CONTROLNET_LOADER,
     PIXLSTASH_UPSCALE_MODEL_LOADER,
+    SEED_PASSTHROUGH_CLASSES,
     UPSCALE_MODEL_LOADER_DIGEST,
     model_filename_fields,
 )
@@ -81,10 +82,15 @@ CONDITIONING_COMBINE_CLASSES = frozenset({"ConditioningCombine"})
 _SEED_CLASSES = {
     "KSampler",
     "KSamplerAdvanced",
+    "SamplerCustom",
     "RandomNoise",
 }
+# Nodes that turn noise into a picture, whether the seed is on them or not.
+_SAMPLING_CLASSES = (_SEED_CLASSES - {"RandomNoise"}) | {"SamplerCustomAdvanced"}
+# Nodes a sampler's seed is wired in from: ComfyUI's, rgthree's, Easy-Use's.
+_SEED_NODE_CLASSES = SEED_PASSTHROUGH_CLASSES | {"Seed (rgthree)", "easy seed"}
 # Input field names that hold seed values
-_SEED_FIELDS = {"seed", "noise_seed"}
+_SEED_FIELDS = ("seed", "noise_seed", "model.seed")
 # The settings a recipe is read for. Named rather than "every scalar input",
 # because a node also carries its wiring and its pack's own extras, and a
 # settings block nobody can read is worse than a short one. Read from ANY node
@@ -152,6 +158,32 @@ PROMPT_REWRITE_INPUTS = {
     "TextGenerateV2": "prompt",
     "JsonExtractString": "json_string",
 }
+# ComfyUI's "If/Else Switch" and "Soft Switch": ``switch`` picks the side.
+_SWITCH_CLASSES = frozenset({"ComfySwitchNode", "ComfySoftSwitchNode"})
+# Nodes that put a text together from others.
+_TEXT_BUILD_CLASSES = frozenset({"StringConcatenate", "StringReplace", "StringFormat"})
+# Nodes that hand one text on, shown or tidied, and the input it comes in on.
+_TEXT_HANDED_ON = {
+    "PreviewAny": "source",
+    "StringTrim": "string",
+    "RegexReplace": "string",
+    "CaseConverter": "string",
+    "JsonExtractString": "json_string",
+}
+
+# The prompt of a node that turns words into a picture, or into a text, by
+# itself. Under ``model.`` ComfyUI puts what the chosen model takes.
+_OWN_PROMPT_FIELDS = ("prompt", "model.prompt")
+_SYSTEM_PROMPT_FIELDS = ("system_prompt", "model.system_prompt")
+# How the names of the paid nodes start that answer a prompt with a text.
+_HOSTED_LANGUAGE_MODELS = (
+    "ByteDanceSeedNode",
+    "ClaudeNode",
+    "GeminiNode",
+    "OpenAIChatNode",
+    "OpenRouterLLMNode",
+    "TencentHyNode",
+)
 
 # String values in widgets_values that are control tokens, not prompt text.
 _TEXT_CONTROL_VALUES = frozenset(
@@ -364,6 +396,33 @@ def _agreed_prompt(prompts: list[str | None]) -> str | None:
     return None
 
 
+def _seed_ui(node: dict) -> tuple[int, bool] | None:
+    """The seed a UI-format sampler holds, and whether it adds noise with it."""
+    adds_noise = _get_widget_value_ui(node, "add_noise")
+    seeds = [_get_widget_value_ui(node, field) for field in _SEED_FIELDS]
+    wv = node.get("widgets_values") or []
+    if node.get("type") in ("KSamplerAdvanced", "SamplerCustom") and len(wv) >= 2:
+        # Not all declared in inputs[]; layout: [add_noise, noise_seed, ...]
+        adds_noise = wv[0] if adds_noise is None else adds_noise
+        seeds.append(wv[1])
+    for seed in seeds:
+        if isinstance(seed, int) and not isinstance(seed, bool):
+            return seed, adds_noise not in ("disable", False)
+    return None
+
+
+def _picture_seed_ui(seeds: list[tuple[int, bool] | None]) -> int | None:
+    """The seed a picture was made with, of what its samplers hold.
+
+    The first sampler that adds noise: a model in two halves (Wan 2.2) runs two
+    samplers, and the second one goes on from the first one's latent with a
+    seed that stands at 0. Without one that adds noise, the first there is.
+    """
+    held = [found for found in seeds if found is not None]
+    adding = [found for found in held if found[1]]
+    return next((seed for seed, _ in adding or held), None)
+
+
 def _extract_generation_info_ui(workflow: dict) -> dict:
     """Extract models, LoRAs, and positive prompt from a UI-format workflow.
 
@@ -374,7 +433,8 @@ def _extract_generation_info_ui(workflow: dict) -> dict:
     models: list[str] = []
     loras: list[str] = []
     positive_prompt: str | None = None
-    seed: int | None = None
+    seeds: list[tuple[int, bool] | None] = []
+    decoder_seeds: list[tuple[int, bool] | None] = []
 
     for graph in _iter_ui_graphs(workflow):
         node_map, link_map = _build_ui_maps(graph)
@@ -422,32 +482,12 @@ def _extract_generation_info_ui(workflow: dict) -> dict:
                                     upstream_id, node_map, link_map
                                 )
                             break
-                if seed is None and node_type in _SEED_CLASSES:
-                    for field in _SEED_FIELDS:
-                        val = _get_widget_value_ui(node, field)
-                        if isinstance(val, int):
-                            seed = val
-                            break
-                    if seed is None and node_type == "KSamplerAdvanced":
-                        # noise_seed not declared in inputs[]; layout: [add_noise, noise_seed, ...]
-                        wv = node.get("widgets_values") or []
-                        if (
-                            len(wv) >= 2
-                            and wv[0] == "enable"
-                            and isinstance(wv[1], int)
-                        ):
-                            seed = wv[1]
 
-            elif node_type in _SEED_CLASSES and seed is None:
-                for field in _SEED_FIELDS:
-                    val = _get_widget_value_ui(node, field)
-                    if isinstance(val, int):
-                        seed = val
-                        break
-                if seed is None and node_type == "KSamplerAdvanced":
-                    wv = node.get("widgets_values") or []
-                    if len(wv) >= 2 and wv[0] == "enable" and isinstance(wv[1], int):
-                        seed = wv[1]
+            if node_type in _SEED_CLASSES:
+                # Nodes are not in the order they run in here, and a decoder has
+                # a SamplerCustom of its own behind the picture's KSampler.
+                late = node_type == "SamplerCustom"
+                (decoder_seeds if late else seeds).append(_seed_ui(node))
 
     # Fallback: if no prompt was found via the conditioning chain (e.g. the text
     # lives in a top-level PrimitiveStringMultiline wired into a subgraph), scan
@@ -472,7 +512,7 @@ def _extract_generation_info_ui(workflow: dict) -> dict:
         "models": models,
         "loras": loras,
         "positive_prompt": positive_prompt,
-        "seed": seed,
+        "seed": _picture_seed_ui(seeds + decoder_seeds),
     }
 
 
@@ -493,6 +533,10 @@ def _resolve_text_api(value: Any, workflow: dict, depth: int = 0) -> str | None:
     :func:`_extract_text_from_node_ui` reads the same node: what it builds from
     that is not in the graph, and its own text is the prompt as far as the
     file says.
+
+    Behind a prompt enhancer the answer is the words it rewrites, and ``None``
+    where its input is put together from those and its instructions: no rule
+    tells the two apart there, and instructions are not the prompt.
     """
     if depth > _MAX_FOLLOW_DEPTH:
         return None
@@ -503,6 +547,44 @@ def _resolve_text_api(value: Any, workflow: dict, depth: int = 0) -> str | None:
         if not isinstance(ref_node, dict):
             return None
         inputs = ref_node.get("inputs") or {}
+        class_type = ref_node.get("class_type")
+        if class_type == "PreviewAny":
+            return _resolve_text_api(inputs.get("source"), workflow, depth + 1)
+        if class_type in _SWITCH_CLASSES:
+            return _switched_text(inputs, workflow, depth + 1)
+        if class_type == "StringConcatenate":
+            # What a language model adds to a text is not in the file.
+            halves = [
+                None
+                if _is_model_text(half, workflow)
+                else _resolve_text_api(half, workflow, depth + 1)
+                for half in (inputs.get("string_a"), inputs.get("string_b"))
+            ]
+            if None in halves:
+                return halves[0] if halves[1] is None else halves[1]
+            delimiter = inputs.get("delimiter")
+            return (delimiter if isinstance(delimiter, str) else "").join(halves)
+        if class_type == "StringReplace":
+            text, find, new = (
+                _resolve_text_api(inputs.get(name), workflow, depth + 1)
+                for name in ("string", "find", "replace")
+            )
+            return text if None in (text, find, new) else text.replace(find, new)
+        words = _behind_enhancer(workflow, value)
+        if words is not None:
+            text = (workflow[words[0]].get("inputs") or {}).get(words[1])
+            if _text_source(text, workflow).get("class_type") in _TEXT_BUILD_CLASSES:
+                return None
+            return _resolve_text_api(text, workflow, depth + 1) or None
+        if class_type == "RegexExtract":
+            # What it cuts out is the prompt, not the text it cuts from.
+            return None
+        if class_type.startswith(_HOSTED_LANGUAGE_MODELS):
+            # Its prompt is the words only when the instructions are in the
+            # field for them. Otherwise it can hold both.
+            if any(inputs.get(name) for name in _SYSTEM_PROMPT_FIELDS):
+                return _resolve_text_api(_own_prompt(inputs), workflow, depth + 1)
+            return None
         for key in ("value", "text", "string"):
             v = inputs.get(key)
             if v is not None:
@@ -527,6 +609,154 @@ def _resolve_text_api(value: Any, workflow: dict, depth: int = 0) -> str | None:
     return None
 
 
+def _readers(workflow: dict) -> dict[str, list[str]]:
+    """By node id, the nodes of an API-format graph that read its output."""
+    readers: dict[str, list[str]] = {}
+    for node_id, node in workflow.items():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        for value in inputs.values() if isinstance(inputs, dict) else ():
+            if _is_api_ref(value):
+                readers.setdefault(str(value[0]), []).append(str(node_id))
+    return readers
+
+
+def _second_pass_ids(workflow: dict) -> set[str]:
+    """The nodes that only run on what a sampler made, and the noise for those.
+
+    The second half of a model in two (Wan 2.2), an upscale pass (LTX-2) and a
+    decoder that samples hold a seed the picture was not made with, and stand
+    anywhere in the graph.
+    """
+    readers = _readers(workflow)
+    samplers = {
+        str(node_id)
+        for node_id, node in workflow.items()
+        if isinstance(node, dict) and node.get("class_type") in _SAMPLING_CLASSES
+    }
+    behind: set[str] = set()
+    waiting = [reader for node_id in samplers for reader in readers.get(node_id, [])]
+    while waiting:
+        node_id = waiting.pop()
+        if node_id not in behind:
+            behind.add(node_id)
+            waiting.extend(readers.get(node_id, []))
+    return behind | {
+        source
+        for source, used_by in readers.items()
+        if behind.issuperset(used_by) and source not in samplers
+    }
+
+
+def _seed_api(inputs: dict, workflow: dict) -> int | None:
+    """The seed of an API-format sampler: its own, or what a seed node hands it."""
+    for field in _SEED_FIELDS:
+        seed = inputs.get(field)
+        if _is_api_ref(seed):
+            node = workflow.get(str(seed[0]))
+            if not isinstance(node, dict):
+                continue
+            if node.get("class_type") not in _SEED_NODE_CLASSES:
+                continue
+            held = node.get("inputs") or {}
+            seed = held.get("seed", held.get("value"))
+        if isinstance(seed, int) and not isinstance(seed, bool):
+            return seed
+    return None
+
+
+def _text_source_id(value: Any, workflow: dict) -> str | None:
+    """The node a text comes from, before any that hand it on."""
+    for _ in range(_MAX_FOLLOW_DEPTH):
+        node = workflow.get(str(value[0])) if _is_api_ref(value) else None
+        if not isinstance(node, dict):
+            break
+        if node.get("class_type") not in _TEXT_HANDED_ON:
+            return str(value[0])
+        value = (node.get("inputs") or {}).get(_TEXT_HANDED_ON[node["class_type"]])
+    return None
+
+
+def _text_source(value: Any, workflow: dict) -> dict:
+    """The node :func:`_text_source_id` names. ``{}`` if none."""
+    return workflow.get(_text_source_id(value, workflow)) or {}
+
+
+def _is_model_text(value: Any, workflow: dict, depth: int = 0) -> bool:
+    """Whether a language model writes the text *value*, whatever a switch picks."""
+    node = _text_source(value, workflow)
+    if node.get("class_type") in _SWITCH_CLASSES and depth < _MAX_FOLLOW_DEPTH:
+        inputs = node.get("inputs") or {}
+        return all(
+            _is_model_text(inputs.get(side), workflow, depth + 1)
+            for side in ("on_true", "on_false")
+        )
+    return _is_language_model(node)
+
+
+def _switch_is_on(inputs: dict, workflow: dict) -> bool | None:
+    """A switch's own boolean or the one wired in; ``None`` if not in the graph."""
+    switch = inputs.get("switch")
+    if _is_api_ref(switch):
+        node = workflow.get(str(switch[0]))
+        if isinstance(node, dict) and node.get("class_type") == "PrimitiveBoolean":
+            switch = (node.get("inputs") or {}).get("value")
+    return switch if isinstance(switch, bool) else None
+
+
+def _switched_text(inputs: dict, workflow: dict, depth: int) -> str | None:
+    """The text a switch with *inputs* hands on.
+
+    ComfyUI's templates switch a prompt enhancer on with one: the one side is
+    the owner's words, the other what a language model makes of them. The words
+    are the prompt on both sides, as :func:`rewritten_prompt_input` has it, so
+    a picked side that is made from the other side's text answers with that
+    text. A side that only puts texts together is read as it is, with what it
+    adds or replaces. A switch whose boolean is not in the graph answers where
+    both sides agree.
+    """
+
+    def side(on: bool) -> str | None:
+        picked, other = inputs.get("on_true"), inputs.get("on_false")
+        if not on:
+            picked, other = other, picked
+        joined = _SWITCH_CLASSES | _TEXT_BUILD_CLASSES
+        source = _text_source(picked, workflow)
+        if source and source.get("class_type") not in joined:
+            words = _resolve_text_api(other, workflow, depth)
+            if words and _is_made_from(words, picked, workflow):
+                return words
+        return _resolve_text_api(picked, workflow, depth)
+
+    switch = _switch_is_on(inputs, workflow)
+    if switch is not None:
+        return side(switch)
+    text = side(True)
+    return text if text == side(False) else None
+
+
+def upstream_nodes(value: Any, workflow: dict) -> set[str]:
+    """The ids of every node behind the link *value*, its own included."""
+    waiting, seen = [value], set()
+    while waiting:
+        value = waiting.pop()
+        if not _is_api_ref(value) or str(value[0]) in seen:
+            continue
+        node = workflow.get(str(value[0]))
+        if not isinstance(node, dict):
+            continue
+        seen.add(str(value[0]))
+        waiting.extend((node.get("inputs") or {}).values())
+    return seen
+
+
+def _is_made_from(text: str, value: list, workflow: dict) -> bool:
+    """Whether a node upstream of the link *value* holds *text* as its own."""
+    return any(
+        text in (workflow[node_id].get("inputs") or {}).values()
+        for node_id in upstream_nodes(value, workflow)
+    )
+
+
 def rewritten_prompt_input(workflow: dict, node_id: str, field: str) -> tuple[str, str]:
     """Where the words a prompt enhancer rewrote into *node_id*'s *field* are.
 
@@ -534,11 +764,21 @@ def rewritten_prompt_input(workflow: dict, node_id: str, field: str) -> tuple[st
     ``TextGenerate`` call, and a ``StringReplace`` that puts the words into its
     instructions (``replace``, when ``find`` is in a literal ``string``). Those
     words are the prompt: what reaches the encoder is the model's rewrite.
-    ``(node_id, field)`` itself unless the walk passes a ``TextGenerate``.
+    An enhancer that a switch turned on has them on the switch's other side.
+    ``(node_id, field)`` itself when no enhancer is on the way.
     """
-    at, rewritten = (str(node_id), field), False
+    value = ((workflow.get(str(node_id)) or {}).get("inputs") or {}).get(field)
+    return (
+        _behind_enhancer(workflow, value)
+        or _switched_enhancer(workflow, value)
+        or (str(node_id), field)
+    )
+
+
+def _behind_enhancer(workflow: dict, value: Any) -> tuple[str, str] | None:
+    """:func:`rewritten_prompt_input` from the link *value*; ``None`` if none."""
+    at, rewritten = None, False
     for _ in range(_MAX_FOLLOW_DEPTH):
-        value = ((workflow.get(at[0]) or {}).get("inputs") or {}).get(at[1])
         if not _is_api_ref(value):
             break
         source = workflow.get(str(value[0])) or {}
@@ -558,7 +798,39 @@ def rewritten_prompt_input(workflow: dict, node_id: str, field: str) -> tuple[st
             at = (str(value[0]), "replace")
         else:
             break
-    return at if rewritten else (str(node_id), field)
+        value = inputs.get(at[1])
+    return at if rewritten else None
+
+
+def _switched_enhancer(workflow: dict, value: Any) -> tuple[str, str] | None:
+    """The input of a switch with the words that its picked side rewrites.
+
+    Both sides start at the same node: the one hands the owner's words on, the
+    other rewrites them. Which node does the rewriting does not matter. A side
+    that only puts texts together is not one (:func:`_switched_text`), and
+    ``None`` is also the answer when the switch's boolean is not in the graph.
+    """
+    switch_id = _text_source_id(value, workflow)
+    switch = workflow.get(switch_id) or {}
+    inputs = switch.get("inputs") or {}
+    on = _switch_is_on(inputs, workflow)
+    if switch.get("class_type") not in _SWITCH_CLASSES or on is None:
+        return None
+    picked, other = ("on_true", "on_false") if on else ("on_false", "on_true")
+    rewriter = _text_source_id(inputs.get(picked), workflow)
+    words = _text_source_id(inputs.get(other), workflow)
+    if (
+        rewriter in (None, words)
+        or workflow[rewriter].get("class_type") in _SWITCH_CLASSES | _TEXT_BUILD_CLASSES
+        or words not in upstream_nodes(inputs[picked], workflow)
+    ):
+        return None
+    return switch_id, other
+
+
+def _is_picture_input(name: Any) -> bool:
+    """An image or video input by name."""
+    return _is_image_input(name) or str(name).split(".")[0] in ("video", "frames")
 
 
 def _is_image_input(name: Any) -> bool:
@@ -719,9 +991,7 @@ def _follow_prompt_api(
         name = next((name for name in fields if name in inputs), None)
         if name is None:
             return None
-        at, name = rewritten_prompt_input(workflow, str(node_id), name)
-        text = (workflow[at].get("inputs") or {}).get(name)
-        return _resolve_text_api(text, workflow, depth + 1)
+        return _resolve_text_api(inputs.get(name), workflow, depth + 1)
 
     # Follow conditioning passthrough nodes upstream, **the caller's side
     # first**: a node carrying both a generic `conditioning` and a named
@@ -735,6 +1005,79 @@ def _follow_prompt_api(
             if result is not None:
                 return result
     return None
+
+
+def _own_prompt(inputs: dict) -> Any:
+    """What a node holds as its own prompt: a text, a link, or ``None``."""
+    return next(
+        (inputs[name] for name in _OWN_PROMPT_FIELDS if inputs.get(name) is not None),
+        None,
+    )
+
+
+def _is_language_model(node: dict) -> bool:
+    """Whether *node* answers a prompt with a text, on this machine or hosted."""
+    return str(node.get("class_type")).startswith(
+        ("TextGenerate", *_HOSTED_LANGUAGE_MODELS)
+    )
+
+
+def _gives_no_picture(node: dict) -> bool:
+    """Whether *node* reads a picture and answers only with a text or a size."""
+    return node.get("class_type") == "GetImageSize" or _is_language_model(node)
+
+
+def _picture_makers(workflow: dict) -> list[dict]:
+    """The inputs of the nodes that made the saved picture from their own prompt.
+
+    A paid node needs no encoder and no sampler: words go in and a picture
+    comes out. The walk goes back from the nodes that save a picture and stops
+    at the first such node on each way, because what lies behind it only made
+    its reference pictures. It follows no link that carries conditioning, and
+    it passes by a node that answers with a text or a size.
+    """
+    readers = _readers(workflow)
+    pictures = {
+        str(node_id): str(node.get("class_type"))
+        for node_id, node in workflow.items()
+        if isinstance(node, dict)
+        and not _gives_no_picture(node)
+        and any(
+            _is_picture_input(name) and _is_api_ref(value)
+            for name, value in (node.get("inputs") or {}).items()
+        )
+    }
+    shown = {
+        node_id
+        for node_id, class_type in pictures.items()
+        if class_type.startswith(("Preview", "ImageCompare"))
+    }
+    # A save node may hand its picture on. Any other node that does so saves
+    # nothing, also when a preview is all that reads it.
+    saved = [
+        node_id
+        for node_id, class_type in pictures.items()
+        if "Save" in class_type or not (node_id in shown or readers.get(node_id))
+    ]
+    # What is only looked at counts when the graph saves nothing.
+    waiting = saved or list(shown)
+    found, seen = [], set()
+    while waiting:
+        node_id = str(waiting.pop())
+        node = workflow.get(node_id)
+        if node_id in seen or not isinstance(node, dict) or _gives_no_picture(node):
+            continue
+        seen.add(node_id)
+        inputs = node.get("inputs") or {}
+        if _own_prompt(inputs) is not None:
+            found.append(inputs)
+            continue
+        waiting.extend(
+            value[0]
+            for name, value in inputs.items()
+            if _is_api_ref(value) and not _is_conditioning_input(name)
+        )
+    return found
 
 
 def _dead_loader_ids(workflow: dict) -> set[str]:
@@ -785,8 +1128,11 @@ def _extract_generation_info_api(workflow: dict) -> dict:
     models: list[str] = []
     loras: list[str] = []
     positive_prompt: str | None = None
-    seed: int | None = None
+    seeds: list[int] = []
+    second_pass_seeds: list[int] = []
+    second_pass = _second_pass_ids(workflow)
     dead = _dead_loader_ids(workflow)
+    guided = False
 
     for node_id, node in workflow.items():
         if not isinstance(node, dict):
@@ -812,6 +1158,7 @@ def _extract_generation_info_api(workflow: dict) -> dict:
                 loras.append(name)
 
         elif _guider_prompt_inputs(class_type):
+            guided = True
             if positive_prompt is None:
                 ref = next(
                     (
@@ -823,26 +1170,28 @@ def _extract_generation_info_api(workflow: dict) -> dict:
                 )
                 if _is_api_ref(ref):
                     positive_prompt = _follow_prompt_api(str(ref[0]), workflow)
-            if seed is None and class_type in _SEED_CLASSES:
-                for field in _SEED_FIELDS:
-                    val = inputs.get(field)
-                    if isinstance(val, int):
-                        seed = val
-                        break
 
-        elif class_type in _SEED_CLASSES and seed is None:
-            for field in _SEED_FIELDS:
-                val = inputs.get(field)
-                if isinstance(val, int):
-                    seed = val
-                    break
+        if class_type in _SEED_CLASSES:
+            seed = _seed_api(inputs, workflow)
+            if seed is not None:
+                late = str(node_id) in second_pass
+                (second_pass_seeds if late else seeds).append(seed)
+
+    if not guided:
+        made_by = _picture_makers(workflow)
+        positive_prompt = _agreed_prompt(
+            [_resolve_text_api(_own_prompt(inputs), workflow) for inputs in made_by]
+        )
+        made_with = {_seed_api(inputs, workflow) for inputs in made_by}
+        if len(made_with) == 1:
+            seeds.extend(made_with - {None})
 
     positive_prompt, prompt_assist = split_prompt_assist(positive_prompt, workflow)
     return {
         "models": models,
         "loras": loras,
         "positive_prompt": positive_prompt,
-        "seed": seed,
+        "seed": next(iter(seeds + second_pass_seeds), None),
         "prompt_assist": prompt_assist,
     }
 

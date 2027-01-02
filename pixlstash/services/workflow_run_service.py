@@ -88,6 +88,7 @@ from pixlstash.utils.comfyui_utilities import (
     NEGATIVE_FIELDS,
     PROMPT_ASSIST_META,
     PROMPT_FIELDS,
+    _resolve_text_api,
     blank_picture_inputs,
     collect_seed_inputs,
     iter_model_fields_api,
@@ -96,6 +97,7 @@ from pixlstash.utils.comfyui_utilities import (
     prompt_assist_tail,
     rewritten_prompt_input,
     split_prompt_assist,
+    upstream_nodes,
 )
 from pixlstash.pixl_logging import get_logger
 
@@ -242,12 +244,14 @@ def _literal_prompt_target(
     The encoder's own *field*, or the text field of the one unshared,
     unoverridden :data:`TEXT_NODE_CLASSES` node wired into it, or the input a
     shipped graph names in :data:`PROMPT_INPUT_KEY` on the node wired into it.
-    Behind a prompt enhancer, the words it rewrites (:func:`rewritten_prompt_input`): writing
-    the encoder's field would cut the enhancer out of the run.
+    Behind a prompt enhancer, the words it rewrites
+    (:func:`rewritten_prompt_input`): writing the encoder's field would cut the
+    enhancer out of the run.
 
     *shared* reads the words wherever they are: a text node several encoders
     read is still where their prompt lives. Only a writer needs it unshared.
     """
+    own = (str(node_id), field)
     if field is not None:
         node_id, field = rewritten_prompt_input(graph, node_id, field)
     inputs = (graph.get(node_id) or {}).get("inputs") or {}
@@ -257,17 +261,11 @@ def _literal_prompt_target(
     if is_link(text) and text[1] == 0:
         source = graph.get(str(text[0]))
         field = TEXT_NODE_CLASSES.get((source or {}).get("class_type"))
-        readers = sum(
-            1
-            for other in graph.values()
-            if isinstance(other, dict) and isinstance(other.get("inputs"), dict)
-            for link in other["inputs"].values()
-            if is_link(link) and str(link[0]) == str(text[0])
-        )
+        unshared = _feeds_only(graph, str(text[0]), own)
         source_inputs = (source or {}).get("inputs") or {}
         if (
             field
-            and (readers == 1 or shared)
+            and (unshared or shared)
             and isinstance(source_inputs.get(field), str)
             and not overriding_text_inputs(source["class_type"], source_inputs)
         ):
@@ -279,7 +277,7 @@ def _literal_prompt_target(
         if (
             isinstance(declared, dict)
             and str(declared.get("node")) == str(text[0])
-            and (readers == 1 or shared)
+            and (unshared or shared)
             and isinstance(source_inputs.get(declared.get("input")), str)
         ):
             return str(text[0]), declared["input"]
@@ -291,6 +289,7 @@ def prompt_text_target(
     node_id: str,
     prompt: Optional[str],
     fields: tuple[str, ...] = PROMPT_FIELDS,
+    enhance: Optional[bool] = None,
 ) -> Optional[tuple[str, str]]:
     """Where a detected prompt node's text literally lives, as ``(node, field)``.
 
@@ -309,8 +308,10 @@ def prompt_text_target(
     Except when *prompt* is a string a recipe reads from the wired node: the
     picture's recipe echoed back by an untouched Run popup (a builder's recipe
     prompt is read from its widgets), and cutting the wire would generate from
-    the builder's template instead of what it builds. ``None`` also when the
-    encoder has no string or linked text field.
+    the builder's template instead of what it builds, or from the words without
+    the prompt enhancer that a switch turned on. With *enhance* ``False`` the
+    literal replaces that enhancer. ``None`` also when the encoder has no
+    string or linked text field.
     """
     inputs = (graph.get(node_id) or {}).get("inputs")
     if not isinstance(inputs, dict):
@@ -334,6 +335,8 @@ def prompt_text_target(
         if isinstance(source_inputs.get(key), str) and source_inputs[key].strip()
     }
     recipe_texts.add(max(strings, key=len, default=""))
+    if enhance is not False:
+        recipe_texts.add((_resolve_text_api(text, graph) or "").strip())
     recipe_texts.discard("")
     if prompt and prompt.strip() in recipe_texts:
         logger.info(
@@ -374,7 +377,7 @@ def apply_prompts(
     any enhancer cut, because the cut moves the literal onto the encoder.
     Writing a literal drops the stamp a source graph carried there.
 
-    With *enhance* ``False`` each prompt a ``TextGenerate`` rewrites
+    With *enhance* ``False`` each prompt an enhancer rewrites
     (:func:`rewritten_prompt_input`) goes to its encoder as written, and the
     enhancer is cut out of the graph (:func:`_cut_prompt_enhancer`). ``None``
     cuts it too where the assist was written, since the enhancer would
@@ -421,7 +424,7 @@ def apply_prompts(
         "lightning_on": False,
     }
     tail = prompt_assist_tail(assist) if prompt and prompt.strip() else None
-    enhanced: list[tuple[str, str, str]] = []
+    enhanced: list[tuple[str, str, str, str]] = []
     written: list[tuple[str, str]] = []
     try:
         detected = detect_workflow_io(graph)
@@ -432,22 +435,20 @@ def apply_prompts(
         ("positive", f"{prompt}{tail}" if tail else prompt),
         ("negative", negative),
     )
+    # Where each encoder's text goes, decided before anything is written: an
+    # encoder that cuts its link to a text node another encoder still reads,
+    # for the same prompt or the other one, must not change that decision.
+    targets = {
+        (side, node_id): prompt_text_target(
+            graph, node_id, text, _side_fields(detected, side, node_id), enhance
+        )
+        for side, text in sides
+        if text is not None
+        for node_id in getattr(detected, f"{side}_prompts")
+    }
     for side, text in sides:
         node_ids = getattr(detected, f"{side}_prompts")
         held = set()
-        # Where each encoder's text goes, decided before any of this side is
-        # written: an encoder that cuts its link to a text node another encoder
-        # of the same prompt still reads must not change that decision for it.
-        targets = (
-            {
-                node_id: prompt_text_target(
-                    graph, node_id, text, _side_fields(detected, side, node_id)
-                )
-                for node_id in node_ids
-            }
-            if text is not None
-            else {}
-        )
         for node_id in node_ids:
             fields = _side_fields(detected, side, node_id)
             inputs = (graph.get(node_id) or {}).get("inputs") or {}
@@ -456,7 +457,7 @@ def apply_prompts(
                 continue
             report[f"{side}_settable"] = True
             if rewritten_prompt_input(graph, node_id, name) != (str(node_id), name):
-                enhanced.append((side, str(node_id), name))
+                enhanced.append((side, str(node_id), name, str(inputs[name][0])))
             # Read the words wherever they are: encoders sharing one text node
             # carry one prompt, and that node is where it is held.
             literal = _literal_prompt_target(graph, node_id, name, shared=True)
@@ -473,7 +474,7 @@ def apply_prompts(
             held.add(words)
             if text is None:
                 continue
-            target = targets[node_id]
+            target = targets[side, node_id]
             if target is not None:
                 graph[target[0]]["inputs"][target[1]] = text
                 if side == "positive":
@@ -509,8 +510,12 @@ def apply_prompts(
     # The owner's switch cuts every enhancer; the assist cuts only the ones that
     # would rewrite the words it added to, on the positive side.
     kept = False
-    for side, node_id, name in enhanced:
-        if enhance is False or (
+    for side, node_id, name, head in enhanced:
+        if not is_link(graph[node_id]["inputs"][name]):
+            # The words it rewrites are shared with another prompt, so the new
+            # ones went to the encoder itself and nothing enhances them.
+            _drop_enhancer(graph, head)
+        elif enhance is False or (
             enhance is None and report["assist_applied"] and side == "positive"
         ):
             _cut_prompt_enhancer(graph, node_id, name)
@@ -587,6 +592,41 @@ def _cut_blank_picture(graph: dict, links: list[tuple[str, str]]) -> None:
     )
 
 
+def _feeds_only(graph: dict, words: str, own: tuple[str, Optional[str]]) -> bool:
+    """Whether the text of node *words* ends up in the input *own* and no other.
+
+    A switch and the enhancer it turns on both read the words, and that does not
+    make them shared: what counts is who reads them or anything made from them.
+    """
+    inputs = (graph.get(own[0]) or {}).get("inputs") or {}
+    made = {
+        key
+        for key in upstream_nodes(inputs.get(own[1]), graph)
+        if words in upstream_nodes([key, 0], graph)
+    }
+    return not any(
+        is_link(link) and str(link[0]) in made and (str(key), name) != own
+        for key, node in graph.items()
+        if key not in made and isinstance(node, dict) and not _only_shows(graph, key)
+        for name, link in (node.get("inputs") or {}).items()
+    )
+
+
+def _only_shows(graph: dict, node_id: str) -> bool:
+    """Whether *node_id* is a ``PreviewAny`` at the end of the graph."""
+    return graph[node_id].get("class_type") == "PreviewAny" and not any(
+        _reads(node, node_id) for node in graph.values()
+    )
+
+
+def _reads(node: object, node_id: str) -> bool:
+    """Whether *node* has an input wired to *node_id*."""
+    return isinstance(node, dict) and any(
+        is_link(value) and str(value[0]) == node_id
+        for value in (node.get("inputs") or {}).values()
+    )
+
+
 def _drop_unread(graph: dict, node_id: str) -> None:
     """Drop *node_id* if no node reads it, then whatever only it read."""
     pending = [node_id]
@@ -594,10 +634,7 @@ def _drop_unread(graph: dict, node_id: str) -> None:
         current = pending.pop()
         node = graph.get(current)
         if not isinstance(node, dict) or any(
-            is_link(value) and str(value[0]) == current
-            for other in graph.values()
-            if isinstance(other, dict)
-            for value in (other.get("inputs") or {}).values()
+            _reads(other, current) for other in graph.values()
         ):
             continue
         del graph[current]
@@ -606,6 +643,19 @@ def _drop_unread(graph: dict, node_id: str) -> None:
             for value in (node.get("inputs") or {}).values()
             if is_link(value)
         )
+
+
+def _drop_enhancer(graph: dict, head: str) -> None:
+    """Drop the enhancer that ended in node *head*, unless something reads it.
+
+    A ``PreviewAny`` at the end of the graph is no such reader: it would have the
+    language model loaded and run with no use for the result.
+    """
+    readers = [key for key, node in graph.items() if _reads(node, head)]
+    if all(_only_shows(graph, key) for key in readers):
+        for key in readers:
+            del graph[key]
+    _drop_unread(graph, head)
 
 
 def set_expression(graph: dict, expression: str) -> bool:
@@ -651,9 +701,7 @@ def _cut_prompt_enhancer(graph: dict, node_id: str, field: str) -> None:
         return
     head = str(graph[node_id]["inputs"][field][0])
     graph[node_id]["inputs"][field] = deepcopy(words)
-    # ponytail: a node still reading the enhancer (a PreviewAny showing its
-    # rewrite) keeps it alive and loaded; drop such readers if a graph has one.
-    _drop_unread(graph, head)
+    _drop_enhancer(graph, head)
     (logger.info if head not in graph else logger.warning)(
         "Prompt enhancer cut for this run: encoder %s's %s reads the words "
         "from node %s's %s directly; %s.",

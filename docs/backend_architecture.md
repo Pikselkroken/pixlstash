@@ -12576,7 +12576,9 @@ repair is a registry entry plus its `RunGroup` field. Three ship:
   false` cuts it instead (`apply_prompts(..., enhance=False)`): the encoder's
   input takes whatever the rewrite read (the typed words, or the link that
   fed them), and every node only the enhancer read is deleted, its CLIP
-  loader included, so neither the judge nor ComfyUI sees it. The recipe then
+  loader included, so neither the judge nor ComfyUI sees it. A `PreviewAny`
+  at the end of the graph that only shows the rewrite goes too: it would have
+  the language model run for nothing. The recipe then
   reads the prompt off the encoder, the same words. A run's prompt assist
   (§25.31) is written by the same call (`apply_prompts(..., assist=)`), and a
   `null` `enhance_prompt` with it applied cuts the enhancer too. `Text Multiline` drops its `#` comment lines as the node
@@ -12586,6 +12588,25 @@ repair is a registry entry plus its `RunGroup` field. Three ship:
   It runs before the seed repair, whose rollback restores the graph it was
   handed. Entries carry `replacement: "text"`, which the Run popup reads to
   word its notice.
+- **Reading a picture's prompt and seed past what ComfyUI's templates wire in.**
+  The recipe reader (`comfyui_utilities._resolve_text_api`) follows a text
+  through `PreviewAny`, an "If/Else Switch", `StringConcatenate` and
+  `StringReplace`. A switch that turns a prompt enhancer on answers with the
+  words on its other side, and those are the words a run writes a typed prompt
+  into, so the enhancer rewrites it (`_switched_enhancer`). Where the same words
+  feed another prompt too, such as the negative one, the typed prompt goes to
+  the encoder itself and the enhancer is dropped from the run. What a language model writes or a
+  `RegexExtract` cuts out is not in the file: joined to a readable half, that
+  half is the prompt. The seed is the one of the sampler the picture starts at:
+  a sampler that runs on another one's output (Wan 2.2's second half, LTX-2's
+  upscale pass) is asked last, wherever it stands in the graph. A seed node
+  (core's, rgthree's, Easy-Use's) wired into the sampler is read too.
+- **Reading the prompt and seed of a paid node.** A graph with no sampler has
+  its prompt on the node that makes the picture, as `prompt` or `model.prompt`.
+  `comfyui_utilities._picture_makers` walks back from the nodes that save a
+  picture to the first such node on each way. Where several are found and do
+  not agree, no prompt and no seed is shown. A paid language model's prompt
+  counts as the words only when its instructions are in `system_prompt`.
 - **An allow-list, not a general rewriter.** A replacement that is *nearly*
   right silently changes what the picture looks like, which is worse than the
   refusal. The candidates the issue names for later (custom primitive nodes,

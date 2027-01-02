@@ -945,6 +945,192 @@ def test_the_prompt_assist_stamp_round_trips_and_the_recipe_reads_the_words():
     assert PROMPT_ASSIST_META not in replay["6"].get("_meta", {})
 
 
+def _enhanced_graph(on=True, **changed) -> dict:
+    """ComfyUI's templates: a switch picks the words or what a model makes of them.
+
+    *changed* replaces nodes, named ``rewriter``, ``switch`` and ``encoder``,
+    and ``more`` adds some.
+    """
+    graph = _t2i_graph()
+    graph["9"] = _node("PrimitiveStringMultiline", value="a cat")
+    graph["10"] = changed.get("rewriter") or _node(
+        "TextGenerateV2", clip=["11", 0], prompt=["9", 0]
+    )
+    graph["11"] = _node("CLIPLoader", clip_name="qwen.safetensors", type="qwen")
+    graph["12"] = changed.get("switch") or _node(
+        "ComfySwitchNode", switch=on, on_false=["9", 0], on_true=["10", 0]
+    )
+    graph["13"] = _node("PreviewAny", source=["12", 0])
+    graph["2"]["inputs"]["text"] = changed.get("encoder") or ["13", 0]
+    graph.update(changed.get("more", {}))
+    return graph
+
+
+_ENHANCER = {"10", "11", "12", "13"}
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {},
+        {
+            "switch": _node(
+                "ComfySoftSwitchNode", switch=True, on_false=["9", 0], on_true=["10", 0]
+            )
+        },
+        {
+            "switch": _node(
+                "ComfySwitchNode",
+                switch=["14", 0],
+                on_false=["10", 0],
+                on_true=["9", 0],
+            )
+        },
+        {"rewriter": _node("TextGenerateV2", clip=["11", 0], prompt=["15", 0])},
+        {"rewriter": _node("SomeMagicPrompt", clip=["11", 0], text=["9", 0])},
+        # Its model also encodes the prompts, which does not share the words.
+        {"rewriter": _node("TextGenerateV2", clip=["1", 1], prompt=["9", 0])},
+    ],
+    ids=[
+        "switch",
+        "soft-switch",
+        "wired-boolean",
+        "instructions",
+        "another-rewriter",
+        "same-encoder",
+    ],
+)
+def test_a_typed_prompt_goes_to_the_enhancer_that_a_switch_turned_on(changed):
+    graph = _enhanced_graph(**changed)
+    graph["14"] = _node("PrimitiveBoolean", value=False)
+    if graph["10"]["inputs"].get("prompt") == ["15", 0]:
+        graph["15"] = _node(
+            "StringReplace",
+            string='{"prompt": "{prompt}", "width": "{width}"}',
+            find="{prompt}",
+            replace=["9", 0],
+        )
+    report = run_service.apply_prompts(graph, "a dog", None)
+    assert (report["enhancer"], report["enhancer_on"]) == (True, True)
+    assert report["positive_text"] == "a cat"
+    assert graph["9"]["inputs"]["value"] == "a dog"
+    assert graph["2"]["inputs"]["text"] == ["13", 0]
+    assert extract_generation_info(graph)["positive_prompt"] == "a dog"
+    # A run for a picture puts the picture's caption at the same place.
+    (caption,) = workflow_bindings.run_targets(graph)["caption"]
+    assert caption["path"] == ["9", "inputs", "value"]
+
+
+@pytest.mark.parametrize("encoder", [["13", 0], ["12", 0]])
+@pytest.mark.parametrize("how", ["off", "assist"])
+def test_a_switched_on_enhancer_is_gone_when_the_run_leaves_it_out(how, encoder):
+    """With its loader, and with the preview that would still have it run."""
+    graph = _enhanced_graph(encoder=encoder)
+    if how == "off":
+        report = run_service.apply_prompts(graph, "a dog", None, False)
+        assert graph["9"]["inputs"]["value"] == "a dog"
+    else:
+        report = run_service.apply_prompts(graph, "a dog", None, None, _assisted("x"))
+        assert graph["9"]["inputs"]["value"].startswith("a dog")
+        assert report["assist_applied"] is True
+    assert (report["enhancer"], report["enhancer_on"]) == (True, False)
+    assert graph["2"]["inputs"]["text"] == ["9", 0]
+    assert not _ENHANCER & set(graph)
+
+
+@pytest.mark.parametrize(
+    "graph",
+    [
+        _enhanced_graph(on=False),
+        # Joined to the words, not made from them: the owner's own addition.
+        _enhanced_graph(
+            rewriter=_node(
+                "StringConcatenate", string_a=["9", 0], string_b="4k", delimiter=", "
+            )
+        ),
+        # Both sides are the words, so nothing rewrites them.
+        _enhanced_graph(rewriter=_node("PreviewAny", source=["9", 0])),
+        # The switch is set by something a run decides, so the side is unknown.
+        _enhanced_graph(
+            switch=_node(
+                "ComfySwitchNode", switch=["5", 0], on_false=["10", 0], on_true=["9", 0]
+            )
+        ),
+        _enhanced_graph(
+            switch=_node("Gate", switch=True, on_false=["9", 0], on_true=["10", 0])
+        ),
+        # The picked side is another switch, and that one hands the words on.
+        _enhanced_graph(
+            switch=_node(
+                "ComfySwitchNode", switch=True, on_false=["9", 0], on_true=["15", 0]
+            ),
+            more={
+                "15": _node(
+                    "ComfySwitchNode",
+                    switch=False,
+                    on_false=["9", 0],
+                    on_true=["10", 0],
+                )
+            },
+        ),
+        # Two texts of their own: what is typed cannot be the one and the other.
+        _enhanced_graph(
+            switch=_node(
+                "ComfySwitchNode", switch=True, on_false="a cat", on_true=["10", 0]
+            )
+        ),
+    ],
+    ids=["off", "joined", "same", "unknown", "no-switch", "nested", "own-text"],
+)
+def test_a_switch_without_an_enhancer_takes_the_typed_prompt_at_the_encoder(graph):
+    graph = json.loads(json.dumps(graph))
+    report = run_service.apply_prompts(graph, "a dog", None)
+    assert (report["enhancer"], report["enhancer_on"]) == (False, False)
+    assert graph["2"]["inputs"]["text"] == "a dog"
+    assert graph["9"]["inputs"]["value"] == "a cat"
+
+
+@pytest.mark.parametrize("saved", ["12", "13"])
+def test_an_enhancer_stays_while_something_uses_its_text(saved):
+    graph = _enhanced_graph(encoder=["12", 0])
+    graph["14"] = _node("SaveText", text=[saved, 0], filename_prefix="x")
+    report = run_service.apply_prompts(graph, "a dog", None, False)
+    assert report["enhancer_on"] is False
+    assert graph["2"]["inputs"]["text"] == "a dog"
+    assert _ENHANCER | {"14"} <= set(graph)
+
+
+@pytest.mark.parametrize("negative", ["blurry", None])
+def test_two_encoders_of_one_enhancer_keep_their_own_words(negative):
+    graph = _enhanced_graph()
+    graph["3"]["inputs"]["text"] = ["13", 0]
+    run_service.apply_prompts(graph, "a dog", negative)
+    assert graph["2"]["inputs"]["text"] == "a dog"
+    assert graph["3"]["inputs"]["text"] == (negative or ["13", 0])
+    # The enhancer is there for as long as one of them still reads it.
+    assert _ENHANCER <= set(graph) if negative is None else not _ENHANCER & set(graph)
+
+
+@pytest.mark.parametrize("prompt", ["6 cats", ""])
+@pytest.mark.parametrize("enhance", [None, False])
+@pytest.mark.parametrize("switched", [True, False])
+def test_a_prompt_beside_words_the_negative_shares_leaves_the_other_nodes(
+    prompt, enhance, switched
+):
+    """The save node is "6": the prompt's first letter is no node to drop."""
+    graph = _enhanced_graph(encoder=["13", 0] if switched else ["10", 0])
+    graph["3"]["inputs"]["text"] = ["9", 0]
+    if not switched:
+        del graph["12"], graph["13"]
+    before = set(graph)
+    report = run_service.apply_prompts(graph, prompt, None, enhance)
+    assert graph["2"]["inputs"]["text"] == prompt
+    assert graph["9"]["inputs"]["value"] == "a cat"
+    # The typed words pass the enhancer by, so it is not loaded for nothing.
+    assert (report["enhancer"], report["enhancer_on"]) == (True, False)
+    assert set(graph) == before - _ENHANCER
+
+
 def test_a_stale_stamp_on_the_encoder_goes_when_the_enhancer_takes_the_words():
     """Words written to the enhancer's input drop the encoder's old stamp."""
     graph = _load(BUILT_IN / "MiniMax H3 Image Inpaint (PixlStash).json")
