@@ -30,6 +30,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    PictureStack,
     Project,
     ReferenceFolder,
     Tag,
@@ -687,6 +688,37 @@ def test_a_file_moved_out_of_the_folder_sends_its_picture_to_the_scrapheap(
     assert again["scrapheaped_picture_ids"] == [], again
     assert _scrapheap_state(server, pic_id)[0] is True
     assert _curation(server, pic_id) is not None
+
+
+@pytest.mark.parametrize("name", ["mira_7.png", "sorted/mira_7_best.png"])
+def test_a_vanished_picture_comes_back_to_the_sets_its_stack_got_meanwhile(
+    server, tmp_path, name
+):
+    folder_id, folder_dir, pic_id, set_id, _home, away = _vanish_curated(
+        server, tmp_path
+    )
+    [mate] = [p.id for p in _pictures(server, folder_dir) if p.id != pic_id]
+
+    def stack(session: Session):
+        session.add(pic_stack := PictureStack())
+        session.flush()
+        for position, member_id in enumerate([pic_id, mate]):
+            pic = session.get(Picture, member_id)
+            pic.stack_id, pic.stack_position = pic_stack.id, position
+        session.commit()
+
+    server.vault.db.run_task(stack)
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+    later_set_id = _curate(server, mate, f"later-{pic_id}")
+
+    back = os.path.join(folder_dir, name)
+    os.makedirs(os.path.dirname(back), exist_ok=True)
+    os.rename(away, back)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [pic_id], result
+    assert _curation(server, pic_id)["set_ids"] == [set_id, later_set_id]
 
 
 def test_a_vanished_picture_comes_back_when_its_file_returns(server, tmp_path):

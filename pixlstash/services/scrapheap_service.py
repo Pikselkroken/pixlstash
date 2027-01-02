@@ -125,6 +125,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
 from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.stack_membership import join_stack_memberships
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.services.workflow_ghost_service import (
     GhostPurgeContext,
@@ -654,8 +655,8 @@ def is_vanished(picture: Picture) -> bool:
 def take_out_of_scrapheap(picture: Picture) -> None:
     """Clear the Scrapheap fields of a vanished picture whose file is back.
 
-    The caller re-folds the picture's stack with ``normalize_stack_positions``
-    and commits.
+    The caller re-folds the picture's stack with ``normalize_stack_positions``,
+    calls ``join_stack_memberships`` and commits.
     """
     picture.deleted = False
     picture.deleted_at = None
@@ -696,6 +697,7 @@ def restore_returned_pictures_in_session(
         restored.append(int(pic_id))
     for stack_id in affected_stacks:
         normalize_stack_positions(session, stack_id)
+    join_stack_memberships(session, restored)
     session.commit()
     if restored:
         logger.info(
@@ -827,8 +829,10 @@ def restore_pictures(
         # member is not left behind a (now lower-ranked) deleted leader.
         for stack_id in affected_stack_ids:
             normalize_stack_positions(session, stack_id)
+        restored_ids = [int(pic.id) for pic in pics]
+        join_stack_memberships(session, restored_ids)
         session.flush()
-        return [int(pic.id) for pic in pics]
+        return restored_ids
 
     def scrapheaped_targets(session: Session):
         # The targets are not knowable from the arguments: ``None`` means "the
