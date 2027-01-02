@@ -756,6 +756,13 @@ def test_the_built_in_minimax_canvas_is_sixteen_megapixels():
     assert canvas_megapixels(graph) == 16.0
 
 
+def test_an_impossible_canvas_megapixels_is_not_the_workflows_own():
+    """A picture's embedded graph can hold a number no float can there."""
+    graph = json.loads((BUILT_IN / "Krea 2 Scene (PixlStash).json").read_text())
+    graph["canvas_scale"]["inputs"]["megapixels"] = 10**400
+    assert canvas_megapixels(graph) is None
+
+
 def test_the_built_in_krea_canvas_is_not_cloned_with_a_picture():
     """The canvas reads picture 1 but feeds no numbered slot: no clone of it."""
     graph = json.loads((BUILT_IN / "Krea 2 Scene (PixlStash).json").read_text())

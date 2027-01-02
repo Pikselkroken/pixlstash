@@ -32,6 +32,7 @@ from pixlstash.services.workflow_hash import (
 )
 from pixlstash.services.workflow_identity import reduced_workflow_type
 from pixlstash.services.workflow_io import is_picture_loader
+from pixlstash.services.workflow_parameters import MAX_MEGAPIXELS
 
 CROP_CLASS = "InpaintCropImproved"
 STITCH_CLASS = "InpaintStitchImproved"
@@ -409,8 +410,10 @@ def _target_size(nodes: dict, resizers: set[str], empty: str | None) -> tuple[in
     for node_id in sorted(resizers, key=lambda node_id: (node_id in fed, node_id)):
         inputs = nodes[node_id]["inputs"]
         megapixels = inputs.get("megapixels")
-        if nodes[node_id]["class_type"] == "ImageScaleToTotalPixels" and isinstance(
-            megapixels, (int, float)
+        if (
+            nodes[node_id]["class_type"] == "ImageScaleToTotalPixels"
+            and isinstance(megapixels, (int, float))
+            and 0 < megapixels <= MAX_MEGAPIXELS
         ):
             steps = inputs.get("resolution_steps")
             steps = steps if isinstance(steps, int) and steps > 0 else 1

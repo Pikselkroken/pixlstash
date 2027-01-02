@@ -71,6 +71,9 @@ def _selector(aspect_ratio="16:9 (Widescreen)", megapixels=1.0, multiple=8):
         # A node that computes from its `value` is not a passthrough.
         ({"class_type": "IntMultiply", "inputs": {"value": 832}}, 0, None),
         (_selector(aspect_ratio=["9", 0]), 0, None),
+        # Numbers ComfyUI's widget never makes, as a picture's graph can hold.
+        (_selector(megapixels=float("nan")), 0, None),
+        (_selector(megapixels=10**400), 0, None),
     ],
 )
 def test_a_wired_size_reads_as_the_number_its_source_works_out_to(

@@ -89,6 +89,12 @@ _ASPECT_RATIOS = {
 }
 SIZE_NAMES = ("width", "height")
 
+# The most megapixels a size is worked out from. A picture's embedded graph can
+# hold any JSON number there (NaN, a 400-digit integer), which the square root,
+# rounding and float conversion raise on, so a value outside
+# 0 < megapixels <= this is not read.
+MAX_MEGAPIXELS = 1024
+
 
 def size_inputs(graph: dict) -> set[tuple[str, str]]:
     """The ``(node id, input name)`` pairs that are the size a run of *graph* makes.
@@ -156,6 +162,7 @@ def linked_size(graph: dict, link: Any) -> Optional[int]:
             ratio is None
             or link[1] not in (0, 1)
             or not isinstance(megapixels, (int, float))
+            or not 0 < megapixels <= MAX_MEGAPIXELS
             or not isinstance(multiple, int)
             or isinstance(multiple, bool)
             or multiple <= 0

@@ -336,6 +336,16 @@ def test_an_empty_latents_own_size_sets_the_target_when_nothing_scales():
     assert (crop["output_target_width"], crop["output_target_height"]) == (832, 1216)
 
 
+def test_a_scale_to_an_impossible_megapixels_does_not_set_the_target():
+    """A picture's embedded graph can hold NaN there; the latent's size is next."""
+    graph = _moss_edit()
+    graph["7"]["inputs"]["megapixels"] = float("nan")
+    graph["11"]["inputs"].update(width=832, height=1216)
+    converted = convert_to_inpaint(graph)
+    crop = converted[_one(converted, "InpaintCropImproved")]["inputs"]
+    assert (crop["output_target_width"], crop["output_target_height"]) == (832, 1216)
+
+
 def test_an_image_scales_own_size_sets_the_target():
     graph = _sdxl_img2img()
     graph["9"] = {

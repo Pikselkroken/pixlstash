@@ -336,9 +336,13 @@ def _canvas_scales(graph: dict) -> list[str]:
 
 def canvas_megapixels(graph: dict) -> float | None:
     """The workflow's own canvas size: the first canvas node's megapixels, or None."""
+    # Local: workflow_parameters -> workflow_io -> comfyui_service -> ... ->
+    # export_utils -> this module is a cycle.
+    from pixlstash.services.workflow_parameters import MAX_MEGAPIXELS
+
     for node_id in _canvas_scales(graph):
         value = (graph[node_id].get("inputs") or {}).get("megapixels")
-        if isinstance(value, (int, float)):
+        if isinstance(value, (int, float)) and 0 < value <= MAX_MEGAPIXELS:
             return float(value)
     return None
 
