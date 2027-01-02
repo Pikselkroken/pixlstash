@@ -2240,6 +2240,22 @@ def test_a_workflow_change_goes_out_as_its_own_frame(server):
     assert "picture_ids" not in payload
 
 
+def test_a_set_or_project_change_goes_out_as_a_frame_that_names_nothing(server):
+    """A client re-reads its lists on it. It must not look like a picture event,
+    and it must not name a set or a project to a share link's viewer."""
+    payload = _broadcast_capture(
+        server,
+        EventType.CHANGED_COLLECTIONS,
+        {"source": "ui", "origin_client_id": "example-tab"},
+    )
+    assert payload == {
+        "type": "collections_changed",
+        "event": "CHANGED_COLLECTIONS",
+        "source": "ui",
+        "origin_client_id": "example-tab",
+    }
+
+
 def test_a_regrouped_workflow_change_carries_where_each_retired_id_went(server):
     """`renamed` is `{old id: new id}`, strings only, and `{}` for every reason
     that did not set it, so a client can read it unconditionally (#1696)."""

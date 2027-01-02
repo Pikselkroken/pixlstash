@@ -36,6 +36,10 @@ class EventType(Enum):
     # and the client re-fetches GET /workflows rather than trusting a card
     # carried on the wire.
     CHANGED_WORKFLOWS = auto()
+    # A picture set or a project was created, edited or deleted. A "look again"
+    # signal for the lists of them (the sidebar), as CHANGED_CHARACTERS is for
+    # people. It names nothing, so it tells a share link's viewer nothing.
+    CHANGED_COLLECTIONS = auto()
     # Models were moved onto the shelf from the watched Downloads folder. A
     # "look again" nudge for the shelf and the sidebar's `new` tag on Models;
     # it names the model ids and carries no row.

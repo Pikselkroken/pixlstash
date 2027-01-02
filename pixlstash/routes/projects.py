@@ -42,6 +42,7 @@ from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition, picture_path_for
 from pixlstash.routes.pictures._helpers import _get_hidden_tags_from_request
+from pixlstash.services.collection_events import announce_changed_collections
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
@@ -427,7 +428,11 @@ def create_router(server) -> APIRouter:
             session.refresh(project)
             return project
 
-        return server.vault.db.run_task(insert, priority=DBPriority.IMMEDIATE)
+        project = server.vault.db.run_task(insert, priority=DBPriority.IMMEDIATE)
+        announce_changed_collections(
+            server, getattr(request.state, "origin_client_id", None)
+        )
+        return project
 
     @router.get(
         "/projects/{id_or_name}/picture_sets",
@@ -601,9 +606,13 @@ def create_router(server) -> APIRouter:
             session.refresh(project)
             return project
 
-        return server.vault.db.run_task(
+        project = server.vault.db.run_task(
             update, project_id, priority=DBPriority.IMMEDIATE
         )
+        announce_changed_collections(
+            server, getattr(request.state, "origin_client_id", None)
+        )
+        return project
 
     @router.delete(
         "/projects/{project_id}",
@@ -699,6 +708,8 @@ def create_router(server) -> APIRouter:
         attachment_paths, smart_set_ids = server.vault.db.run_task(
             do_delete, project_id, priority=DBPriority.IMMEDIATE
         )
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        announce_changed_collections(server, origin_client_id)
         server.vault.revoke_share_links("project", [project_id])
 
         # Remove attachment files from disk after the transaction commits.
@@ -735,7 +746,7 @@ def create_router(server) -> APIRouter:
                 refresh_smart_sets(
                     server,
                     smart_set_ids,
-                    getattr(request.state, "origin_client_id", None),
+                    origin_client_id,
                 )
             except Exception as exc:
                 logger.warning(

@@ -216,6 +216,8 @@ class WsBroadcasterMixin:
                 EventType.CLEARED_TAGS,
                 EventType.CHANGED_CHARACTERS,
                 EventType.CHANGED_FACES,
+                # A set or a project: the sidebar lists them all.
+                EventType.CHANGED_COLLECTIONS,
                 EventType.CHANGED_DESCRIPTIONS,
                 # Broadcast to every client regardless of their grid filters:
                 # the library underneath them has been replaced, so their view
@@ -396,6 +398,11 @@ class WsBroadcasterMixin:
             # carried on the wire.
             payload = {
                 "type": "external_moves_pending",
+                "event": event_type.name,
+            }
+        elif event_type == EventType.CHANGED_COLLECTIONS:
+            payload = {
+                "type": "collections_changed",
                 "event": event_type.name,
             }
         elif event_type == EventType.CHANGED_WORKFLOWS:
