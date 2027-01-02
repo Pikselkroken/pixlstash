@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import inspect
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -88,6 +89,7 @@ class TaggerPluginManager:
         # the per-plugin try/except to catch).  It sees the partial registry.
         self._lock = RLock()
         self._loaded = False
+        self._reported_unusable: set[tuple[str, str, str]] = set()
 
     # ------------------------------------------------------------------
     # Public API
@@ -271,7 +273,8 @@ class TaggerPluginManager:
         Plugins present in the registry but absent from *settings* are added
         with their default values.  Unknown plugin names already in *settings*
         are preserved (for downgrade safety).  Per-parameter gaps within a
-        plugin's ``params`` are also filled from the schema defaults.
+        plugin's ``params`` are also filled from the schema defaults, and so
+        is a numeric parameter stored as something that is not a number.
 
         Args:
             settings: Existing ``tagger_settings`` dict (may be partial).
@@ -303,6 +306,7 @@ class TaggerPluginManager:
                     existing_params = plugins_node[name].setdefault("params", {})
                     for field in plugin.parameter_schema():
                         existing_params.setdefault(field["name"], field["default"])
+                        self._replace_unusable_number(name, field, existing_params)
                     # Ensure tag-capable plugins have an "enabled" key.
                     if plugin.supports_tags:
                         plugins_node[name].setdefault("enabled", plugin.default_enabled)
@@ -312,6 +316,39 @@ class TaggerPluginManager:
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
+
+    def _replace_unusable_number(
+        self, plugin_name: str, field: dict[str, Any], params: dict[str, Any]
+    ) -> None:
+        """Put the default in place of a stored value no reader can convert.
+
+        An emptied box used to be saved as ``""`` or ``null``, and the vault,
+        the engine and the plugins convert the value without a guard. A number
+        outside the field's limits is usable and stays as stored.
+        """
+        convert = {"number": float, "integer": int}.get(field.get("type"))
+        value = params[field["name"]]
+        if convert is None or value == field["default"]:
+            return
+        try:
+            usable = math.isfinite(convert(value))
+        except (TypeError, ValueError, OverflowError):
+            usable = False
+        if usable:
+            return
+        params[field["name"]] = field["default"]
+        # The settings are read on every request for them, so say it once.
+        report = (plugin_name, field["name"], repr(value))
+        if report not in self._reported_unusable:
+            self._reported_unusable.add(report)
+            logger.warning(
+                "Tagger '%s': the stored value %r for '%s' is not a number; "
+                "using the default %r.",
+                plugin_name,
+                value,
+                field["name"],
+                field["default"],
+            )
 
     def _ensure_loaded(self) -> None:
         if not self._loaded:

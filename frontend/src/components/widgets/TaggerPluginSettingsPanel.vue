@@ -96,11 +96,13 @@ function scheduleSave() {
 }
 
 function onFormChange(next) {
+  saveError.value = "";
   formParams.value = next;
   if (dirty.value) scheduleSave();
 }
 
 function resetToDefaults() {
+  saveError.value = "";
   formParams.value = defaultParams();
   if (dirty.value) scheduleSave();
 }

@@ -286,6 +286,35 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     wrapper.unmount();
   });
 
+  // Nothing is saved then, so no save clears the message.
+  it.each([
+    [
+      "the stored value is typed back",
+      (wrapper) => edit(wrapper, { threshold_offset: 0 }),
+    ],
+    [
+      "the settings are reset",
+      (wrapper) =>
+        wrapper
+          .findAll("button")
+          .find((b) => b.text() === "Reset to defaults")
+          .trigger("click"),
+    ],
+  ])("takes the refusal message away when %s", async (_label, putBack) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    patchUserConfig.mockRejectedValue(new Error("refused"));
+    const wrapper = mountPanel({ threshold_offset: 0 }, OFFSET_PLUGIN);
+    await edit(wrapper, { threshold_offset: 35 });
+    expect(wrapper.find(".tagger-panel-error").exists()).toBe(true);
+
+    await putBack(wrapper);
+
+    expect(wrapper.find(".tagger-panel-error").exists()).toBe(false);
+    expect(patchUserConfig).toHaveBeenCalledOnce();
+    warn.mockRestore();
+    wrapper.unmount();
+  });
+
   // The save echoes back through `settings`; that must not overwrite what was
   // typed while the save was in flight.
   it("keeps an edit typed while the previous save was in flight", async () => {
