@@ -3606,7 +3606,7 @@ def undo_state_in_session(session: Session) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Vault wrappers (the thin bridge from a route to the DB work queue)
+# Vault wrappers (the thin bridge from a route to the database)
 # ---------------------------------------------------------------------------
 
 
@@ -3619,7 +3619,15 @@ def list_operations(vault: "Vault", **kwargs) -> list[dict]:
 
 def undo_state(vault: "Vault") -> dict:
     """Vault wrapper for :func:`undo_state_in_session`."""
-    return vault.db.run_immediate_read_task(undo_state_in_session)
+
+    def read(session: Session) -> dict:
+        # The two lookups need one snapshot, and the SQLite driver opens no
+        # transaction for a SELECT: without BEGIN each one sees the log as of
+        # its own start, so an undo committed between them shows in both.
+        session.connection().exec_driver_sql("BEGIN")
+        return undo_state_in_session(session)
+
+    return vault.db.run_immediate_read_task(read)
 
 
 def get_operation(vault: "Vault", operation_id: int) -> Optional[dict]:

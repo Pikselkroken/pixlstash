@@ -33,6 +33,7 @@ import logging
 import os
 import sqlite3
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -2098,6 +2099,31 @@ def test_recording_a_new_operation_invalidates_the_redo_stack(client, server):
 def test_undo_with_nothing_to_undo_is_409(client, server):
     assert client.post(f"{API}/operations/undo").status_code == 409
     assert client.post(f"{API}/operations/redo").status_code == 409
+
+
+def test_the_undo_state_reads_one_state_of_the_log(client, server):
+    """An undo that commits between its two lookups is in neither or in both.
+
+    The undo state reads beside the writer, so a commit can land after the
+    lookup of the next undo and before that of the next redo.
+    """
+    picture_id = _upload(client)
+    added = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "between"})
+    assert added.status_code == 200, added.text
+    reader = threading.get_ident()
+    undone = []
+
+    def _undo_after_the_first_lookup(_target, _context):
+        if threading.get_ident() == reader and not undone:
+            undone.append(client.post(f"{API}/operations/undo").status_code)
+
+    event.listen(Operation, "load", _undo_after_the_first_lookup)
+    try:
+        state = operation_log_service.undo_state(server.vault)
+    finally:
+        event.remove(Operation, "load", _undo_after_the_first_lookup)
+    assert undone == [200]
+    assert state["next_redo"] is None, f"two states of the log: {state}"
 
 
 @contextmanager
