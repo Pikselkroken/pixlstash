@@ -9,7 +9,16 @@ import pytest
 from PIL import Image
 
 from pixlstash.services import location_angles
-from pixlstash.studio_figures import extra, graphs, light, prompt, shoot, swap
+from pixlstash.studio_figures import (
+    extra,
+    grain,
+    graphs,
+    light,
+    prompt,
+    room_check,
+    shoot,
+    swap,
+)
 from tests.cmyk_vectors import (
     assert_shows_through_profile,
     cmyk_picture,
@@ -377,6 +386,170 @@ def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="Out of memory"):
         shoot._run_graph("http://comfy.invalid", {}, "render")
+
+
+ROOM_SIZE = (512, 288)
+FIGURE = [0.4, 0.25, 0.2, 0.7]
+
+
+def _room() -> Image.Image:
+    """A room with panels and fine texture."""
+    w, h = ROOM_SIZE
+    yy, xx = np.mgrid[:h, :w]
+    panels = 90 + 60 * ((xx // 32 + yy // 32) % 2)
+    noise = np.random.default_rng(1).normal(0, 12, (h, w))
+    grey = np.clip(panels + noise, 0, 255).astype(np.uint8)
+    return Image.fromarray(grey).convert("RGB")
+
+
+def _figure() -> np.ndarray:
+    w, h = ROOM_SIZE
+    x, y, bw, bh = FIGURE
+    mask = np.zeros((h, w), bool)
+    mask[int(y * h) : int((y + bh) * h), int(x * w) : int((x + bw) * w)] = True
+    return mask
+
+
+def _with_person(room: Image.Image, colour: int = 230) -> Image.Image:
+    px = np.asarray(room).copy()
+    px[_figure()] = colour
+    return Image.fromarray(px)
+
+
+def _whitened(room: Image.Image, line: int) -> Image.Image:
+    """The room as white line art, its panel edges drawn in *line* grey."""
+    px = np.full_like(np.asarray(room), 255)
+    px[::32], px[:, ::32] = line, line
+    return _with_person(Image.fromarray(px))
+
+
+def test_a_kept_room_scores_high_and_a_whitened_one_is_lost():
+    room = _room()
+    assert room_check.score(_whitened(room, 40), room, [_figure()]) < 0.3
+    # What is drawn inside the figure does not count, whatever it is.
+    for colour in (0, 128, 255):
+        drawn = _with_person(room, colour)
+        assert room_check.score(drawn, room, [_figure()]) == pytest.approx(1.0)
+        assert room_check.score(drawn, room, []) < 0.95
+    # A close-up can leave no room to judge.
+    everywhere = [np.ones(ROOM_SIZE[::-1], bool)]
+    assert room_check.score(_whitened(room, 40), room, everywhere) == 1.0
+
+
+def _same(a: Image.Image, b: Image.Image) -> bool:
+    return a.tobytes() == b.tobytes()
+
+
+def _shoot_with(monkeypatch, tmp_path, renders):
+    """Run a whole shoot with ComfyUI and the 3D models stood in for. It
+    answers with what it saw: the render and grain seeds, the seed kept on the
+    plan (the face step's), the step texts, the notes and the finished render."""
+    from pixlstash.studio_figures import figures
+    from pixlstash.studio_figures import room as room_mod
+
+    size, seen = ROOM_SIZE, SimpleNamespace(render=[], grain=[], steps=[])
+    room = SimpleNamespace(steps=[], floor_a=1.0, floor_b=1.0, vp_y=1.0)
+    guide = SimpleNamespace(
+        image=Image.new("RGB", size), boxes=[FIGURE], masks=[_figure()]
+    )
+    location = tmp_path / "location.png"
+    _room().save(location)
+    cached = tmp_path / "room.npz"
+    cached.touch()
+    head = Image.new("RGB", (64, 64))
+    for owner, name, value in [
+        (extra, "activate", lambda: True),
+        (shoot, "canvas_size", lambda w, h: size),
+        (shoot, "room_cache_path", lambda frame: cached),
+        (shoot, "_face_reference", lambda m: location),
+        (shoot, "_upload_image_to_comfyui", lambda url, path, name: name),
+        (shoot, "_file_take", lambda server, scene_id, data: 42),
+        (room_mod, "load_room", lambda path: room),
+        (room_mod, "with_layout_camera", lambda r, boxes: (r, None)),
+        (figures, "build_figures", lambda r, cast: ([], [])),
+        (figures, "depth_guide", lambda r, built, s: guide),
+        (light, "light_sentence", lambda *a: ("Soft light.", {})),
+        (swap, "head_picture", lambda *a, **k: head),
+        (swap, "figure_det", lambda box: None),
+        (swap, "face_in", lambda render, det: None),
+        (grain, "spectrum", lambda frame: {}),
+    ]:
+        monkeypatch.setattr(owner, name, value)
+
+    def add_grain(picture, spec, seed, k, where):
+        seen.grain.append(seed)
+        seen.taken = picture
+        return picture
+
+    left = list(renders)
+
+    def run_graph(url, graph, what):
+        seen.steps.append(shoot.job("lost-room")["step"])
+        seen.render.append(graph["ks"]["inputs"]["noise_seed"])
+        drawn = left.pop(0)
+        if isinstance(drawn, Exception):
+            raise drawn
+        return drawn
+
+    monkeypatch.setattr(grain, "add_grain", add_grain)
+    monkeypatch.setattr(shoot, "_run_graph", run_graph)
+    monkeypatch.setitem(
+        shoot._jobs, "lost-room", {"state": "running", "step": "", "notes": []}
+    )
+    plan = shoot.Plan(
+        1, location, "a pub", None, {}, [shoot.CastPlan("Ann", [], FIGURE)]
+    )
+    plan.seed = 7
+    base = graphs.template(graphs.RENDER)
+    assert shoot._shoot("lost-room", None, plan, "http://c.invalid", base, {}) == 42
+    seen.kept = plan.seed
+    # Nobody's face is looked for here, and the shoot says so.
+    seen.notes = [n for n in shoot.job("lost-room")["notes"] if "face" not in n]
+    return seen
+
+
+def test_a_render_that_kept_the_room_is_not_drawn_again(monkeypatch, tmp_path):
+    good = _with_person(_room())
+    seen = _shoot_with(monkeypatch, tmp_path, [good])
+    assert (seen.render, seen.kept, seen.grain) == ([7], 7, [7])
+    assert _same(seen.taken, good) and seen.notes == []
+
+
+def test_a_lost_room_is_drawn_again_on_the_next_seed(monkeypatch, tmp_path, caplog):
+    good = _with_person(_room())
+    with caplog.at_level("INFO", logger=shoot.logger.name):
+        seen = _shoot_with(monkeypatch, tmp_path, [_whitened(_room(), 40), good])
+    assert (seen.render, seen.kept, seen.grain) == ([7, 8], 8, [8])
+    assert _same(seen.taken, good) and seen.notes == []
+    assert seen.steps[1] == "The render lost the room. Drawing it again (1 of 2)"
+    scored = [r.getMessage() for r in caplog.records if "scored" in r.getMessage()]
+    assert ["seed 7" in scored[0], "seed 8" in scored[1]] == [True, True]
+    assert not any("Ann" in line for line in scored)
+
+
+def test_a_room_lost_every_time_keeps_the_best_render(monkeypatch, tmp_path):
+    room = _room()
+    # Some of the real room is left in the second: the best, but still lost.
+    best = Image.blend(_whitened(room, 40), room, 0.2)
+    lost = [_whitened(room, 40), best, _whitened(room, 200)]
+    scores = [room_check.score(r, room, [_figure()]) for r in lost]
+    assert max(scores) == scores[1] < room_check.LOST_BELOW
+    seen = _shoot_with(monkeypatch, tmp_path, lost)
+    assert (seen.render, seen.kept, seen.grain) == ([7, 8, 9], 8, [8])
+    assert _same(seen.taken, best)
+    assert len(seen.notes) == 1 and "room may have changed" in seen.notes[0]
+
+
+def test_a_failed_redraw_keeps_the_render_there_is(monkeypatch, tmp_path):
+    lost = _whitened(_room(), 40)
+    failed = RuntimeError("Out of memory")
+    seen = _shoot_with(monkeypatch, tmp_path, [lost, failed])
+    assert (seen.render, seen.kept, seen.grain) == ([7, 8], 7, [7])
+    assert _same(seen.taken, lost)
+    assert len(seen.notes) == 1 and "failed in ComfyUI" in seen.notes[0]
+    # With nothing drawn yet, the shoot fails as before.
+    with pytest.raises(RuntimeError, match="Out of memory"):
+        _shoot_with(monkeypatch, tmp_path, [failed])
 
 
 def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_path):
