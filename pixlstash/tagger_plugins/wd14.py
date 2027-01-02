@@ -85,6 +85,9 @@ class WD14Service:
         # test_model_unload_race.py. ``aggressive_unload`` runs from the idle
         # sweep and from shutdown and cannot see an in-flight load.
         self._load_lock = threading.RLock()
+        # One download at a time. Never the load lock: a download must not
+        # hold up an unload.
+        self._download_lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
     # Public API                                                           #
@@ -101,27 +104,35 @@ class WD14Service:
         return not (os.path.exists(onnx_path) and os.path.exists(csv_path))
 
     def download(self, force_download: bool = False) -> None:
-        """Download the ONNX model and tag CSV from HuggingFace."""
+        """Download the ONNX model and tag CSV from HuggingFace.
+
+        A second caller waits, then finds the files. Without that,
+        huggingface_hub deletes the finished file and fetches it again when
+        both calls began at the same moment.
+        """
         from huggingface_hub import hf_hub_download
 
-        os.makedirs(self._model_location, exist_ok=True)
-        onnx_path = os.path.join(self._model_location, "model.onnx")
-        csv_path = os.path.join(self._model_location, WD14_CSV_FILE)
-        logger.debug("Downloading WD14 model from HuggingFace: %s", WD14_HF_REPO)
-        logger.debug("Downloading ONNX model to %s", onnx_path)
-        hf_hub_download(
-            repo_id=WD14_HF_REPO,
-            filename="model.onnx",
-            local_dir=self._model_location,
-            force_download=force_download,
-        )
-        logger.debug("Downloading %s to %s", WD14_CSV_FILE, csv_path)
-        hf_hub_download(
-            repo_id=WD14_HF_REPO,
-            filename=WD14_CSV_FILE,
-            local_dir=self._model_location,
-            force_download=force_download,
-        )
+        with self._download_lock:
+            if not force_download and not self.needs_download():
+                return
+            os.makedirs(self._model_location, exist_ok=True)
+            onnx_path = os.path.join(self._model_location, "model.onnx")
+            csv_path = os.path.join(self._model_location, WD14_CSV_FILE)
+            logger.debug("Downloading WD14 model from HuggingFace: %s", WD14_HF_REPO)
+            logger.debug("Downloading ONNX model to %s", onnx_path)
+            hf_hub_download(
+                repo_id=WD14_HF_REPO,
+                filename="model.onnx",
+                local_dir=self._model_location,
+                force_download=force_download,
+            )
+            logger.debug("Downloading %s to %s", WD14_CSV_FILE, csv_path)
+            hf_hub_download(
+                repo_id=WD14_HF_REPO,
+                filename=WD14_CSV_FILE,
+                local_dir=self._model_location,
+                force_download=force_download,
+            )
 
     def init(self) -> None:
         """Load the ONNX session and tag list (idempotent)."""

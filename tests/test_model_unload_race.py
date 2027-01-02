@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import huggingface_hub
@@ -26,9 +27,12 @@ import pytest
 from pixlstash.tagger_plugins.clip_service import ClipService
 from pixlstash.tagger_plugins.florence2 import Florence2Service
 from pixlstash.tagger_plugins.joycaption import JoyCaptionService
-from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
+from pixlstash.tagger_plugins.pixlstash_tagger import (
+    PixlStashTaggerPlugin,
+    PixlStashTaggerService,
+)
 from pixlstash.tagger_plugins.sbert import SBertService
-from pixlstash.tagger_plugins.wd14 import WD14Service
+from pixlstash.tagger_plugins.wd14 import WD14Plugin, WD14Service
 from pixlstash.utils.accelerator import CUDA, available_accelerator
 from pixlstash.utils.model_utils import loaded_module
 
@@ -239,6 +243,47 @@ def test_a_tagger_fetched_on_first_use_holds_up_no_other_model_load():
         tagging.join(5)
 
     assert present == {"wd14", "pixlstash_tagger"}
+
+
+@pytest.mark.parametrize("plugin_class", [WD14Plugin, PixlStashTaggerPlugin])
+def test_two_downloads_at_once_fetch_each_file_once(
+    monkeypatch, tmp_path, plugin_class
+):
+    """Wrong if a file is fetched twice: huggingface_hub deletes the finished
+    file and downloads it again when both calls began at the same moment, and
+    the first caller's load then finds no file."""
+    fetched = []
+    downloading, finish_download = threading.Event(), threading.Event()
+
+    def _fetch(*, filename, local_dir=None, **_kwargs):
+        fetched.append(filename)
+        downloading.set()
+        assert finish_download.wait(10), "the test never released the download"
+        path = Path(local_dir or tmp_path / "hf_cache") / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("model")
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fetch)
+    plugin = plugin_class()
+    plugin.setup(
+        device="cpu", model_dir=str(tmp_path / "models"), batch_size_fn=lambda: 1
+    )
+    first, second = (threading.Thread(target=plugin.download) for _ in range(2))
+    first.start()
+    try:
+        assert downloading.wait(5), "the missing model was never fetched"
+        second.start()
+        second.join(0.5)  # time to begin its own download, if it does not wait
+        assert second.is_alive(), "the second call returned without the files"
+    finally:
+        finish_download.set()
+        first.join(10)
+        if second.ident is not None:
+            second.join(10)
+
+    assert not plugin.needs_download()
+    assert sorted(fetched) == sorted(set(fetched))
 
 
 def test_a_loaded_tagger_is_not_fetched_again():

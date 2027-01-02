@@ -241,8 +241,9 @@ class PixlStashTaggerService:
         # Set by the first `download()`: files from another revision are
         # asked for once, not again at each load after an idle unload.
         self._update_tried = False
-        # Held over the check and the download in `download_if_due`, so a
-        # second load waits for the files instead of loading the old ones.
+        # Held over the check and the download, by a load and by the plugin's
+        # `download`, so a second load waits for the files instead of loading
+        # the old ones, and no file is fetched twice.
         # Never the load lock: a download must not hold up an unload.
         self._download_lock = threading.Lock()
 
@@ -1308,8 +1309,14 @@ class PixlStashTaggerPlugin(TaggerPlugin):
         return self.service.needs_download()
 
     def download(self, parameters=None, progress_callback=None) -> None:
-        """Download the PixlStash tagger model from HuggingFace."""
-        self.service.download()
+        """Download the PixlStash tagger model from HuggingFace.
+
+        Waits for a load that is already downloading it, then finds the files.
+        """
+        service = self.service
+        with service._download_lock:
+            if service.needs_download():
+                service.download()
 
     def init(self, parameters: dict) -> None:
         """Load the model checkpoint (idempotent)."""
