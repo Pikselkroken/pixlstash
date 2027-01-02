@@ -173,6 +173,14 @@ const NODES_REPLACED = "nodes_replaced";
 const LORAS_FETCHED = "loras_fetched";
 
 /**
+ * Not refusals either (`RunGroup.flags`, #1620): a model the run was asked for
+ * and could not load, so the workflow's own runs in its place, and one loaded
+ * in place of a model of another family.
+ */
+const MODEL_NOT_APPLIED = "model_not_applied";
+const FAMILY_MISMATCH = "family_mismatch";
+
+/**
  * Where the ComfyUI-PixlStash node pack lives, and how to get it.
  *
  * The backend says the same in `PIXLSTASH_PACK_INSTALL_HINT`
@@ -206,6 +214,28 @@ function names(list, key) {
   return (list || [])
     .map((item) => (typeof item === "string" ? item : item?.[key]))
     .filter(Boolean);
+}
+
+/** A flag's model, by file name alone: the folder is ComfyUI's business. */
+function modelName(file) {
+  return String(file || "").split(/[\\/]/).pop();
+}
+
+/** What runs in place of a model that could not be loaded, and why. */
+function notAppliedSentence({ now, was, reason }) {
+  const wanted = modelName(now);
+  const instead = was ? `uses ${modelName(was)} instead` : "goes ahead without it";
+  switch (reason) {
+    // Named by its hash alone, which tells the owner nothing.
+    case "not_on_shelf":
+      return "A model chosen for this run is no longer on your model shelf, so the run uses the workflow's own instead.";
+    case "no_loader":
+      return `This workflow has no loader for ${wanted}, so the run ${instead}.`;
+    case "several_on_comfyui":
+      return `ComfyUI has ${wanted} in more than one folder, so the run ${instead}.`;
+    default:
+      return `ComfyUI does not have ${wanted}, so the run ${instead}.`;
+  }
 }
 
 /** Why one ComfyUI-PixlStash node may not run, as the pre-flight said. */
@@ -318,6 +348,30 @@ export function readReason(reason) {
         ]
           .filter(Boolean)
           .join(" "),
+        null,
+        [],
+        false,
+      );
+    }
+    case MODEL_NOT_APPLIED: {
+      // Two loaders of one file are two flags that say the same.
+      const said = new Set((reason.flags || []).map(notAppliedSentence));
+      return read(
+        `${[...said].join(" ")} The result will look different.`,
+        null,
+        [],
+        false,
+      );
+    }
+    case FAMILY_MISMATCH: {
+      const said = new Set(
+        (reason.flags || []).map(
+          (flag) =>
+            `${modelName(flag.now)} is made for ${flag.now_base_model}, but it replaces ${modelName(flag.was)}, made for ${flag.was_base_model}.`,
+        ),
+      );
+      return read(
+        `${[...said].join(" ")} The run may fail or look wrong.`,
         null,
         [],
         false,
@@ -647,8 +701,10 @@ export function unplacedNotice(group) {
  *
  * The server's repair registry is one mechanism with one report per repair;
  * this is its one reading, so a popup spreads this and not each notice. Like
- * `bypassNotice`, the replaced nodes and the LoRA loaders swapped to the
- * ComfyUI-PixlStash loader are kept out of `reasons`: the run goes ahead.
+ * `bypassNotice`, the replaced nodes, the LoRA loaders swapped to the
+ * ComfyUI-PixlStash loader and the flagged models are kept out of `reasons`:
+ * the run goes ahead. The prompt and expression flags are not read, because the
+ * Run popup hides a field the graph has no place for.
  *
  * @param {Object} group - one pre-flight group.
  * @returns {Array<Object>}
@@ -656,7 +712,13 @@ export function unplacedNotice(group) {
 export function repairNotices(group) {
   const nodes = (group?.replaced_nodes || []).filter(Boolean);
   const loaders = (group?.swapped_loaders || []).filter(Boolean);
+  const flagged = (code) => {
+    const flags = (group?.flags || []).filter((flag) => flag?.code === code);
+    return flags.length ? [{ code, flags }] : [];
+  };
   return [
+    ...flagged(MODEL_NOT_APPLIED),
+    ...flagged(FAMILY_MISMATCH),
     ...bypassNotice(group),
     ...(nodes.length ? [{ code: NODES_REPLACED, nodes }] : []),
     ...(loaders.length ? [{ code: LORAS_FETCHED, loaders }] : []),
