@@ -5,6 +5,7 @@ import io
 import json
 import os
 import time
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
@@ -50,6 +51,7 @@ from pixlstash.utils.caption_file_utils import (
     detect_folder_suffixes,
     get_sidecar_mtime,
     is_safe_sidecar_suffix,
+    known_sidecar_paths,
     parse_caption_tags,
     read_caption_text,
     recorded_sidecar,
@@ -158,6 +160,34 @@ def _changed_since_read(session: Session, update: dict) -> bool:
     tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
     return (
         sorted(t for t in tags if t and not is_tag_sentinel(t)) != update["read_tags"]
+    )
+
+
+def _listing_key(name: str) -> str:
+    # Looser than any filesystem's rule for two names being one file (case,
+    # dotless i, NFC/NFD): a false match costs only the probes that would have
+    # run anyway, a missed one would hide a caption.
+    return unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", name).upper().casefold()
+    )
+
+
+def _may_hold_known_sidecar(
+    image_path: str, sidecar_type: str, other_files: dict[str, set[str]]
+) -> bool:
+    """Whether *image_path*'s directory holds a name a known convention gives
+    its *sidecar_type* sidecar.
+
+    *other_files* holds what the walk saw beside the pictures, by directory. A
+    directory the walk did not read may hold any name, so its sidecars are
+    probed as before.
+    """
+    listed = other_files.get(os.path.dirname(image_path))
+    if not listed:
+        return listed is None
+    return any(
+        _listing_key(os.path.basename(path)) in listed
+        for path in known_sidecar_paths(image_path, sidecar_type)
     )
 
 
@@ -456,6 +486,8 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
+        # The files that are not pictures, by directory: where a caption can be.
+        other_files: dict[str, set[str]] = {}
         for root, dirs, files in walk_storable(resolved, onerror=_walk_error):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
@@ -505,6 +537,7 @@ class ReferenceFolderScanTask(BaseTask):
                 dirs[:] = []
                 unscanned_roots.append(root)
                 continue
+            others = other_files[root] = set()
             for file_name in files:
                 if is_hidden_entry(file_name) or file_name.endswith(_thumb_suffix):
                     continue
@@ -526,6 +559,8 @@ class ReferenceFolderScanTask(BaseTask):
                             logger.debug(
                                 "Root scan: could not stat %s: %s", full_path, exc
                             )
+                else:
+                    others.add(_listing_key(file_name))
 
         # An unplugged drive leaves its mount point behind as an ordinary
         # folder, empty or holding a guard file, so nothing under it was
@@ -1135,6 +1170,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_TAGS,
                 self._tags_suffix,
+                other_files,
                 stored_path=pic.tags_file,
                 stored_mtime=pic.tags_file_mtime,
                 sync=sync_tags,
@@ -1145,6 +1181,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_DESCRIPTION,
                 self._description_suffix,
+                other_files,
                 stored_path=pic.description_file,
                 stored_mtime=pic.description_file_mtime,
                 sync=sync_descriptions,
@@ -1476,6 +1513,7 @@ class ReferenceFolderScanTask(BaseTask):
         file_path: str,
         sidecar_type: str,
         suffix: str | None,
+        other_files: dict[str, set[str]],
         *,
         stored_path: str | None,
         stored_mtime: float | None,
@@ -1504,9 +1542,17 @@ class ReferenceFolderScanTask(BaseTask):
         path_key = "tags_file" if is_tags else "description_file"
         mtime_key = "tags_file_mtime" if is_tags else "description_file_mtime"
 
-        current_path = recorded_sidecar(
-            file_path, stored_path
-        ) or resolve_typed_sidecar(file_path, sidecar_type, suffix, self._resolved_path)
+        current_path = recorded_sidecar(file_path, stored_path)
+        # With no suffix set, each known name is probed, so a directory that
+        # holds none of them is not probed at all. Either kind syncing sets both
+        # suffixes, so no export follows a miss: a caption written after the
+        # walk is read next pass.
+        if current_path is None and (
+            suffix or _may_hold_known_sidecar(file_path, sidecar_type, other_files)
+        ):
+            current_path = resolve_typed_sidecar(
+                file_path, sidecar_type, suffix, self._resolved_path
+            )
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
             if current_path != stored_path or current_mtime != stored_mtime:
