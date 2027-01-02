@@ -379,6 +379,39 @@ class TestTheTokenList:
             (1, None)
         ]
 
+    def test_the_shared_filter_lists_only_this_librarys_links(
+        self, server, other_library
+    ):
+        """Another library's link names a different picture with the same id."""
+        owner = _owner_client(server)
+        here, elsewhere = 9001, 9002
+        for description, picture_id in (("here", here), ("elsewhere", elsewhere)):
+            ensure_share_target(server, "picture", picture_id)
+            minted = owner.post(
+                "/users/me/token",
+                json={
+                    "description": description,
+                    "scope": "READ",
+                    "resource_type": "picture",
+                    "resource_id": picture_id,
+                },
+            )
+            assert minted.status_code == 200, minted.text
+
+        def _move_elsewhere(session: Session):
+            token = session.exec(
+                select(UserToken).where(UserToken.description == "elsewhere")
+            ).one()
+            token.library_uuid = other_library
+            session.add(token)
+            session.commit()
+
+        server.hub_engine.run_task(_move_elsewhere)
+
+        listed = owner.get(f"{API}/pictures", params={"shared_only": "true"})
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()] == [here]
+
 
 def _token_row(server, description="pin test") -> UserToken:
     """The one token a test minted, as the hub has it now."""

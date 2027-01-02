@@ -1024,6 +1024,9 @@ def select_pictures_for_listing(
     elif shared_only:
         auth_user_id = getattr(request.state, "auth_user_id", None)
         if auth_user_id is not None:
+            # The active library's links only, as the share badge reads them:
+            # the same id is a different picture in another library.
+            library_uuid = server.auth.active_library_uuid()
 
             def _fetch_shared_ids(session: Session, uid: int) -> list[int]:
                 now = datetime.now(timezone.utc)
@@ -1033,6 +1036,7 @@ def select_pictures_for_listing(
                             UserToken.user_id == uid,
                             UserToken.resource_type == "picture",
                             UserToken.scope == "READ",
+                            UserToken.library_uuid == library_uuid,
                             UserToken.resource_id.is_not(None),
                             or_(
                                 UserToken.expires_at.is_(None),
