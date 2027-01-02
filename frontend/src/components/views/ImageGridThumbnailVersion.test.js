@@ -22,7 +22,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
-import { ref, toRaw, watchEffect } from "vue";
+import { isReactive, ref, toRaw, watchEffect } from "vue";
+import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
@@ -323,6 +324,43 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     stop();
 
     expect(reactiveReads).toBe(0);
+    wrapper.unmount();
+  });
+
+  it("picks the videos once, not again at every scroll step", async () => {
+    // With the Media filter set to Video, a scroll step moves the window over
+    // the same rows, so it must not go through the whole grid again.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    useFilterStore().mediaTypeFilter = "videos";
+    await settle(wrapper);
+    let firstRowReads = 0;
+    vm.allGridImages = Array.from({ length: 400 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      get format() {
+        if (i === 0) firstRowReads += 1;
+        return i % 2 ? "mp4" : "jpg";
+      },
+      imported_at: "2026-08-01T10:00:00",
+      thumbnail: null,
+      tags: [],
+    }));
+    vm.visibleStart = 50;
+    vm.visibleEnd = 60;
+    await settle(wrapper);
+    expect(firstRowReads).toBeGreaterThan(0);
+
+    firstRowReads = 0;
+    vm.visibleStart = 90;
+    vm.visibleEnd = 100;
+    await settle(wrapper);
+
+    expect(vm.gridImagesToRender[0].id).toBe((vm.renderStart + 1) * 2);
+    // A card repaints when its picture changes, so it needs the reactive row.
+    expect(vm.gridImagesToRender.every(isReactive)).toBe(true);
+    expect(firstRowReads).toBe(0);
     wrapper.unmount();
   });
 
