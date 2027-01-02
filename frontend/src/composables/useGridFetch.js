@@ -717,6 +717,7 @@ export function useGridFetch(
     const swapImages = options?.swapImages ?? null;
     const keepsGrid = fetchStartedWithPreserveScroll || swapImages !== null;
     let scrollAnchor = null;
+    let swapScrollTop = null;
     const fetchKey = buildGridFetchKey();
     if (
       fetchStartedWithPreserveScroll &&
@@ -1732,10 +1733,11 @@ export function useGridFetch(
         scrollWrapper.value &&
         typeof gridItemTopOffset === "function"
       ) {
+        swapScrollTop = scrollWrapper.value.scrollTop;
         scrollAnchor = captureScrollAnchor(
           allGridImages.value,
           gridItemTopOffset,
-          scrollWrapper.value.scrollTop,
+          swapScrollTop,
         );
       }
       if (parkForLightbox) {
@@ -1888,12 +1890,16 @@ export function useGridFetch(
         if (!scrollWrapper.value) return;
         // Back to the same picture where possible: a stack or a removal above
         // the view moves every later picture, so the old pixel shows others.
+        // With no picture to hold (the view is at the top), the pixel at the
+        // swap, so a scroll to the top while the list loaded is kept too.
         const targetTop =
           resolveScrollAnchor(
             scrollAnchor,
             allGridImages.value,
             gridItemTopOffset,
-          ) ?? place.top;
+          ) ??
+          swapScrollTop ??
+          place.top;
         const maxScroll =
           scrollWrapper.value.scrollHeight - scrollWrapper.value.clientHeight;
         const clamped = Math.max(0, Math.min(targetTop, maxScroll));

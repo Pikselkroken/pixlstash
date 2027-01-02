@@ -34,12 +34,14 @@ vi.mock("../api/pictures", () => ({
 // Build a minimal harness for useGridFetch. Covers the lightbox-defer path
 // (returns before any network call) and the streaming path (count + stream
 // mocked above). Sort, selection and filter state come from the stores;
-// `storeOverrides` writes them, and `extraRefs` replaces any of the refs.
+// `storeOverrides` writes them, `extraRefs` replaces any of the refs and
+// `extraCallbacks` adds callbacks.
 function makeHarness({
   lightboxOpen = false,
   selectedSort = "DATE_TAKEN",
   storeOverrides = {},
   extraRefs = {},
+  extraCallbacks = {},
 } = {}) {
   // The composable reads the query's filter, sort and selection facets
   // straight from the stores, so every harness needs a live Pinia.
@@ -104,6 +106,7 @@ function makeHarness({
     onGridFetchStart: vi.fn(),
     onGridVisibleMetadataReady: vi.fn(),
     onGridFetchDone: vi.fn(),
+    ...extraCallbacks,
   };
 
   const grid = useGridFetch(refs, props, callbacks);
@@ -753,6 +756,29 @@ describe("useGridFetch: a re-read's scroll place stays with its view", () => {
     await nextTick();
 
     expect(view.writes).toEqual([800]);
+  });
+
+  it("keeps a scroll to the top made while a re-read was out", async () => {
+    const held = deferred();
+    const { grid, refs } = makeHarness({
+      extraCallbacks: { gridItemTopOffset: (index) => index * 100 },
+    });
+    refs.allGridImages.value = Array.from({ length: 20 }, (_, i) => ({
+      id: i + 1,
+    }));
+    const view = scrollView(refs, 800);
+    searchPictures.mockReturnValueOnce(held.promise);
+    useSearchStore().searchQuery = "coffee";
+
+    refs.preserveScrollOnNextFetch.value = true;
+    const reread = grid.fetchAllGridImages({ force: true });
+    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(1));
+    view.top = 0;
+    held.resolve([{ id: 1 }, { id: 2 }]);
+    await reread;
+    await nextTick();
+
+    expect(view.top).toBe(0);
   });
 });
 
