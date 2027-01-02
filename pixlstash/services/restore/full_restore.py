@@ -1,11 +1,10 @@
 """Full-database restore: safety snapshot, DB swap, planner pause.
 
 Replaces the live database with a snapshot: opportunistic safety snapshot,
-schema upgrade, missing-file / permanent-deletion scan, a serialised DB file
-swap routed through the writer queue, and the post-swap cleanup that replays
-live state (likeness pipeline, snapshot index, deletion ledger) into the
-swapped-in database.  The planner-pause / DB-swap / cleanup ordering here is
-load-bearing and preserved verbatim.
+schema upgrade, missing-file / permanent-deletion scan, and one writer job that
+replays live state (likeness pipeline, snapshot index, deletion ledger) into the
+staged copy and then swaps it in.  The planner-pause / cleanup / DB-swap
+ordering here is load-bearing and preserved verbatim.
 """
 
 import gc
@@ -119,19 +118,20 @@ class FullRestoreMixin:
         steps 1-3 refuse, or a dry run, broadcasts no lifecycle event. Until
         then other tabs stay live, so an edit made in one after the safety
         snapshot is in neither that snapshot nor the restored database. The
-        swap in step 4 can still refuse after STARTED, which emits FAILED.
+        swap in step 5 can still refuse after STARTED, which emits FAILED.
 
         Steps:
         1. Take an OPPORTUNISTIC safety snapshot of the current state.
         2. Upgrade the snapshot schema to the current Alembic head.
         3. Scan snapshot Picture rows; collect missing-file IDs.
-        4. Dispose the live engine, copy the snapshot over the live DB, and
+        4. Finish the staged copy: delete rows whose files are missing and
+           carry live state over.
+        5. Dispose the live engine, copy the staged copy over the live DB, and
            re-open it.
-        5. Revoke the API tokens that work in this library (see
+        6. Revoke the API tokens that work in this library (see
            ``_clear_hub_api_tokens``) and clear the vault's guest state (see
            ``_clear_guest_state``) - a restore always leaves the vault with no
            tokens, whatever the snapshot held.
-        6. Delete rows whose files are missing and perform post-swap cleanup.
         7. Reset the in-memory authentication state the swap invalidated (see
            ``_reset_auth_state``); clients sign in again afterwards.
         8. Reopen authentication only after every finalisation step succeeds.
@@ -324,7 +324,7 @@ class FullRestoreMixin:
         #     must never be resurrected (even if the file somehow lingers on
         #     disk), and they must not count toward the missing-file ratio
         #     below - an intentional purge is not a mount failure. The cleanup
-        #     after the swap matches again, against the ledger as it is then.
+        #     just before the swap matches again, against the ledger as it is then.
         path_shas, pixel_shas = self._load_deleted_file_index()
         deleted_ids = self._find_permanently_deleted_ids(
             upgraded_snapshot, path_shas, pixel_shas
@@ -527,6 +527,20 @@ class FullRestoreMixin:
                 # running tasks is in it. The cleanup below uses all three.
                 live_snapshots, live_deleted_log = self._read_records_to_replay()
                 purged_shas = self._load_deleted_file_index()
+                # The skin-detail freckle maps are files beside the database; bring
+                # back the ones the restored rows may name again. This only adds
+                # missing files.
+                restore_skin_detail_maps(vault_root, snapshot_manifest)
+                # Finish the staged copy before it goes live. As a job of its own
+                # after the swap, the cleanup was dropped when the vault closed in
+                # between. The restored scrapheap then kept its old dates, and the
+                # next retention sweep deleted files of pictures in use.
+                staged_engine = snapshot_engine(upgraded_snapshot)
+                try:
+                    with Session(staged_engine) as session:
+                        _post_restore_cleanup(session)
+                finally:
+                    staged_engine.dispose()
                 # Runs as a control task - the writer thread does NOT open a
                 # Session for this op, so there is no session bound to the
                 # soon-to-be-disposed engine. _swap_database holds
@@ -639,7 +653,7 @@ class FullRestoreMixin:
                         len(rescued_ids),
                     )
 
-                # Read here, after the swap, so the lock state is the restored one.
+                # Read from the staged copy, so the lock state is the restored one.
                 kept_locked = self._kept_missing_ids(session, missing_ids, deleted_ids)
                 if kept_locked:
                     logger.info(
@@ -841,12 +855,6 @@ class FullRestoreMixin:
                 snapshot_id
             ).manifest_relative_path
             db.run_control_task(_do_swap)
-            # The skin-detail freckle maps are files beside the database; bring
-            # back the ones the restored rows may name again.
-            restore_skin_detail_maps(vault_root, snapshot_manifest)
-            # ``_do_swap`` has already cleared the API tokens, so no later
-            # failure in the cleanup below can leave a restored token row.
-            db.run_task(_post_restore_cleanup, priority=0)
             # Rebuild process-local auth state only after the restored database
             # is in its final form. A reset failure is fatal and intentionally
             # leaves the gate closed; reporting success would be fail-open.
@@ -1080,7 +1088,7 @@ class FullRestoreMixin:
         ], total
 
     def _read_records_to_replay(self) -> tuple[list[dict], list[dict]]:
-        """Read the live rows a full restore puts back after the swap.
+        """Read the live rows a full restore carries over the swap.
 
         Both tables live inside the live DB, so the file swap rolls them back
         to their snapshot-era contents. Without the replay, every newer

@@ -411,9 +411,9 @@ class SnapshotService:
         """List again or remove the snapshot files that no row names.
 
         Called once as the vault opens, before a snapshot can start. The row
-        is saved after the files and deleted before them, and a full restore
-        swaps in an older database before it puts the newer rows back, so an
-        app that stops in between leaves files that no row names.
+        is saved after the files and deleted before them, so an app that stops
+        in between leaves files that no row names. So did a full restore up to
+        version 2.1.1: it put the newer rows back only after the swap.
         """
         snapshots_root = os.path.join(real_path(self._vault.image_root), "snapshots")
 
@@ -1115,13 +1115,13 @@ class SnapshotService:
     def _snapshot_id_being_restored(self) -> Optional[int]:
         """The snapshot a running full restore reads from, or ``None``.
 
-        The restore takes the skin-detail maps from it after the swap, so it
-        must not be removed before that. Ask on the writer thread: a restore
+        The restore takes the skin-detail maps from it just before the swap, so
+        it must not be removed before that. Ask on the writer thread: a restore
         that starts just after the answer waits there for the removal, then
         finds the archive gone and refuses before it changes anything.
 
         The id holds for as long as it is needed: the snapshot rows get new ids
-        in the clean-up after the swap, and by then the maps are copied.
+        with the swap, and by then the maps are copied.
         """
         job = self._vault.restore_service.get_active_job()
         return job["snapshot_id"] if job else None
