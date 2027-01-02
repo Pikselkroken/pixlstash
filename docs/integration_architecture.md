@@ -1338,7 +1338,11 @@ Five rules the client must not re-derive:
    can. A setting picked from a list of ComfyUI's own stays as it is, a space
    in it or not (`16:9 (Widescreen)`): ComfyUI refuses to run a file with an
    empty one. That takes ComfyUI's answer, so with ComfyUI off such a
-   setting is blanked. A recipe
+   setting is blanked. Formulas, lists of numbers and search patterns stay
+   too. A prompt or a seed that belongs to a choice (`model.prompt`,
+   `model.seed`) is taken out like any other. A prompt of one word in an input
+   with a name of its own (`clip_l`) is only recognised while ComfyUI runs.
+   A recipe
    *is* the prompt and the LoRA names, so its export withholds nothing and
    says so in `shares` instead — which is the list the export dialog puts in
    front of the owner before they agree to it.

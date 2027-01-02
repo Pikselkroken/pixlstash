@@ -25946,6 +25946,116 @@ def test_an_export_keeps_a_setting_that_only_resembles_a_file(value):
     assert exported["8"]["inputs"] == {"setting": value}
 
 
+def _declares(required: dict, module: str = "nodes") -> dict:
+    return {"python_module": module, "input": {"required": required}}
+
+
+# What ComfyUI says about a few nodes a person types into.
+_NODES_WITH_TEXT_BOXES = {
+    "CLIPTextEncodeFlux": _declares(
+        {
+            "clip_l": ["STRING", {"multiline": True, "dynamicPrompts": True}],
+            "label": ["STRING", {}],
+        }
+    ),
+    "SomePackNode": _declares(
+        {"notes": ["STRING", {"multiline": True}]}, module="custom_nodes.some-pack"
+    ),
+    "SayIt": _declares(
+        {
+            "speech": [
+                "COMFY_DYNAMICCOMBO_V3",
+                {
+                    "options": [
+                        {
+                            "key": "on",
+                            "inputs": {
+                                "required": {"words": ["STRING", {"multiline": True}]}
+                            },
+                        }
+                    ]
+                },
+            ]
+        }
+    ),
+    "RegexExtract": _declares({"regex_pattern": ["STRING", {"multiline": True}]}),
+    "StringReplace": _declares(
+        {
+            "find": ["STRING", {"multiline": True}],
+            "replace": ["STRING", {"multiline": True}],
+        }
+    ),
+}
+
+
+@pytest.mark.parametrize("prompt", ["Jo", "\u4e00\u4e2a\u5deb\u5e08", "Jo Smith"])
+@pytest.mark.parametrize(
+    "class_type, widget, needs_comfyui",
+    [
+        pytest.param("PaidPicture", "model.prompt", False, id="of-a-choice"),
+        pytest.param("PaidPicture", "model.negative_prompt", False, id="negative"),
+        pytest.param("PaidVideo", "frames.prompt2", False, id="repeated"),
+        pytest.param("SomePackNode", "text_3", False, id="numbered"),
+        pytest.param("CLIPTextEncodeFlux", "clip_l", True, id="box"),
+        pytest.param("SomePackNode", "notes", True, id="box-of-a-pack"),
+        pytest.param("SayIt", "speech.words", True, id="box-of-a-choice"),
+    ],
+)
+def test_an_export_leaves_out_a_prompt_of_one_word_wherever_it_is_typed(
+    class_type, widget, needs_comfyui, prompt
+):
+    """Chinese has no spaces, so a whole sentence of it counts as one word."""
+    graph = _sdxl_graph()
+    graph["8"] = {
+        "class_type": class_type,
+        "inputs": {
+            **({"speech": "on"} if class_type == "SayIt" else {}),
+            widget: prompt,
+        },
+    }
+    object_info = _NODES_WITH_TEXT_BOXES if needs_comfyui else None
+    exported, removed = scrub_for_export(graph, object_info=object_info)
+    assert exported["8"]["inputs"][widget] == ""
+    assert "prompts" in removed
+
+
+@pytest.mark.parametrize(
+    "widget", ["model.seed", "sampling_mode.seed", "model.noise_seed", "seed_2"]
+)
+def test_an_export_leaves_out_the_seed_of_a_choice(widget):
+    graph = _sdxl_graph()
+    graph["8"] = {"class_type": "PaidPicture", "inputs": {widget: 77123}}
+    exported, removed = scrub_for_export(graph)
+    assert exported["8"]["inputs"] == {widget: 0}
+    assert "seeds" in removed
+
+
+@pytest.mark.parametrize(
+    "class_type, widget, value",
+    [
+        ("ComfyMathExpression", "expression", "a * 16 + 1"),
+        ("ComfyMathExpression", "expression", "max(a, b)\n- 1"),
+        ("GLSLShader", "fragment_shader", "void main() {\n  fragColor = c;\n}"),
+        ("ManualSigmas", "sigmas", "1.0, 0.725, 0.4219, 0.0"),
+        ("StringConcatenate", "delimiter", ", "),
+        ("RegexExtract", "regex_pattern", "^(.*?)^---$"),
+        ("StringReplace", "find", "{subject}"),
+        ("StringReplace", "replace", "[]"),
+        ("CLIPTextEncodeFlux", "label", "cat"),
+        ("PaidPicture", "model.resolution", "2K"),
+    ],
+)
+@pytest.mark.parametrize("object_info", [None, _NODES_WITH_TEXT_BOXES])
+def test_an_export_keeps_what_comfyui_calculates_with(
+    class_type, widget, value, object_info
+):
+    """ComfyUI stops at an empty formula, so the exported file could not run."""
+    graph = _sdxl_graph()
+    graph["8"] = {"class_type": class_type, "inputs": {widget: value}}
+    exported, _removed = scrub_for_export(graph, object_info=object_info)
+    assert exported["8"]["inputs"] == {widget: value}
+
+
 def test_prose_nested_in_a_list_or_a_dict_is_blanked_and_a_link_is_not():
     """A list is not always a wire, and `is_link` is what tells them apart."""
     graph = _sdxl_graph()
