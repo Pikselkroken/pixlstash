@@ -211,7 +211,8 @@ class WatchFolderImportTask(BaseTask):
         hash, the import and the sidecar reads follow it. Every sidecar name
         the import probes is checked by its path before anything reads it, so
         what a file outside holds cannot decide the refusal. A refused file is
-        not retried: the finder offers it again only once it changes.
+        not retried: the finder offers it again only once it or a sidecar
+        changes.
         """
         if not _resolves_within(file_path, folder):
             return file_path

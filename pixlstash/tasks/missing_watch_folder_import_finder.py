@@ -11,6 +11,11 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.caption_file_utils import (
+    SIDECAR_TYPE_DESCRIPTION,
+    SIDECAR_TYPE_TAGS,
+    known_sidecar_paths,
+)
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import (
     ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL,
@@ -34,6 +39,11 @@ from .base_task_finder import BaseTaskFinder
 from .watch_folder_import_task import WatchFolderImportTask
 
 logger = get_logger(__name__)
+
+# A file's (size, mtime, ctime), and a watched file's signature: its own stat
+# and that of each sidecar name the import checks (None where there is none).
+_Stat = tuple[int, float, float]
+_Signature = tuple[_Stat, tuple[_Stat | None, ...]]
 
 UNREADABLE_WATCH_FOLDER_DETAIL = (
     "PixlStash cannot read this folder. Check that the account it runs as may "
@@ -119,6 +129,21 @@ def watch_folder_refusal(
     return resolved, added_folder_overlaps_folder_detail(root)
 
 
+def _sidecar_stats(file_path: str) -> tuple[_Stat | None, ...]:
+    """The stat of each sidecar name the import checks for *file_path*
+    (``WatchFolderImportTask._input_outside_folder``), None where there is none."""
+    stats: list[_Stat | None] = []
+    for sidecar_type in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
+        for sidecar in known_sidecar_paths(file_path, sidecar_type):
+            try:
+                found = os.stat(sidecar)
+            except OSError:
+                stats.append(None)
+                continue
+            stats.append((found.st_size, found.st_mtime, found.st_ctime))
+    return tuple(stats)
+
+
 class MissingWatchFolderImportFinder(BaseTaskFinder):
     """Find newly modified files in watch folders and create import tasks.
 
@@ -179,8 +204,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         # also mutated by WatchFolderImportTask (via ``discard_seen_paths``) on
         # the TaskRunner thread when a candidate fails to import, so all access
         # is guarded by ``_seen_lock`` to avoid a concurrent-mutation race.
-        self._pending_stats: dict[str, tuple[tuple[int, float, float], float]] = {}
-        self._dispatched_stats: dict[str, tuple[int, float, float]] = {}
+        self._pending_stats: dict[str, tuple[_Signature, float]] = {}
+        self._dispatched_stats: dict[str, _Signature] = {}
         self._seen_lock = threading.Lock()
         # Folder id -> why the path rules refused it on the last scan, so a
         # folder that stays refused is reported once, and one that was missing
@@ -381,12 +406,15 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             self.discard_seen_paths(task.candidate_paths)
 
     @staticmethod
-    def _stat_signature(file_path: str) -> tuple[int, float, float] | None:
-        """Return ``(size, mtime, ctime)`` for *file_path*, or None if unreadable.
+    def _stat_signature(file_path: str) -> _Signature | None:
+        """Return the ``(size, mtime, ctime)`` of *file_path* and of each sidecar
+        name the import checks for it, or None if *file_path* is unreadable.
 
-        A single ``os.stat`` call so all three values describe the same moment;
-        comparing this tuple across scans is what detects a file that is still
-        being written into the watch folder.
+        A single ``os.stat`` call per file so its three values describe the same
+        moment; comparing this across scans is what detects a file that is still
+        being written into the watch folder. The import refuses a file whose
+        sidecar leads outside the folder, and the sidecars are in the signature
+        so that fixing one offers the file again.
         """
         try:
             stat_result = os.stat(file_path)
@@ -398,12 +426,13 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                 exc,
             )
             return None
-        return (stat_result.st_size, stat_result.st_mtime, stat_result.st_ctime)
+        own = (stat_result.st_size, stat_result.st_mtime, stat_result.st_ctime)
+        return own, _sidecar_stats(file_path)
 
     def _claim_if_settled(
         self,
         normalized: str,
-        signature: tuple[int, float, float],
+        signature: _Signature,
         now: float,
     ) -> bool:
         """Claim *normalized* for import if it has stopped changing on disk.
