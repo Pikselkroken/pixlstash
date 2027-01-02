@@ -474,6 +474,7 @@ def test_the_next_start_settles_what_a_stopped_snapshot_left(monkeypatch):
         "another library",
         "an older version",
         "still being written",
+        "a damaged manifest",
         "a link",
         "another name",
         "the rows cannot be read",
@@ -503,6 +504,8 @@ def test_settling_leaves_files_that_are_not_its_own_to_remove(
         if case == "another library":
             written["library_uuid"] = str(uuid.uuid4())
         manifest.write_text(json.dumps(written), encoding="utf-8")
+    elif case == "a damaged manifest":
+        manifest.write_text('{"library_uuid": ', encoding="utf-8")
     elif case == "another name":
         name = f"{uuid.uuid4()}.sqlite.zst"
         for path in (
@@ -531,6 +534,34 @@ def test_settling_leaves_files_that_are_not_its_own_to_remove(
 
     assert _snapshot_files(server) == before
     assert [row.id for row in service.list_snapshots()] == [listed.id]
+
+
+def test_a_leftover_that_cannot_be_removed_waits_for_the_next_start(
+    server, monkeypatch
+):
+    service = server.vault.snapshot_service
+    stuck, other = (service.create_snapshot("MANUAL") for _ in range(2))
+    for cp in (stuck, other):
+        _drop_row(server, cp)
+        Path(server.vault.image_root, cp.manifest_relative_path).unlink()
+    _pass_the_age_limit(monkeypatch)
+    archives = {Path(cp.relative_path).name for cp in (stuck, other)}
+    refused = Path(stuck.relative_path).name
+    remove = os.remove
+
+    def _refuse(path, **kwargs):
+        if os.path.basename(path) == refused:
+            raise PermissionError(errno.EACCES, "test refusal", path)
+        remove(path, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "remove", _refuse)
+        service.settle_unlisted_files()
+    left = {os.path.basename(name) for name in _snapshot_files(server)}
+    assert left & archives == {refused}
+
+    service.settle_unlisted_files()
+    assert _snapshot_files(server) == set()
 
 
 @pytest.mark.parametrize("other_process", ["starts too", "is saving its row"])
