@@ -1299,8 +1299,10 @@ function onDblClick(event) {
    outlined olive on the focused row and with the card border elsewhere.
    "Stays separate" sits beside it with a transparent border and the same
    vertical padding, so both lanes are one height and every row keeps the
-   uniform pitch the queue samples its scroll spacers from. Both lanes shrink
-   and their strips scroll inside them. */
+   uniform pitch the queue samples its scroll spacers from. When the row is
+   short of room the stack lane shrinks and its strip scrolls. Stays separate
+   keeps its own width, up to half the lanes: when it shrank too, its label ran
+   under the verdict column and its tiles lost their Put back button. */
 .glanes {
   display: flex;
   align-items: stretch;
@@ -1329,6 +1331,8 @@ function onDblClick(event) {
 }
 
 .glane--out {
+  flex-shrink: 0;
+  max-width: 50%;
   padding-inline: 0;
 }
 

@@ -15,6 +15,7 @@ import { setActivePinia, createPinia } from "pinia";
 // before the module body, so a plain `const` here would still be uninitialised.
 const {
   applyPictureEvent,
+  dedupImported,
   dedupResync,
   getPendingMoves,
   handleMessage,
@@ -25,6 +26,7 @@ const {
   reloadAfterFullRestore,
 } = vi.hoisted(() => ({
   applyPictureEvent: vi.fn(() => ({ action: "ignored", reason: "test" })),
+  dedupImported: vi.fn(() => ({ action: "ignored", reason: "test" })),
   dedupResync: vi.fn(() => ({ action: "reload", reason: "test" })),
   getPendingMoves: vi.fn(async () => ({})),
   handleMessage: vi.fn(() => ({ action: "ignored", reason: "test" })),
@@ -48,7 +50,11 @@ const bootEpoch = vi.hoisted(() => vi.fn(() => null));
 vi.mock("../api/workflows", () => ({ patchWorkflowCard }));
 
 vi.mock("../stores/useDedupStore", () => ({
-  useDedupStore: () => ({ applyPictureEvent, resync: dedupResync }),
+  useDedupStore: () => ({
+    applyPictureEvent,
+    onPicturesImported: dedupImported,
+    resync: dedupResync,
+  }),
 }));
 
 vi.mock("../api/moves", async (importOriginal) => ({
@@ -213,6 +219,7 @@ beforeEach(() => {
   isReadOnly.value = false;
   bootEpoch.mockReset().mockReturnValue(null);
   applyPictureEvent.mockClear();
+  dedupImported.mockClear();
   dedupResync.mockClear();
   getPendingMoves.mockReset();
   getPendingMoves.mockResolvedValue({});
@@ -303,6 +310,14 @@ describe("useUpdatesSocket: routing to the duplicate queue", () => {
     expect(applyPictureEvent).not.toHaveBeenCalled();
   });
 
+  // Exact groups exist only after a scan, so an import has to reach the
+  // queue's store for a copy imported while the queue is open to show up.
+  it("tells the dedup store about an import", () => {
+    connect();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(dedupImported).toHaveBeenCalledTimes(1);
+  });
+
   // A share/read-only session has no duplicate queue to keep current, and its
   // token cannot read the dedup routes a refill would call.
   it("stays out of a read-only session", () => {
@@ -314,7 +329,9 @@ describe("useUpdatesSocket: routing to the duplicate queue", () => {
       picture_ids: [7],
       source: "ui",
     });
+    receive({ type: "picture_imported", picture_ids: [7] });
     expect(applyPictureEvent).not.toHaveBeenCalled();
+    expect(dedupImported).not.toHaveBeenCalled();
   });
 });
 
