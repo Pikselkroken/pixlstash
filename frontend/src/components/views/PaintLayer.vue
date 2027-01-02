@@ -84,7 +84,7 @@
  * they show the REFINED edge, the one MASK receives. The eye swaps them for
  * the black-and-white mask itself.
  */
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { wordLayerStyle } from "../../composables/usePictureText";
 
 const props = defineProps({
@@ -338,6 +338,12 @@ watch(
     else void rebuild();
   },
 );
+
+// The layer goes with the Edit tab and the selection stays, so coming back
+// to the tab mounts it over a mask no watcher here will see change.
+onMounted(() => {
+  if (props.paint.maskUrl.value && !props.paint.showMask.value) void rebuild();
+});
 
 onBeforeUnmount(() => {
   clearTimeout(resizeTimer);

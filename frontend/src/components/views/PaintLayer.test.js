@@ -2,7 +2,7 @@
 // a resize settles, never on every frame of one.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { reactive, ref } from "vue";
 import PaintLayer from "./PaintLayer.vue";
 
@@ -45,6 +45,72 @@ describe("PaintLayer", () => {
     vi.advanceTimersByTime(150);
     expect(canvas.width).toBe(460);
     layer.unmount();
+  });
+
+  describe("mounted over a selection made before", () => {
+    let drawn;
+    beforeEach(() => {
+      drawn = vi.fn();
+      const pixels = (width, height) => ({
+        width,
+        height,
+        data: new Uint8ClampedArray(width * height * 4).fill(255),
+      });
+      HTMLCanvasElement.prototype.getContext.mockReturnValue({
+        clearRect() {},
+        drawImage() {},
+        getImageData: (x, y, width, height) => pixels(width, height),
+        createImageData: pixels,
+        putImageData: drawn,
+      });
+      vi.stubGlobal("Image", class {
+        decode() {
+          return Promise.resolve();
+        }
+      });
+      vi.stubGlobal("ImageData", class {
+        constructor(data, width) {
+          Object.assign(this, { data, width });
+        }
+      });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    const dims = { width: 40, height: 30, naturalWidth: 80 };
+
+    it("draws it again when the Edit tab comes back", async () => {
+      // The layer leaves with the Edit tab; the selection does not.
+      const paint = paintState();
+      const before = mount(PaintLayer, { props: { paint, dims } });
+      paint.maskUrl.value = "blob:mask";
+      await flushPromises();
+      expect(drawn).toHaveBeenCalledTimes(1);
+      before.unmount();
+
+      const layer = mount(PaintLayer, { props: { paint, dims } });
+      await flushPromises();
+      expect(drawn).toHaveBeenCalledTimes(2);
+      const canvas = layer.find("canvas").element;
+      expect([canvas.width, canvas.height]).toEqual([40, 30]);
+      // And the ants march.
+      vi.advanceTimersByTime(150);
+      expect(drawn).toHaveBeenCalledTimes(3);
+      layer.unmount();
+    });
+
+    it("leaves the ants stopped while the black-and-white mask is on", async () => {
+      const paint = paintState();
+      paint.maskUrl.value = "blob:mask";
+      paint.showMask.value = true;
+      const layer = mount(PaintLayer, { props: { paint, dims } });
+      await flushPromises();
+      vi.advanceTimersByTime(300);
+      expect(drawn).not.toHaveBeenCalled();
+      paint.showMask.value = false;
+      await flushPromises();
+      expect(drawn).toHaveBeenCalledTimes(1);
+      layer.unmount();
+    });
   });
 
   it("draws Extend's frame round the picture, a handle on each side and corner", () => {
