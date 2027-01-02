@@ -83,6 +83,30 @@ def _turned_png() -> bytes:
     return buf.getvalue()
 
 
+# The two halves of each frame of the animation below: its left, then its right.
+APNG_FRAMES = (((200, 10, 30), (10, 200, 30)), ((10, 30, 200), (200, 200, 10)))
+
+
+def _turned_apng() -> bytes:
+    """An animated PNG stored on its side: two frames, ``eXIf`` orientation 6."""
+    frames = []
+    for left, right in APNG_FRAMES:
+        frame = Image.new("RGB", (40, 20), right)
+        frame.paste(left, (0, 0, 20, 20))
+        frames.append(frame)
+    buf = BytesIO()
+    frames[0].save(
+        buf,
+        format="PNG",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 300],
+        loop=3,
+        exif=_exif(orientation=6),
+    )
+    return buf.getvalue()
+
+
 def _sideways_jpeg() -> bytes:
     """A camera photo taken on its side, with a GPS position."""
     buf = BytesIO()
@@ -130,6 +154,7 @@ def env():
                 "real_exif_png": _real_exif_png(),
                 "jpeg": _sideways_jpeg(),
                 "turned_png": _turned_png(),
+                "turned_apng": _turned_apng(),
             }
             ids = {
                 "text_exif_png": _upload(
@@ -141,6 +166,9 @@ def env():
                 "jpeg": _upload(client, "side.jpg", files["jpeg"], "image/jpeg"),
                 "turned_png": _upload(
                     client, "turned.png", files["turned_png"], "image/png"
+                ),
+                "turned_apng": _upload(
+                    client, "turned-animated.png", files["turned_apng"], "image/png"
                 ),
             }
 
@@ -408,6 +436,51 @@ def test_a_render_cache_is_replaced_not_written_into(env, turned_png_files):
             _via_share_link(env, "turned_png", strip_metadata=False, watermark=False)
         )
         assert sending.read() == env.files["real_exif_png"]
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_a_turned_animated_png_keeps_every_frame_and_its_timing(env, route):
+    with Image.open(BytesIO(ROUTES[route](env, "turned_apng", watermark=False))) as img:
+        frames = []
+        for index in range(img.n_frames):
+            img.seek(index)
+            # Turned upright, a frame's left half is its top half.
+            rgb = img.convert("RGB")
+            top, bottom = rgb.getpixel((10, 10)), rgb.getpixel((10, 30))
+            frames.append((img.size, (top, bottom), img.info.get("duration")))
+        loop = img.info.get("loop")
+    assert frames == [
+        ((20, 40), APNG_FRAMES[0], 100),
+        ((20, 40), APNG_FRAMES[1], 300),
+    ]
+    assert loop == 3
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_a_watermarked_animated_png_sends_no_frame_without_the_mark(env, route):
+    # The watermark is drawn on the first frame alone.
+    with Image.open(BytesIO(ROUTES[route](env, "turned_apng", watermark=True))) as img:
+        assert getattr(img, "n_frames", 1) == 1
+
+
+def test_a_turned_render_cached_under_an_earlier_name_is_never_served(env):
+    """A turned render under the oriented cache's earlier name holds only the
+    first frame of an animated PNG."""
+    pic = env.server.vault.db.run_immediate_read_task(
+        lambda session: Picture.find(session, id=env.ids["turned_apng"])
+    )[0]
+    stem, ext = os.path.splitext(
+        ImageUtils.resolve_picture_path(env.server.vault.image_root, pic.file_path)
+    )
+    planted = f"{stem}_oriented-v2{ext}"
+    Image.new("RGB", (20, 40), APNG_FRAMES[0][0]).save(planted)
+    future = time.time() + 60
+    os.utime(planted, (future, future))
+
+    with Image.open(
+        BytesIO(_via_picture_route(env, "turned_apng", watermark=False))
+    ) as img:
+        assert img.n_frames == 2
 
 
 def test_new_share_links_strip_and_the_owner_can_change_one(env):

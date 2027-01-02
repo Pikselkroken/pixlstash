@@ -299,6 +299,39 @@ def exif_transposed(img: Image.Image) -> Image.Image:
     return ImageOps.exif_transpose(bare)
 
 
+def exif_transposed_frames(img: Image.Image) -> tuple[Image.Image, dict]:
+    """:func:`exif_transposed` for every frame of *img*.
+
+    Returns the turned first frame and the ``save`` keywords that write the
+    turned later frames after it, with their durations and the loop count:
+    none for a still image.
+    """
+    first = exif_transposed(img)
+    if getattr(img, "n_frames", 1) == 1:
+        return first, {}
+    later = []
+    durations = [img.info.get("duration", 0)]
+    for index in range(1, img.n_frames):
+        img.seek(index)
+        later.append(exif_transposed(img))
+        durations.append(img.info.get("duration", 0))
+    if first.info.get("default_image"):
+        # The first frame is a still outside the animation, and ``save``
+        # times only the frames after it.
+        del durations[0]
+    return first, {
+        "save_all": True,
+        "append_images": later,
+        "duration": durations,
+        "loop": first.info.get("loop", 0),
+        # Pillow reads each frame whole, already composited over the ones
+        # before, so each is written to replace the last rather than be
+        # blended over it.
+        "disposal": PngImagePlugin.Disposal.OP_NONE,
+        "blend": PngImagePlugin.Blend.OP_SOURCE,
+    }
+
+
 def opens_upright(image_format: str | None) -> bool:
     """Whether Pillow applies the EXIF orientation of *image_format* itself.
 

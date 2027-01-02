@@ -15,7 +15,7 @@ snapshotted, every other file hard-linked, which costs no disk space but needs
 the copy on the library's own filesystem. A picture is
 rewritten by writing a new file and renaming it over the old one, so that never
 reaches the original; the few caches written in place instead (``tmp/`` and the
-``_watermarked-v3``/``_oriented-v2`` twins) are left out, and the dev run regenerates
+``_watermarked-v3``/``_oriented-v3`` twins) are left out, and the dev run regenerates
 them. Symlinks are copied as symlinks. The copied hub's registrations are
 relocated onto the copies; a library that is unreachable, mid-import or inside
 another library is forgotten in the copy rather than left pointing at the real
@@ -91,6 +91,7 @@ _IN_PLACE_TWINS = (
     "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
+    "_oriented-v3",
     "_oriented-v2",
     "_oriented",
 )
