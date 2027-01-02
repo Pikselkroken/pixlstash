@@ -19043,6 +19043,30 @@ def test_a_held_run_comfyui_refuses_on_grant_fails_with_comfyuis_words(held):
     assert not held.arbiter.leases(Tenant.COMFYUI), "the failed run kept its lease"
 
 
+def test_a_held_run_is_not_sent_once_its_library_is_switched_away_from(held):
+    """Its pictures could not come back to the library that asked for them."""
+    blocker = _hold_the_card(held.arbiter)
+    r = held.owner.post(f"{API}/workflows/run", json={"workflow_id": RUN_WF})
+    run_id = r.json()["prompts"][0]["run_id"]
+    # A library switch, while the run waits for the card.
+    coordinator = held.runnable.server.library_coordinator
+    held.runnable.monkeypatch.setattr(
+        coordinator, "generation", coordinator.generation + 1
+    )
+    blocker.release()
+    assert _until(
+        lambda: (
+            held.runnable.submitted
+            or held.owner.get(f"{API}/workflows/runs/{run_id}").json()["status"]
+            == "failed"
+        )
+    )
+    assert held.runnable.submitted == [], "a run of a closed library was sent"
+    outcome = held.owner.get(f"{API}/workflows/runs/{run_id}").json()
+    assert outcome["message"] == "The library changed before this run started."
+    assert not held.arbiter.leases(Tenant.COMFYUI), "the unsent run kept its lease"
+
+
 def test_a_run_comfyui_takes_without_naming_a_prompt_answers_failed(held):
     held.runnable.monkeypatch.setattr(
         workflows_routes,

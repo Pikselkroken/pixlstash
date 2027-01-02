@@ -10527,7 +10527,9 @@ def create_router(server) -> APIRouter:
     ) -> None:
         """Wait for a held run's lease, then submit it as ``_dispatch_run`` does.
 
-        A run cancelled meanwhile (an abort, the lease's cancel) is never sent.
+        A run cancelled meanwhile (an abort, the lease's cancel) is never sent,
+        nor one asked for by a library that has since been switched away from:
+        its pictures could not be imported into the library that asked.
         ComfyUI refusing the graph now becomes the run's failure, with
         ComfyUI's own words, since the request that asked for it has long been
         answered.
@@ -10539,6 +10541,20 @@ def create_router(server) -> APIRouter:
                     "[workflows] Held run %s was cancelled before it started", run_id
                 )
                 vram_lease.release()
+                return
+            if server.library_generation != poll_kwargs["origin_generation"]:
+                logger.info(
+                    "[workflows] Held run %s was not sent: the library changed "
+                    "while it waited",
+                    run_id,
+                )
+                vram_lease.release()
+                record_run_outcome(
+                    run_id,
+                    "failed",
+                    message="The library changed before this run started.",
+                    run_id=run_id,
+                )
                 return
             _dispatch_run(
                 comfyui_url,
