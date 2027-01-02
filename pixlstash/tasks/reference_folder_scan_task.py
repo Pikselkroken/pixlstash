@@ -583,14 +583,24 @@ class ReferenceFolderScanTask(BaseTask):
         # (allow_delete_file=False), the Picture row is removed but the file
         # stays on disk; a DeletedFileLog row records the path hash so the file
         # is never re-imported.  Match disk paths against the ledger by the same
-        # path_sha used by the writer so a still-present file is skipped.
-        def fetch_deleted_path_shas(session: Session) -> set[str]:
-            rows = session.exec(select(DeletedFileLog.path_sha)).all()
-            return {sha for sha in rows if sha}
+        # path_sha used by the writer so a still-present file is skipped.  The
+        # hash of a file that was kept is left out (None): whatever such a file
+        # holds now, the owner took it out of the library.
+        def fetch_deletions(session: Session) -> dict[str, set[str | None]]:
+            deletions: dict[str, set[str | None]] = {}
+            for path_sha, pixel_sha, file_removed in session.exec(
+                select(
+                    DeletedFileLog.path_sha,
+                    DeletedFileLog.pixel_sha,
+                    DeletedFileLog.file_removed,
+                )
+            ):
+                deletions.setdefault(path_sha, set()).add(
+                    pixel_sha if file_removed else None
+                )
+            return deletions
 
-        deleted_path_shas: set[str] = self._db.run_task(
-            fetch_deleted_path_shas, priority=DBPriority.LOW
-        )
+        deletions = self._db.run_task(fetch_deletions, priority=DBPriority.LOW)
 
         # A folder's first scan takes every file: a folder mapping is applied to
         # what that scan indexed, so a file left for later would miss it.
@@ -633,12 +643,10 @@ class ReferenceFolderScanTask(BaseTask):
             override_path_shas = {
                 DeletedFileLog.hash_path(self._stored(p))
                 for p in candidate_new | settling
-            } & deleted_path_shas
+            } & deletions.keys()
         else:
             new_paths = {
-                p
-                for p in candidate_new
-                if DeletedFileLog.hash_path(self._stored(p)) not in deleted_path_shas
+                p for p in candidate_new if not self._was_deleted(p, deletions)
             }
             override_path_shas = set()
         removed_paths = set(existing_by_path.keys()) - disk_paths
@@ -1412,6 +1420,38 @@ class ReferenceFolderScanTask(BaseTask):
                 )
                 replaced.add(path)
         return restored, replaced
+
+    def _was_deleted(self, path: str, deletions: dict[str, set[str | None]]) -> bool:
+        """Whether the file at *path* is one the owner deleted for good.
+
+        A name can be used again once its picture is gone: image generators
+        number a new file after the highest one they still find. So where the
+        deleted file was removed, only the same content counts as that file.
+
+        Args:
+            path: The walked path of a file the library does not hold.
+            deletions: For each ``path_sha`` in the ledger the content hashes
+                deleted there, ``None`` where the path alone decides.
+
+        Returns:
+            True when a routine scan must leave the file out.
+        """
+        contents = deletions.get(DeletedFileLog.hash_path(self._stored(path)))
+        if contents is None:
+            return False
+        if None in contents:
+            return True
+        try:
+            return ImageUtils.calculate_hash_from_file_path(path) in contents
+        except OSError as exc:
+            logger.warning(
+                "Reference folder %s: could not read %s, whose name belonged to a "
+                "picture deleted for good (%s); leaving it out until the next scan.",
+                self._folder_path,
+                path,
+                exc,
+            )
+            return True
 
     def _on_disk(self, stored: str) -> str:
         """The walked path for a stored ``Picture.file_path``, inverse of :meth:`_stored`."""

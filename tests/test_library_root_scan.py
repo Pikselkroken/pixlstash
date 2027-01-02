@@ -688,6 +688,114 @@ def test_delete_forever_removes_each_of_two_hard_links(server, names):
         assert [link for link in links if os.path.exists(link)] == left
 
 
+def _delete_for_good(server, picture):
+    _bin(server, picture.id)
+    purge_scrapheap_pictures(server.vault, [picture.id], include_protected=False)
+    assert not os.path.exists(os.path.join(server.vault.image_root, picture.file_path))
+
+
+def test_a_new_file_under_a_deleted_name_is_indexed(server):
+    """An image generator numbers a new file after the highest one it still
+    finds, so a name comes back once its picture is deleted for good. Wrong if
+    the new file never enters the library, or if the deleted one returns."""
+    path = os.path.join(server.vault.image_root, "reused", "00001.png")
+    _make_image(path, (41, 1, 1))
+    _run_root_scan(server)
+    (deleted,) = _managed(server, "reused/")
+    _delete_for_good(server, deleted)
+
+    _make_image(path, (41, 1, 1))
+    _run_root_scan(server)
+    assert _managed(server, "reused/") == [], "the deleted picture came back"
+
+    _make_image(path, (41, 2, 2))
+    _run_root_scan(server)
+    (new,) = _live_managed(server, "reused/")
+    assert new.pixel_sha != deleted.pixel_sha
+
+
+def test_a_picture_renamed_to_a_deleted_name_keeps_its_row(server):
+    """The owner deletes a picture for good and gives its name to another one.
+    Wrong if the other one goes to the Scrapheap as a file that vanished."""
+    root = server.vault.image_root
+    names = ["freed/best.png", "freed/second.png"]
+    for index, name in enumerate(names):
+        _make_image(os.path.join(root, name), (42, index, 1))
+    _run_root_scan(server)
+    best, second = sorted(_managed(server, "freed/"), key=lambda p: p.file_path)
+    _tag(server, second.id, "harbour")
+    _delete_for_good(server, best)
+
+    os.rename(os.path.join(root, names[1]), os.path.join(root, names[0]))
+    _run_root_scan(server)
+
+    (row,) = _managed(server, "freed/")
+    assert (row.id, row.file_path, row.deleted) == (second.id, names[0], False)
+    assert _tags(server, second.id) == ["harbour"]
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"file_removed": False, "pixel_sha": "0" * 64},
+        {"file_removed": True, "pixel_sha": None},
+    ],
+    ids=["file-kept", "content-unknown"],
+)
+def test_a_deleted_name_decides_alone_without_a_removed_file_to_compare(
+    server, columns
+):
+    """A file the owner took out of the library but kept stays out after an
+    edit, and so does one whose record has no content. Wrong if either scan
+    brings the file in."""
+    name = f"out-{columns['file_removed']}/edited.png"
+
+    def _record(session: Session):
+        session.add(
+            DeletedFileLog(
+                path_sha=DeletedFileLog.hash_path(name),
+                deleted_at=datetime.now(timezone.utc),
+                **columns,
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_record)
+    _make_image(os.path.join(server.vault.image_root, name), (43, 1, 1))
+    _run_root_scan(server)
+    assert _managed(server, "out-") == []
+
+
+def test_an_unreadable_file_under_a_deleted_name_waits_for_the_next_scan(
+    server, monkeypatch
+):
+    """Whether it is the deleted file cannot be told yet. Wrong if the scan
+    stops there, or if the file stays out once it can be read."""
+    root = server.vault.image_root
+    path = os.path.join(root, "busy", "00001.png")
+    _make_image(path, (44, 1, 1))
+    _run_root_scan(server)
+    (deleted,) = _managed(server, "busy/")
+    _delete_for_good(server, deleted)
+    _make_image(path, (44, 2, 2))
+    _make_image(os.path.join(root, "busy", "other.png"), (44, 3, 3))
+
+    real = ImageUtils.calculate_hash_from_file_path
+
+    def _locked(file_path, *args, **kwargs):
+        if str(file_path) == path:
+            raise PermissionError(13, "Permission denied")
+        return real(file_path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ImageUtils, "calculate_hash_from_file_path", _locked)
+        _run_root_scan(server)
+    assert [p.file_path for p in _managed(server, "busy/")] == ["busy/other.png"]
+
+    _run_root_scan(server)
+    assert len(_live_managed(server, "busy/")) == 2
+
+
 def test_the_startup_cleanup_keeps_a_picture_renamed_to_its_render_name(server):
     """The owner deletes one picture and renames another to its render name
     while the server is stopped; the start-up cleanup drops both rows and

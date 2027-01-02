@@ -12,6 +12,7 @@ import gc
 import os
 import shutil
 import time
+from collections.abc import Sequence
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from typing import Optional
@@ -63,7 +64,11 @@ from ._models import (
     _MIN_PICTURES_FOR_MISSING_RATIO_CHECK,
     failure_detail,
 )
-from .schema_upgrade import snapshot_engine
+from .schema_upgrade import (
+    PICTURE_IDENTITY_FIELDS,
+    _is_same_picture,
+    snapshot_engine,
+)
 
 logger = get_logger(__name__)
 
@@ -319,16 +324,12 @@ class FullRestoreMixin:
             )
 
         # 3a. Cross-check the snapshot against the permanent-deletion ledger.
-        #     Pictures whose file path or content hash is recorded in
-        #     deleted_file_log were intentionally, permanently deleted: they
+        #     Pictures that were intentionally, permanently deleted since: they
         #     must never be resurrected (even if the file somehow lingers on
         #     disk), and they must not count toward the missing-file ratio
-        #     below - an intentional purge is not a mount failure. The cleanup
-        #     after the swap matches again, against the ledger as it is then.
-        path_shas, pixel_shas = self._load_deleted_file_index()
-        deleted_ids = self._find_permanently_deleted_ids(
-            upgraded_snapshot, path_shas, pixel_shas
-        )
+        #     below - an intentional purge is not a mount failure. The swap
+        #     asks again, for what was deleted while the restore waited.
+        deleted_ids = self._find_permanently_deleted_ids(upgraded_snapshot)
         report.permanently_deleted_count = len(deleted_ids)
         if deleted_ids:
             logger.info(
@@ -518,15 +519,16 @@ class FullRestoreMixin:
 
             live_snapshots: list[dict] = []
             live_deleted_log: list[dict] = []
-            purged_shas: tuple[set[str], set[str]] = (set(), set())
+            deleted_ids: set[int] = set()
 
             def _do_swap():
-                nonlocal live_snapshots, live_deleted_log, purged_shas
+                nonlocal live_snapshots, live_deleted_log, deleted_ids
                 # Read in the swap's own job, so no write can fall in between: a
                 # purge or a snapshot that ended while the restore waited for
-                # running tasks is in it. The cleanup below uses all three.
+                # running tasks is in it. The cleanup below uses all three; the
+                # last one needs the live library, so it cannot be found later.
                 live_snapshots, live_deleted_log = self._read_records_to_replay()
-                purged_shas = self._load_deleted_file_index()
+                deleted_ids = self._find_permanently_deleted_ids(upgraded_snapshot)
                 # Runs as a control task - the writer thread does NOT open a
                 # Session for this op, so there is no session bound to the
                 # soon-to-be-disposed engine. _swap_database holds
@@ -558,7 +560,6 @@ class FullRestoreMixin:
                     self._clear_guest_state(session)
 
             def _post_restore_cleanup(session):
-                deleted_ids = self._match_deleted_picture_ids(session, *purged_shas)
                 report.permanently_deleted_count = len(deleted_ids)
 
                 # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
@@ -587,8 +588,8 @@ class FullRestoreMixin:
 
                 # Rescue ledger-matched pictures that are CURRENTLY alive and active,
                 # but ONLY when the on-disk content actually matches (content-aware).
-                # ``deleted_ids`` drops any SNAPSHOT picture whose path/content sha is
-                # in ``deleted_file_log`` so intentionally-purged content is never
+                # ``deleted_ids`` drops any SNAPSHOT picture that the ledger says was
+                # deleted since, so intentionally-purged content is never
                 # resurrected. But the ledger is keyed by path/content, not by picture
                 # identity: a path (or content hash) purged in the past - its file kept
                 # on disk because the reference folder is protected
@@ -805,18 +806,26 @@ class FullRestoreMixin:
 
                 # Replay the permanent-deletion ledger. The swapped-in DB only
                 # knows about files deleted up to the target snapshot's time;
-                # re-insert any live entry it is missing (deduped by path_sha)
-                # so the record of permanently-deleted, unrestorable content is
-                # never lost by rolling back to an older snapshot.
-                existing_path_shas = set(
-                    session.exec(select(DeletedFileLog.path_sha)).all()
-                )
+                # re-insert any live entry it is missing so the record of
+                # permanently-deleted, unrestorable content is never lost by
+                # rolling back to an older snapshot. One path can have several
+                # entries, one for each picture that was deleted there.
+                known_deletions = {
+                    tuple(row)
+                    for row in session.execute(
+                        sa_select(
+                            DeletedFileLog.path_sha,
+                            DeletedFileLog.pixel_sha,
+                            DeletedFileLog.deleted_at,
+                            DeletedFileLog.file_removed,
+                        )
+                    )
+                }
                 reinserted_deleted = 0
                 for entry in live_deleted_log:
-                    if entry["path_sha"] in existing_path_shas:
+                    if tuple(entry.values()) in known_deletions:
                         continue
                     session.add(DeletedFileLog(**entry))
-                    existing_path_shas.add(entry["path_sha"])
                     reinserted_deleted += 1
                 if reinserted_deleted:
                     session.commit()
@@ -1123,44 +1132,6 @@ class FullRestoreMixin:
 
         return self._vault.db.run_immediate_read_task(_read)
 
-    def _load_deleted_file_index(self) -> tuple[set[str], set[str]]:
-        """Read the live ``deleted_file_log`` into (path_shas, pixel_shas).
-
-        These identify content the user has *permanently* deleted (see
-        ``DeletedFileLog``). Both are one-way hashes - ``path_sha`` is the
-        SHA-256 of a picture's vault path, ``pixel_sha`` its content hash.
-        Restore consults them so a snapshot taken before the deletion can
-        never resurrect that content, and so the missing-file ratio safety
-        check does not mistake an intentional purge for a transient mount
-        failure.
-
-        Only rows with ``file_removed=True`` are returned. A ``file_removed=
-        False`` row records a picture removed from the library whose on-disk
-        file was deliberately KEPT (a protected reference-folder picture): its
-        content is NOT gone, so restore must never treat it as a permanent
-        deletion and drop the alive, file-present picture. The scanner reads the
-        ledger separately (all rows) to avoid auto re-importing those kept paths.
-        Existing pre-migration rows default to ``file_removed=True`` - they
-        predate the distinction and are treated as genuinely deleted so the
-        never-resurrect guarantee holds for them.
-
-        Returns:
-            ``(path_shas, pixel_shas)`` - path and content hashes recorded as
-            permanently deleted (file actually removed from disk).
-        """
-
-        def _load(session: Session) -> tuple[set[str], set[str]]:
-            rows = session.execute(
-                sa_select(DeletedFileLog.path_sha, DeletedFileLog.pixel_sha).where(
-                    DeletedFileLog.file_removed.is_(True)
-                )
-            ).all()
-            path_shas = {ps for ps, _ in rows if ps}
-            pixel_shas = {sha for _, sha in rows if sha}
-            return path_shas, pixel_shas
-
-        return self._vault.db.run_immediate_read_task(_load)
-
     @staticmethod
     def _kept_missing_ids(session: Session, missing_ids, deleted_ids) -> set[int]:
         """Return the missing-file pictures a full restore keeps.
@@ -1179,79 +1150,98 @@ class FullRestoreMixin:
         """
         return locked_picture_ids(session, set(missing_ids) - set(deleted_ids))
 
-    @staticmethod
-    def _match_deleted_picture_ids(
-        snap_session: Session,
-        path_shas: set[str],
-        pixel_shas: set[str],
+    def _permanently_deleted_ids(
+        self, snap_session: Session, picture_ids: Optional[Sequence[int]] = None
     ) -> set[int]:
-        """Return snapshot Picture IDs whose content is permanently deleted.
+        """Return the snapshot's pictures that were deleted forever after it.
 
-        A snapshot row matches if the SHA-256 of its ``file_path`` is in
-        *path_shas*, or its ``pixel_sha`` is in *pixel_shas*. The path is
-        hashed here (the ledger never stores the raw path); matching on
-        ``pixel_sha`` too catches content deleted and later re-added under a
-        different filename.
+        ``deleted_file_log`` records a deletion as one-way hashes of the path and
+        of the content. Another picture can have either one: an exact copy, the
+        same file imported again, a new file under the old name. So a match is
+        set aside when it cannot be the picture that was deleted:
+
+        * The snapshot has the record too. That deletion came first, so it is
+          not about a picture the snapshot holds.
+        * The live library still has the picture, in the Scrapheap or not. A
+          permanent deletion removes the row and writes the record together.
+
+        Only ``file_removed=True`` records count. ``False`` means the file was
+        deliberately kept on disk, so its picture may come back.
+
+        A full restore must ask before it swaps the database: afterwards there
+        is no live library left to compare with.
 
         Args:
             snap_session: Read session on the (upgraded) snapshot DB.
-            path_shas: Hashed paths recorded as permanently deleted.
-            pixel_shas: Content hashes recorded as permanently deleted.
+            picture_ids: The snapshot pictures to look at, or None for all.
 
         Returns:
-            Set of snapshot Picture IDs that must not be restored.
+            Ids of the snapshot pictures that must not be restored.
         """
-        if not path_shas and not pixel_shas:
+
+        def _deletions(session: Session) -> set[tuple]:
+            rows = session.execute(
+                sa_select(
+                    DeletedFileLog.path_sha,
+                    DeletedFileLog.pixel_sha,
+                    DeletedFileLog.deleted_at,
+                ).where(DeletedFileLog.file_removed.is_(True))
+            )
+            return {tuple(row) for row in rows}
+
+        def _pictures(session: Session, ids: Optional[Sequence[int]]) -> list[dict]:
+            query = sa_select(
+                *(
+                    getattr(Picture, name)
+                    for name in ("id", "file_path", *PICTURE_IDENTITY_FIELDS)
+                )
+            )
+            queries = (
+                [query]
+                if ids is None
+                else [query.where(Picture.id.in_(chunk)) for chunk in chunked(ids)]
+            )
+            return [dict(row) for q in queries for row in session.execute(q).mappings()]
+
+        db = self._vault.db
+        deletions = db.run_immediate_read_task(_deletions)
+        if deletions:
+            deletions -= _deletions(snap_session)
+        if not deletions:
             return set()
-        matched: set[int] = set()
-        rows = snap_session.execute(
-            sa_select(Picture.id, Picture.file_path, Picture.pixel_sha)
-        ).all()
-        for pid, fp, sha in rows:
-            if (fp and DeletedFileLog.hash_path(fp) in path_shas) or (
-                sha and sha in pixel_shas
-            ):
-                matched.add(pid)
-        return matched
+        path_shas = {path_sha for path_sha, _, _ in deletions}
+        pixel_shas = {pixel_sha for _, pixel_sha, _ in deletions if pixel_sha}
+        matched = {
+            row["id"]: row
+            for row in _pictures(snap_session, picture_ids)
+            if row["pixel_sha"] in pixel_shas
+            or (
+                row["file_path"]
+                and DeletedFileLog.hash_path(row["file_path"]) in path_shas
+            )
+        }
+        still_here = {
+            row["id"]
+            for row in db.run_immediate_read_task(_pictures, list(matched))
+            if _is_same_picture(matched[row["id"]], row)
+        }
+        return matched.keys() - still_here
 
-    def _find_permanently_deleted_ids(
-        self, abs_snapshot: str, path_shas: set[str], pixel_shas: set[str]
-    ) -> set[int]:
-        """Scan the snapshot file for Picture rows in the deleted-file index.
-
-        Path-based wrapper around ``_match_deleted_picture_ids`` used by the
-        full restore (which works from the snapshot file rather than an open
-        session). Fails open: any read error returns an empty set so a restore
-        is never blocked by an unreadable ledger scan - the missing-file pass
-        still drops files that are absent on disk.
+    def _find_permanently_deleted_ids(self, abs_snapshot: str) -> set[int]:
+        """Ask :meth:`_permanently_deleted_ids` about a snapshot file.
 
         Args:
             abs_snapshot: Absolute path to the (upgraded) snapshot DB.
-            path_shas: Hashed paths recorded as permanently deleted.
-            pixel_shas: Content hashes recorded as permanently deleted.
 
         Returns:
-            Set of snapshot Picture IDs that must not be restored.
+            Ids of the snapshot pictures that must not be restored.
         """
-        if not path_shas and not pixel_shas:
-            return set()
+        engine = snapshot_engine(abs_snapshot)
         try:
-            engine = snapshot_engine(abs_snapshot)
-            try:
-                with Session(engine) as session:
-                    return self._match_deleted_picture_ids(
-                        session, path_shas, pixel_shas
-                    )
-            finally:
-                engine.dispose()
-        except Exception as exc:
-            logger.error(
-                "RestoreService: failed to scan snapshot for permanently-deleted "
-                "pictures: %s",
-                exc,
-                exc_info=True,
-            )
-            return set()
+            with Session(engine) as session:
+                return self._permanently_deleted_ids(session)
+        finally:
+            engine.dispose()
 
     def _swap_database(self, live_db_path: str, new_db_path: str) -> None:
         """Replace the live SQLite file with *new_db_path*.

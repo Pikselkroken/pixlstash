@@ -942,10 +942,9 @@ def purge_rows_in_session(
         ``owned_path_shas`` is every ``path_sha`` THIS call created or raised
         to ``file_removed=True``. It is the write-ownership token for
         :func:`mark_files_kept_in_session`: only a row this purge is responsible
-        for may later be corrected back to ``False``. Rows that were already
-        ``True`` before this call are excluded - see that function for the
-        collision this prevents. ``skipped_ids`` are every requested id that was
-        NOT destroyed; the caller MUST drop their file removals.
+        for may later be corrected back to ``False``. ``skipped_ids`` are every
+        requested id that was NOT destroyed; the caller MUST drop their file
+        removals.
         ``kept_paths`` are the stored paths of destroyed rows that a row outside
         this DELETE still names. They are ledgered ``file_removed=False`` and
         the caller MUST drop their file removals too.
@@ -1003,13 +1002,19 @@ def purge_rows_in_session(
         path_sha = record.get("path_sha")
         if not path_sha:
             continue
-        already_logged = session.exec(
-            select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
+        newest = session.exec(
+            select(DeletedFileLog)
+            .where(DeletedFileLog.path_sha == path_sha)
+            .order_by(DeletedFileLog.id.desc())
+            .limit(1)
         ).first()
         new_file_removed = (
             record.get("file_removed", True) and path_sha not in kept_path_shas
         )
-        if already_logged is None:
+        if newest is None or (newest.file_removed and path_sha not in owned_path_shas):
+            # One row per deletion. A path can be used again, so an earlier
+            # ``True`` row may describe other content: restore and the scan need
+            # the hash and the time of each.
             session.add(
                 DeletedFileLog(
                     path_sha=path_sha,
@@ -1019,20 +1024,20 @@ def purge_rows_in_session(
                 )
             )
             owned_path_shas.add(path_sha)
-        elif new_file_removed and not already_logged.file_removed:
+        elif new_file_removed and not newest.file_removed:
             # A path first logged file_removed=False (protected file kept on
             # disk) is now being genuinely hard-deleted. Upgrade the stale flag
             # to True so the ledger stays truthful rather than leaving a False
             # row that only restore's missing-file net would catch. Only ever
             # raise False -> True; never downgrade a genuine permanent deletion
-            # back to "kept".
-            already_logged.file_removed = True
-            session.add(already_logged)
+            # back to "kept". The picture may have been edited since the file
+            # was kept, so the row takes the content and the time of this
+            # deletion.
+            newest.file_removed = True
+            newest.pixel_sha = record.get("pixel_sha")
+            newest.deleted_at = now
+            session.add(newest)
             owned_path_shas.add(path_sha)
-        # else: the row was ALREADY file_removed=True before this call - it
-        # records some earlier purge's permanently destroyed content, not ours.
-        # Deliberately NOT owned, so a failed removal here can never reach back
-        # and downgrade it.
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
     # two statements in this same session.
@@ -2212,30 +2217,22 @@ def mark_files_kept_in_session(
 
     1. It is conditioned on having OBSERVED that the file was not destroyed.
     2. ``owned_path_shas`` - the rows this same purge created or raised (see
-       :func:`purge_rows_in_session`) - bounds it. The ledger is keyed by PATH,
-       not by picture identity, so without this a purge could reach back and
-       rewrite a row describing somebody else's already-destroyed content:
+       :func:`purge_rows_in_session`) - bounds it, and only the newest row of
+       a path is corrected. A path can be used again, so an older row can
+       describe other content that really is gone:
 
-           purge A destroys content C1 at path P   -> ledger(P) = (True, C1)
+           purge A destroys content C1 at path P   -> row 1 = (P, C1, True)
            different content C2 is later written at P and indexed as picture B
-           purge B is denied by os.remove          -> unconfirmed
-           ...and would downgrade A's row to False, so restoring a snapshot
-           containing A resurrects it bound to C2's file.
-
-       That row was already ``True`` on entry, so this call does not own it and
-       leaves it alone. Today no API route can build that collision (reference
-       folders reject overlapping roots with 409, the routine scan skips
-       ledgered paths, explicit re-import clears the row) - the intersection
-       makes it impossible by construction rather than by the accident of those
-       surrounding guards.
+           purge B is denied by os.remove          -> row 2 = (P, C2, True)
+           ...which becomes False. Row 1 stays True, so restoring a snapshot
+           containing A cannot resurrect it bound to C2's file.
     """
     if not path_shas:
         return 0
     corrected = 0
     for path_sha in path_shas:
         if path_sha not in owned_path_shas:
-            # Not written by this purge: it records an earlier permanent
-            # deletion of some other content that happened to share this path.
+            # Not written by this purge, so it records an earlier deletion.
             logger.warning(
                 "Delete-forever: NOT downgrading permanent-deletion ledger row "
                 "%s - it predates this purge, so it describes content this call "
@@ -2244,7 +2241,10 @@ def mark_files_kept_in_session(
             )
             continue
         row = session.exec(
-            select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
+            select(DeletedFileLog)
+            .where(DeletedFileLog.path_sha == path_sha)
+            .order_by(DeletedFileLog.id.desc())
+            .limit(1)
         ).first()
         if row is None or not row.file_removed:
             continue

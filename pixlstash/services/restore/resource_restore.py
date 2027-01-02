@@ -740,31 +740,26 @@ class ResourceRestoreMixin:
                     valid_picture_ids.append(pid)
 
                 # Honor the permanent-deletion ledger: never resurrect a
-                # picture whose file or content hash was permanently deleted,
-                # even if its file still happens to be on disk. Filter here,
+                # picture that was permanently deleted, even if its file still
+                # happens to be on disk. Filter here,
                 # before collecting rows, so the deleted pictures' parents are
                 # not pulled in either.
-                path_shas, pixel_shas = self._load_deleted_file_index()
-                if path_shas or pixel_shas:
-                    blocked = self._match_deleted_picture_ids(
-                        snap_session, path_shas, pixel_shas
+                blocked = self._permanently_deleted_ids(snap_session, valid_picture_ids)
+                if blocked:
+                    kept = [pid for pid in valid_picture_ids if pid not in blocked]
+                    skipped = len(valid_picture_ids) - len(kept)
+                    report.permanently_deleted_count += skipped
+                    report.errors.append(
+                        f"Skipped {skipped} permanently-deleted "
+                        "picture(s); they cannot be restored."
                     )
-                    if blocked:
-                        kept = [pid for pid in valid_picture_ids if pid not in blocked]
-                        skipped = len(valid_picture_ids) - len(kept)
-                        if skipped:
-                            report.permanently_deleted_count += skipped
-                            report.errors.append(
-                                f"Skipped {skipped} permanently-deleted "
-                                "picture(s); they cannot be restored."
-                            )
-                            logger.info(
-                                "RestoreService: skipping %d permanently-deleted "
-                                "picture(s) during %s restore.",
-                                skipped,
-                                resource_type,
-                            )
-                        valid_picture_ids = kept
+                    logger.info(
+                        "RestoreService: skipping %d permanently-deleted "
+                        "picture(s) during %s restore.",
+                        skipped,
+                        resource_type,
+                    )
+                    valid_picture_ids = kept
 
                 # Collect all rows to upsert.
                 snap_rows = self._collect_rows_for_upsert(
