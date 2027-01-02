@@ -18,18 +18,20 @@ Matching strategy (per picture):
    are numbered across the whole clip by the extractor and per frame here, a
    deleted face renumbers the rest, and a rotate can change the order.
 2. Any remaining unmatched pairs are matched by bbox IoU.
-3. Genuinely new detections are inserted; existing rows with no match are removed
-   (logged), respecting ``UniqueConstraint(picture_id, frame_index, face_index)``.
+3. Genuinely new detections are inserted, respecting
+   ``UniqueConstraint(picture_id, frame_index, face_index)``. An existing row
+   with no match is removed (logged), unless it names a person: that one keeps
+   its box and its person, so a run never takes a person off a picture. An
+   embedding from another pack is cleared on it, because it cannot be compared
+   with the new ones; it then counts as a hand-drawn face.
 
 The same task is the owner's "Detect faces again" (``redetect=True``, queued by
 ``POST /pictures/detect`` with ``target: "faces"``). A re-detection follows a
 change the pack refresh never sees - typically a rotate, which moves every box -
-so two things differ there: leftovers are also matched by embedding similarity
-(a turned face embeds alike, its box does not overlap), and an existing face
-that names a person and matches nothing is kept as it was - old box, old
-embedding - rather than removed, so a re-detection never takes a person off a
-picture. The cost of that last rule is a stale box beside the new unnamed one
-when the turned face did not match; the owner reassigns it.
+so leftovers are also matched by embedding similarity there (a turned face
+embeds alike, its box does not overlap). When the turned face still does not
+match, the kept face is a stale box beside the new unnamed one; the owner
+reassigns it.
 
 A video is searched on the frames extraction samples today, and also on every
 other frame it already holds a detected face on. Releases up to 2.1.1 sampled a
@@ -706,8 +708,9 @@ class FaceModelRefreshTask(BaseTask):
         Returns how many detections were inserted as new faces (0 when the
         write did not commit).
 
-        With ``redetect`` a detected face that names a person and matches nothing
-        is kept as it is, slot reserved like a manual one, instead of removed.
+        A detected face that names a person and matches nothing is kept, slot
+        reserved like a manual one, instead of removed (see ``_keep_assigned``).
+        ``redetect`` also matches leftovers by embedding.
 
         Manual annotations - a human-drawn bbox with no embedding
         (``features IS NULL``) - are NOT managed by this pack-refresh sweep: there
@@ -737,9 +740,10 @@ class FaceModelRefreshTask(BaseTask):
 
         if not new_faces:
             # No faces detected now. Remove the detected rows (their embeddings are
-            # stale and the current pack no longer finds them) but KEEP manual
-            # annotations - they were never detector output.
-            kept = cls._keep_assigned(real_existing, picture_id) if redetect else []
+            # stale and the current pack no longer finds them) but KEEP the ones
+            # that name a person, and manual annotations - they were never
+            # detector output.
+            kept = cls._keep_assigned(session, real_existing, picture_id, model_pack)
             if real_existing:
                 kept_ids = {id(f) for f in kept}
                 for f in real_existing:
@@ -785,16 +789,14 @@ class FaceModelRefreshTask(BaseTask):
             real_existing, new_faces, redetect=redetect
         )
 
-        if redetect:
-            kept = cls._keep_assigned(unmatched_existing, picture_id)
-            kept_ids = {id(f) for f in kept}
-            unmatched_existing = [
-                f for f in unmatched_existing if id(f) not in kept_ids
-            ]
-            for f in kept:
-                reserved.setdefault(f.frame_index, set()).add(f.face_index)
+        kept = cls._keep_assigned(session, unmatched_existing, picture_id, model_pack)
+        kept_ids = {id(f) for f in kept}
+        for f in kept:
+            reserved.setdefault(f.frame_index, set()).add(f.face_index)
 
         for f in unmatched_existing:
+            if id(f) in kept_ids:
+                continue
             logger.info(
                 "FaceModelRefreshTask: face %s (char=%s) on picture %s no longer "
                 "detected by pack %s; removing.",
@@ -840,10 +842,20 @@ class FaceModelRefreshTask(BaseTask):
         return len(unmatched_new) if cls._commit(session, picture_id) else 0
 
     @staticmethod
-    def _keep_assigned(faces: list[Face], picture_id: int) -> list[Face]:
-        """The faces among *faces* that name a person, logged as kept."""
+    def _keep_assigned(
+        session, faces: list[Face], picture_id: int, model_pack: str
+    ) -> list[Face]:
+        """The faces among *faces* that name a person, logged as kept.
+
+        An embedding from another pack is cleared: it cannot be compared with
+        *model_pack*'s, and the finder would offer the picture again forever.
+        """
         kept = [f for f in faces if f.character_id is not None]
         for f in kept:
+            if f.model_pack != model_pack:
+                f.features = None
+                f.model_pack = model_pack
+                session.add(f)
             logger.info(
                 "FaceModelRefreshTask: face %s (char=%s) on picture %s not found "
                 "again; kept so the picture stays with its person.",
