@@ -1,0 +1,3 @@
+- Fixed: The Run window now finds the prompt in more ComfyUI workflows, such as
+  SDXL with a refiner, HiDream, OmniGen2 and MiniMax H3. Before, the window had
+  no prompt field for them.
