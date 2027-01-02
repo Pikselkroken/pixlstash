@@ -25273,6 +25273,94 @@ def test_every_loader_of_a_lora_takes_the_recipes_strength(runnable):
         delete_manual_workflow(hub, manual)
 
 
+@pytest.mark.parametrize("spare_loader", [False, True])
+def test_a_recipe_lora_does_not_take_a_loader_of_another_it_names(
+    runnable, spare_loader
+):
+    """One LoRA in two loaders, and a second LoRA in the default recipe.
+
+    The second goes into a loader the recipe leaves out, or is reported as not
+    applied. Wrong if it goes into the first one's other loader.
+    """
+    hub = runnable.server.hub
+    kept, added, old = _h("two-passes"), _h("second-style"), _h("old-style")
+    files = {
+        "add_detail.safetensors": kept,
+        "second_style.safetensors": added,
+        "old_style.safetensors": old,
+    }
+    document = json.loads(json.dumps(RUN_DOCUMENT))
+    document["1"]["inputs"]["ckpt_name"] = "realvisxl.safetensors"
+    document["2"]["inputs"].update(
+        {"lora_name": "add_detail.safetensors", "strength_model": 1.0}
+    )
+    document["5"] = json.loads(json.dumps(document["2"]))
+    document["5"]["inputs"]["model"] = ["2", 0]
+    document["3"]["inputs"]["model"] = ["5", 0]
+    if spare_loader:
+        document["6"] = json.loads(json.dumps(document["2"]))
+        document["6"]["inputs"].update(
+            {"lora_name": "old_style.safetensors", "model": ["5", 0]}
+        )
+        document["3"]["inputs"]["model"] = ["6", 0]
+    info = json.loads(json.dumps(RUN_OBJECT_INFO))
+    info["LoraLoader"]["input"]["required"]["lora_name"][0][:] = list(files)
+    runnable.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url, **_: (info, None)
+    )
+    manual = create_manual_workflow(hub, "Two passes", document, "import")
+    with hub.transaction() as conn:
+        for filename, digest in files.items():
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, filename, sha256, provenance) "
+                "VALUES ('adapter', 'unknown', ?, ?, 'scanned')",
+                (filename, digest),
+            )
+            conn.execute(
+                "INSERT INTO model_file (model_id, model_folder_id, relpath, state) "
+                "SELECT m.id, f.id, m.filename, 'present' "
+                "FROM model m, model_folder f "
+                "WHERE m.sha256 = ? AND f.path = '/home/me/run-loras'",
+                (digest,),
+            )
+        for digest, value in ((kept, "0.4"), (added, "0.6"), (old, "off")):
+            conn.execute(
+                "INSERT INTO workflow_group_default (workflow_id, address, value) "
+                "VALUES (?, ?, ?)",
+                (manual, f"lora:{digest}", value),
+            )
+    try:
+        r = runnable.owner.post(f"{API}/workflows/run", json={"workflow_id": manual})
+        assert r.status_code == 200, r.text
+        (group,) = r.json()["groups"]
+        assert runnable.submitted, group["reasons"]
+        loaded = {
+            node_id: (node["inputs"]["lora_name"], node["inputs"]["strength_model"])
+            for node_id, node in runnable.submitted[0]["graph"].items()
+            if node["class_type"] == "LoraLoader"
+        }
+        both = {n: ("add_detail.safetensors", 0.4) for n in ("2", "5")}
+        spare = {"6": ("second_style.safetensors", 0.6)} if spare_loader else {}
+        assert loaded == {**both, **spare}
+        assert group["bypassed_loras"] == []
+        assert [lora["filename"] for lora in group["unplaced_loras"]] == (
+            [] if spare_loader else ["second_style.safetensors"]
+        )
+    finally:
+        with hub.transaction() as conn:
+            for digest in files.values():
+                conn.execute(
+                    "DELETE FROM model_file WHERE model_id IN "
+                    "(SELECT id FROM model WHERE sha256 = ?)",
+                    (digest,),
+                )
+                conn.execute("DELETE FROM model WHERE sha256 = ?", (digest,))
+            conn.execute(
+                "DELETE FROM workflow_group_default WHERE workflow_id = ?", (manual,)
+            )
+        delete_manual_workflow(hub, manual)
+
+
 def test_a_loader_of_another_file_of_that_name_is_not_the_recipes():
     """Two files called the same; the shelf tells them apart by digest."""
     slots = [
@@ -25820,6 +25908,35 @@ def test_a_recipe_with_more_loras_than_loaders_reports_the_one_left_over():
     assert len(placements) == 2
     assert [u["filename"] for u in unplaced] == ["c.safetensors"]
     assert "2 LoRA loaders" in unplaced[0]["reason"]
+
+
+@pytest.mark.parametrize(
+    "second, known, free",
+    [
+        ("b.safetensors", True, "c.safetensors"),
+        ("b.safetensors", False, "c.safetensors"),
+        ("b.safetensors", True, None),
+        ("b.safetensors", False, None),
+        # Another file of the first one's name: only the digest tells them apart.
+        ("a.safetensors", True, "c.safetensors"),
+        ("a.safetensors", True, None),
+    ],
+)
+def test_a_second_loader_of_a_recipe_lora_is_not_a_free_one(second, known, free):
+    """The graph loads LoRA A twice, which the recipe names once. Its other LoRA
+    goes into the loader the recipe leaves out, or is reported."""
+    slots = [_slot("2", "a.safetensors"), _slot("5", "a.safetensors")]
+    slots += [_slot("6", free)] if free else []
+    recipe = [
+        {"filename": second, "sha256": _h("b"), "strength": 0.6},
+        {"filename": "a.safetensors", "sha256": _h("a"), "strength": 0.4},
+    ]
+    digests = {(n, "lora_name"): _h("a") for n in ("2", "5")} if known else {}
+    placements, unplaced = place_recipe_loras(slots, recipe, digests)
+    placed = {slot["node_id"]: saved["sha256"] for slot, saved in placements}
+    assert placed == {"2": _h("a"), **({"6": _h("b")} if free else {})}
+    assert [u["sha256"] for u in unplaced] == ([] if free else [_h("b")])
+    assert all("other LoRAs take them all" in u["reason"] for u in unplaced)
 
 
 def test_a_recipe_lora_the_shelf_cannot_name_is_reported_not_filtered():

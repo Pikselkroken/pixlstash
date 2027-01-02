@@ -12336,7 +12336,8 @@ section, not a site of its own in `_plan`.
   applied and does not move on to another loader.
 - **A saved recipe's LoRAs are placed by what they are, not by position**
   (`place_recipe_loras`): digest first, then case-folded basename, then any
-  free slot in graph order, so a recipe that ran before still runs the same.
+  free slot in graph order. A slot that loads a LoRA the recipe names is never
+  free for another one, however many loaders load it (`slots_recipe_names`).
   The positional `zip` it replaced put a recipe stored in the other order onto
   the wrong loaders and dropped a third LoRA on a two-loader graph without a
   word. A LoRA with nowhere to go, or one the shelf cannot identify, is reported

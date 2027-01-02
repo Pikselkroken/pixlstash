@@ -2591,8 +2591,10 @@ def place_recipe_loras(
     A saved LoRA names a file and a digest but no slot, so it is matched to one:
     **digest first** (the slot already loads the same bytes), **then basename**
     (the slot names a file of the same name, case-folded), then **any slot
-    still free, in graph order** - the positional fill the run always did, so a
-    recipe that ran before still runs the same. It replaces a positional
+    still free, in graph order** - the positional fill the run always did. A
+    slot loading a LoRA the recipe names is never free for another one: a graph
+    can load a LoRA in several loaders, and the recipe names it once
+    (:func:`slots_recipe_names`). It replaces a positional
     ``zip``, which put a recipe stored in the other order onto the wrong
     loaders and dropped a third LoRA on a two-loader graph without a word, while
     the credit matcher had matched all three by name.
@@ -2634,6 +2636,8 @@ def place_recipe_loras(
         if slot is not None:
             placed[index] = slot
             free.remove(slot)
+    named = {digest_of(saved) for saved in recipe_loras} - {None}
+    free = [s for s in free if slot_digests.get(slot_key(s)) not in named]
     for index, saved in enumerate(recipe_loras):
         name = basename(saved.get("filename"))
         if index in placed or not name:
@@ -2649,6 +2653,8 @@ def place_recipe_loras(
         if slot is not None:
             placed[index] = slot
             free.remove(slot)
+    kept = slots_recipe_names(slots, recipe_loras, slot_digests)
+    free = [s for s in free if slot_key(s) not in kept]
     for index, saved in enumerate(recipe_loras):
         if index not in placed and digest_of(saved) is not None and free:
             placed[index] = free.pop(0)
