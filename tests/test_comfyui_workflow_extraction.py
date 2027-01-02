@@ -25,6 +25,7 @@ from pixlstash.utils.comfyui_utilities import (
     find_comfy_workflow,
     loaded_model_widgets,
 )
+from tests.workflow_graphs import advanced_sampler, make_graph, make_node, sampler_fed
 
 WORKFLOWS_DIR = pathlib.Path(__file__).parent / "comfyui_workflows"
 EXPECTED_CSV = WORKFLOWS_DIR / "expected_results.csv"
@@ -1046,3 +1047,200 @@ def test_a_sampler_node_names_the_sampler_in_the_recipe_settings():
     # And wins over a sampler node that comes before it in the graph.
     graph = {"0": {"class_type": "SamplerLCM", "inputs": {}}, **graph}
     assert extract_recipe_extras(graph)["settings"]["sampler_name"] == "euler"
+
+
+# ── what ComfyUI's own templates put between the words and the encoder ────────
+
+_WORDS = "a red fox in fresh snow"
+# The pieces those templates are built of, by the ids the cases below link to.
+_TEMPLATE_NODES = {
+    "words": make_node("PrimitiveStringMultiline", value=_WORDS),
+    "style": make_node("PrimitiveStringMultiline", value="Pixel art,"),
+    "system": make_node("PrimitiveStringMultiline", value="You rewrite a prompt."),
+    "on": make_node("PrimitiveBoolean", value=True),
+    "off": make_node("PrimitiveBoolean", value=False),
+    # The words as they are, and inside the enhancer's instructions.
+    "rewrite": make_node(
+        "TextGenerateV2", prompt=["words", 0], system_prompt=["system", 0]
+    ),
+    "instructions": make_node(
+        "StringReplace",
+        string="Rewrite this: {prompt}",
+        find="{prompt}",
+        replace=["words", 0],
+    ),
+    "instructed": make_node("TextGenerate", prompt=["instructions", 0]),
+    "joined": make_node(
+        "StringConcatenate",
+        string_a=["system", 0],
+        string_b=["words", 0],
+        delimiter=" ",
+    ),
+    "rewrite-joined": make_node("TextGenerate", prompt=["joined", 0]),
+    "rewrite-nothing": make_node("TextGenerateV2", prompt="", image=["10", 0]),
+    "styled": make_node(
+        "StringConcatenate",
+        string_a=["style", 0],
+        string_b=["words", 0],
+        delimiter=" ",
+    ),
+    "picked-line": make_node(
+        "RegexExtract", string="You are one.\nYou are two.", regex_pattern="two"
+    ),
+}
+
+
+def _switch(switch, on_true: str, on_false: str, kind="ComfySwitchNode") -> dict:
+    return make_node(kind, switch=switch, on_true=[on_true, 0], on_false=[on_false, 0])
+
+
+@pytest.mark.parametrize(
+    "nodes, prompt",
+    [
+        pytest.param(
+            {"text": make_node("PreviewAny", source=["words", 0])}, _WORDS, id="preview"
+        ),
+        pytest.param(
+            {"text": _switch(True, "styled", "words")},
+            f"Pixel art, {_WORDS}",
+            id="style-joined-on",
+        ),
+        pytest.param(
+            {"text": _switch(["off", 0], "styled", "words")}, _WORDS, id="switch-off"
+        ),
+        pytest.param(
+            {"text": _switch(False, "style", "words", "ComfySoftSwitchNode")},
+            _WORDS,
+            id="soft-switch",
+        ),
+        # An enhancer that is on: the words, not its instructions.
+        pytest.param(
+            {
+                "text": make_node("PreviewAny", source=["switch", 0]),
+                "switch": _switch(["on", 0], "rewrite", "words"),
+            },
+            _WORDS,
+            id="enhancer-on",
+        ),
+        pytest.param(
+            {"text": _switch(True, "instructed", "words")}, _WORDS, id="instructed"
+        ),
+        pytest.param(
+            {"text": _switch(True, "rewrite-joined", "words")},
+            _WORDS,
+            id="instructions-joined-on",
+        ),
+        # No side to tell the words from the instructions, or no words at all.
+        pytest.param(
+            {"text": make_node("PreviewAny", source=["rewrite-joined", 0])},
+            None,
+            id="instructions-alone",
+        ),
+        pytest.param(
+            {"text": _switch(True, "rewrite-nothing", "words")},
+            None,
+            id="enhancer-without-words",
+        ),
+        # A switch the file does not say the state of: only where both agree.
+        pytest.param(
+            {"text": _switch(["6", 0], "rewrite", "words")}, _WORDS, id="both-agree"
+        ),
+        pytest.param(
+            {"text": _switch(["6", 0], "style", "words")}, None, id="sides-differ"
+        ),
+        # The words with a text the file does not hold: the words alone.
+        pytest.param(
+            {
+                "text": make_node(
+                    "StringConcatenate",
+                    string_a=["picked-line", 0],
+                    string_b=["words", 0],
+                )
+            },
+            _WORDS,
+            id="joined-to-a-regex-result",
+        ),
+        pytest.param(
+            {
+                "text": make_node(
+                    "StringReplace",
+                    string="a <animal> in fresh snow",
+                    find="<animal>",
+                    replace="red fox",
+                )
+            },
+            _WORDS,
+            id="replace",
+        ),
+    ],
+)
+def test_the_prompt_is_read_through_what_comfyui_templates_wire_it_with(nodes, prompt):
+    """ComfyUI's templates put a switch and a preview between the words and the
+    encoder, for a prompt enhancer that can be turned on and off. The recipe
+    shows the person's words, never the enhancer's instructions."""
+    encoder = make_node("CLIPTextEncode", text=["text", 0], clip=["1", 1])
+    graph = make_graph(extra={**_TEMPLATE_NODES, **nodes, "2": encoder})
+    assert extract_generation_info(graph)["positive_prompt"] == prompt
+
+
+_SECOND_SAMPLER = advanced_sampler(add_noise="disable", noise_seed=0)
+
+
+@pytest.mark.parametrize(
+    "extra, seed",
+    [
+        pytest.param(sampler_fed("seed", "90", node), 7, id=node["class_type"])
+        for node in (
+            make_node("PrimitiveInt", value=7),
+            make_node("SeedNode", seed=7),
+            make_node("Seed (rgthree)", seed=7),
+            make_node("easy seed", seed=7),
+        )
+    ]
+    + [
+        # What a calculation makes of a number is not in the file.
+        pytest.param(
+            sampler_fed("seed", "90", make_node("ComfyMathExpression", value=7)),
+            None,
+            id="calculated",
+        ),
+        pytest.param(
+            {"5": advanced_sampler(noise_seed=7) | {"class_type": "SamplerCustom"}},
+            7,
+            id="SamplerCustom",
+        ),
+        # Wan 2.2: two samplers, and the one that adds no noise comes first.
+        pytest.param(
+            {"5": _SECOND_SAMPLER, "70": advanced_sampler(noise_seed=7)},
+            7,
+            id="second-sampler-first",
+        ),
+        pytest.param(
+            {"5": advanced_sampler(add_noise="disable", noise_seed=7)},
+            7,
+            id="no-sampler-adds-noise",
+        ),
+    ],
+)
+def test_the_seed_is_the_one_the_picture_was_made_with(extra, seed):
+    """A seed can be wired in from a seed node, and a sampler that goes on from
+    another one's latent holds a seed nothing was made with."""
+    assert extract_generation_info(make_graph(extra=extra))["seed"] == seed
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "bare-array"])
+def test_the_editor_view_skips_the_seed_of_a_sampler_that_adds_no_noise(declared):
+    def sampler(node_id: int, add_noise: str, seed: int) -> dict:
+        node = {
+            "id": node_id,
+            "type": "KSamplerAdvanced",
+            "widgets_values": [add_noise, seed, "fixed", 20],
+        }
+        if declared:
+            names = ("add_noise", "noise_seed")
+            node["inputs"] = [{"name": n, "widget": {"name": n}} for n in names]
+        return node
+
+    nodes = [sampler(1, "disable", 0), sampler(2, "enable", 7)]
+    graph = {"nodes": nodes, "links": []}
+    assert extract_generation_info(graph)["seed"] == 7
