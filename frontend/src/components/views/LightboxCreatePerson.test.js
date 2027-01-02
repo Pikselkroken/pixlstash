@@ -40,6 +40,8 @@ vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
   appendShareToken: (u) => u,
   apiClient: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  // The entity list store registers with it when it starts.
+  onSessionReset: () => () => {},
 }));
 
 import CharacterEditor from "../editors/CharacterEditor.vue";

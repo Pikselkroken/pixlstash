@@ -47,6 +47,7 @@ export type FolderInspection = {
 const PICTURE_EXTENSIONS = new Set([
   '.jpg',
   '.jpeg',
+  '.mpo',
   '.png',
   '.webp',
   '.bmp',

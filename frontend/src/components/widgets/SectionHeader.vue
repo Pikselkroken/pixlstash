@@ -6,10 +6,11 @@
        and the verbs stop their clicks so they never toggle. -->
   <div
     class="section-head"
-    :class="{ 'section-head--collapsed': collapsed }"
+    :class="{ 'section-head--collapsed': collapsed, 'section-head--fixed': fixed }"
     @click="toggle"
   >
     <button
+      v-if="!fixed"
       type="button"
       class="section-head__chevron"
       :aria-expanded="collapsed ? 'false' : 'true'"
@@ -29,6 +30,11 @@
     <span v-if="count != null && count !== ''" class="section-head__count">{{
       typeof count === "number" ? count.toLocaleString() : count
     }}</span>
+    <!-- What a folded section says on its one line (the picture panes'
+         `FoldSection`). -->
+    <span v-if="collapsed && $slots.summary" class="section-head__summary">
+      <slot name="summary" />
+    </span>
     <span v-if="$slots.actions" class="section-head__actions" @click.stop>
       <slot name="actions" />
     </span>
@@ -44,11 +50,14 @@ const props = defineProps({
   collapsed: { type: Boolean, default: false },
   /** On the always-dark lightbox surface: the label takes its ink. */
   onDark: { type: Boolean, default: false },
+  /** A plain heading: no chevron, and a click folds nothing. */
+  fixed: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["update:collapsed"]);
 
 function toggle() {
+  if (props.fixed) return;
   emit("update:collapsed", !props.collapsed);
 }
 </script>
@@ -61,6 +70,10 @@ function toggle() {
   min-height: var(--control-h-bar);
   cursor: pointer;
   user-select: none;
+}
+
+.section-head--fixed {
+  cursor: default;
 }
 
 /* The ink follows the surface the section sits on (the rail's, or the
@@ -103,6 +116,16 @@ function toggle() {
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   opacity: var(--opacity-text-secondary);
+}
+
+.section-head__summary {
+  flex: 1;
+  min-width: 0;
+  margin-left: var(--space-3);
+  overflow: hidden;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .section-head__actions {

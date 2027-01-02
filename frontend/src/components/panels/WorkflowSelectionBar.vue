@@ -100,7 +100,7 @@
          menu row's own (`comfyuiOpenable`, `canOpenComfyui`), and its refusal
          sentence is the tooltip when there is one. Absent with no ComfyUI. -->
     <AppBarButton
-      v-if="canOpenComfyui"
+      v-if="canOpenComfyui || onComfyCloud"
       shape="round"
       data-verb="open-comfyui"
       class="wfsel-verb"
@@ -216,6 +216,8 @@ import AppBarButton from "../widgets/AppBarButton.vue";
 import ComfyuiIcon from "../widgets/ComfyuiIcon.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { useComfyuiOpen } from "../../composables/useComfyuiOpen";
+import { useFilterStore } from "../../stores/useFilterStore";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { downloadableInWorkflows } from "../../composables/useModelDownloads";
 import { isReadOnly } from "../../utils/apiClient";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -413,6 +415,8 @@ const {
   comfyuiDown,
   comfyuiDownReason,
 } = useComfyuiOpen();
+const filterStore = useFilterStore();
+const onComfyCloud = computed(() => isComfyCloud(filterStore.comfyuiUrl));
 const comfyuiOpenable = computed(
   () => runnable.value && !comfyuiLacksNode.value && !comfyuiDown.value,
 );

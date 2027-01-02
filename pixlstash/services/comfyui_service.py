@@ -51,7 +51,7 @@ from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
 from pixlstash.resources.comfyui_tenant import PeakSampler, comfyui_device
 from pixlstash.resources.ledger import ledger
-from pixlstash.services import import_dedup_service
+from pixlstash.services import comfy_cloud, import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.move_reconciliation_service import add_person
 from pixlstash.scoring import match_faces_to_characters
@@ -64,7 +64,7 @@ from pixlstash.services.comfyui_recipe_service import (
     PICTURE_LOADER_LIBRARY,
     PIXLSTASH_CHECKPOINT_LOADER,
     PIXLSTASH_PICTURE_LOADER,
-    VIDEO_SAVE_CLASSES,
+    SAVE_NODE_CLASSES,
     format_prompt_rejection,
 )
 from pixlstash.services.edit_copies import PinnedVaultServer
@@ -74,6 +74,7 @@ from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
 from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.vram_utils import is_vram_oom
 
 from pixlstash.pixl_logging import get_logger
@@ -97,14 +98,6 @@ PIXLSTASH_IDS_KEY = "picture_ids"
 
 # Every class in the ComfyUI-PixlStash pack starts with this.
 PIXLSTASH_NODE_PREFIX = "PixlStash"
-
-# The savers that write a file under their own ``filename_prefix`` and report
-# it in the prompt's history, for PixlStash to download.
-FILE_SAVE_NODE_CLASSES = frozenset({"SaveImage"}) | VIDEO_SAVE_CLASSES
-
-# Every class that ends a graph with a picture or video PixlStash can end up
-# owning.
-SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | PIXLSTASH_SAVER_CLASSES
 
 # Where VideoHelperSuite's combine lists the file it wrote; every ComfyUI saver
 # lists its own, a video included, under ``images``.
@@ -398,6 +391,9 @@ def cancel_runs(run_ids: list[str]) -> int:
                 in_flight.append(dict(run))
     for run in in_flight:
         base_url, prompt_id = run["base_url"], run["prompt_id"]
+        if comfy_cloud.is_cloud(base_url):
+            stopped += comfy_cloud.cancel(prompt_id)
+            continue
         try:
             calls = [("/queue", {"delete": [prompt_id]})]
             if run["status"] == "running":
@@ -492,7 +488,8 @@ def follow_run(
             "base_url": base_url,
             "faces": faces,
         }
-        listen = base_url not in _listening
+        # Comfy Cloud has no socket: its polls say how far a run is.
+        listen = base_url not in _listening and not comfy_cloud.is_cloud(base_url)
         if listen:
             _listening.add(base_url)
     if listen:
@@ -872,9 +869,14 @@ def _upload_image_to_comfyui(
     picture inputs (#1457), once per distinct picture and only after every
     refusal has been decided.
     """
+    _refuse_another_computer(base_url)
     mime_type, _ = mimetypes.guess_type(file_path)
     if not mime_type:
         mime_type = "application/octet-stream"
+    if comfy_cloud.is_cloud(base_url):
+        return comfy_cloud.upload(
+            file_path, upload_name or os.path.basename(file_path), mime_type
+        )
     with open(file_path, "rb") as handle:
         files = {
             "image": (upload_name or os.path.basename(file_path), handle, mime_type),
@@ -934,6 +936,7 @@ def _submit_comfyui_prompt(
     workflow: dict,
     client_id: str | None = None,
 ) -> dict:
+    _refuse_another_computer(base_url)
     # Strip PixlStash-specific metadata keys before sending to ComfyUI.
     # ComfyUI iterates all top-level entries as nodes and will crash on any
     # non-dict value (e.g. the list stored in "pixlstash_output_nodes").
@@ -949,6 +952,8 @@ def _submit_comfyui_prompt(
         for k, v in workflow.items()
         if not k.startswith("pixlstash_")
     }
+    if comfy_cloud.is_cloud(base_url):
+        return comfy_cloud.submit(clean_workflow)
     # Do NOT pass the graph under extra_data.extra_pnginfo.workflow: that PNG
     # chunk is where the ComfyUI frontend stores the *UI* node graph, and the
     # frontend feeds it to loadGraphData unguarded when an image is dropped on
@@ -1324,7 +1329,25 @@ def swap_pixlstash_savers(workflow: dict) -> list[str]:
     return swapped
 
 
+def _note_cloud_progress(prompt_id: str, job: dict) -> None:
+    """What ``_note_run_message`` does for a socket, for one poll of a Comfy
+    Cloud job. The percent is of the whole run, which Cloud works out."""
+    running, percent = comfy_cloud.progress(job)
+    with _run_outcomes_lock:
+        run = _live_runs.get(prompt_id)
+        if run is None:
+            return
+        if running:
+            run["status"] = "running"
+        if percent is not None:
+            run["percent"] = percent
+
+
 def _fetch_comfyui_history(base_url: str, prompt_id: str) -> dict:
+    if comfy_cloud.is_cloud(base_url):
+        history, job = comfy_cloud.history(prompt_id)
+        _note_cloud_progress(prompt_id, job)
+        return history
     try:
         response = requests.get(
             f"{base_url}/history/{prompt_id}",
@@ -1456,6 +1479,8 @@ def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
     abandon a run that is still going. A ComfyUI that is down ends the wait
     through the history read instead, which raises.
     """
+    if comfy_cloud.is_cloud(base_url):
+        return comfy_cloud.going(prompt_id)
     try:
         response = requests.get(
             f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
@@ -1513,6 +1538,8 @@ def _wait_for_comfyui_outputs(
     answer carries every queued graph. Fine for tens of prompts; a 200-run
     batch wants one shared queue read instead of one per poller.
     """
+    if comfy_cloud.is_cloud(base_url):
+        poll_s = max(poll_s, comfy_cloud.POLL_S)
     deadline = time.time() + timeout_s
     unanswered_since = None
     cleared = _queue_cleared
@@ -1566,6 +1593,10 @@ def _wait_for_comfyui_outputs(
             raise RuntimeError(error_text)
         if gone:
             if not _extract_history_entry(history_payload, prompt_id):
+                if comfy_cloud.is_cloud(base_url):
+                    if comfy_cloud.stop_asked(prompt_id):
+                        raise ComfyUIRunStopped(comfy_cloud.LOST_RUN)
+                    raise RuntimeError(comfy_cloud.LOST_RUN)
                 raise ComfyUIRunStopped(
                     "ComfyUI no longer has this run: it was taken off the "
                     "queue, or ComfyUI restarted"
@@ -1654,6 +1685,9 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
     filename = entry.get("filename")
     subfolder = entry.get("subfolder") or ""
     file_type = entry.get("type") or "output"
+    if comfy_cloud.is_cloud(base_url):
+        ext = os.path.splitext(filename or "")[1].lower() or ".png"
+        return comfy_cloud.download(subfolder), ext
     params = {
         "filename": filename,
         "subfolder": subfolder,
@@ -2212,6 +2246,27 @@ def _duplicates_notice(added: int, duplicates: int) -> str:
     return f"The run also made {made} this library already has, not added again."
 
 
+def _unsupported_ext(entry: dict) -> str | None:
+    """The extension of a file no library can hold, else None."""
+    ext = os.path.splitext(entry["filename"])[1].lower()
+    return ext if ext and ext not in SUPPORTED_MEDIA_EXTS else None
+
+
+def _unsupported_notice(entries: list[dict]) -> str:
+    """What to say of files a run saved that no library can hold."""
+    kinds = " or ".join(sorted({_unsupported_ext(entry) for entry in entries}))
+    made, are = (
+        ("a file", "it is")
+        if len(entries) == 1
+        else (f"{len(entries)} files", "they are")
+    )
+    return (
+        f"PixlStash cannot import {kinds} files. The run saved {made} of that "
+        f"kind; {are} still in ComfyUI's output folder. Choose PNG in the save "
+        "node to get the picture here."
+    )
+
+
 def _faces_done(
     base_url: str, prompt_id: str, face_nodes: list[str]
 ) -> tuple[list[dict], int]:
@@ -2542,6 +2597,18 @@ def _process_comfyui_outputs(
             logger.warning("ComfyUI produced no outputs for prompt %s", prompt_id)
             emit_failure(rejected or "ComfyUI finished without outputs.")
             return
+        unsupported = [entry for entry in images if _unsupported_ext(entry)]
+        if unsupported:
+            logger.warning(
+                "Prompt %s saved files no library can hold, so they are not "
+                "imported: %s",
+                prompt_id,
+                [entry["filename"] for entry in unsupported],
+            )
+            images = [entry for entry in images if entry not in unsupported]
+            if not images and pixlstash_ids is None:
+                emit_failure(_unsupported_notice(unsupported))
+                return
         entries = []
         for entry in images:
             img_bytes, ext = _download_comfyui_image(base_url, entry)
@@ -2691,7 +2758,10 @@ def _process_comfyui_outputs(
                     prompt_id,
                     exc,
                 )
-        notice = _duplicates_notice(len(new_ids), len(held)) if held else None
+        notices = [_duplicates_notice(len(new_ids), len(held))] if held else []
+        if unsupported:
+            notices.append(_unsupported_notice(unsupported))
+        notice = " ".join(notices) or None
         if failed is not None:
             emit_failure(failed[0], code=failed[1], picture_ids=new_ids)
             return
@@ -2731,6 +2801,24 @@ def _is_vram_oom_text(text: str) -> bool:
     return "outofmemoryerror" in squashed or is_vram_oom(RuntimeError(text))
 
 
+def _cloud_abort(base_url: str) -> dict:
+    """``_comfyui_abort`` on Comfy Cloud: PixlStash's own runs there, one by
+    one. The account may be running others, and Cloud's interrupt and its queue
+    are the whole account's."""
+    held = len(cancel_held_runs())
+    with _run_outcomes_lock:
+        ids = [
+            run["prompt_id"]
+            for run in _live_runs.values()
+            if run["base_url"] == base_url and run.get("prompt_id")
+        ]
+    refused = [prompt_id for prompt_id in ids if not cancel_runs([prompt_id])]
+    # One that finished meanwhile needed no stopping. One that failed here may
+    # only have been given up on, and still run there.
+    done = all((run_outcome(p) or {}).get("status") == "completed" for p in refused)
+    return {"interrupted": done, "queue_cleared": done, "held_cancelled": held}
+
+
 def _comfyui_abort(base_url: str) -> dict:
     """Interrupt the currently running ComfyUI execution and clear the queue.
 
@@ -2739,6 +2827,8 @@ def _comfyui_abort(base_url: str) -> dict:
     Returns a dict with ``interrupted`` and ``queue_cleared`` booleans.
     """
     global _queue_cleared
+    if comfy_cloud.is_cloud(base_url):
+        return _cloud_abort(base_url)
     result = {"interrupted": False, "queue_cleared": False}
     try:
         resp = requests.post(
@@ -2791,6 +2881,9 @@ def comfyui_pixlstash_scripts(base_url: str) -> set[str] | None:
     ponytail: matches the pack by a "pixlstash" folder name, which holds for the
     registry and git installs; ask the node for its version if that ever breaks.
     """
+    if comfy_cloud.is_cloud(base_url):
+        # The standard machine carries no ComfyUI-PixlStash.
+        return set()
     try:
         response = requests.get(
             f"{base_url}/extensions", timeout=5, allow_redirects=False, proxies=NO_PROXY
@@ -2823,6 +2916,8 @@ def comfyui_shelf_loader_current(base_url: str) -> bool | None:
     while ComfyUI restarts after an update. A ComfyUI without the pack's
     loader answers ``{}``, which is not current.
     """
+    if comfy_cloud.is_cloud(base_url):
+        return False
     try:
         response = requests.get(
             f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}",
@@ -2902,6 +2997,85 @@ def normalize_comfyui_url(url: str) -> str:
     return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}/"
 
 
+# Why a ComfyUI anywhere but this computer is refused (#5396).
+OTHER_COMPUTER = "other_computer"
+OTHER_COMPUTER_DETAIL = (
+    "PixlStash only works with a ComfyUI on this computer. ComfyUI has no "
+    "password, so one on another computer is open to everyone on your network. "
+    "Run PixlStash on the computer that runs ComfyUI, and open PixlStash from "
+    "your other devices with remote access."
+)
+DOCKER_HOST_NAME = "host.docker.internal"
+
+
+def comfyui_place(url: str) -> str | None:
+    """Where the ComfyUI at *url* is, from its host name alone (#5396).
+
+    ``"this_computer"`` for ``localhost`` or a loopback address,
+    ``"docker_host"`` for ``host.docker.internal`` when PixlStash runs in
+    Docker, else None: another computer, which PixlStash does not work with.
+    Nothing is resolved, so the answer does not change with the network.
+
+    Raises:
+        ValueError: *url* is not a plain http(s) address.
+    """
+    host = (urlsplit(normalize_comfyui_url(url)).hostname or "").lower()
+    host = host.rstrip(".")
+    if host == "localhost":
+        return "this_computer"
+    if host == DOCKER_HOST_NAME:
+        # pixlstash.server imports this module.
+        from pixlstash.server import Server
+
+        return "docker_host" if Server.running_in_docker() else None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    # Unwrapped by hand: Python before 3.13 reads ::ffff:127.0.0.1 as not loopback.
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return "this_computer" if address.is_loopback else None
+
+
+def on_another_computer(url: str | None) -> bool:
+    """Whether *url* is a ComfyUI PixlStash refuses: not Comfy Cloud, and not
+    on this computer. An address that does not read is refused too."""
+    if comfy_cloud.is_cloud(url or ""):
+        return False
+    try:
+        return comfyui_place(url or "") is None
+    except ValueError:
+        return True
+
+
+def require_this_computer(url: str) -> str:
+    """*url* normalised, when it is Comfy Cloud or on this computer.
+
+    Raises:
+        ValueError: *url* does not read, or names another computer.
+    """
+    base = normalize_comfyui_url(url)
+    if on_another_computer(base):
+        raise ValueError(OTHER_COMPUTER_DETAIL)
+    return base
+
+
+def _refuse_another_computer(base_url: str) -> None:
+    """A 409 before a picture or a prompt is sent to another computer."""
+    if on_another_computer(base_url):
+        try:
+            host = urlsplit(base_url).hostname
+        except ValueError:
+            host = "an address that does not read"
+        logger.warning(
+            "Refused to send work to ComfyUI at %s: %s",
+            host,
+            OTHER_COMPUTER_DETAIL,
+        )
+        raise HTTPException(status_code=409, detail=OTHER_COMPUTER_DETAIL)
+
+
 def comfyui_listens_on_network(argv) -> bool | None:
     """Whether ComfyUI's ``--listen`` lets other computers reach it.
 
@@ -2957,6 +3131,8 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
         ValueError: *url* is not an http(s) URL with a host.
     """
     base = normalize_comfyui_url(url)
+    if comfy_cloud.is_cloud(base):
+        return comfy_cloud.probe()
     where = urlsplit(base).netloc
     result = {
         "reachable": False,

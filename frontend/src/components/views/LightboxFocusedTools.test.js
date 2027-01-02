@@ -8,6 +8,7 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 
+import { isReadOnly } from "../../utils/apiClient";
 import Lightbox from "./Lightbox.vue";
 import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 
@@ -47,7 +48,8 @@ const STUBS = {
   RailTags: {
     name: "RailTags",
     props: ["boxedTags"],
-    template: "<div class='tags-stub' />",
+    template:
+      '<div><slot name="lead" /><div class="tags-stub" /><slot name="sections" /></div>',
   },
   LightboxFilmstrip: true,
   // Closing the lightbox ends an edit and resets the copy state through it.
@@ -223,8 +225,47 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
     }
     expect(bar.find(".lightbox-segmentation-btn").exists()).toBe(true);
     expect(bar.find(".zoom-btn").exists()).toBe(true);
-    expect(bar.find(".lightbox-compare-btn").exists()).toBe(true);
     expect(bar.find(".lightbox-fullscreen-btn").exists()).toBe(true);
+  });
+
+  // The bar shows a tool only while it can act on the picture; the ⋯ has them
+  // all, so nothing is lost with a button.
+  it("shows Compare only while the filmstrip holds a pair", async () => {
+    const wrapper = await openMeasured();
+    const compare = () => wrapper.find(".lightbox-topbar .lightbox-compare-btn");
+    expect(compare().exists()).toBe(false);
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
+    expect(compare().exists()).toBe(true);
+    compare().element.focus();
+    await compare().trigger("click");
+    await flush();
+    await flush();
+    expect(compare().exists()).toBe(false);
+    expect(document.activeElement).toBe(
+      wrapper.find(".lightbox-canvas").element,
+    );
+  });
+
+  it("offers Set and Project on every picture, greyed with why on a stacked one", async () => {
+    const wrapper = await openMeasured({
+      // Both sit inside their tooltip's activator slot.
+      "v-tooltip": { template: "<div><slot name='activator' :props='{}' /></div>" },
+    });
+    const groupings = () =>
+      wrapper.findAll(
+        ".lightbox-topbar add-to-entity-control-stub[type='set'], .lightbox-topbar add-to-entity-control-stub[type='project']",
+      );
+    expect(groupings()).toHaveLength(2);
+    for (const control of groupings()) {
+      expect(control.attributes("disabled")).toBe("false");
+    }
+    wrapper.vm.image.stackCount = 3;
+    await flush();
+    expect(groupings()).toHaveLength(2);
+    for (const control of groupings()) {
+      expect(control.attributes("disabled")).toBe("true");
+    }
   });
 });
 
@@ -251,7 +292,7 @@ describe("the lightbox toolbar on a narrow column", () => {
     }
   });
 
-  it("gives each folded tool a row that does what its button does", async () => {
+  it("gives each view tool a row in the ⋯ that does what its button does", async () => {
     const wrapper = await openMeasured();
     await openMenu(wrapper);
     const panel = wrapper.find(".lightbox-overflow .tbo-panel");
@@ -261,7 +302,6 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(labels).toEqual([
       "Segmentation boxes",
       "Compare",
-      "Full screen",
     ]);
     const button = wrapper.find(".lightbox-segmentation-btn");
     const row = panel.find(".lightbox-overflow-segmentation");
@@ -278,12 +318,26 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(compare.attributes("aria-disabled")).toBe("true");
     await compare.trigger("click");
     await flush();
-    // Nothing picked: the row stays put, as its greyed button does.
+    // Nothing picked: the row stays put, greyed.
     expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(true);
+    // Full screen is always on the bar, so the ⋯ does not repeat it.
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").text()).not.toContain(
+      "Full screen",
+    );
+  });
 
-    await wrapper.find(".lightbox-overflow-fullscreen").trigger("click");
+  it("leaves focus on the ⋯ after its Compare row, since the ⋯ stays", async () => {
+    const wrapper = await openMeasured();
+    wrapper.vm.filmstripPicks = ["7", "8"];
     await flush();
-    expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
+    await openMenu(wrapper);
+    await wrapper.find(".lightbox-overflow-compare").trigger("click");
+    await flush();
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual([]);
+    expect(document.activeElement).toBe(
+      wrapper.find(".lightbox-overflow .tbo-trigger").element,
+    );
   });
 
   // A touch screen shows no tooltip, so the row itself says why it is off.
@@ -302,29 +356,18 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(row.text()).toContain("Compare the two pictures picked");
   });
 
-  it("puts keyboard focus on the picture when its Full screen row goes", async () => {
-    const wrapper = await openMeasured();
-    await openMenu(wrapper);
-    const row = wrapper.find(".lightbox-overflow-fullscreen").element;
-    row.focus();
-    row.click();
-    await flush();
-    expect(row.isConnected).toBe(false);
-    expect(document.activeElement).toBe(
-      wrapper.find(".lightbox-canvas").element,
-    );
-  });
-
   it("moves between the ⋯ rows with the arrows, not between pictures", async () => {
     const wrapper = await openMeasured();
     const before = wrapper.find(".lightbox-position").text();
     await openMenu(wrapper);
     const rows = wrapper.findAll(".lightbox-overflow .ctx-item");
     expect(document.activeElement).toBe(rows[0].element);
-    // Compare is greyed with nothing picked, so the arrow passes over it.
+    // With a pair picked both rows are live, so the arrow moves to Compare.
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
     press("ArrowDown", { target: rows[0].element });
     await flush();
-    expect(document.activeElement).toBe(rows[2].element);
+    expect(document.activeElement).toBe(rows[1].element);
     expect(wrapper.find(".lightbox-position").text()).toBe(before);
   });
 
@@ -364,11 +407,19 @@ describe("the lightbox toolbar on a narrow column", () => {
       // With the bar's class: the button's own loses to App.css's `.bar-btn`.
       ".lightbox-topbar .lightbox-segmentation-btn",
       ".lightbox-topbar .lightbox-compare-btn",
-      ".lightbox-topbar .lightbox-fullscreen-btn",
-      ".lightbox-overflow",
     ]) {
       expect(rung, folded).toContain(folded);
     }
+    expect(block("\n.lightbox-overflow")).toMatch(/display: none;/);
+    expect(rung).toContain(".lightbox-topbar .lightbox-overflow {");
+  });
+
+  it("keeps Full screen in sight: outside the scroller, and never folded", async () => {
+    const wrapper = await openMeasured();
+    const button = wrapper.find(".lightbox-topbar .lightbox-fullscreen-btn");
+    expect(button.element.closest(".lightbox-topbar-tools")).toBeNull();
+    await button.trigger("click");
+    expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -637,6 +688,81 @@ describe("boxes are drawn while asked about or switched on", () => {
       wrapper.find(".lightbox-segmentation-btn").attributes("aria-pressed"),
     ).toBe("true");
     expect(shownBoxes(wrapper)).toEqual(["dragon"]);
+  });
+
+  describe("with no detection boxes", () => {
+    const note = (wrapper) => wrapper.find(".face-bbox-empty");
+    const button = (wrapper) => wrapper.find(".lightbox-segment-btn");
+    let answer;
+    let rows;
+
+    beforeEach(() => {
+      rows = [];
+      answer = getMock.getMockImplementation();
+      getMock.mockImplementation(async (url) =>
+        String(url).includes("/detections") ? { data: rows } : answer(url),
+      );
+    });
+    afterEach(() => {
+      getMock.mockImplementation(answer);
+      isReadOnly.value = false;
+    });
+
+    // As the grid does it: it reports every run, and the prop re-reads.
+    let key = 0;
+    async function signal(wrapper, pictureIds) {
+      wrapper.vm.segmentationFinished(pictureIds);
+      await wrapper.setProps({ detectionUpdate: { key: ++key, pictureIds } });
+      await flush();
+    }
+
+    async function openNote(props = {}) {
+      const wrapper = await openMeasured();
+      await wrapper.setProps(props);
+      await wrapper.find(".lightbox-segmentation-btn").trigger("click");
+      return wrapper;
+    }
+
+    it("offers Segment for the picture on screen", async () => {
+      const wrapper = await openNote();
+      expect(note(wrapper).text()).toContain("No objects found");
+      await button(wrapper).trigger("click");
+      expect(wrapper.emitted("segment")[0][0].id).toBe(7);
+      expect(wrapper.emitted("close")).toBeUndefined();
+    });
+
+    it("says the run started, and offers again when its signal finds nothing", async () => {
+      const wrapper = await openNote();
+      wrapper.vm.showSegmentation([7]);
+      await flush();
+      expect(note(wrapper).text()).toBe("Object detection started");
+      // Another picture's run is not this one's answer.
+      await signal(wrapper, [8]);
+      expect(note(wrapper).text()).toBe("Object detection started");
+      await signal(wrapper, [7]);
+      expect(note(wrapper).text()).toContain("No objects found");
+      expect(button(wrapper).exists()).toBe(true);
+    });
+
+    it("gives way to the boxes a run found", async () => {
+      const wrapper = await openNote();
+      wrapper.vm.showSegmentation([7]);
+      rows = [{ label: "dragon", bbox: [1, 1, 9, 9], frame_index: 0 }];
+      await signal(wrapper, [7]);
+      expect(note(wrapper).exists()).toBe(false);
+      expect(shownBoxes(wrapper)).toEqual(["dragon"]);
+    });
+
+    it("keeps the note without the button for a guest and in the Scrapheap", async () => {
+      const wrapper = await openNote({ inScrapheap: true });
+      expect(note(wrapper).text()).toContain("No objects found");
+      expect(button(wrapper).exists()).toBe(false);
+      await wrapper.setProps({ inScrapheap: false });
+      expect(button(wrapper).exists()).toBe(true);
+      isReadOnly.value = true;
+      await flush();
+      expect(button(wrapper).exists()).toBe(false);
+    });
   });
 
   it("rings a face's crop while the face on the picture is pointed at", async () => {
