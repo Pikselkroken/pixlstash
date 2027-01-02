@@ -221,6 +221,8 @@ let requestedStartupSteps: string[] = [];
 // The backend this launch started: its loopback URL and the pre-authenticated
 // session cookie. Setup uses it to read the library folder during the download.
 let runningServer: { url: string; sessionToken: string } | null = null;
+// Settles when the latest backend launch has finished, so the next one waits.
+let launchDone: Promise<void> = Promise.resolve();
 
 // Cached during boot so the renderer/backend manager can reuse them.
 let hardware: Hardware | null = null;
@@ -1036,6 +1038,49 @@ function deviceFor(accel: Accel | null): string | undefined {
 }
 
 /**
+ * The server died after a healthy start, so the window is on a URL nothing
+ * answers. Restart launches the way the app does at start-up, with the splash
+ * showing progress and any failure. The box comes back after Open log, and
+ * closing it restarts too, rather than leaving the window on the dead server.
+ */
+async function offerServerRestart(code: number | null): Promise<void> {
+  for (;;) {
+    const { response } = await dialog.showMessageBox({
+      type: 'error',
+      title: 'PixlStash backend stopped',
+      message: `The PixlStash server exited unexpectedly (code ${code}).`,
+      detail: `Full log: ${serverLogPath()}`,
+      buttons: ['Restart PixlStash server', 'Open log', 'Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (response === 1) {
+      showServerLogs();
+      continue;
+    }
+    if (response === 2) {
+      app.quit();
+      return;
+    }
+    // Nothing answers at the old URL, so a window opened later boots instead of
+    // loading it. macOS keeps the app running with its window closed; then
+    // showWindow opens one and boots from its splash.
+    currentUrl = null;
+    if (!mainWindow) {
+      showWindow();
+      return;
+    }
+    // Closing the window may only have hidden it in the tray, where nobody would
+    // see the splash or a failure.
+    showWindow();
+    await mainWindow.loadFile(join(__dirname, 'renderer', 'index.html'));
+    await boot();
+    return;
+  }
+}
+
+/**
  * Spawn the backend (bundled env + optional GPU overlay), inject the loopback
  * session, load the UI.
  *
@@ -1049,41 +1094,47 @@ async function startAndLoad(
   recovery: StartupRecovery = {},
   navigate = true,
 ): Promise<void> {
-  sendPhase({ phase: 'starting' });
-  // Await teardown so the previous backend has released its port/files before
-  // the new one binds (a restart must not race the old process).
-  await serverProcess?.stop();
-  serverProcess = new ServerProcess(
-    (code) => {
-      if (!quitting) {
-        dialog.showErrorBox(
-          'PixlStash backend stopped',
-          `The PixlStash server exited unexpectedly (code ${code}). Check the log for details.`,
-        );
-      }
-    },
-    (upgrading) => sendPhase({ phase: upgrading ? 'upgrading' : 'starting' }),
-  );
-  const running = await serverProcess.start(overlayFor(accel), deviceFor(accel), recovery);
-  // Setup reads the library folder through this server after the launch
-  // returns, so where it is and how to authenticate to it outlive this
-  // function.
-  runningServer = { url: running.url, sessionToken: running.sessionToken };
+  // One launch at a time. A backend still waiting for its port has no process
+  // for stop() to end, so it would spawn later with nothing tracking it: the
+  // tray can start a launch while the restart box is open.
+  const previousLaunch = launchDone;
+  let finishLaunch = () => {};
+  launchDone = new Promise<void>((done) => (finishLaunch = done));
+  try {
+    await previousLaunch;
+    sendPhase({ phase: 'starting' });
+    // Await teardown so the previous backend has released its port/files before
+    // the new one binds (a restart must not race the old process).
+    await serverProcess?.stop();
+    serverProcess = new ServerProcess(
+      (code) => {
+        if (!quitting) void offerServerRestart(code);
+      },
+      (upgrading) => sendPhase({ phase: upgrading ? 'upgrading' : 'starting' }),
+    );
+    const running = await serverProcess.start(overlayFor(accel), deviceFor(accel), recovery);
+    // Setup reads the library folder through this server after the launch
+    // returns, so where it is and how to authenticate to it outlive this
+    // function.
+    runningServer = { url: running.url, sessionToken: running.sessionToken };
 
-  // Inject the pre-authenticated loopback session cookie so the window opens
-  // straight into the library with no login prompt (backend seeds the matching
-  // session from PIXLSTASH_DESKTOP_SESSION).
-  await session.defaultSession.cookies.set({
-    url: running.url,
-    name: 'session_id',
-    value: running.sessionToken,
-    httpOnly: true,
-    sameSite: 'lax',
-  });
+    // Inject the pre-authenticated loopback session cookie so the window opens
+    // straight into the library with no login prompt (backend seeds the matching
+    // session from PIXLSTASH_DESKTOP_SESSION).
+    await session.defaultSession.cookies.set({
+      url: running.url,
+      name: 'session_id',
+      value: running.sessionToken,
+      httpOnly: true,
+      sameSite: 'lax',
+    });
 
-  currentUrl = running.url;
-  if (!navigate) return;
-  await navigateToRunningServer();
+    currentUrl = running.url;
+    if (!navigate) return;
+    await navigateToRunningServer();
+  } finally {
+    finishLaunch();
+  }
 }
 
 /**
