@@ -386,6 +386,7 @@ function onCommitted(result) {
       :picture-count="pictureCount"
       :library-exists="libraryExists"
       :commit-on-mount="autoCommit"
+      :first-import="Boolean(librariesStore.importingUuid)"
       @back="backToMapping"
       @build="build"
       @update:captions="captions = $event"

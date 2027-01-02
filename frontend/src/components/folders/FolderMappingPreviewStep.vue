@@ -52,6 +52,10 @@ const props = defineProps({
   // `assignments` as soon as this step mounts, so the owner lands on the
   // running import rather than on a button they already pressed.
   commitOnMount: { type: Boolean, default: false },
+  // Whether this commit is the import that makes the library. Only then does
+  // Abort take everything back: an import into a library the owner already
+  // uses stops, and keeps the pictures it indexed (`_promotion_owed`).
+  firstImport: { type: Boolean, default: false },
 });
 
 const emit = defineEmits([
@@ -529,9 +533,15 @@ onUnmounted(() => {
     <p class="preview-step__actions-note">
       <template v-if="committing">
         Organise later keeps every picture indexed so far and leaves the folder
-        mapping for another day. Abort gives the folder back: PixlStash removes
-        what it put there and leaves your pictures untouched, exactly as it
-        found them.
+        mapping for another day.
+        <template v-if="firstImport">
+          Abort gives the folder back: PixlStash removes what it put there and
+          leaves your pictures untouched, exactly as it found them.
+        </template>
+        <template v-else>
+          Abort stops here too. The pictures indexed so far stay in the library,
+          and your files are left untouched.
+        </template>
       </template>
       <template v-else>
         Organise later brings the pictures in now and leaves naming the folders

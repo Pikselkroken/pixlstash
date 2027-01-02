@@ -7,7 +7,7 @@
     <SettingsRow
       icon="mdi-tray-arrow-up"
       label="Keep the workflow when exporting"
-      sub="Export, Export to Folder and the Share panel keep the ComfyUI workflow, prompt and A1111 parameters. Copy and drag-out always keep them."
+      sub="Export, Export to Folder and the Share panel keep the ComfyUI workflow, prompt and A1111 parameters. Copy and drag-out always keep them, and so does any file that is not a JPEG, PNG or WebP, such as a video."
     >
       <span class="sh__state">{{
         prefs.keepWorkflowOnExport ? "Keeps" : "Strips"

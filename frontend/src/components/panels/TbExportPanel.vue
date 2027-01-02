@@ -148,7 +148,8 @@
         />
       </div>
       <p id="tb-export-keep-workflow-hint" class="tb-export-hint">
-        Keep the workflow starts from Settings › Privacy & sharing.
+        Keep the workflow starts from Settings › Privacy & sharing. Switched
+        off, it changes JPEG, PNG and WebP files only.
       </p>
     </div>
 
