@@ -6,6 +6,7 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useOperationStore } from "../../stores/useOperationStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useWsStore } from "../../stores/useWsStore";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -299,8 +300,12 @@ describe("a rotate spanning multiple requests", () => {
 describe("object detection spanning multiple requests", () => {
   const lightbox = {
     template: "<div />",
-    methods: { showSegmentation() {} },
+    methods: {
+      showSegmentation() {},
+      segmentationFinished: (ids) => finished.push(ids),
+    },
   };
+  const finished = [];
   const detectCalls = () =>
     apiPost.mock.calls.filter(([url]) => url === "/pictures/detect");
 
@@ -311,6 +316,14 @@ describe("object detection spanning multiple requests", () => {
       1000, 1,
     ]);
     expect(useNoticeStore().notices).toEqual([]);
+  });
+
+  it("tells the lightbox of every run when two finish at once", async () => {
+    await prepareGrid({ Lightbox: lightbox });
+    const wsStore = useWsStore();
+    wsStore.wsDetectionUpdate = { key: 1, pictureIds: [7] };
+    wsStore.wsDetectionUpdate = { key: 2, pictureIds: [8] };
+    expect(finished).toEqual([[7], [8]]);
   });
 
   it("says so when a request fails", async () => {
