@@ -25,6 +25,9 @@ logger = get_logger(__name__)
 # is nothing; the interval only bounds how soon a finished download is noticed.
 _CHECK_INTERVAL_S = 2.0
 
+# The longest a file given back by the task waits before it is offered again.
+_MAX_RETRY_WAIT_S = 3600.0
+
 
 class DownloadsIntakeFinder(BaseTaskFinder):
     """Hand out the settled model files at the top of the Downloads folder.
@@ -42,7 +45,9 @@ class DownloadsIntakeFinder(BaseTaskFinder):
     sweep, only once it changes. One that stayed for a reason that may pass (a
     busy shelf, a default folder that is missing or unplugged, a failed copy)
     is forgotten when the task ends (:meth:`on_task_complete`), so it settles
-    again and is retried, about every ``SETTLE_SECONDS``, until it goes.
+    again and is retried until it goes. Each time it comes back it must stay
+    unchanged twice as long as the time before, up to an hour, so a cause that
+    does not pass is tried once an hour, not every few seconds.
 
     Registered in ``vault.py`` with the hub finders, because the shelf is a hub
     fact; only one vault is live at a time.
@@ -70,6 +75,9 @@ class DownloadsIntakeFinder(BaseTaskFinder):
         # settled and was still not complete. Either way it is not looked at
         # again until that signature changes.
         self._dispatched: dict[str, tuple[int, int]] = {}
+        # path -> how long it must stay unchanged before it is offered again,
+        # for a path the task gave back. Others wait ``SETTLE_SECONDS``.
+        self._retry_wait: dict[str, float] = {}
         # ``on_task_complete`` may run on the task runner's thread.
         self._lock = threading.Lock()
         # Why the path rules refuse the folder, so a refusal is logged once.
@@ -88,6 +96,7 @@ class DownloadsIntakeFinder(BaseTaskFinder):
             with self._lock:
                 self._pending.clear()
                 self._dispatched.clear()
+                self._retry_wait.clear()
             return None
         now = time.monotonic()
         ready: list[str] = []
@@ -111,7 +120,7 @@ class DownloadsIntakeFinder(BaseTaskFinder):
             # for its signature to change rather than being re-read (and
             # re-logged) every sweep; a download that resumes changes it.
         with self._lock:
-            for table in (self._pending, self._dispatched):
+            for table in (self._pending, self._dispatched, self._retry_wait):
                 for path in [p for p in table if p not in seen]:
                     del table[path]
         if not ready:
@@ -124,6 +133,10 @@ class DownloadsIntakeFinder(BaseTaskFinder):
         with self._lock:
             for path in retry:
                 self._dispatched.pop(path, None)
+                self._retry_wait[path] = min(
+                    2 * self._retry_wait.get(path, self.SETTLE_SECONDS),
+                    _MAX_RETRY_WAIT_S,
+                )
 
     def _allowed_by_path_rules(self, path: str) -> bool:
         """Whether the path rules allow the Downloads folder to be read.
@@ -146,8 +159,9 @@ class DownloadsIntakeFinder(BaseTaskFinder):
                     return False
                 # Changed since it was handed out: it settles again.
                 del self._dispatched[path]
+                self._retry_wait.pop(path, None)
             first = self._pending.get(path)
             if first is None or first[0] != signature:
                 self._pending[path] = (signature, now)
                 return False
-            return now - first[1] >= self.SETTLE_SECONDS
+            return now - first[1] >= self._retry_wait.get(path, self.SETTLE_SECONDS)

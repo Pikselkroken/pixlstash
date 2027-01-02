@@ -4,6 +4,7 @@ import errno
 import logging
 import os
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -515,6 +516,35 @@ def test_an_unplugged_default_folder_is_retried_once_it_is_back(
     assert again is not None, "the download was stranded after the outage"
     again._run_task()
     assert _located(hub, default_id) == {"Wait.safetensors"}
+
+
+def test_a_download_given_back_every_time_waits_twice_as_long_each_time(
+    hub, folders, monkeypatch, tmp_path
+):
+    """A default folder that stays unplugged gives the file back on every
+    try. Each try waits twice as long as the one before, up to an hour."""
+    downloads, default, _ = folders
+    monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
+    clock = [1000.0]
+    monkeypatch.setattr(
+        downloads_intake_finder, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    finder = DownloadsIntakeFinder(hub)
+    write_complete_adapter(downloads / "Stuck.safetensors")
+    default.rename(tmp_path / "unplugged")
+
+    waits = []
+    for _ in range(10):
+        start = clock[0]
+        while (task := finder.find_task()) is None:
+            assert clock[0] - start < 7200, "the file was never offered again"
+            clock[0] += 15.0
+        task._run_task()
+        finder.on_task_complete(task, None)
+        assert task.retry_paths
+        waits.append(clock[0] - start)
+
+    assert waits == [15, 30, 60, 120, 240, 480, 960, 1920, 3600, 3600]
 
 
 @pytest.mark.parametrize("bad_end", ["16", -1, True, 1.5, None])
