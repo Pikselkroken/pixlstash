@@ -123,3 +123,108 @@ describe("forced colors", () => {
     ).toContain("background: Highlight");
   });
 });
+
+describe("forced colors: tabs and colour swatches", () => {
+  // Forced colors draws a tab's resting transparent underline and the
+  // selected one's olive underline both in the text colour, and drops a bar
+  // drawn as a background, so no tab looked selected.
+  it("underlines the selected tab in Highlight", () => {
+    for (const [path, rest, on] of [
+      [
+        "../components/widgets/AppInspector.vue",
+        ".inspector-tab",
+        ".inspector-tab--active, .inspector--lightbox .inspector-tab--active",
+      ],
+      [
+        "../components/views/LightboxDescriptionPanel.vue",
+        ".section-tab",
+        '.section-tab[aria-selected="true"]',
+      ],
+    ]) {
+      expect(forcedRule(path, rest), path).toContain(
+        "border-bottom-color: Canvas",
+      );
+      expect(forcedRule(path, on), path).toContain(
+        "border-bottom-color: Highlight",
+      );
+    }
+    for (const [path, selector] of [
+      [
+        "../components/io/RunDialog.vue",
+        '.rund-face-row[aria-selected="true"]::after',
+      ],
+      [
+        "../components/io/PhotosImportDialog.vue",
+        ".photo-import-tabs :deep(.v-tab__slider)",
+      ],
+      [
+        "../components/io/FaceClustersDialog.vue",
+        '.fc-row[aria-selected="true"]::before',
+      ],
+    ]) {
+      expect(forcedRule(path, selector), path).toContain(
+        "background: Highlight",
+      );
+    }
+  });
+
+  it("fills the picture shown in the duplicate zoom", () => {
+    const path = "../components/widgets/DedupCompareDialog.vue";
+    // The hover wash outranks the selected rule, so the hover state is named
+    // too, or a hovered selected number keeps the wash under HighlightText.
+    const rule = forcedRule(path, ".dc-zv .dc-zv-on, .dc-zv .dc-zv-on:hover");
+    expect(rule).toContain("forced-color-adjust: none");
+    expect(rule).toContain("background-color: Highlight");
+    expect(rule).toContain("color: HighlightText");
+    expect(forcedRule(path, ".dc-zv .dc-zv-on:focus-visible")).toContain(
+      "outline-color: HighlightText !important",
+    );
+  });
+
+  // A swatch shows a colour in the picture or the search, like the picture
+  // itself, and forced colors replaced its fill with Canvas.
+  it("keeps a colour swatch's own fill", () => {
+    for (const [path, selector] of [
+      ["../App.css", ".colour-mark"],
+      ["../components/panels/RailPicture.vue", ".rail-picture__colour"],
+      [
+        "../components/widgets/ColourSwatchPicker.vue",
+        ".csp-sample, .csp-swatch",
+      ],
+      ["../components/editors/PictureSetEditor.vue", ".color-swatch"],
+      [
+        "../components/panels/SideBar.css",
+        ".sidebar-ctx-color-dot, .sidebar-ctx-color-swatch",
+      ],
+      [
+        "../components/skinDetail/SkinDetailSetDialog.vue",
+        ".skin-set-dialog__swatch",
+      ],
+      ["../components/skinDetail/SkinDetailSetBand.vue", ".skin-band__dot"],
+      ["../components/panels/SidebarScopeSlot.vue", ".scope-dot"],
+      ["../components/panels/TasksPanel.vue", ".tm-vram-seg, .tm-swatch"],
+    ]) {
+      expect(forcedRule(path, selector), path).toContain(
+        "forced-color-adjust: none",
+      );
+    }
+  });
+
+  it("edges the chosen set colour in Highlight", () => {
+    for (const [path, selector] of [
+      ["../components/editors/PictureSetEditor.vue", ".color-swatch.selected"],
+      [
+        "../components/panels/SideBar.css",
+        ".sidebar-ctx-color-swatch.selected",
+      ],
+      [
+        "../components/skinDetail/SkinDetailSetDialog.vue",
+        '.skin-set-dialog__swatch[aria-checked="true"]',
+      ],
+    ]) {
+      expect(forcedRule(path, selector), path).toContain(
+        "border-color: Highlight",
+      );
+    }
+  });
+});

@@ -1442,6 +1442,13 @@ function close() {
   width: 3px;
   background: var(--active-bar);
 }
+/* High Contrast drops the wash and paints the bar's background Canvas, so no
+   row looked selected. A system colour is kept. */
+@media (forced-colors: active) {
+  .fc-row[aria-selected="true"]::before {
+    background: Highlight;
+  }
+}
 /* The fixed-box thumbnails (rail, strip, picked, pair, rim, zoom aside) show
    the whole frame, letterboxed: a square crop cut a full-body picture down to
    its torso. The field's tiles are sized to the picture instead. */
