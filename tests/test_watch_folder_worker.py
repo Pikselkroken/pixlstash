@@ -1554,6 +1554,9 @@ def test_a_file_edited_while_it_is_imported_is_stored_under_the_hash_of_its_copy
         copy_path = ImageUtils.resolve_picture_path(db.image_root, picture.file_path)
 
         assert picture.pixel_sha == ImageUtils.calculate_hash_from_file_path(copy_path)
+        assert picture.full_sha == ImageUtils.calculate_full_hash_from_file_path(
+            copy_path
+        )
 
 
 def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
@@ -1561,18 +1564,34 @@ def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
 ):
     """The library lookup confirms a sampled-hash match with the full hash.
     Wrong if a new file that differs from a picture already in the library only
-    between the sampled chunks is skipped as its copy, or if the kept original
-    is added a second time when the folder is scanned again."""
+    between the sampled chunks is skipped as its copy, if the kept original is
+    added a second time when the folder is scanned again, or if that scan reads
+    the library copy of a picture whose full hash the import stored."""
     watch = tmp_path / "watch"
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
     padded = bytearray((watch / "first.png").read_bytes())
     padded.extend(bytes(256 * 1024 - len(padded)))
     (watch / "first.png").write_bytes(padded)
-    _import_watch_folder(tmp_path, monkeypatch, watch)
+    (first,) = _import_watch_folder(tmp_path, monkeypatch, watch)
+    assert first.full_sha == ImageUtils.calculate_full_hash_from_bytes(bytes(padded))
+    assert first.full_sha_stat
     # Byte 20000 lies between the first two sampled chunks.
     padded[20000] = 1
     (watch / "second.png").write_bytes(padded)
+    library_reads = []
+    real_full_hash = ImageUtils.calculate_full_hash_from_file_path
+
+    def count_library_reads(file_path):
+        if Path(file_path).resolve().parent != watch.resolve():
+            library_reads.append(file_path)
+        return real_full_hash(file_path)
+
+    monkeypatch.setattr(
+        ImageUtils,
+        "calculate_full_hash_from_file_path",
+        staticmethod(count_library_reads),
+    )
 
     pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
 
@@ -1580,6 +1599,9 @@ def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
         "first.png",
         "second.png",
     ]
+    # Windows never trusts a stored hash, so every confirm there reads the file.
+    if os.name != "nt":
+        assert library_reads == []
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
