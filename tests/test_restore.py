@@ -985,8 +985,8 @@ def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
     report = server.vault.restore_service.restore_full(cp.id)
 
     assert [w for w in preview.warnings if "missing on disk" in w] == [
-        "3 picture file(s) missing on disk; 1 of those rows will be removed "
-        "after restore, and the 2 that locked sets hold will be kept."
+        "3 picture files missing on disk; 1 row will be removed after restore, "
+        "and the 2 that locked sets hold will be kept."
     ]
     assert report.missing_files_count == 3
     assert _get_picture(server, held.id) is not None
@@ -1017,8 +1017,40 @@ def test_the_restore_preview_words_one_kept_picture_in_the_singular(server):
     preview = server.vault.restore_service.preview_full(cp.id)
 
     assert [w for w in preview.warnings if "missing on disk" in w] == [
-        "2 picture file(s) missing on disk; 1 of those rows will be removed "
-        "after restore, and the 1 that a locked set holds will be kept."
+        "2 picture files missing on disk; 1 row will be removed after restore, "
+        "and the 1 that a locked set holds will be kept."
+    ]
+
+
+@pytest.mark.parametrize(
+    "names, missing, deleted",
+    [
+        pytest.param(
+            ["a.jpg"],
+            "1 picture file missing on disk; its row will",
+            "1 picture in this snapshot was",
+            id="one",
+        ),
+        pytest.param(
+            ["a.jpg", "b.jpg"],
+            "2 picture files missing on disk; their rows will",
+            "2 pictures in this snapshot were",
+            id="two",
+        ),
+    ],
+)
+def test_the_restore_preview_counts_its_pictures_in_words(
+    server, names, missing, deleted
+):
+    """Wrong if a count reads "1 picture(s)"."""
+    for name in names:
+        _add_picture(server, filename=name)
+        _add_deleted_log(server, name)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    assert server.vault.restore_service.preview_full(cp.id).warnings[-2:] == [
+        f"{missing} be removed after restore.",
+        f"{deleted} permanently deleted and will not be restored.",
     ]
 
 

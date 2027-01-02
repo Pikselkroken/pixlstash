@@ -304,7 +304,7 @@
               :checked="allPicturesView && store.noCharacterFilter"
               @change="store.noCharacterFilter = $event.target.checked"
             />
-            <span class="fm-check-label">No character</span>
+            <span class="fm-check-label">No person</span>
             <span v-if="allPicturesView" class="fm-n">{{
               formatCount(
                 count("character_id=UNASSIGNED&unassigned_by=character"),
@@ -357,7 +357,7 @@
           </div>
         </div>
         <div v-if="!allPicturesView" class="tbm-footer">
-          No character and In no set work in All Pictures.
+          No person and In no set work in All Pictures.
         </div>
       </div>
 

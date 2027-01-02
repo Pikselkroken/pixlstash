@@ -77,7 +77,7 @@
             </select>
           </template>
         </Tooltip>
-        <Tooltip v-if="!isGroups" text="Only count pictures of this character">
+        <Tooltip v-if="!isGroups" text="Only count pictures of this person">
           <template #activator="{ props: tipProps }">
             <select
               class="rs-board-scope"
@@ -86,10 +86,10 @@
               v-bind="tipProps"
               @change="pickScope('characterId', $event)"
             >
-              <option value="">Character: Any</option>
+              <option value="">Person: Any</option>
               <option value="UNASSIGNED">Unassigned</option>
               <option v-for="c in store.characters" :key="c.id" :value="c.id">
-                {{ c.name || `Character ${c.id}` }}
+                {{ c.name || `Person ${c.id}` }}
               </option>
             </select>
           </template>

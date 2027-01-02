@@ -1192,11 +1192,11 @@ def test_exporting_a_recipe_hands_back_everything_it_holds(recipe_env):
     assert payload["filename"].endswith(".json")
     # Every one of those facts is named in `shares`, because the dialog shows
     # that list and nothing else before the owner agrees to the file.
-    shares = " ".join(payload["shares"])
+    shares = payload["shares"]
     assert "the prompt you wrote" in shares
-    assert ADA in shares
-    assert "parameter setting" in shares
-    assert "seed" in shares
+    assert f"1 LoRA file name: {ADA}" in shares
+    assert "1 parameter setting" in shares
+    assert any("seed" in line for line in shares)
 
 
 def test_a_recipe_export_leaves_this_librarys_own_bookkeeping_out(recipe_env):

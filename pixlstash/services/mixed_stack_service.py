@@ -1553,7 +1553,7 @@ def split_stranded_in_session(
         stack_id,
         targets,
         OP_TYPE_SPLIT,
-        f"Split {len(targets)} picture(s) out of a stack",
+        f"Split {operation_log_service.pictures_phrase(len(targets))} out of a stack",
         batch_id,
         actor,
         source,

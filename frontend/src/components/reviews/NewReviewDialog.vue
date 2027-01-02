@@ -171,12 +171,12 @@
           </div>
         </div>
         <label class="rs-dialog-scope">
-          <span class="rs-dialog-label">Character</span>
+          <span class="rs-dialog-label">Person</span>
           <select v-model="characterId" @change="$event.target.blur()">
             <option :value="null">Any</option>
             <option value="UNASSIGNED">Unassigned</option>
             <option v-for="c in store.characters" :key="c.id" :value="c.id">
-              {{ c.name || `Character ${c.id}` }}
+              {{ c.name || `Person ${c.id}` }}
             </option>
           </select>
         </label>

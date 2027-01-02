@@ -217,6 +217,10 @@ describe("receiptTitle", () => {
     ["Removed tag '3 pictures' from 12 pictures", "Removed tag '3 pictures'"],
     ["Rated 12 picture(s)", "Rated"],
     ["Added 12 picture(s) to a set", "Added to a set"],
+    ["Added 12 pictures to a project", "Added to a project"],
+    ["Removed 1 picture from all projects", "Removed from all projects"],
+    ["Split 2 pictures out of a stack", "Split out of a stack"],
+    // Written by an older version, and still in a library's history.
     [
       "Changed project membership (add) for 12 picture(s)",
       "Changed project membership (add)",

@@ -373,6 +373,16 @@ def _rotate_summary(direction: str):
     return build
 
 
+def _project_summary(mode: str, project_id: int | None, count: int) -> str:
+    """Say what a project change did. ``set`` with a project adds, as ``add``."""
+    phrase = operation_log_service.pictures_phrase(count)
+    if project_id is None:
+        return f"Removed {phrase} from all projects"
+    if mode == "remove":
+        return f"Removed {phrase} from a project"
+    return f"Added {phrase} to a project"
+
+
 def _parse_scrapheap_ids(payload: dict | None) -> list[int] | None:
     """Parse the scrapheap id selection from a request body.
 
@@ -718,8 +728,7 @@ def register_routes(router, server):
                 op_type="pictures.project",
                 picture_ids=picture_ids,
                 expand_stacks=True,
-                summary=f"Changed project membership ({mode}) "
-                f"for {len(picture_ids)} picture(s)",
+                summary=_project_summary(mode, project_id_value, len(picture_ids)),
                 **operation_log_service.request_context(request),
             )
         )
@@ -892,7 +901,7 @@ def register_routes(router, server):
             only_unscored,
             op_type="pictures.score",
             picture_ids=ordered_picture_ids,
-            summary=f"Rated {len(ordered_picture_ids)} picture(s)",
+            summary=f"Rated {operation_log_service.pictures_phrase(len(ordered_picture_ids))}",
             **operation_log_service.request_context(request),
         )
 
@@ -981,7 +990,7 @@ def register_routes(router, server):
                 expand_stacks=favourite,
                 # Deleted members are renumbered too.
                 expand_stacks_include_deleted=favourite,
-                summary=f"{verb} {len(picture_ids)} picture(s)",
+                summary=f"{verb} {operation_log_service.pictures_phrase(len(picture_ids))}",
                 **operation_log_service.request_context(request),
             )
         )

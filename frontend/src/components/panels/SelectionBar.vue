@@ -224,7 +224,7 @@
           shape="round"
           icon="tag-off-outline"
           :loading="clearingImpossible"
-          :tooltip="`Strip the impossible tags from the ${selectedCount} selected picture(s)`"
+          :tooltip="`Strip the impossible tags from the ${selectedCount} selected ${plural(selectedCount, 'picture', 'pictures')}`"
           @click="$emit('clear-impossible-tags')"
         >
           <span class="clear-impossible-label">{{
@@ -359,6 +359,7 @@ import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { isEditableElement } from "../../utils/dom.js";
+import { plural } from "../../utils/lockedDelete";
 import { favouriteVerb } from "../../stores/useFavouritesStore";
 
 const props = defineProps({

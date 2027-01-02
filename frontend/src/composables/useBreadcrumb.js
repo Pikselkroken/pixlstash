@@ -24,7 +24,7 @@ export function useBreadcrumb() {
     const charName = (id) =>
       isMulti
         ? "Multiple People"
-        : (entityNames.characterNames[id] ?? `Character ${id}`);
+        : (entityNames.characterNames[id] ?? `Person ${id}`);
     const setName = (id) =>
       isMulti ? "Multiple Sets" : (entityNames.setNames[id] ?? `Set ${id}`);
     // A project crumb is OMITTED when its name has not resolved, rather than

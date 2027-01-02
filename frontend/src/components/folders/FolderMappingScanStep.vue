@@ -15,6 +15,7 @@ import {
   startFolderStructureRead,
 } from "../../api/folderStructure";
 import { errorDetail } from "../../utils/apiError";
+import { plural } from "../../utils/lockedDelete";
 import AppButton from "../widgets/AppButton.vue";
 import FolderMappingCard from "./FolderMappingCard.vue";
 
@@ -222,22 +223,26 @@ onUnmounted(() => {
           </div>
           <div v-if="result.unreadable_folders" class="scan-step__stat scan-step__stat--warn">
             <div class="scan-step__stat-value">{{ result.unreadable_folders }}</div>
-            <div class="scan-step__stat-label">folder(s) could not be read</div>
+            <div class="scan-step__stat-label">
+              {{ plural(result.unreadable_folders, "folder", "folders") }} could not
+              be read
+            </div>
           </div>
           <!-- Not a warning: skipping a vault's own caches is the walk working.
                Shown because a map that leaves a subtree out must say so. -->
           <div v-if="skippedFolders" class="scan-step__stat">
             <div class="scan-step__stat-value">{{ skippedFolders.toLocaleString() }}</div>
             <div class="scan-step__stat-label">
-              hidden or system folder(s) left out on purpose
+              hidden or system {{ plural(skippedFolders, "folder", "folders") }} left
+              out on purpose
             </div>
           </div>
         </div>
         <ul v-if="summary" class="scan-step__summary">
-        <li v-if="summary.tallies.person">✓ {{ summary.tallies.person }} folder(s) read as Person</li>
-        <li v-if="summary.tallies.set">✓ {{ summary.tallies.set }} folder(s) read as Set</li>
-        <li v-if="summary.tallies.project">✓ {{ summary.tallies.project }} folder(s) read as Project</li>
-        <li v-if="summary.tallies.tag">✓ {{ summary.tallies.tag }} folder(s) read as Tag</li>
+        <li v-if="summary.tallies.person">✓ {{ summary.tallies.person }} {{ plural(summary.tallies.person, "folder", "folders") }} read as Person</li>
+        <li v-if="summary.tallies.set">✓ {{ summary.tallies.set }} {{ plural(summary.tallies.set, "folder", "folders") }} read as Set</li>
+        <li v-if="summary.tallies.project">✓ {{ summary.tallies.project }} {{ plural(summary.tallies.project, "folder", "folders") }} read as Project</li>
+        <li v-if="summary.tallies.tag">✓ {{ summary.tallies.tag }} {{ plural(summary.tallies.tag, "folder", "folders") }} read as Tag</li>
         <li v-if="summary.narrowed" class="scan-step__summary-muted">
           - {{ summary.narrowed }} narrowed to a choice - you'll pick
         </li>

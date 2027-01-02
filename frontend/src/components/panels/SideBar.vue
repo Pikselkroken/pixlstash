@@ -86,6 +86,7 @@ import {
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { endSetDrag, startSetDrag } from "../../utils/setDrag.js";
+import { plural } from "../../utils/lockedDelete";
 import {
   PROJECT_VIEW_MODE,
   characterCountUpdates,
@@ -5477,7 +5478,7 @@ defineExpose({
               <Tooltip
                 :text="
                   movesStore.hasPending
-                    ? `${movesStore.pendingCount} move(s) to review`
+                    ? `${movesStore.pendingCount} ${plural(movesStore.pendingCount, 'move', 'moves')} to review`
                     : 'Moves already followed, nothing to decide'
                 "
                 activator="parent"
@@ -6126,7 +6127,7 @@ defineExpose({
                       "
                     >
                       <Tooltip
-                        :text="`${char.name || 'Character'} (Ctrl/Cmd + click to multi-select)`"
+                        :text="`${char.name || 'Person'} (Ctrl/Cmd + click to multi-select)`"
                         activator="parent"
                       />
                       <button

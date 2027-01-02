@@ -389,7 +389,7 @@ describe("project, set and stack membership undo grid reconciliation", () => {
     ...ASSIGNMENT,
     id: 30,
     op_type: "pictures.project",
-    summary: "Changed project membership (remove) for 1 picture(s)",
+    summary: "Removed 1 picture from a project",
   };
   const SET_REMOVE = {
     ...ASSIGNMENT,

@@ -5637,7 +5637,7 @@ function restoreGridFocus() {
 // the whole stack) or every member of an expanded stack selected. Changing a
 // strict subset of a stack's members is refused; the user must unstack first.
 const PARTIAL_STACK_GROUPING_MESSAGE =
-  "Unstack first to change the project, set or character of individual stack pictures.";
+  "Unstack first to change the project, set or person of individual stack pictures.";
 
 const partialStackGroupingReason = computed(() => {
   const ids = (selectedImageIds.value || [])

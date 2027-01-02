@@ -223,6 +223,20 @@ describe("FolderMappingPreviewStep", () => {
     });
   });
 
+  it("says one picture, not picture(s)", async () => {
+    // The fact read "1 picture(s) are indexed where they already are".
+    const one = mountStep({ commitOnMount: false, pictureCount: 1 });
+    await flushPromises();
+    expect(one.text()).toContain("1 picture is indexed where it already is");
+    expect(one.text()).not.toContain("(s)");
+
+    const many = mountStep({ commitOnMount: false, pictureCount: 3 });
+    await flushPromises();
+    expect(many.text()).toContain(
+      "3 pictures are indexed where they already are",
+    );
+  });
+
   describe("the caption-file card", () => {
     const TXT = { suffix: ".txt", kind: "tags", files: 3, folders: 1, sample: "a, b" };
 

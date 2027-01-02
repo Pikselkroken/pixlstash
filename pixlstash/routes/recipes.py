@@ -259,9 +259,15 @@ def _shares(recipe: dict, on_the_shelf: set[str]) -> list[str]:
         if isinstance(lora, dict) and lora.get("filename")
     ]
     if names:
-        shares.append(f"{len(names)} LoRA file name(s): {', '.join(sorted(names))}")
+        counted = (
+            "1 LoRA file name" if len(names) == 1 else f"{len(names)} LoRA file names"
+        )
+        shares.append(f"{counted}: {', '.join(sorted(names))}")
     if recipe.get("overrides"):
-        shares.append(f"{len(recipe['overrides'])} parameter setting(s)")
+        settings = len(recipe["overrides"])
+        shares.append(
+            "1 parameter setting" if settings == 1 else f"{settings} parameter settings"
+        )
     if recipe.get("seed") is not None:
         shares.append("the seed it keeps")
     if recipe.get("created_at"):

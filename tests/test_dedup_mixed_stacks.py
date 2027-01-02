@@ -1222,7 +1222,11 @@ def test_split_removes_the_stranded_member_and_is_undoable_in_one_step():
         # The stack is no longer mixed, so it leaves the list.
         assert stack_id not in _rows_by_stack(client.get(MIXED_URL).json())
 
-        assert client.post(UNDO_URL, json={}).status_code == 200
+        undone = client.post(UNDO_URL, json={})
+        assert undone.status_code == 200
+        assert [op["summary"] for op in undone.json()["operations"]] == [
+            "Split 1 picture out of a stack"
+        ]
         assert _stack_state(server, picture_ids) == before, (
             "one split is one operation, so a single undo must restore every "
             "picture's stack id AND its position"

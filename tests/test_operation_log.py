@@ -822,6 +822,65 @@ def test_bulk_rating_is_one_operation_over_many_targets(client, server):
     assert operations[0]["target_count"] == 3
 
 
+def test_summaries_count_one_picture_or_many_in_plain_words(client, server):
+    """The undo notice reads the summary aloud: "1 picture", never "1 picture(s)"."""
+    one, two, three = (_upload(client) for _ in range(3))
+    assert (
+        client.post(
+            f"{API}/pictures/apply-scores",
+            json={"scores": {str(one): 3}, "only_unscored": False},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"{API}/pictures/favourite",
+            json={"picture_ids": [two, three], "favourite": True},
+        ).status_code
+        == 200
+    )
+    created = client.post(f"{API}/picture_sets", json={"name": "plural-words"})
+    set_id = created.json()["picture_set"]["id"]
+    assert (
+        client.post(
+            f"{API}/picture_sets/{set_id}/members", json={"picture_ids": [one]}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(f"{API}/stacks", json={"picture_ids": [two, three]}).status_code
+        == 200
+    )
+
+    def summary(op_type):
+        return _operations(server, op_type=op_type)[0]["summary"]
+
+    assert summary("pictures.score") == "Rated 1 picture"
+    assert summary("pictures.favourite") == "Favourited 2 pictures"
+    assert summary("picture_sets.members.add") == "Added 1 picture to plural-words"
+    assert summary("stacks.create") == "Stacked 2 pictures"
+
+
+def test_project_summaries_say_what_happened_in_plain_words(client, server):
+    """The undo notice once read "Changed project membership (add)"."""
+    one, two = _upload(client), _upload(client)
+    created = client.post(f"{API}/projects", json={"name": "plain-words"})
+    project_id = created.json()["id"]
+
+    def summary_of(project, mode, *ids):
+        response = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": ids, "project_id": project, "mode": mode},
+        )
+        assert response.status_code == 200, response.text
+        return _operations(server, op_type="pictures.project")[0]["summary"]
+
+    assert summary_of(project_id, "add", one, two) == "Added 2 pictures to a project"
+    assert summary_of(project_id, "remove", one) == "Removed 1 picture from a project"
+    assert summary_of(project_id, "set", one) == "Added 1 picture to a project"
+    assert summary_of(None, "set", one, two) == "Removed 2 pictures from all projects"
+
+
 @contextmanager
 def _pairs_past_the_variable_limit(server):
     """Seed 250 two-picture stacks and cap SQLite at 200 values per query.
