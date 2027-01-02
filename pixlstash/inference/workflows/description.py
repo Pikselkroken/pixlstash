@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.florence2 import FLORENCE_PER_IMAGE_VRAM_MB
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -30,14 +29,14 @@ class DescriptionWorkflow:
     Args:
         engine: The :class:`~pixlstash.inference.engine.InferenceEngine` that
             holds the already-constructed service instances.
-        image_root: Absolute path prefix used to resolve relative picture
-            ``file_path`` values.  May be ``None`` when pictures store
-            absolute paths already.
+        resolve_source: ``Vault.library_picture_path``: the file a picture is
+            read from, or ``None`` when its stored path leads out of the
+            library folders (the picture gets no caption).
     """
 
-    def __init__(self, engine: "InferenceEngine", image_root: str | None) -> None:
+    def __init__(self, engine: "InferenceEngine", resolve_source) -> None:
         self._engine = engine
-        self._image_root = image_root
+        self.resolve_source = resolve_source
 
     @property
     def tagger_settings(self) -> dict:
@@ -66,7 +65,7 @@ class DescriptionWorkflow:
                 event belongs to the caller - ``DescriptionTask`` passes its own
                 - because the workflow object running a batch is not always the
                 one the task was constructed with (CPU spillover builds a fresh
-                one on every access).
+                one for every batch).
 
         Returns:
             A ``{picture_id: caption_str}`` mapping.  Missing or failed
@@ -161,9 +160,7 @@ class DescriptionWorkflow:
         results: dict[int, str | None] = {}
 
         for picture in pictures:
-            picture_path = ImageUtils.resolve_picture_path(
-                self._image_root, getattr(picture, "file_path", None)
-            )
+            picture_path = self.resolve_source(getattr(picture, "file_path", None))
             if not picture_path:
                 results[picture.id] = None
                 continue
@@ -216,9 +213,7 @@ class DescriptionWorkflow:
             # not only on the still-image chunks below.
             if stop_event is not None and stop_event.is_set():
                 break
-            picture_path = ImageUtils.resolve_picture_path(
-                self._image_root, getattr(picture, "file_path", None)
-            )
+            picture_path = self.resolve_source(getattr(picture, "file_path", None))
             if not picture_path:
                 results[picture.id] = None
                 continue

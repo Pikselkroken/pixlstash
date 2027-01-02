@@ -1555,7 +1555,7 @@ The retry lives in `run()` rather than in the worker loop so a task settles — 
 
 **A task that returned normally reports `COMPLETED`, cancel event or not.** The event is set by the shutdown thread and can land at any instant, including after `_run_task` committed its rows; marking such a task `CANCELLED` would race a task that had already finished, and `Vault._on_task_complete` fires only for `COMPLETED`, so the notification for work already in the database would be swallowed. Cancellation is expressed by what the work *does* — return early — not by rewriting the status of work that finished.
 
-Long-running work threads the event downward as a `stop_event`: `DescriptionTask` passes its own to `DescriptionWorkflow.generate_batch()`, which checks it per picture and hands it to the plugin, so a shutdown stops between images instead of running a 32-image JoyCaption batch out. **The event is a parameter, never workflow state:** with CPU spillover the batch runs on a `DescriptionWorkflow` that `InferenceEngine.description_workflow` builds fresh on every access, so an event stored on the workflow would be set on an object nobody is running. (`TagTask` does not yet pass one to `TaggingWorkflow.tag_images`; the same treatment is owed there.)
+Long-running work threads the event downward as a `stop_event`: `DescriptionTask` passes its own to `DescriptionWorkflow.generate_batch()`, which checks it per picture and hands it to the plugin, so a shutdown stops between images instead of running a 32-image JoyCaption batch out. **The event is a parameter, never workflow state:** with CPU spillover the batch runs on a `DescriptionWorkflow` that `DescriptionTask` builds for the spillover engine on every batch (with the spilling workflow's `resolve_source`), so an event stored on the workflow would be set on an object nobody is running. (`TagTask` does not yet pass one to `TaggingWorkflow.tag_images`; the same treatment is owed there.)
 
 The write path has to tell the two apart. Blanking a description is how a picture the model genuinely cannot caption stops being retried for ever — `MissingDescriptionFinder` selects only `NULL` or a `__description::` sentinel, so an empty string is a permanent, silent exclusion. A cancel says nothing about the pictures it skipped, so `DescriptionTask` persists nothing for them and the finder picks them up on the next sweep. A picture the model returns no caption for still clears. An exception from the batch, such as a Florence-2 load that failed, says nothing about the pictures either, so the task fails without writing. Unless the task was cancelled or ran out of GPU memory, `MissingDescriptionFinder` then hands out no work for that captioner for ten minutes (`RETRY_AFTER_FAILURE_S`). The captioner is the one the batch runs with: the one its request named, or else the one active when the batch starts, which `DescriptionTask` records since the setting can change while the task waits. After three failed tasks in a row for the same captioner (`MAX_FAILED_TRIES`) it waits until `Vault.resume_tagging` (a tagger settings save, or its finished download) or a restart, which also end the ten-minute wait, so a captioner that never loads is not tried for ever; a task that succeeds starts the count again. A waiting captioner's work is the requests that name it and, while it is the active captioner, the pictures never captioned and the requests that name none. A newly chosen active captioner, or a request that names another one, is handed out at once.
 
@@ -3234,12 +3234,25 @@ and on the reads named in the list below:
   A sampled-hash delete of a reference original reads through the link and
   unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
-  answers `None` (a missing source) for a refusal or an unreadable folder list:
+  answers `None` (a missing source) for a refusal, or for a path outside
+  `image_root` when the folder list cannot be read (a path under `image_root`
+  needs no list, and `Vault._target_in_library` follows the same rule for a
+  share link's recipient when no folder of PixlStash's own is nearer to the
+  file than `image_root`):
   the thumbnail, storyboard, waveform and video-copy routes, the zip,
   folder and project exports (a zip for a share link's recipient takes its
   files from the handle above), the copy into another library, the pictures an
-  image plugin runs on and the location views' reads. The original-file route
-  keeps its own 503 for an unreadable list. The routes a share link's recipient can
+  image plugin runs on, the location views' reads, the import's duplicate check
+  (a candidate it refuses is not a match), the seed a retained ghost keeps, the
+  caption workflow's reads (a refused picture gets no caption) and the LoRA
+  list of a picture's workflow. The original-file route keeps its own 503 for
+  an unreadable list, and the caption workflow passes `raise_if_unknown`: a
+  blank caption is never retried, so an unreadable list fails a batch holding a
+  reference picture and leaves its captions as they were. The purge passes it
+  for the ghost's seed: when the list cannot be read, the ghost is kept
+  without its seed, and the purge keeps that picture's file, which still holds
+  the seed, and marks its ledger row `file_removed=False`.
+  The routes a share link's recipient can
   reach that build something from the file (thumbnail, storyboard, waveform,
   video copy, set card, character face crop, anomaly crop, picture metadata,
   ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
@@ -3325,13 +3338,13 @@ and on the reads named in the list below:
   exactly the image stem plus a safe suffix, so a fabricated column cannot
   redirect a write.
 
-**The remaining reads are not contained.** `resolve_picture_path` does not
-police where a picture lives. The background tasks except the thumbnail task,
-the import's duplicate check, the seed a kept workflow ghost copies and the
-caption workflow still read through it, as do the uses of a stored path that
-read no bytes (existence checks, keys, paths shown to the owner). A false
-refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
-leaves a picture without its tags or scores. A new read of an original uses
+**The background tasks' reads and the bookkeeping uses are not contained.**
+`resolve_picture_path` does not police where a picture lives. The background
+tasks except the thumbnail task and the caption workflow still read a picture
+through it, as do the uses of a stored path that read no bytes (existence
+checks, keys, paths shown to the owner). A false refusal (an orphaned
+reference-folder row, a moved mount, a path-mapper form) leaves a picture
+without its tags or scores. A new read of an original uses
 `Vault.library_picture_path`.
 Caption files are the exception: `caption_file_utils` reads one only when it
 resolves inside the folder being read, because it is found by its name in that

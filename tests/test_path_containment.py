@@ -49,6 +49,7 @@ import pixlstash.vault as vault_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    DeletedFileLog,
     Face,
     Picture,
     PictureProjectMember,
@@ -76,8 +77,13 @@ from pixlstash.tasks.missing_watch_folder_import_finder import (
     watch_folder_overlap_roots,
 )
 from pixlstash.services.scrapheap_service import (
+    purge_scrapheap_pictures,
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
+)
+from pixlstash.services.workflow_ghost_service import (
+    GHOST_RETENTION_ON,
+    apply_purge_to_hub,
 )
 from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_mapper import PathMapper
@@ -2063,6 +2069,37 @@ def test_library_picture_path_is_the_containment_every_derivative_uses(
     assert server.vault.library_picture_path(str(ok)) is None, "unknown refuses"
 
 
+def test_a_share_link_still_opens_a_library_picture_when_the_folder_list_is_unreadable(
+    server, tmp_path, monkeypatch
+):
+    """The reference folder list decides nothing for a file inside image_root.
+    A reference picture, which only the list can place, is refused as an
+    unreadable file is (OSError), not with an error of its own."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    reference = folder / "ok.png"
+    _write_png(str(reference))
+    _add_reference_folder(server, str(folder))
+    inside = os.path.join(server.vault.image_root, "listed", "in.png")
+    _write_png(inside)
+    link = os.path.join(server.vault.image_root, "listed", "to-reference.png")
+    os.symlink(reference, link)
+
+    assert server.vault.contained_picture_path(link) == link, "the list is readable"
+
+    def unreadable(*args, **kwargs):
+        raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    assert server.vault.contained_picture_path(inside) == inside
+    with server.vault.open_contained_picture(inside) as handle:
+        assert handle.read(4) == b"\x89PNG"
+    for refused in (str(reference), link):
+        assert server.vault.contained_picture_path(refused) is None
+        with pytest.raises(OSError):
+            server.vault.open_contained_picture(refused)
+
+
 def _write_distinct_png(path, pnginfo=None) -> None:
     """A PNG whose bytes differ from _write_png's, so a byte match means a leak."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2652,6 +2689,353 @@ def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
     assert read == str(ok)
     with pytest.raises(ValueError, match="Picture file missing"):
         _load_input_images(server, [outside_id])
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_settings_folder_inside_the_library_stays_closed_to_a_share_link(
+    server, monkeypatch, readable
+):
+    """The folder of ``server-config.json`` can lie inside the library. It is
+    nearer to a file in it than ``image_root``, so a share link is refused that
+    file, also when the reference folder list cannot be read. Positive control:
+    a picture beside that folder opens."""
+    shown = os.path.join(server.vault.image_root, "closed", "in.png")
+    private = os.path.join(server.vault.image_root, "closed", "settings", "own.png")
+    for path in (shown, private):
+        _write_png(path)
+    monkeypatch.setattr(
+        server.vault,
+        "_server_config_path",
+        os.path.join(os.path.dirname(private), "server-config.json"),
+    )
+    if not readable:
+
+        def unreadable(*args, **kwargs):
+            raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+        monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+
+    server.vault.open_contained_picture(shown).close()
+    assert server.vault.contained_picture_path(private) is None
+    with pytest.raises(OSError):
+        server.vault.open_contained_picture(private)
+
+
+def test_import_dedup_matches_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A duplicate candidate is hashed only from a file the library holds.
+    Positive control: the same bytes as a reference picture are a duplicate."""
+    from pixlstash.routes.pictures._helpers import _create_picture_imports
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    def give_content_keys(session):
+        for pic_id, path in ((ok_id, ok), (outside_id, outside_file)):
+            pic = session.get(Picture, pic_id)
+            pic.pixel_sha = ImageUtils.calculate_hash_from_bytes(path.read_bytes())
+            pic.size_bytes = path.stat().st_size
+        session.commit()
+
+    server.vault.db.run_task(give_content_keys)
+
+    _fingerprints, existing, _scrapheaped, new = _create_picture_imports(
+        server,
+        [
+            (ok.read_bytes(), ".png", "ok.png"),
+            (outside_file.read_bytes(), ".png", "elsewhere.png"),
+        ],
+        str(tmp_path / "imported"),
+    )
+    assert [match.id for match in existing.values()] == [ok_id]
+    assert len(new) == 1
+
+
+def test_a_ghost_keeps_the_seed_of_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A retained ghost's seed is read only from a file the library holds.
+    Positive control: a reference picture's seed is kept."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from pixlstash.hub.db import HubDatabase
+    from pixlstash.services.workflow_ghost_service import (
+        GHOST_RETENTION_ON,
+        GhostCandidate,
+        GhostPurgeContext,
+        apply_purge_to_hub,
+    )
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    thumbnails = []
+    for path in (ok, outside_file):
+        path.parent.mkdir()
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(path, pnginfo=graph)
+        thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, str(path))
+        os.makedirs(os.path.dirname(thumb), exist_ok=True)
+        Path(thumb).write_bytes(b"thumbnail")
+        thumbnails.append(thumb)
+    _add_reference_folder(server, str(folder))
+    candidates = [
+        GhostCandidate(1, "sha-ok", "instance", None, None, str(ok)),
+        GhostCandidate(2, "sha-outside", "instance", None, None, str(outside_file)),
+    ]
+    try:
+        with HubDatabase(str(tmp_path / "hub.db")) as hub:
+            apply_purge_to_hub(
+                hub,
+                "11111111-2222-4333-8444-555555555555",
+                server.vault.image_root,
+                GHOST_RETENTION_ON,
+                GhostPurgeContext(candidates, surviving_instance_hashes=set()),
+                {1, 2},
+                resolve_source=server.vault.library_picture_path,
+            )
+            seeds = dict(
+                hub.fetchall("SELECT pixel_sha, seed FROM workflow_picture_ghost")
+            )
+    finally:
+        _cleanup(*thumbnails)
+    assert seeds == {"sha-ok": "4242", "sha-outside": None}
+
+
+def test_an_unreadable_folder_list_keeps_a_library_ghosts_seed(
+    server, tmp_path, monkeypatch
+):
+    """The purge deletes a library picture's file even when the folder list
+    cannot be read, so its retained ghost must keep the seed then too. A file
+    outside the library is still not read."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from pixlstash.hub.db import HubDatabase
+    from pixlstash.services.workflow_ghost_service import (
+        GHOST_RETENTION_ON,
+        GhostCandidate,
+        GhostPurgeContext,
+        apply_purge_to_hub,
+    )
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    library_file = os.path.join(server.vault.image_root, "ghost-seed.png")
+    outside_file = str(tmp_path / "outside" / "elsewhere.png")
+    made = []
+    for path, stored in (
+        (library_file, "ghost-seed.png"),
+        (outside_file, outside_file),
+    ):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(path, pnginfo=graph)
+        thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, stored)
+        os.makedirs(os.path.dirname(thumb), exist_ok=True)
+        Path(thumb).write_bytes(b"thumbnail")
+        made.append(thumb)
+    made.append(library_file)
+    candidates = [
+        GhostCandidate(1, "sha-library", "instance", None, None, "ghost-seed.png"),
+        GhostCandidate(2, "sha-outside", "instance", None, None, outside_file),
+    ]
+
+    def unreadable(**_):
+        raise LibraryRootsUnavailable("the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    try:
+        with HubDatabase(str(tmp_path / "hub.db")) as hub:
+            apply_purge_to_hub(
+                hub,
+                "11111111-2222-4333-8444-555555555555",
+                server.vault.image_root,
+                GHOST_RETENTION_ON,
+                GhostPurgeContext(candidates, surviving_instance_hashes=set()),
+                {1, 2},
+                resolve_source=server.vault.library_picture_path,
+            )
+            seeds = dict(
+                hub.fetchall("SELECT pixel_sha, seed FROM workflow_picture_ghost")
+            )
+    finally:
+        _cleanup(*made)
+    assert seeds == {"sha-library": "4242", "sha-outside": None}
+
+
+def test_a_purge_keeps_a_reference_file_whose_ghost_seed_it_could_not_read(
+    server, tmp_path, monkeypatch
+):
+    """The ghost step and the file removal read the folder list apart. When only
+    the ghost step's read fails, the ghost is kept without its seed, so the file
+    that still holds the seed is kept too, and its ledger row says so."""
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 4242}}}),
+    )
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    seeded = folder / "seeded.png"
+    Image.new("RGB", (8, 8), (200, 30, 30)).save(seeded, pnginfo=graph)
+    thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, str(seeded))
+    os.makedirs(os.path.dirname(thumb), exist_ok=True)
+    Path(thumb).write_bytes(b"thumbnail")
+    picture_id = _add_picture(
+        server, str(seeded), _add_reference_folder(server, str(folder))
+    )
+
+    def scrapheap(session):
+        picture = session.get(Picture, picture_id)
+        picture.pixel_sha = ImageUtils.calculate_hash_from_file_path(str(seeded))
+        picture.workflow_instance_hash = "instance-seedless"
+        picture.deleted = True
+        session.commit()
+
+    server.vault.db.run_task(scrapheap)
+    read_roots = server.vault.reference_folder_roots
+    in_ghost_step = False
+
+    def roots(**kwargs):
+        if in_ghost_step:
+            raise LibraryRootsUnavailable("the folder list cannot be read")
+        return read_roots(**kwargs)
+
+    def ghost_step(*args, **kwargs):
+        nonlocal in_ghost_step
+        in_ghost_step = True
+        try:
+            return apply_purge_to_hub(*args, **kwargs)
+        finally:
+            in_ghost_step = False
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", roots)
+    monkeypatch.setattr(
+        "pixlstash.services.scrapheap_service.apply_purge_to_hub", ghost_step
+    )
+    retention = server.vault.ghost_retention
+    server.vault.set_ghost_retention(GHOST_RETENTION_ON)
+    try:
+        purge_scrapheap_pictures(server.vault, [picture_id], include_protected=True)
+        ledger = server.vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(DeletedFileLog.file_removed).where(
+                    DeletedFileLog.path_sha == DeletedFileLog.hash_path(str(seeded))
+                )
+            ).all()
+        )
+    finally:
+        server.vault.set_ghost_retention(retention)
+        _cleanup(thumb)
+    assert seeded.is_file(), "the only copy of the ghost's seed was deleted"
+    assert ledger == [False]
+
+
+def test_the_caption_workflow_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A picture is captioned only from a file the library holds.
+    Positive control: a reference picture is captioned."""
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_png(str(ok))
+    _write_png(str(outside_file))
+    _add_reference_folder(server, str(folder))
+    read = []
+
+    def generate_captions_batch(paths, stop_event=None):
+        read.extend(paths)
+        return {path: "a caption" for path in paths}
+
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
+            description_batch_size=lambda: 8,
+            generate_captions_batch=generate_captions_batch,
+        ),
+    )
+    pictures = [
+        types.SimpleNamespace(id=1, file_path=str(ok)),
+        types.SimpleNamespace(id=2, file_path=str(outside_file)),
+    ]
+
+    workflow = DescriptionWorkflow(engine, server.vault.library_picture_path)
+    results = workflow.generate_batch(pictures)
+
+    assert read == [str(ok)]
+    assert results == {1: "a caption", 2: None}
+
+
+def test_an_unreadable_folder_list_leaves_a_pictures_caption_pending(
+    server, tmp_path, monkeypatch
+):
+    """A folder list that cannot be read says nothing about a reference picture,
+    so its description stays unset for a later sweep; a blank one is never
+    retried."""
+    import pixlstash.vault as vault_module
+    from pixlstash.inference.workflows.description import DescriptionWorkflow
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    folder = tmp_path / "refs"
+    pending = str(folder / "caption-pending.png")
+    _write_png(pending)
+    picture_id = _add_picture(
+        server, pending, _add_reference_folder(server, str(folder))
+    )
+
+    def create(resolve_source, **_):
+        return types.SimpleNamespace(
+            query_encoders=None,
+            description_workflow=DescriptionWorkflow(engine, resolve_source),
+        )
+
+    # The engine the vault builds, with its own resolver, minus the models.
+    engine = types.SimpleNamespace(
+        tagger_settings={"active_description_plugin": "florence2"},
+        ensure_captioning_ready=lambda: None,
+        florence_service=types.SimpleNamespace(
+            is_loaded=lambda: True,
+            description_batch_size=lambda: 8,
+            generate_captions_batch=lambda paths, stop_event=None: {
+                path: "a caption" for path in paths
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        vault_module, "InferenceEngine", types.SimpleNamespace(create=create)
+    )
+    workflow = server.vault._create_engine().description_workflow
+
+    def unreadable(**_):
+        raise LibraryRootsUnavailable("the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    picture = types.SimpleNamespace(id=picture_id, file_path=pending, description=None)
+    with pytest.raises(LibraryRootsUnavailable):
+        DescriptionTask(server.vault.db, workflow, [picture]).run()
+
+    description = server.vault.db.run_immediate_read_task(
+        lambda session: session.get(Picture, picture_id).description
+    )
+    assert description is None
 
 
 def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
@@ -3687,6 +4071,49 @@ def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_
     )
     assert orientations == {ok_id: 6, new_id: None, known_id: 6}
     assert read == [str(ok)]
+
+
+def test_the_lora_list_is_read_from_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """A picture's LoRA list is read only from a file the library holds.
+    Positive control: a reference picture's LoRAs are listed."""
+    from pixlstash.routes.pictures._misc import _embedded_loras
+
+    graph = PngInfo()
+    graph.add_text(
+        "prompt",
+        json.dumps(
+            {
+                "1": {
+                    "class_type": "CheckpointLoaderSimple",
+                    "inputs": {"ckpt_name": "model.safetensors"},
+                },
+                "2": {
+                    "class_type": "LoraLoader",
+                    "inputs": {
+                        "lora_name": "style.safetensors",
+                        "strength_model": 1.0,
+                        "strength_clip": 1.0,
+                        "model": ["1", 0],
+                        "clip": ["1", 1],
+                    },
+                },
+            }
+        ),
+    )
+    folder = tmp_path / "refs"
+    ok = folder / "ok.png"
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    for path in (ok, outside_file):
+        path.parent.mkdir()
+        Image.new("RGB", (8, 8)).save(path, pnginfo=graph)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    owner = types.SimpleNamespace(state=types.SimpleNamespace(token_scope=None))
+    assert _embedded_loras(server, owner, ok_id) == [{"node_id": "2", "name": "style"}]
+    assert _embedded_loras(server, owner, outside_id) is None
 
 
 # ---------------------------------------------------------------------------

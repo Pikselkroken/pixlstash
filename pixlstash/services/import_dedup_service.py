@@ -56,7 +56,7 @@ stored value is written but never trusted (:func:`_candidate_full_sha`).
 
 import os
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from sqlalchemy import delete, update
 from sqlmodel import Session, select
@@ -212,7 +212,7 @@ def load_match_candidates_in_session(
 def partition_confirmed_matches(
     candidates: dict[ContentKey, list[ShaMatch]],
     fingerprints: Iterable[ContentFingerprint],
-    image_root: str,
+    resolve_source: Callable[[Optional[str]], Optional[str]],
     learned: Optional[LearnedShas] = None,
 ) -> tuple[dict[ContentFingerprint, ShaMatch], dict[ContentFingerprint, ShaMatch]]:
     """Confirm sampled candidates with a full-file SHA-256 comparison.
@@ -222,7 +222,9 @@ def partition_confirmed_matches(
     another in a batch map. A live confirmed row wins over a scrapheaped one.
     Missing or unreadable candidate files are conservatively treated as not a
     match: import may create a recoverable extra row, but never discards the
-    incoming file on evidence it could not verify.
+    incoming file on evidence it could not verify. *resolve_source* is
+    ``Vault.library_picture_path``, so a candidate whose stored path leads out
+    of the library folders is not read and is not a match either.
 
     A candidate whose stored hash still matches its file's stat signature is
     not read (:func:`_candidate_full_sha`). Every hash that had to be read is
@@ -244,7 +246,7 @@ def partition_confirmed_matches(
         for match in candidates.get((sampled, size_bytes), []):
             if match.id not in full_hash_cache:
                 full_hash_cache[match.id] = _candidate_full_sha(
-                    match, image_root, learned
+                    match, resolve_source, learned
                 )
             if full_hash_cache[match.id] != full_sha:
                 continue
@@ -271,12 +273,12 @@ def partition_confirmed_matches(
 def confirmed_match(
     candidates: dict[ContentKey, list[ShaMatch]],
     fingerprint: ContentFingerprint,
-    image_root: str,
+    resolve_source: Callable[[Optional[str]], Optional[str]],
     learned: Optional[LearnedShas] = None,
 ) -> Optional[ShaMatch]:
     """Return one fully-confirmed match, preferring a live row."""
     live, scrapheaped = partition_confirmed_matches(
-        candidates, [fingerprint], image_root, learned
+        candidates, [fingerprint], resolve_source, learned
     )
     return live.get(fingerprint) or scrapheaped.get(fingerprint)
 
@@ -515,7 +517,9 @@ def save_full_shas(db, learned: LearnedShas) -> None:
 
 
 def _candidate_full_sha(
-    match: ShaMatch, image_root: str, learned: Optional[LearnedShas]
+    match: ShaMatch,
+    resolve_source: Callable[[Optional[str]], Optional[str]],
+    learned: Optional[LearnedShas],
 ) -> Optional[str]:
     """The candidate file's full hash: stored when still valid, else read.
 
@@ -523,7 +527,7 @@ def _candidate_full_sha(
     before. The signature is taken BEFORE the read, so a write racing the read
     leaves a stale signature, which only forces another read next time.
     """
-    resolved = ImageUtils.resolve_picture_path(image_root, match.file_path)
+    resolved = resolve_source(match.file_path)
     if not resolved:
         return None
     try:

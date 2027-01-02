@@ -377,7 +377,7 @@ class PictureImportTask(BaseTask):
             # already visible.
             candidates = self._db.run_task(find_candidates, content_key)
             match = import_dedup_service.confirmed_match(
-                candidates, fingerprint, self._db.image_root, learned
+                candidates, fingerprint, self._vault.library_picture_path, learned
             )
             if match is not None and match.deleted:
                 logger.info(

@@ -96,7 +96,7 @@ picture.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy import text
 from sqlmodel import Session, select
@@ -339,7 +339,10 @@ def _thumbnail_bytes(image_root: str, file_path: Optional[str]) -> Optional[byte
         return None
 
 
-def _seed(image_root: str, file_path: Optional[str]) -> Optional[str]:
+def _seed(
+    resolve_source: Callable[[Optional[str]], Optional[str]],
+    file_path: Optional[str],
+) -> Optional[str]:
     """The generation seed, re-read from the file the purge is about to delete.
 
     The seed is not a picture column — the instance hash excludes it on purpose,
@@ -352,9 +355,7 @@ def _seed(image_root: str, file_path: Optional[str]) -> Optional[str]:
     being refused. ``Image.open`` parses the header and text chunks without
     decoding pixels, so this costs a header read per retained ghost.
     """
-    if not file_path:
-        return None
-    resolved = ImageUtils.resolve_picture_path(image_root, file_path)
+    resolved = resolve_source(file_path)
     if not resolved:
         return None
     info = extract_comfy_workflow_info(
@@ -536,6 +537,8 @@ def apply_purge_to_hub(
     context: GhostPurgeContext,
     destroyed_ids: set[int],
     recheck_surviving=None,
+    *,
+    resolve_source: Callable[[Optional[str]], Optional[str]],
 ) -> tuple[int, int]:
     """Write the consented ghosts and destroy the ones that have lost their cover.
 
@@ -547,8 +550,7 @@ def apply_purge_to_hub(
             opened outside a hub registration; nothing is written or destroyed,
             because a ghost that cannot name its library cannot be cascaded
             correctly later.
-        image_root: The vault's image root, for resolving thumbnails and files
-            that are still on disk at this point.
+        image_root: The vault's image root, for resolving thumbnails.
         retention: One of :data:`GHOST_RETENTION_CHOICES`.
         context: The before-and-after reads taken inside the purge's own DB
             submission.
@@ -556,6 +558,9 @@ def apply_purge_to_hub(
             that left the scrapheap mid-purge still exists, so it gets no ghost.
         recheck_surviving: Optional ``set[str] -> set[str]``, re-reading coverage
             immediately before the write. See below.
+        resolve_source: ``Vault.library_picture_path``: the file a retained
+            ghost's seed is read from, or ``None`` when its stored path leads
+            out of the library folders.
 
     Returns:
         ``(written, cascaded)`` — ghosts retained, and ghosts destroyed because
@@ -592,7 +597,9 @@ def apply_purge_to_hub(
     # The race cannot be closed outright — the vault and the hub are separate
     # databases with no transaction spanning them — so it is narrowed to the
     # hub write itself and written down rather than claimed away.
-    prepared = _prepare_ghosts(library_uuid, image_root, destroyed, kept_hashes)
+    prepared = _prepare_ghosts(
+        library_uuid, image_root, resolve_source, destroyed, kept_hashes
+    )
     if recheck_surviving is not None and retention == GHOST_RETENTION_COVERED:
         kept_hashes &= recheck_surviving(touched)
         prepared = [ghost for ghost in prepared if ghost.instance_hash in kept_hashes]
@@ -619,6 +626,7 @@ def apply_purge_to_hub(
 def _prepare_ghosts(
     library_uuid: str,
     image_root: str,
+    resolve_source: Callable[[Optional[str]], Optional[str]],
     destroyed: list[GhostCandidate],
     kept_hashes: set[str],
 ) -> list[PictureGhost]:
@@ -667,7 +675,7 @@ def _prepare_ghosts(
                 thumbnail=thumbnail,
                 structural_hash=candidate.structural_hash,
                 positive_prompt=candidate.positive_prompt,
-                seed=_seed(image_root, candidate.file_path),
+                seed=_seed(resolve_source, candidate.file_path),
             )
         )
     return ghosts

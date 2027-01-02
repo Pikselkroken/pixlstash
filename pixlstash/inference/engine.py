@@ -81,7 +81,8 @@ class InferenceEngine:
         vram_budget: Pre-configured :class:`VramBudget` for this engine.
         lifecycle: :class:`ModelLifecycleManager` for this engine.
         force_cpu: When ``True`` all inference is forced onto the CPU.
-        image_root: Filesystem root for picture storage (used by workflows).
+        resolve_source: ``Vault.library_picture_path``, for the description
+            workflow's reads.
         keep_models_in_memory: When ``False`` models are unloaded during idle
             periods.
         insightface_model_pack: Name of the InsightFace model pack used by the
@@ -105,7 +106,7 @@ class InferenceEngine:
         vram_budget: VramBudget,
         lifecycle: ModelLifecycleManager,
         force_cpu: bool = False,
-        image_root: str | None = None,
+        resolve_source=None,
         keep_models_in_memory: bool = True,
         insightface_model_pack: str = "buffalo_l",
         wd14_enabled: bool = True,
@@ -130,7 +131,7 @@ class InferenceEngine:
         self.vram_budget = vram_budget
         self.lifecycle = lifecycle
         self.force_cpu = force_cpu
-        self.image_root = image_root
+        self.resolve_source = resolve_source
         self._keep_models_in_memory = keep_models_in_memory
         self.insightface_model_pack = insightface_model_pack
         # Tags no tagger's output keeps; see TaggingWorkflow.
@@ -268,7 +269,7 @@ class InferenceEngine:
         """Return a :class:`DescriptionWorkflow` bound to this engine."""
         from pixlstash.inference.workflows.description import DescriptionWorkflow
 
-        return DescriptionWorkflow(engine=self, image_root=self.image_root)
+        return DescriptionWorkflow(engine=self, resolve_source=self.resolve_source)
 
     @property
     def text_embedding_workflow(self) -> "TextEmbeddingWorkflow":
@@ -587,7 +588,7 @@ class InferenceEngine:
     def create(
         cls,
         device: str | None = None,
-        image_root: str | None = None,
+        resolve_source=None,
         force_cpu: bool = False,
         fast_captions: bool = False,
         max_vram_gb: float | None = None,
@@ -605,7 +606,8 @@ class InferenceEngine:
         Args:
             device: Inference device (``"cuda"`` or ``"cpu"``).  Auto-detected
                 when ``None``.
-            image_root: Filesystem root for picture storage.
+            resolve_source: ``Vault.library_picture_path``, for the
+                description workflow's reads.
             force_cpu: When ``True`` forces CPU inference regardless of CUDA
                 availability.
             fast_captions: When ``True`` enables fast (lower-quality) caption
@@ -724,7 +726,7 @@ class InferenceEngine:
             vram_budget=vram_budget,
             lifecycle=lifecycle,
             force_cpu=force_cpu or (device == "cpu"),
-            image_root=image_root,
+            resolve_source=resolve_source,
             keep_models_in_memory=keep_models_in_memory,
             insightface_model_pack=insightface_model_pack,
             wd14_enabled=wd14_enabled,

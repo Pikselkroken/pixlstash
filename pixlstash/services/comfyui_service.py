@@ -1771,7 +1771,7 @@ def _import_comfyui_outputs(
     )
     learned: import_dedup_service.LearnedShas = {}
     existing_map, _scrapheaped_map = import_dedup_service.partition_confirmed_matches(
-        candidates, fingerprints, server.vault.image_root, learned
+        candidates, fingerprints, server.vault.library_picture_path, learned
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
 

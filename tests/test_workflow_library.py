@@ -3812,7 +3812,7 @@ def purge(store, picture_ids, *, retention, library_uuid=LIBRARY):
     A ``SimpleNamespace`` rather than a real ``Vault`` for the same reason the
     rest of this section uses a bare ``VaultDatabase``: standing a Vault up
     loads an inference engine and a work planner, and the purge only ever
-    reaches these eight members. ``revoke_share_links`` is a no-op here: these
+    reaches these nine members. ``revoke_share_links`` is a no-op here: these
     tests mint no share links, and the revoke has its own tests in
     ``test_read_token_security``.
     """
@@ -3825,6 +3825,9 @@ def purge(store, picture_ids, *, retention, library_uuid=LIBRARY):
         reference_folder_roots=lambda: (),
         reference_folder_mount_points=lambda: (),
         revoke_share_links=lambda resource_type, ids: None,
+        library_picture_path=lambda stored, raise_if_unknown=False: (
+            ImageUtils.resolve_picture_path(store.image_root, stored)
+        ),
     )
     return purge_scrapheap_pictures(vault, picture_ids, include_protected=False)
 
@@ -4130,6 +4133,9 @@ def test_a_vault_with_no_hub_purges_without_reaching_for_one(store):
         reference_folder_roots=lambda: (),
         reference_folder_mount_points=lambda: (),
         revoke_share_links=lambda resource_type, ids: None,
+        library_picture_path=lambda stored: ImageUtils.resolve_picture_path(
+            store.image_root, stored
+        ),
     )
     outcome = purge_scrapheap_pictures(hubless, [picture_id], include_protected=False)
 
@@ -4274,6 +4280,9 @@ def test_a_picture_restored_mid_purge_leaves_no_ghost(store):
         GHOST_RETENTION_ON,
         GhostPurgeContext(candidates=candidates, surviving_instance_hashes={instance}),
         set(),
+        resolve_source=lambda stored: ImageUtils.resolve_picture_path(
+            store.image_root, stored
+        ),
     )
 
     assert (written, cascaded) == (0, 0)
@@ -4287,6 +4296,9 @@ def test_a_picture_restored_mid_purge_leaves_no_ghost(store):
         GHOST_RETENTION_ON,
         GhostPurgeContext(candidates=candidates, surviving_instance_hashes={instance}),
         {kept_id},
+        resolve_source=lambda stored: ImageUtils.resolve_picture_path(
+            store.image_root, stored
+        ),
     )
     assert written == 1
 
@@ -4445,6 +4457,9 @@ def test_the_write_rechecks_cover_at_the_last_moment(store):
         {member_id},
         # ...and by write time the cover was gone.
         recheck_surviving=lambda hashes: set(),
+        resolve_source=lambda stored: ImageUtils.resolve_picture_path(
+            store.image_root, stored
+        ),
     )
 
     assert written == 0

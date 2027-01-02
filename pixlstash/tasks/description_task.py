@@ -14,6 +14,7 @@ from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.vram_utils import is_vram_oom
 
 if TYPE_CHECKING:
@@ -85,18 +86,13 @@ class DescriptionTask(BaseTask):
         self._cpu_spillover_enabled = True
 
     @classmethod
-    def _acquire_cpu_spillover_engine(
-        cls, image_root: str, tagger_settings: dict
-    ) -> "InferenceEngine":
+    def _acquire_cpu_spillover_engine(cls, tagger_settings: dict) -> "InferenceEngine":
         with cls._cpu_spillover_lock:
             if cls._cpu_spillover_engine is None:
                 from pixlstash.inference.engine import InferenceEngine
 
                 logger.debug("DescriptionTask: creating CPU spillover InferenceEngine.")
-                cls._cpu_spillover_engine = InferenceEngine.create(
-                    device="cpu",
-                    image_root=image_root,
-                )
+                cls._cpu_spillover_engine = InferenceEngine.create(device="cpu")
             # The configured captioner and its settings, not the defaults.
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
             cls._cpu_spillover_last_used_at = time.perf_counter()
@@ -222,12 +218,12 @@ class DescriptionTask(BaseTask):
                 picture_ids,
             )
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
-                self._db.image_root, self._workflow.tagger_settings
+                self._workflow.tagger_settings
             )
-            # Built for this batch: the engine is shared, also with a batch of
-            # the library that was open before.
+            # Built for every batch with this task's resolver: the spillover
+            # engine is shared by every DescriptionTask.
             active_workflow = DescriptionWorkflow(
-                cpu_spillover_engine, self._db.image_root
+                cpu_spillover_engine, self._workflow.resolve_source
             )
         if self._engine_override is None:
             # The active captioner can change while the task waits.
@@ -246,6 +242,16 @@ class DescriptionTask(BaseTask):
                 engine_override=self._engine_override,
                 stop_event=self._cancel_event,
             )
+        except LibraryRootsUnavailable as exc:
+            # Nothing is known about these pictures either, as with the full
+            # GPU below: leave every description as it was for the next sweep.
+            logger.warning(
+                "DescriptionTask could not list the library's folders for ids=%s; "
+                "descriptions left unchanged: %s",
+                picture_ids,
+                exc,
+            )
+            raise
         except Exception as exc:
             if is_vram_oom(exc):
                 # The GPU was full, so nothing is known about these pictures.

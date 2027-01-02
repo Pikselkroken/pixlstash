@@ -236,7 +236,9 @@ def test_a_captioner_that_cannot_load_leaves_the_pictures_waiting(
         ensure_captioning_ready=service.ensure_ready,
         florence_service=service,
     )
-    task = DescriptionTask(db, DescriptionWorkflow(engine, image_root=None), pics)
+    task = DescriptionTask(
+        db, DescriptionWorkflow(engine, resolve_source=lambda stored, **_: stored), pics
+    )
 
     with contextlib.suppress(RuntimeError):
         task.run()
@@ -281,7 +283,7 @@ def test_a_requested_captioner_that_cannot_load_keeps_the_request(monkeypatch):
     pics = [types.SimpleNamespace(id=pid, description=sentinel, file_path=None)]
     task = DescriptionTask(
         db,
-        DescriptionWorkflow(engine, image_root=None),
+        DescriptionWorkflow(engine, resolve_source=lambda stored, **_: stored),
         pics,
         engine_override="offline_captioner",
     )
@@ -750,9 +752,9 @@ def test_a_cancel_stops_the_florence_video_loop_before_the_next_video():
         types.SimpleNamespace(id=2, file_path="/nonexistent/two.mp4"),
     ]
 
-    results = DescriptionWorkflow(engine, image_root=None).generate_batch(
-        pictures, stop_event=stop
-    )
+    results = DescriptionWorkflow(
+        engine, resolve_source=lambda stored: stored
+    ).generate_batch(pictures, stop_event=stop)
 
     assert captioned == ["/nonexistent/one.mp4"], (
         "the cancelled batch captioned a second video: the stop event is not "

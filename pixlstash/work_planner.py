@@ -181,6 +181,7 @@ class WorkPlanner:
             ),
             TaskType.WATCH_FOLDERS: MissingWatchFolderImportFinder(
                 database=database,
+                resolve_source=library_picture_path,
             ),
             # Re-registered with a hub in `vault.py` when this vault was opened
             # through a hub registration, so it can also file workflows; without

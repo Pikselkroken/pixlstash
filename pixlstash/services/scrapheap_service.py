@@ -2457,6 +2457,26 @@ def purge_scrapheap_pictures(
     # just destroyed, or to an instance hash that call left uncovered.
     #
     # File I/O, so it is off the DB worker thread on purpose.
+    #
+    # The file removal below reads the folder list again. When only this read
+    # fails, the ghost is written without its seed while the file that holds
+    # the seed is still there, so that file is kept.
+    seedless: set[str] = set()
+
+    def resolve_source(stored: str) -> Optional[str]:
+        try:
+            return vault.library_picture_path(stored, raise_if_unknown=True)
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Delete-forever: keeping %s on disk - the reference folders could "
+                "not be read, so its ghost is kept without the seed this file "
+                "holds: %s",
+                stored,
+                exc,
+            )
+            seedless.add(stored)
+            return None
+
     ghosts_kept, ghosts_cascaded = apply_purge_to_hub(
         vault.hub,
         vault.library_uuid,
@@ -2469,7 +2489,22 @@ def purge_scrapheap_pictures(
             sorted(hashes),
             priority=DBPriority.IMMEDIATE,
         ),
+        resolve_source=resolve_source,
     )
+    if seedless:
+        vault.db.run_task(
+            mark_files_kept_in_session,
+            [
+                DeletedFileLog.hash_path(target[1])
+                for target in removal_targets
+                if target[1] in seedless
+            ],
+            owned_path_shas,
+            priority=DBPriority.IMMEDIATE,
+        )
+        removal_targets = [
+            target for target in removal_targets if target[1] not in seedless
+        ]
     if ghosts_kept:
         # The DELETE above already queued these hashes, but a drain may have
         # settled them before the ghosts were written, and another path may have

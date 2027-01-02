@@ -154,9 +154,11 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
 
     _supported_image_exts = SUPPORTED_IMAGE_EXTS
 
-    def __init__(self, database, vault=None):
+    def __init__(self, database, resolve_source, vault=None):
         super().__init__()
         self._db = database
+        # `Vault.library_picture_path`, for the import task's duplicate check.
+        self._resolve_source = resolve_source
         # For the overlap check; a vault opened without a hub has no registry
         # of libraries, so it passes None and only the path rules apply.
         self._vault = vault
@@ -345,6 +347,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             total_candidates=total_candidates,
             last_checked_updates=last_checked_updates,
             finder=self,
+            resolve_source=self._resolve_source,
         )
 
     def discard_seen_paths(self, file_paths: list[str]) -> None:

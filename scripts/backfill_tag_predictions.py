@@ -91,10 +91,7 @@ def main() -> None:
         if args.dry_run or remaining == 0:
             return
 
-        engine = InferenceEngine.create(
-            image_root=vault_db.image_root,
-            force_cpu=args.force_cpu,
-        )
+        engine = InferenceEngine.create(force_cpu=args.force_cpu)
         try:
             workflow = engine.tagging_workflow
             if not workflow.is_pixlstash_tagger_enabled:

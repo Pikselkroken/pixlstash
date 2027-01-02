@@ -715,14 +715,11 @@ class TagTask(BaseTask):
 
     @classmethod
     def _acquire_cpu_spillover_engine(
-        cls, image_root: str, tagger_settings: dict, undesired_tags=()
+        cls, tagger_settings: dict, undesired_tags=()
     ) -> InferenceEngine:
         with cls._cpu_spillover_lock:
             if cls._cpu_spillover_engine is None:
-                cls._cpu_spillover_engine = InferenceEngine.create(
-                    device="cpu",
-                    image_root=image_root,
-                )
+                cls._cpu_spillover_engine = InferenceEngine.create(device="cpu")
             # The configured plugin and crop settings, not the defaults (#2748).
             cls._cpu_spillover_engine.set_tagger_settings(tagger_settings)
             cls._cpu_spillover_engine.set_undesired_tags(undesired_tags)
@@ -1103,7 +1100,6 @@ class TagTask(BaseTask):
         if self._cpu_spillover_enabled:
             logger.debug("TagTask %s using CPU spillover mode", self.id)
             cpu_spillover_engine = self._acquire_cpu_spillover_engine(
-                self._db.image_root,
                 self._tagging_workflow.tagger_settings,
                 self._tagging_workflow.undesired_tags,
             )

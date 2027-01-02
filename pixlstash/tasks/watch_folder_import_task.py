@@ -169,6 +169,8 @@ class WatchFolderImportTask(BaseTask):
         total_candidates: int,
         last_checked_updates: Optional[dict[int, float]] = None,
         finder=None,
+        *,
+        resolve_source,
     ):
         super().__init__(
             task_type="WatchFolderImportTask",
@@ -183,6 +185,9 @@ class WatchFolderImportTask(BaseTask):
         # paths that failed to import so it can drop them from its seen-paths
         # set and re-discover them on a later scan (transient-failure retry).
         self._finder = finder
+        # `Vault.library_picture_path`: a duplicate candidate is hashed only
+        # from a file the library holds.
+        self._resolve_source = resolve_source
         self._last_checked_updates = {
             int(folder_id): float(last_checked)
             for folder_id, last_checked in (last_checked_updates or {}).items()
@@ -412,7 +417,7 @@ class WatchFolderImportTask(BaseTask):
                 existing = import_dedup_service.confirmed_match(
                     candidates,
                     (pixel_sha, size_bytes, full_sha),
-                    self._db.image_root,
+                    self._resolve_source,
                     learned,
                 )
                 if existing is not None:
