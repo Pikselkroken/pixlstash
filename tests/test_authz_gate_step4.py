@@ -1027,6 +1027,7 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkey
         Character,
         char_id,
         reference_picture_set_id=set_id,
+        reference_set_link_id=set_id,
         thumbnail_picture_id=pic_b,
     )
     _set_columns(
@@ -1034,12 +1035,17 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkey
         Character,
         char_d,
         reference_picture_set_id=other_set,
+        reference_set_link_id=other_set,
         thumbnail_picture_id=pic_a,
     )
     set_tok = _bearer(env["tokens"]["set"])
     char_tok = _bearer(env["tokens"]["char"])
     proj_tok = _bearer(env["tokens"]["proj"])
-    cross = ("reference_picture_set_id", "thumbnail_picture_id")
+    cross = (
+        "reference_picture_set_id",
+        "reference_set_link_id",
+        "thumbnail_picture_id",
+    )
 
     def picked(response, keys):
         assert response.status_code == 200, response.text
@@ -1097,17 +1103,29 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkey
         r = anon.get(f"{API}/picture_sets", headers=set_tok)
         assert reference_character(r) is None
 
-        owner_c = {"reference_picture_set_id": set_id, "thumbnail_picture_id": pic_b}
+        owner_c = {
+            "reference_picture_set_id": set_id,
+            "reference_set_link_id": set_id,
+            "thumbnail_picture_id": pic_b,
+        }
         assert picked(owner.get(f"{API}/characters/{char_id}"), cross) == owner_c
         assert listed(owner.get(f"{API}/characters"), char_id) == owner_c
-        nulled = {"reference_picture_set_id": None, "thumbnail_picture_id": None}
+        nulled = {
+            "reference_picture_set_id": None,
+            "reference_set_link_id": None,
+            "thumbnail_picture_id": None,
+        }
         r = anon.get(f"{API}/characters/{char_id}", headers=char_tok)
         assert picked(r, cross) == nulled
         assert listed(anon.get(f"{API}/characters", headers=char_tok), char_id) == (
             nulled
         )
 
-        in_project = {"reference_picture_set_id": None, "thumbnail_picture_id": pic_a}
+        in_project = {
+            "reference_picture_set_id": None,
+            "reference_set_link_id": None,
+            "thumbnail_picture_id": pic_a,
+        }
         r = anon.get(f"{API}/characters/{char_d}", headers=proj_tok)
         assert picked(r, cross) == in_project
         r = anon.get(f"{API}/projects/P/characters/D", headers=proj_tok)

@@ -17,6 +17,7 @@ from __future__ import annotations
 import errno
 import io
 import json
+import ntpath
 import os
 import shutil
 import sqlite3
@@ -37,10 +38,16 @@ from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
+from pixlstash.services import library_restore_service as restore_module
 from pixlstash.services.library_restore_service import (
     SERVER_CONFIG_FILENAME,
+    RestoreError,
+    _extract,
+    _safe_member_target,
     plan_restore,
 )
+from pixlstash.services.snapshot_service import _copy_skin_detail_maps
+from pixlstash.utils.service.share_copies import make_share_copies, share_links_root
 
 _VAULT_SCHEMA = (
     "CREATE TABLE picture (id INTEGER PRIMARY KEY, file_path TEXT)",
@@ -422,6 +429,34 @@ def test_restore_survives_scratch_and_config_on_different_filesystems(
     assert active.path == os.path.realpath(destination)
 
 
+def test_a_config_write_cut_short_leaves_no_half_written_config(
+    temp_root, capsys, monkeypatch
+):
+    """The next start cannot parse a half-written server-config.json and stops.
+
+    The disk filling up part-way through the write stands in for a kill or a
+    power cut, which a test cannot stage.
+    """
+    source = _install(temp_root, "config-cut-short")
+    archive = os.path.join(temp_root, "config-cut-short.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    def fill_the_disk_half_way(obj, handle, *args, **kwargs):
+        text = json.dumps(obj, *args, **kwargs)
+        handle.write(text[: len(text) // 2])
+        handle.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(json, "dump", fill_the_disk_half_way)
+    destination = os.path.join(temp_root, "config-cut-short-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not write" in capsys.readouterr().err
+
+    restored_config = os.path.join(source["config_dir"], SERVER_CONFIG_FILENAME)
+    assert not os.path.exists(restored_config)
+
+
 def test_backup_announces_itself_before_the_bar(temp_root, capsys):
     """The bar appears with no context otherwise: say what and where first."""
     source = _install(temp_root, "announce", pictures=4)
@@ -521,7 +556,8 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "damage", ["bad-header", "cut-short", "zeroed-header", "zeroed-tail"]
+    "damage",
+    ["bad-header", "cut-short", "zeroed-header", "zeroed-tail", "zeroed-last-record"],
 )
 def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     temp_root, capsys, damage
@@ -529,7 +565,9 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     """Past the first member, tarfile ends the member list quietly at a damaged
     header, where a file cut short between members ends, or at an all-zero
     block, which it reads as the end-of-archive marker. Taken for the end of
-    the archive, that restored the pictures before it and exited 0."""
+    the archive, that restored the pictures before it and exited 0. A zeroed
+    tail no longer than one record reads exactly like the marker and its
+    padding; the file count in the manifest tells the two apart."""
     source = _install(temp_root, f"damaged-{damage}")
     archive = os.path.join(temp_root, f"damaged-{damage}.tar")
     argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
@@ -548,6 +586,10 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
         elif damage == "zeroed-header":
             handle.seek(offset)
             handle.write(bytes(tarfile.BLOCKSIZE))
+        elif damage == "zeroed-last-record":
+            handle.seek(offset)
+            handle.write(bytes(tarfile.RECORDSIZE))
+            handle.truncate()
         else:
             # Longer than any end-of-archive padding, as when a file was
             # allocated in full and the end of it never written.
@@ -588,6 +630,129 @@ def test_a_compressed_archive_with_a_changed_byte_is_refused(temp_root, capsys):
     assert "Could not read the archive" in capsys.readouterr().err
     assert _scratch_dirs(temp_root) == scratch_before
     assert not os.path.exists(destination)
+
+
+# A map of the live library and its hard-linked second names in two snapshots.
+_FRECKLE_MAP = os.path.join("skin_detail", "7", "ab12.npz")
+_SNAPSHOT_MAPS = [
+    os.path.join("snapshots", day, "s1.skin_detail", "7", "ab12.npz")
+    for day in ("2026-10-01", "2026-10-02")
+]
+# Not ASCII, so both the name and a link to it travel in an extended tar header.
+_LONG_NAME = "é" * 60 + ".jpg"
+
+
+def _library_with_linked_files(root: str, name: str) -> tuple[dict, dict[str, bytes]]:
+    """An install whose library holds files under two names, and their contents."""
+    source = _install(root, name)
+    library = source["library_dir"]
+    os.makedirs(os.path.join(library, "skin_detail", "7"))
+    with open(os.path.join(library, _FRECKLE_MAP), "wb") as handle:
+        handle.write(b"freckle map")
+    for snapshot_map in _SNAPSHOT_MAPS:
+        maps = os.path.dirname(os.path.dirname(snapshot_map))
+        os.makedirs(os.path.join(library, os.path.dirname(maps)))
+        _copy_skin_detail_maps(library, maps)
+    with open(os.path.join(library, _LONG_NAME), "wb") as handle:
+        handle.write(b"long name")
+    os.link(os.path.join(library, _LONG_NAME), os.path.join(library, "twin.jpg"))
+    # Without links there would be nothing to prove here.
+    assert os.stat(os.path.join(library, _FRECKLE_MAP)).st_nlink == 3
+    return source, {
+        _FRECKLE_MAP: b"freckle map",
+        **dict.fromkeys(_SNAPSHOT_MAPS, b"freckle map"),
+        _LONG_NAME: b"long name",
+        "twin.jpg": b"long name",
+        "picture-0.jpg": b"\xff\xd8\xff\x00",
+    }
+
+
+def _assert_restored_as_separate_files(folder: str, expected: dict[str, bytes]) -> None:
+    for relative, content in expected.items():
+        path = os.path.join(folder, relative)
+        with open(path, "rb") as handle:
+            assert handle.read() == content, relative
+        info = os.stat(path)
+        assert info.st_nlink == 1, relative
+        if os.name != "nt":
+            assert stat.S_IMODE(info.st_mode) == 0o600, relative
+
+
+@pytest.mark.parametrize(
+    ("case", "suffix", "flags"),
+    [("linked", ".tar.zst", []), ("linked-plain", ".tar", ["--no-compress"])],
+)
+def test_a_library_with_a_freckle_map_in_a_snapshot_is_restored(
+    temp_root, capsys, case, suffix, flags
+):
+    """A snapshot hard-links the library's freckle maps, and tar stores the second
+    name of a file as a link, which the restore refused: the backup was reported
+    as successful and could not be read back."""
+    source, expected = _library_with_linked_files(temp_root, case)
+    archive = os.path.join(temp_root, f"{case}{suffix}")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, archive, "--yes", *flags]) == 0
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, f"{case}-restored")
+    assert _restore(source, archive, destination) == 0, capsys.readouterr().err
+    _assert_restored_as_separate_files(destination, expected)
+
+
+def test_an_archive_that_stores_linked_files_as_links_is_restored(
+    temp_root, capsys, monkeypatch
+):
+    """The archives v2.1.1 and older already wrote are restored in full."""
+    source, expected = _library_with_linked_files(temp_root, "old-format")
+    archive = os.path.join(temp_root, "old-format.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    real_open = tarfile.open
+    with monkeypatch.context() as patch:
+        # What those versions did: a file's second name is stored as a link.
+        patch.setattr(
+            tarfile,
+            "open",
+            lambda *args, **kwargs: real_open(
+                *args, **{**kwargs, "dereference": False}
+            ),
+        )
+        assert main([*argv, archive, "--yes", "--no-compress"]) == 0
+    with tarfile.open(archive) as tar:
+        members = tar.getmembers()
+    assert sum(member.islnk() for member in members) == 3
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "old-format-restored")
+    assert _restore(source, archive, destination) == 0, capsys.readouterr().err
+    assert f"({len(members)} file(s))" in capsys.readouterr().out
+    _assert_restored_as_separate_files(destination, expected)
+
+
+def test_a_library_whose_pictures_were_dragged_out_is_restored(temp_root, capsys):
+    """Dragging or copying a picture out hard-links it into a folder of the
+    library that a later share empties; a backup leaves that folder out."""
+    source = _install(temp_root, "dragged")
+    library = source["library_dir"]
+    shared = make_share_copies(
+        [{"id": 1, "file_path": "picture-0.jpg"}],
+        library,
+        os.path.join(source["config_dir"], "share-copies"),
+        link_originals=True,
+        link_root=share_links_root(library),
+        resolve_source=lambda path: os.path.join(library, path),
+    )
+    assert shared["files"][0]["path"].startswith(share_links_root(library))
+    assert os.stat(os.path.join(library, "picture-0.jpg")).st_nlink == 2
+    archive = os.path.join(temp_root, "dragged.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "dragged-restored")
+    assert _restore(source, archive, destination) == 0, capsys.readouterr().err
+    _assert_restored_as_separate_files(
+        destination, {"picture-0.jpg": b"\xff\xd8\xff\x00"}
+    )
+    assert not os.path.exists(share_links_root(destination))
 
 
 def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
@@ -644,6 +809,7 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
             b'{"library_uuid": "u", "metadata_only": "false"}',
             "metadata_only",
         ),
+        ("text-files", b'{"library_uuid": "u", "file_count": "6"}', "file_count"),
     ],
 )
 def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
@@ -692,6 +858,31 @@ def test_a_manifest_without_the_optional_fields_reads_their_defaults(temp_root):
         [],
         False,
     )
+
+
+def test_a_backup_whose_manifest_has_no_file_count_restores(temp_root):
+    """Backups made before the manifest recorded its file count restore whole,
+    without the count check."""
+    source = _install(temp_root, "uncounted")
+    written = os.path.join(temp_root, "uncounted-written.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, written, "--no-compress"]) == 0
+    archive = os.path.join(temp_root, "uncounted.tar")
+    with tarfile.open(written) as old, tarfile.open(archive, "w") as new:
+        for member in old.getmembers():
+            data = old.extractfile(member).read()
+            if member.name == "manifest.json":
+                manifest = json.loads(data)
+                del manifest["file_count"]
+                data = json.dumps(manifest).encode()
+                member.size = len(data)
+            new.addfile(member, io.BytesIO(data))
+
+    destination = os.path.join(temp_root, "uncounted-restored")
+    assert _restore(source, archive, destination) == 0
+    assert sorted(
+        name for name in os.listdir(destination) if name.startswith("picture-")
+    ) == ["picture-0.jpg", "picture-1.jpg", "picture-2.jpg"]
 
 
 def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(
@@ -811,13 +1002,6 @@ def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
         "images/../../escaped.txt",
         "../escaped.txt",
         "/etc/escaped.txt",
-        "images/..\\..\\escaped.txt",
-        # Windows only in effect, but refused everywhere: os.path.join discards
-        # the root when a component carries a drive letter, so this name lands
-        # outside the staging directory on Windows while passing every check
-        # that reasons about the string.
-        "images/C:escaped.txt",
-        "images/C:/Windows/escaped.txt",
     ],
 )
 def test_archive_member_cannot_escape_the_restore_directory(member_name):
@@ -832,6 +1016,109 @@ def test_archive_member_cannot_escape_the_restore_directory(member_name):
     member.size = 1
     with pytest.raises(RestoreError):
         _safe_member_target(member, os.path.join(os.sep, "scratch", "root"))
+
+
+class _WindowsOs:
+    """``os`` with the names and the path rules Windows has."""
+
+    name = "nt"
+    sep = "\\"
+    path = ntpath
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.mark.parametrize(
+    "member_name",
+    [
+        "images/../../escaped.txt",
+        "../escaped.txt",
+        "/etc/escaped.txt",
+        "\\etc\\escaped.txt",
+        "images/..\\..\\escaped.txt",
+        "images\\..\\..\\escaped.txt",
+        "images/\\\\server\\share\\escaped.txt",
+        "\\\\server\\share\\escaped.txt",
+        # os.path.join discards the root when a component carries a drive
+        # letter, so such a name passes every check that reads the string as a
+        # path and still lands outside the staging directory.
+        "images/C:escaped.txt",
+        "images/C:/Windows/escaped.txt",
+        "images/C:\\Windows\\escaped.txt",
+        "images/a/9:16/escaped.txt",
+        "C:\\escaped.txt",
+    ],
+)
+def test_archive_member_cannot_escape_the_restore_directory_on_windows(
+    monkeypatch, member_name
+):
+    """A backslash and a drive letter steer a path on Windows only, so the rule is
+    asked of the system's own path module; here that is the Windows one."""
+    monkeypatch.setattr(restore_module, "os", _WindowsOs())
+    with pytest.raises(RestoreError, match="unsafe name|outside|drive-qualified"):
+        _safe_member_target(_member(member_name), "C:\\scratch\\root")
+
+
+def test_archive_member_is_placed_by_windows_rules_on_windows(monkeypatch):
+    """The other direction: ordinary names are still unpacked there."""
+    monkeypatch.setattr(restore_module, "os", _WindowsOs())
+    for name in ("images/a/b.jpg", "images/a\\b.jpg"):
+        target = _safe_member_target(_member(name), "C:\\scratch\\root")
+        assert target == "C:\\scratch\\root\\library\\a\\b.jpg"
+
+
+# Ordinary file names on Linux and macOS. Finder stores "9/16" as "9:16", and an
+# archive unpacked with the wrong tool leaves backslashes in names.
+_ODD_NAMES = [
+    "9:16/a.png",
+    "1:1 crop.png",
+    "C:evil.png",
+    "a\\b.png",
+    "folder\\",
+    "..\\..\\up.png",
+    "\\\\server\\share\\x.png",
+    "9:16\\..\\x.png",
+]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold these names")
+@pytest.mark.parametrize("name", _ODD_NAMES)
+def test_a_colon_or_backslash_is_part_of_the_name_elsewhere(name):
+    """They steer no path outside Windows: the file stays in the staging folder,
+    under exactly the name it had."""
+    root = os.path.join(os.sep, "scratch", "root")
+    target = _safe_member_target(_member(f"images/{name}"), root)
+    assert target == f"{root}/library/{name}"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold these names")
+def test_a_library_with_colons_and_backslashes_in_names_is_restored(temp_root, capsys):
+    """One such file made the whole archive unreadable, or came back under a name
+    the library does not know."""
+    source = _install(temp_root, "odd-names")
+    library = source["library_dir"]
+    conn = sqlite3.connect(os.path.join(library, VAULT_FILENAME))
+    try:
+        for name in _ODD_NAMES:
+            os.makedirs(os.path.dirname(os.path.join(library, name)), exist_ok=True)
+            with open(os.path.join(library, name), "wb") as handle:
+                handle.write(name.encode())
+            conn.execute("INSERT INTO picture (file_path) VALUES (?)", (name,))
+        conn.commit()
+    finally:
+        conn.close()
+    archive = os.path.join(temp_root, "odd-names.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+    beside = set(os.listdir(temp_root))
+
+    destination = os.path.join(temp_root, "odd-names-restored")
+    assert _restore(source, archive, destination) == 0, capsys.readouterr().err
+    _assert_restored_as_separate_files(
+        destination, {name: name.encode() for name in _ODD_NAMES}
+    )
+    assert set(os.listdir(temp_root)) == beside | {"odd-names-restored"}
 
 
 def test_containment_backstop_refuses_a_target_outside_the_root():
@@ -862,6 +1149,129 @@ def test_archive_symlink_members_are_refused():
     member.linkname = "/etc/passwd"
     with pytest.raises(RestoreError, match="non-regular"):
         _safe_member_target(member, os.path.join(os.sep, "scratch", "root"))
+
+
+def _member(name: str, kind: bytes = tarfile.REGTYPE, linkname: str = ""):
+    member = tarfile.TarInfo(name)
+    member.type = kind
+    member.linkname = linkname
+    return member
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        pytest.param([_member("images/b", tarfile.SYMTYPE, "a")], id="symlink"),
+        pytest.param([_member("images/b", tarfile.CHRTYPE)], id="character-device"),
+        pytest.param([_member("images/b", tarfile.BLKTYPE)], id="block-device"),
+        pytest.param([_member("images/b", tarfile.FIFOTYPE)], id="fifo"),
+        *(
+            pytest.param(
+                [_member("images/b", tarfile.LNKTYPE, target)], id=f"to-{case}"
+            )
+            for case, target in [
+                ("nothing", ""),
+                ("a-missing-member", "images/missing"),
+                ("a-traversing-path", "images/../../../secret"),
+                ("a-parent-path", "../secret"),
+                ("an-absolute-path", "{secret}"),
+                ("the-same-file-spelled-otherwise", "images/./a"),
+                ("the-same-file-through-the-parent", "images/x/../a"),
+                ("a-name-without-its-folder", "a"),
+                ("the-staged-path", "library/a"),
+                ("the-hub", "hub.db"),
+                ("the-vault", "vault.db"),
+                ("the-manifest", "manifest.json"),
+                ("itself", "images/b"),
+                ("a-later-member", "images/later"),
+            ]
+        ),
+        pytest.param(
+            [_member("images/a", tarfile.LNKTYPE, "images/a")], id="over-its-target"
+        ),
+        pytest.param(
+            [
+                _member("images/b", tarfile.LNKTYPE, "images/a"),
+                _member("images/c", tarfile.LNKTYPE, "images/b"),
+            ],
+            id="to-another-link",
+        ),
+        *(
+            pytest.param(
+                [_member(name, tarfile.LNKTYPE, "images/a")], id=f"named-{case}"
+            )
+            for case, name in [
+                ("as-the-hub", "hub.db"),
+                ("as-the-vault", "vault.db"),
+                ("as-the-manifest", "manifest.json"),
+                ("outside-the-images", "somewhere/b"),
+                ("with-a-traversal", "images/../../b"),
+                ("with-a-parent-path", "../b"),
+                ("with-an-absolute-path", "/b"),
+            ]
+        ),
+    ],
+)
+def test_a_member_that_is_no_file_of_the_archive_is_refused(temp_root, members):
+    """A hard link is accepted only between two library files of the archive, the
+    named one already unpacked. Its target is never followed as a path."""
+    case = tempfile.mkdtemp(dir=temp_root)
+    secret = os.path.join(case, "secret")
+    with open(secret, "wb") as handle:
+        handle.write(b"secret")
+    staging = os.path.join(case, "staging")
+    os.mkdir(staging)
+    archive = os.path.join(case, "hostile.tar")
+    with tarfile.open(archive, "w") as tar:
+        for name in ("manifest.json", "vault.db", "hub.db", "images/a"):
+            info = _member(name)
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"good"))
+        for member in members:
+            member = member.replace(linkname=member.linkname.format(secret=secret))
+            tar.addfile(member)
+        tar.addfile(_member("images/later"))
+
+    with pytest.raises(RestoreError, match="Refusing|are the same file"):
+        _extract(archive, staging)
+    left = {
+        os.path.relpath(os.path.join(folder, name), case): os.path.join(folder, name)
+        for folder, _, names in os.walk(case)
+        for name in names
+    }
+    allowed = {"secret", "hostile.tar"} | {
+        os.path.join("staging", *parts)
+        for parts in [
+            ("manifest.json",),
+            ("vault.db",),
+            ("hub.db",),
+            ("library", "a"),
+            ("library", "b"),
+        ]
+    }
+    assert set(left) <= allowed
+    for path in left.values():
+        assert not os.path.islink(path)
+    with open(left[os.path.join("staging", "library", "a")], "rb") as handle:
+        assert handle.read() == b"good"
+
+
+def test_a_backup_with_an_outside_link_restores_nothing(temp_root, capsys):
+    """The refusal reaches the owner, and nothing unpacked before it is kept."""
+    source = _install(temp_root, "outside-link")
+    backup = os.path.join(temp_root, "outside-link-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+    with tarfile.open(backup, "a") as tar:
+        tar.addfile(_member("images/b.jpg", tarfile.LNKTYPE, source["hub_path"]))
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, "outside-link-restored")
+    assert _restore(source, backup, destination) == 1
+    assert "Refusing hard link images/b.jpg" in capsys.readouterr().err
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
 
 
 def test_restore_warns_that_the_archive_supplies_the_credentials(temp_root, capsys):
@@ -895,3 +1305,57 @@ def test_restore_refuses_while_the_hub_is_locked(temp_root, capsys):
     finally:
         holder.rollback()
         holder.close()
+
+
+def test_restore_refuses_while_an_idle_server_has_the_hub_open(temp_root, capsys):
+    """A running server keeps the hub open between writes, without a write lock."""
+    source = _install(temp_root, "idle-server")
+    archive = os.path.join(temp_root, "idle-server.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "idle-server-restored")
+    # Opened as the server opens it at start-up, then left idle.
+    holder = HubDatabase(source["hub_path"])
+    try:
+        assert not holder.connection.in_transaction
+        assert _restore(source, archive, destination) == 1
+        assert "PixlStash is running" in capsys.readouterr().err
+        assert not os.path.exists(destination)
+    finally:
+        holder.close()
+
+    # Once the server has stopped, the same restore goes ahead.
+    assert _restore(source, archive, destination) == 0
+    assert _active_library(source["hub_path"]).path == os.path.realpath(destination)
+
+
+def test_restore_refuses_a_server_started_while_the_prompt_waited(
+    temp_root, capsys, monkeypatch
+):
+    """The check before the prompt says nothing about the minutes after it."""
+    source = _install(temp_root, "late-server")
+    archive = os.path.join(temp_root, "late-server.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    holders = []
+
+    def start_the_server_then_answer(_question):
+        holders.append(HubDatabase(source["hub_path"]))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", start_the_server_then_answer)
+    destination = os.path.join(temp_root, "late-server-restored")
+    try:
+        assert _restore(source, archive, destination, yes=False) == 1
+        assert "PixlStash is running" in capsys.readouterr().err
+        assert not os.path.exists(destination)
+        assert not [
+            entry
+            for entry in os.listdir(source["config_dir"])
+            if entry.startswith("pre-restore-")
+        ]
+    finally:
+        for holder in holders:
+            holder.close()

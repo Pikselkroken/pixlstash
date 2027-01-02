@@ -3,8 +3,9 @@
        their sets, then that set's layers with a visibility each. Preview and Apply
        use the chosen set for this picture only. -->
   <div ref="root" class="skin-detail" data-testid="skin-detail">
-    <div class="section-label section-label--on-dark skin-detail__title">
-      <span>Skin detail</span>
+    <FoldSection name="edit.face" label="Face" :rank="7">
+      <template #summary>{{ selectedSet?.name ?? "" }}</template>
+      <template #actions>
       <v-menu v-if="canAddLayer" location="bottom end" :offset="4">
         <template #activator="{ props: menuProps }">
           <button
@@ -68,8 +69,8 @@
           </template>
         </div>
       </v-menu>
-    </div>
-
+      </template>
+    <div class="skin-detail__body">
     <p v-if="peopleLoading" class="skin-detail__note">Reading the people on this picture…</p>
     <template v-else-if="!people.length">
       <!-- Skin detail is kept per person, so a face nobody is named on cannot take it. -->
@@ -98,7 +99,6 @@
       />
 
       <div class="skin-detail__face-head">
-        <span class="section-label">Face</span>
         <span class="skin-detail__chip" data-testid="skin-detail-scope">
           {{ isResult ? "On this picture" : `Saved for ${person.name}` }}
         </span>
@@ -133,7 +133,7 @@
         <ul
           class="skin-detail__rows"
           aria-label="Layers in this set"
-          :aria-busy="busy ? 'true' : 'false'"
+          :aria-busy="previewBusy ? 'true' : 'false'"
         >
           <li
             v-for="layer in members"
@@ -141,53 +141,55 @@
             class="skin-detail__row"
             data-testid="skin-detail-layer"
           >
+            <!-- One line: the eye, the name (which opens the layer's own sliders), the whole layer's slider
+                 (how much of it shows; for moles, their darkness), More. The eye switches the layer off for this
+                 run's preview and Apply, keeping its strength. -->
             <div class="skin-detail__head">
-              <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
-                kindIcon(layer.kind)
-              }}</v-icon>
-              <span class="skin-detail__label">
-                <span class="skin-detail__name">{{ layer.name }}</span>
-                <!-- Takes back the last saved settings of this layer (its sliders, moles or count). -->
-                <button
-                  v-if="undoableSettings[layer.id]"
-                  type="button"
-                  class="skin-detail__edit"
-                  :aria-label="`Undo ${layer.name} settings`"
-                  :data-testid="`skin-detail-settings-undo-${layer.id}`"
-                  @click="undoSettings(undoableSettings[layer.id])"
-                >
-                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
-                  Undo
-                </button>
-                <!-- Takes back the last saved visibility change of this layer. -->
-                <button
-                  v-if="undoable[layer.id]"
-                  type="button"
-                  class="skin-detail__edit"
-                  :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
-                  :data-testid="`skin-detail-undo-${layer.id}`"
-                  @click="undoStrength(undoable[layer.id])"
-                >
-                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
-                  Undo
-                  <Tooltip :text="`Back to ${fmt(undoable[layer.id].before)}`" activator="parent" :describe="false" />
-                </button>
-              </span>
-              <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
-                <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
-                also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
-              </span>
               <button
                 type="button"
-                class="skin-detail__edit"
+                class="skin-detail__eye"
+                :aria-pressed="isHidden(layer) ? 'true' : 'false'"
+                :aria-label="`Hide ${layer.name}`"
+                :data-testid="`skin-detail-eye-${layer.id}`"
+                @click="toggleHidden(layer.id)"
+              >
+                <v-icon size="16" aria-hidden="true">{{
+                  isHidden(layer) ? "mdi-eye-off-outline" : "mdi-eye-outline"
+                }}</v-icon>
+                <Tooltip
+                  :text="isHidden(layer) ? 'Show this layer' : 'Hide this layer'"
+                  activator="parent"
+                  :describe="false"
+                />
+              </button>
+              <button
+                type="button"
+                class="skin-detail__name"
                 :aria-expanded="editor?.layer.id === layer.id ? 'true' : 'false'"
                 :aria-label="`Edit ${layer.name}`"
                 :data-testid="`skin-detail-edit-${layer.id}`"
                 @click="toggleEditor(layer)"
               >
-                <v-icon size="16" aria-hidden="true">mdi-pencil-outline</v-icon>
-                Edit
+                {{ layer.name }}
+                <Tooltip :text="`${layer.name}: open its settings`" activator="parent" :describe="false" />
               </button>
+              <label class="skin-detail__slider">
+                <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
+                <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
+                <input
+                  type="range"
+                  :min="rangeOf(layer.kind).min"
+                  :max="rangeOf(layer.kind).max"
+                  step="0.01"
+                  :value="drafts[layer.id] ?? layer.strength"
+                  :aria-valuetext="fmt(drafts[layer.id] ?? layer.strength)"
+                  :disabled="isHidden(layer)"
+                  :data-testid="`skin-detail-strength-${layer.id}`"
+                  @input="setDraft(layer.id, Number($event.target.value))"
+                  @change="commitStrength(layer, Number($event.target.value))"
+                />
+                <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
+              </label>
               <v-menu location="bottom end" :offset="4">
                 <template #activator="{ props: menuProps }">
                   <button
@@ -229,43 +231,39 @@
                 </div>
               </v-menu>
             </div>
-            <!-- The whole layer's slider: how much of it shows (for moles, their darkness). The eye
-                 switches the layer off for this run's preview and Apply, keeping its strength. -->
-            <div class="skin-detail__strength">
-              <button
-                type="button"
-                class="skin-detail__eye"
-                :aria-pressed="isHidden(layer) ? 'true' : 'false'"
-                :aria-label="`Hide ${layer.name}`"
-                :data-testid="`skin-detail-eye-${layer.id}`"
-                @click="toggleHidden(layer.id)"
-              >
-                <v-icon size="16" aria-hidden="true">{{
-                  isHidden(layer) ? "mdi-eye-off-outline" : "mdi-eye-outline"
-                }}</v-icon>
-                <Tooltip
-                  :text="isHidden(layer) ? 'Show this layer' : 'Hide this layer'"
-                  activator="parent"
-                  :describe="false"
-                />
-              </button>
-              <label class="skin-detail__slider">
-                <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
-                <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
-                <input
-                  type="range"
-                  :min="rangeOf(layer.kind).min"
-                  :max="rangeOf(layer.kind).max"
-                  step="0.01"
-                  :value="drafts[layer.id] ?? layer.strength"
-                  :aria-valuetext="fmt(drafts[layer.id] ?? layer.strength)"
-                  :disabled="isHidden(layer)"
-                  :data-testid="`skin-detail-strength-${layer.id}`"
-                  @input="setDraft(layer.id, Number($event.target.value))"
-                  @change="commitStrength(layer, Number($event.target.value))"
-                />
-                <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
-              </label>
+            <div
+              v-if="undoableSettings[layer.id] || undoable[layer.id] || otherSetsOf(layer).length"
+              class="skin-detail__extra"
+            >
+                <!-- Takes back the last saved settings of this layer (its sliders, moles or count). -->
+                <button
+                  v-if="undoableSettings[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} settings`"
+                  :data-testid="`skin-detail-settings-undo-${layer.id}`"
+                  @click="undoSettings(undoableSettings[layer.id])"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                </button>
+                <!-- Takes back the last saved visibility change of this layer. -->
+                <button
+                  v-if="undoable[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
+                  :data-testid="`skin-detail-undo-${layer.id}`"
+                  @click="undoStrength(undoable[layer.id])"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                  <Tooltip :text="`Back to ${fmt(undoable[layer.id].before)}`" activator="parent" :describe="false" />
+                </button>
+              <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
+                <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
+                also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
+              </span>
             </div>
             <SkinDetailLayerEditor
               v-if="editor?.layer.id === layer.id"
@@ -292,19 +290,30 @@
           {{ selectedSet.name }} has no layers yet. Use Add layer at the top to add one.
         </p>
 
+      </template>
+    </template>
+    </div>
+    </FoldSection>
+
         <!-- Body: freckles on the skin inside the area, on this picture only. The look is the face freckle layer's
              own values, read here and never edited here. The area is saved only while it is edited. -->
-        <div class="skin-body" data-testid="skin-body">
-          <div class="skin-body__head">
-            <span class="skin-body__title">
-              <span class="section-label">Body</span>
+    <FoldSection
+      v-if="selectedSet && person && !skin.loadError.value"
+      name="edit.body"
+      label="Body"
+      :rank="1"
+      class="skin-body"
+      data-testid="skin-body"
+    >
+      <template #summary>{{ bodySummary }}</template>
+      <template #actions>
               <button type="button" class="skin-body__help" aria-label="About body freckles" data-testid="skin-body-help">
                 <Tooltip :text="bodyHelp" activator="parent" />
                 <v-icon size="14" aria-hidden="true">mdi-help-circle-outline</v-icon>
               </button>
-            </span>
             <span class="skin-detail__chip" data-testid="skin-body-scope">This picture only</span>
-          </div>
+      </template>
+      <div class="skin-detail__body">
           <template v-if="!bodyLayer">
             <p class="skin-detail__note">
               Body freckles copy the face freckles. {{ person.name }} has none yet.
@@ -392,12 +401,13 @@
               </AppButton>
             </details>
           </template>
-        </div>
+      </div>
+    </FoldSection>
 
         <!-- Apply and what it says sit in the panel's foot, under the scroll area. Drawn here until there is one. -->
-        <Teleport :to="foot" :disabled="!foot">
+        <Teleport v-if="selectedSet && person && !skin.loadError.value" :to="foot" :disabled="!foot">
         <div class="skin-detail__foot">
-        <p v-if="previewing && !isResult" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
+        <p v-if="previewing" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
           Previewing {{ selectedSet.name }} · not applied
         </p>
 
@@ -417,20 +427,17 @@
           size="sm"
           block
           icon-left="auto-fix"
-          :disabled="!members.length || (!toDraw.length && people.length < 2) || (isResult && !resultChanged)"
+          :disabled="!canApply"
           data-testid="skin-detail-apply"
           @click="apply"
         >
           Apply as a new picture
         </AppButton>
         <p v-if="isResult" class="skin-detail__note" data-testid="skin-detail-apply-note">
-          {{ resultChanged ? "Only to keep another copy · this one stays" : "Off until something changes" }}
+          {{ resultChanged ? "Adds a picture to this stack · this one stays" : "Off until something changes" }}
         </p>
         </div>
         </Teleport>
-      </template>
-
-    </template>
 
     <SkinDetailSetDialog
       v-if="setDialog.open"
@@ -463,6 +470,7 @@ import AppSelect from "../widgets/AppSelect.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
 import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
+import FoldSection from "../widgets/FoldSection.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailSetDialog from "./SkinDetailSetDialog.vue";
 import { useConfirm } from "../../composables/useConfirm.js";
@@ -478,12 +486,10 @@ import {
   patchSkinLayer,
   previewSkinDetail,
   putSkinPaint,
-  redrawSkinDetail,
 } from "../../api/skinDetail.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import {
   deletePlan,
-  kindIcon,
   layersOfSet,
   otherSetsOf as otherSetsOfPure,
   peopleParam,
@@ -501,7 +507,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore.js";
  * @emits run-plugin - the Lightbox's plugin request (`skin_detail`, compare).
  * @emits preview - `{url, label}` while a set is previewed, or null. The
  *   Lightbox draws it over the picture; the URL is an object URL from the api.
- * @emits preview-busy - true while a preview (or a result's redraw) is being drawn, false once it
+ * @emits preview-busy - true while a preview is being drawn, false once it
  *   lands, fails or is no longer wanted. The Lightbox shows it over the picture.
  * @emits name-faces - the person asked to name a face, or add one. The
  *   Lightbox opens its faces panel.
@@ -512,7 +518,7 @@ const props = defineProps({
   facesKey: { type: String, default: "" },
   foot: { type: Object, default: null },
 });
-const emit = defineEmits(["run-plugin", "preview", "preview-busy", "redrawn", "name-faces"]);
+const emit = defineEmits(["run-plugin", "preview", "preview-busy", "name-faces"]);
 
 const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
@@ -526,16 +532,6 @@ const body = ref(null);
 /** The picture the body area was read for: a save or a Mark change is only for that picture. */
 const bodyFor = ref(null);
 let bodyTimer = null;
-/** Set by a user change on a result: only then is it redrawn. Opening a result draws nothing. */
-let redrawRequested = false;
-let redrawTimer = null;
-/** The result the scheduled redraw is for, read when it was scheduled. */
-let redrawFor = null;
-/** A redraw is in flight; the newest spec waiting behind it replaces an older one. */
-let redrawInFlight = false;
-/** The result a redraw is scheduled or in flight for, null when none is: the picture shows it is being drawn. */
-const redrawing = ref(null);
-let redrawLatest = null;
 /** The area is being edited: Mark changes are saved after a pause. */
 const editingArea = ref(false);
 /** The picture's body areas have been read (so "no body freckles here" is a reading, not a wait). */
@@ -565,10 +561,12 @@ const members = computed(() => layersOfSet(selectedSet.value, skin.layers.value)
 /** The people spec the open picture was drawn with, when it is a skin-detail result; null for an ordinary picture. */
 const resultSpec = ref(null);
 const isResult = computed(() => resultSpec.value !== null);
-/** The result has been changed since it was opened: until then a copy of it would be the same picture twice. */
-const resultChanged = ref(false);
+/** The people whose skin detail the user changed on the open result. Until there is one, nothing is previewed over the
+ * result and Apply is off: it would make the same picture twice. The result itself never changes. */
+const changedPeople = ref([]);
+const resultChanged = computed(() => changedPeople.value.length > 0);
 // Add layer sits in the section's heading, so it shows only where the layer rows do. On a result too: the
-// layer is the person's, and the result is drawn again with it.
+// layer is the person's, and the result is previewed with it.
 const canAddLayer = computed(() => !peopleLoading.value && !!person.value && !skin.loadError.value && !!selectedSet.value);
 const otherSetLayers = computed(() =>
   skin.layers.value.filter(
@@ -623,6 +621,13 @@ const alreadyOnText = computed(() => {
 const toDraw = computed(() =>
   members.value.filter((l) => !isHidden(l) && (reapply.value || !applied.value.includes(l.id))),
 );
+/** Apply has something to draw: a layer, a body area, or another person's. On a result, only once it was changed. */
+const canApply = computed(
+  () =>
+    members.value.length > 0 &&
+    (toDraw.value.length > 0 || people.value.length > 1 || (!!body.value?.selection && !body.value.hidden)) &&
+    (!isResult.value || resultChanged.value),
+);
 // Drawing again is asked for one picture, person and set at a time.
 watch(
   () => [props.picture?.id, personId.value, selectedSetId.value],
@@ -673,12 +678,9 @@ function mayReread() {
  * a body area being edited is left alone. */
 async function loadPeople(again = false) {
   if (!again) {
-    // The picture is being left: what was edited for it is saved first, and a redraw asked for it goes now.
+    // The picture is being left: what was edited for it is saved first.
     flushBodySave();
-    flushRedraw();
-    // A change made on the last picture never redraws the one being opened.
-    redrawRequested = false;
-    resultChanged.value = false;
+    changedPeople.value = [];
   }
   const seq = (peopleSeq += 1);
   const shown = props.picture;
@@ -816,11 +818,9 @@ watch(selectedSetId, () => {
 
 // ---- set choice ------------------------------------------------------------
 
-function onPersonPick(value) {
-  // Looking at another person changes nothing on a result. A redraw still in its pause goes now, while the
-  // person it was made for is in view.
-  flushRedraw();
-  redrawRequested = false;
+async function onPersonPick(value) {
+  // What was changed on a result for the person in view stays in its spec while another is looked at.
+  if (isResult.value && resultChanged.value && selectedSet.value) resultSpec.value = await buildPeople();
   personId.value = Number(value);
 }
 
@@ -855,6 +855,11 @@ function dialText(value) {
   return value == null || value === "" ? null : String(value);
 }
 /** The look the body copies, read from the face freckle layer (the body has no sliders of its own). */
+/** Body's one line while folded: the look it copies, and its area. */
+const bodySummary = computed(() => {
+  if (!bodyLayer.value) return "None yet";
+  return body.value ? `${bodyLayer.value.name}, 1 area` : "None yet";
+});
 const bodyLook = computed(() => {
   const layer = bodyLayer.value;
   if (!layer) return [];
@@ -923,14 +928,17 @@ async function loadPaints(pictureId, seq) {
   }
 }
 
-/** Saves a body area for a picture and person, in its turn on the save queue. */
+/** Saves a body area for a picture and person, in its turn on the save queue. The change was noted when it was made:
+ * this may run because the person was switched, with another one in view. */
 function savePaint(pictureId, characterId, payload) {
-  return runSave(async () => {
-    const entry = await putSkinPaint(pictureId, characterId, payload);
-    if (work.value?.id === pictureId) {
-      paints.value = [...paints.value.filter((p) => p.character_id !== characterId), entry];
-    }
-  });
+  return queueSave(() =>
+    attemptSave(async () => {
+      const entry = await putSkinPaint(pictureId, characterId, payload);
+      if (work.value?.id === pictureId) {
+        paints.value = [...paints.value.filter((p) => p.character_id !== characterId), entry];
+      }
+    }),
+  );
 }
 
 /** Saves one area for the picture and person it was made for. The area lives on the original, so an area filled
@@ -966,7 +974,7 @@ function scheduleBodySave(next) {
 
 /** Editing the area: the Mark is the area while it is on, and an empty Mark keeps the saved area. */
 watch(
-  // Only while the area is being edited: a Mark made for a Change never reaches the area or a result's redraw.
+  // Only while the area is being edited: a Mark made for a Change never reaches the area.
   () => (editingArea.value ? [props.paint?.hasSelection?.value, props.paint?.selection?.value] : null),
   () => {
     if (!body.value || bodyFor.value == null || bodyFor.value !== work.value?.id) return;
@@ -1008,7 +1016,7 @@ function toggleBodyHidden() {
   if (!body.value) return;
   noteUserChange();
   if (isResult.value) {
-    // The result keeps its area, hidden: the redraw leaves it out and the original is not changed.
+    // The result's own area, hidden: the original's is not changed.
     body.value = { ...body.value, hidden: !body.value.hidden };
     return;
   }
@@ -1096,13 +1104,15 @@ function seedFromResult(sets) {
 
 // ---- preview and apply -----------------------------------------------------
 
-/** The people map for a preview, a redraw or an apply: every person with a set on this picture. The one in view
+/** The people map for a preview or an apply: every person with a set on this picture. The one in view
  * uses its drafts; the others use their first set at their saved strengths. On a result the others are as the
  * result was drawn. A hidden body area is sent with `hidden: true`, so the result keeps it without drawing it. */
 async function buildPeople() {
   const picks = [];
   const me = person.value?.id;
-  if (person.value && selectedSet.value) {
+  // Looking at someone a result was drawn without does not add them to it.
+  const left = isResult.value && !(String(me) in resultSpec.value) && !changedPeople.value.includes(me);
+  if (person.value && selectedSet.value && !left) {
     picks.push({
       characterId: person.value.id,
       set: { ...selectedSet.value, layers: membersWithDrafts() },
@@ -1136,9 +1146,6 @@ async function buildPeople() {
   if (mine) {
     const paint = bodyParam();
     if (paint) mine.paint = paint;
-    // A result with nothing on and no area is the original's pixels: `{}` for this person.
-    const anyOn = members.value.some((l) => !isHidden(l));
-    if (isResult.value && !anyOn && !paint) delete out[String(me)];
   }
   return out;
 }
@@ -1163,90 +1170,11 @@ function clearPreview() {
 }
 
 
-/** A user change to what a result shows: its next redraw is asked for. */
-function noteUserChange() {
-  redrawRequested = true;
-}
-
-/** A saved change to the person's layers or sets is drawn again on the result it was made on, if still open. */
-function redrawAfterSave(resultId) {
-  if (resultId != null && isResult.value && props.picture?.id === resultId) scheduleRedraw();
-}
-
-/** The redraw of a result, after a pause. */
-function scheduleRedraw() {
-  resultChanged.value = true;
-  clearTimeout(redrawTimer);
-  redrawFor = props.picture?.id ?? null;
-  redrawing.value = redrawFor;
-  redrawTimer = setTimeout(() => {
-    redrawTimer = null;
-    runScheduledRedraw();
-  }, 120);
-}
-
-/** Runs a scheduled redraw now: on unmount, and when the picture or person is left. */
-function flushRedraw() {
-  if (redrawTimer == null) return;
-  clearTimeout(redrawTimer);
-  redrawTimer = null;
-  runScheduledRedraw();
-}
-
-function runScheduledRedraw() {
-  const resultId = redrawFor;
-  redrawFor = null;
-  if (resultId == null) return;
-  if (seedPending || !selectedSet.value) {
-    console.warn(`Skin detail: not redrawing picture ${resultId}, its layers are not read yet.`);
-    redrawEnded();
-    return;
-  }
-  buildPeople().then(
-    (people) => queueRedraw(resultId, people),
-    (e) => {
-      console.error(`Couldn't read the skin detail to redraw picture ${resultId}`, e);
-      redrawEnded();
-    },
-  );
-}
-
-/** Nothing is being drawn any more, unless another redraw is waiting or out. */
-function redrawEnded() {
-  if (redrawTimer == null && !redrawInFlight) redrawing.value = null;
-}
-
-/** Queues one redraw. A spec that arrives while one is in flight replaces any older waiting spec. */
-function queueRedraw(resultId, people) {
-  // The result's spec from now on, not from when the redraw lands: the next spec is built from it, and a change
-  // still being drawn must not be undone by a change to another person.
-  if (props.picture?.id === resultId) resultSpec.value = people;
-  redrawLatest = { resultId, people };
-  redrawing.value = resultId;
-  if (!redrawInFlight) void drainRedraws();
-}
-
-/** One redraw at a time, as the saves are: the Lightbox is told of each one that lands, Then reads it. */
-async function drainRedraws() {
-  redrawInFlight = true;
-  try {
-    while (redrawLatest) {
-      const job = redrawLatest;
-      redrawLatest = null;
-      try {
-        await redrawSkinDetail(job.resultId, job.people);
-        emit("redrawn", { pictureId: job.resultId, people: job.people });
-      } catch (e) {
-        console.error(`Couldn't redraw skin detail on picture ${job.resultId}`, e);
-        noticeStore.error(errorMessage(e, "Couldn't redraw this picture. Please try again."), {
-          key: "skin-detail-redraw",
-        });
-      }
-    }
-  } finally {
-    redrawInFlight = false;
-    redrawEnded();
-  }
+/** The user changed what the picture shows of a person. A result is previewed only from then on, never for what
+ * loading it sets. */
+function noteUserChange(who = personId.value) {
+  if (!isResult.value || changedPeople.value.includes(who)) return;
+  changedPeople.value = [...changedPeople.value, who];
 }
 
 async function refreshPreview() {
@@ -1255,9 +1183,9 @@ async function refreshPreview() {
     clearPreview();
     return;
   }
-  // A step to a result starts this pause before the picture is known to be one. A preview would cover the result
-  // and hide its redraws.
-  if (isResult.value) {
+  // A step to a result starts this pause before the picture is known to be one, and an unchanged result needs no
+  // preview: it is its own.
+  if (isResult.value && !resultChanged.value) {
     clearPreview();
     return;
   }
@@ -1289,13 +1217,8 @@ async function refreshPreview() {
   }
 }
 
-/** The picture on screen is being drawn. On a result that is its redraw, and the save a layer's change waits for. */
-const busy = computed(() => {
-  if (!isResult.value) return previewBusy.value;
-  return redrawing.value === props.picture?.id || unsavedLayers.size > 0 || savesOut.value > 0;
-});
 // Told again for each picture: the Lightbox starts every picture as not busy.
-watch([busy, () => props.picture?.id], () => emit("preview-busy", busy.value));
+watch([previewBusy, () => props.picture?.id], () => emit("preview-busy", previewBusy.value));
 
 watch(
   () => [
@@ -1308,15 +1231,10 @@ watch(
     reapply.value,
     skin.layers.value,
     JSON.stringify(body.value),
+    changedPeople.value,
   ],
   () => {
-    if (isResult.value) {
-      // A result is redrawn for a change the user made, never for what loading it sets.
-      if (!redrawRequested) return;
-      redrawRequested = false;
-      scheduleRedraw();
-      return;
-    }
+    if (isResult.value && !resultChanged.value) return;
     clearTimeout(previewTimer);
     // An answer still out was asked for what is no longer chosen: it must not land.
     previewSeq += 1;
@@ -1341,15 +1259,12 @@ async function apply() {
   }
   emit("run-plugin", {
     pluginName: "skin_detail",
-    // Drawn on the original; the result opens beside the picture on screen, which it replaces when that was a
-    // result too.
+    // Drawn on the original; the result opens beside the picture on screen.
     pictureIds: [work.value.id],
     shownId: props.picture.id,
     parameters: { people: JSON.stringify(people) },
     stack: true,
     compare: true,
-    // On a result the copy is extra: the result it was made from stays (the default replaces earlier results).
-    ...(isResult.value ? { replace: false } : {}),
   });
 }
 
@@ -1357,7 +1272,6 @@ onUnmounted(() => {
   flushStrengths();
   flushLayers();
   flushBodySave();
-  flushRedraw();
   clearTimeout(previewTimer);
   // A preview still in flight must not land (and leak its object URL) after this.
   previewSeq += 1;
@@ -1377,12 +1291,9 @@ const queuedStrengths = new Map();
 // Every save runs after the one before it lands. A membership save sends the whole set, read when it
 // runs, so two saves in flight cannot each put back the strength the other changed.
 let saveChain = Promise.resolve();
-/** Saves waiting or in flight. */
-const savesOut = ref(0);
 
 function queueSave(job) {
-  savesOut.value += 1;
-  const next = saveChain.then(job).finally(() => (savesOut.value -= 1));
+  const next = saveChain.then(job);
   saveChain = next.catch((e) => console.error("A skin detail save failed unexpectedly", e));
   return next;
 }
@@ -1472,17 +1383,23 @@ async function undoStrength(saved) {
   nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
 }
 
-/** Saves a change after any save still out, keeping the user's message on failure. */
+/** Saves a change to the person in view after any save still out. On a result it counts as a change to that person,
+ * whoever is in view once it lands, and not on another picture opened meanwhile. */
 function runSave(run) {
-  return queueSave(() => attemptSave(run));
+  const who = personId.value;
+  const pictureId = props.picture?.id;
+  return queueSave(async () => {
+    const ok = await attemptSave(run);
+    if (ok && props.picture?.id === pictureId) noteUserChange(who);
+    return ok;
+  });
 }
 
+/** Runs one save in its turn, keeping the user's message on failure. */
 async function attemptSave(run) {
-  const onResult = isResult.value ? props.picture?.id : null;
   saving.value = true;
   try {
     await run();
-    redrawAfterSave(onResult);
     return true;
   } catch (e) {
     console.error("Couldn't save the skin detail change", e);
@@ -1563,11 +1480,10 @@ function focusEdit(layerId) {
 function onEditorDraft(settings) {
   const layer = editor.value?.layer;
   if (!layer) return;
+  noteUserChange();
   layerDraft.value = { layerId: layer.id, settings };
   const pending = pendingLayers.get(layer.id) ?? {
     characterId: personId.value,
-    // The result open when the change was made: it is drawn again once the change is saved.
-    resultId: isResult.value ? props.picture?.id : null,
     name: layer.name,
     // The settings before this burst of changes: what the row's Undo goes back to.
     before: savedBodies.get(layer.id) ?? null,
@@ -1628,7 +1544,6 @@ function saveLayerSettings(layerId) {
     // Cleared before the list is read again, so the editor takes the saved values from it.
     if (!pendingLayers.has(layerId)) unsavedLayers.delete(layerId);
     if (ok) await skin.load();
-    if (ok) redrawAfterSave(pending.resultId);
     return ok;
   });
 }
@@ -1648,10 +1563,10 @@ function dropLayerPending(layerId) {
 /** Puts a layer's settings back to what they were before its last burst of changes. */
 async function undoSettings(saved) {
   const { layerId } = saved;
+  noteUserChange();
   clearTimeout(pendingLayers.get(layerId)?.timer);
   pendingLayers.set(layerId, {
     characterId: personId.value,
-    resultId: isResult.value ? props.picture?.id : null,
     name: saved.name,
     body: saved.before,
     before: null,
@@ -1875,12 +1790,10 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   --hover-wash: rgba(var(--v-theme-on-dark-surface), 0.16);
 }
 
-.skin-detail {
+.skin-detail__body {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  /* Section spacing from the Quick changes above it. */
-  margin-top: var(--space-6);
 }
 
 .skin-detail__foot {
@@ -1936,33 +1849,29 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   background: color-mix(in srgb, var(--set-colour, transparent) var(--set-row-wash), transparent);
 }
 
-/* A layer: its head (what it is, Edit, more), its visibility, and its own sliders when open. */
+/* A layer: its one line, what there is to undo or know under it, and its own sliders when open. */
 .skin-detail__row {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  padding: 0 0 var(--space-2);
 }
 
 .skin-detail__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.skin-detail__glyph {
-  flex-shrink: 0;
-  opacity: var(--opacity-text-secondary);
-}
-
-/* The name, then the row's Undo right after it; the rest of the line sits at the end. */
-.skin-detail__label {
-  display: flex;
-  flex: 1;
+  display: grid;
+  grid-template-columns: var(--control-h-sm) var(--space-9) minmax(0, 1fr) var(--control-h-sm);
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
+  min-height: var(--toolbar-height);
+  font-size: var(--text-sm);
+}
+
+.skin-detail__extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  /* Under the name: past the eye and the gap after it. */
+  padding-left: calc(var(--control-h-sm) + var(--space-2));
 }
 
 .skin-detail__name {
@@ -1972,6 +1881,20 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   white-space: nowrap;
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
+}
+
+button.skin-detail__name {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.skin-detail__name:hover {
+  background: var(--hover-wash);
 }
 
 .skin-detail__shared {
@@ -1986,14 +1909,6 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   gap: var(--space-1);
 }
 
-.skin-detail__strength {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  font-size: var(--text-xs);
-}
-
 .skin-detail__slider {
   display: flex;
   flex: 1;
@@ -2001,8 +1916,10 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   gap: var(--space-2);
   min-width: 0;
 }
-.skin-detail__strength input {
+.skin-detail__slider input {
+  accent-color: rgb(var(--v-theme-primary));
   flex: 1;
+  min-width: 0;
 }
 .skin-detail__eye {
   display: inline-flex;
@@ -2023,7 +1940,7 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   outline: none;
 }
 
-.skin-detail__strength output {
+.skin-detail__slider output {
   width: 2.5em;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -2056,14 +1973,6 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   background: transparent;
   color: inherit;
   cursor: pointer;
-}
-
-/* The heading row: the label, then Add layer at its end. */
-.skin-detail__title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
 }
 
 /* The Edit tab's heading action (LightboxEditPanel's `.edit-sec-act`). */
@@ -2120,9 +2029,8 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   cursor: default;
 }
 
-/* The face's heading over the set band, and the chip that says whose look or whose picture it is. */
-.skin-detail__face-head,
-.skin-body__head {
+/* Over the set band, the chip that says whose look or whose picture it is. */
+.skin-detail__face-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2140,23 +2048,6 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   color: rgb(var(--v-theme-on-dark-surface));
   font-size: var(--text-xs);
   white-space: nowrap;
-}
-
-/* The body block: ruled off from the face layers above. */
-.skin-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
-  padding-top: var(--space-5);
-  border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
-}
-
-/* The "?" of Mark where (PaintToolbox), on this heading. */
-.skin-body__title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 .skin-body__help {
@@ -2254,6 +2145,7 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   font-variant-numeric: tabular-nums;
 }
 
+button.skin-detail__name:focus-visible,
 .skin-detail__action:focus-visible,
 .skin-body__help:focus-visible,
 .skin-body__fold:focus-visible,
