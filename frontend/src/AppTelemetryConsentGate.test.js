@@ -116,11 +116,11 @@ const SideBarStub = {
 };
 
 /** Mount App with every child stubbed; only App.vue's own logic runs. */
-async function mountApp() {
+async function mountApp(stubs = {}) {
   const wrapper = mount(App, {
     shallow: true,
     global: {
-      stubs: { SideBar: SideBarStub },
+      stubs: { SideBar: SideBarStub, ...stubs },
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
@@ -305,7 +305,7 @@ describe("the location draw", () => {
 describe("a full restore that failed before the reload", () => {
   it("says why once the app is back", async () => {
     keepFullRestoreFailure("The archived hub is not readable.");
-    await mountApp();
+    const wrapper = await mountApp();
 
     expect(useNoticeStore().notices).toContainEqual(
       expect.objectContaining({
@@ -315,6 +315,42 @@ describe("a full restore that failed before the reload", () => {
     );
     // Shown once: the next reload finds nothing.
     expect(takeFullRestoreFailure()).toBeNull();
+    wrapper.unmount();
+  });
+});
+
+describe("an input method's Escape or Enter", () => {
+  it("reaches no other keydown listener", async () => {
+    const reached = vi.fn();
+    // An overlay listening on window in the capture phase from its own mounted
+    // hook, which runs before App's.
+    const ListeningOverlay = {
+      template: "<div />",
+      mounted: () => window.addEventListener("keydown", reached, true),
+      unmounted: () => window.removeEventListener("keydown", reached, true),
+    };
+    const wrapper = await mountApp({ ConfirmDialog: ListeningOverlay });
+    const field = document.createElement("input");
+    document.body.appendChild(field);
+    field.addEventListener("keydown", reached);
+    window.addEventListener("keydown", reached);
+    const press = (init) =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, ...init }),
+      );
+
+    for (const key of ["Escape", "Enter"]) {
+      press({ key, isComposing: true });
+      press({ key, keyCode: 229 });
+    }
+    expect(reached).not.toHaveBeenCalled();
+
+    press({ key: "Escape" });
+    expect(reached).toHaveBeenCalledTimes(3);
+
+    window.removeEventListener("keydown", reached);
+    field.remove();
+    wrapper.unmount();
   });
 });
 
