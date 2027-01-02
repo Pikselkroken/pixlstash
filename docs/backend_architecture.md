@@ -5473,6 +5473,15 @@ A1111's 8-digit hash from 2022 is not a sha256 prefix and is dropped. Migration
 `0119` hands back every PNG, JPEG and WebP stamped scanned with no keys, so
 existing A1111 pictures are read once.
 
+**SD.Next repeats both prompts after the negative one.** Since May 2026 it writes
+`Template: …` and `Negative template: …` lines there, the prompts as typed before
+its styles were applied. `parse_infotext` leaves them out of the negative prompt
+for a picture whose `App` field is `SD.Next`. In any other picture such a line is
+part of what its author typed. The negative prompt is part of the instance hash,
+so a picture filed before this rule has another hash than the same text read
+now. Migration 0178 hands back every picture a release filed without it, so an
+upgrade files them again with this rule.
+
 **An A1111 picture's columns are filled from the same reduction.** Both writers
 of `comfyui_positive_prompt`, `comfyui_models` and `comfyui_loras` (the import
 path and `ComfyUIExtractionTask`) call `comfyui_utilities.extract_generation_columns`:

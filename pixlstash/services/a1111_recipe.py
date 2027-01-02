@@ -159,6 +159,12 @@ _MAX_FIELDS_LINE = 8_000
 # for why the tail is where the fields line is.
 _MAX_FIELDS_LINES = 32
 
+# The lines SD.Next adds between the negative prompt and its fields line, since
+# May 2026: both prompts as typed, before its styles were applied. They repeat
+# the prompts, the positive one included, so they belong to neither. The space
+# is part of the mark, as in SD.Next's own reader (``modules/infotext.py``).
+_SDNEXT_TEMPLATE_LINES = ("Template: ", "Negative template: ")
+
 _VOLATILE_FIELDS = frozenset(
     {
         "Seed",
@@ -225,6 +231,10 @@ def parse_infotext(text: str) -> Optional[tuple[str, str, dict[str, str]]]:
     A1111 escapes newlines so its own fields line always is the last, but a tool
     that re-saves an image and appends a line of its own would otherwise cost
     the picture its whole recipe -- and silently, since the scan marks it read.
+
+    **SD.Next's templates are left out** (:data:`_SDNEXT_TEMPLATE_LINES`). Only
+    for a picture whose ``App`` field names SD.Next: in any other picture such a
+    line is part of the negative prompt its author typed.
     """
     if text.lstrip().startswith("{"):
         return None
@@ -251,6 +261,14 @@ def parse_infotext(text: str) -> Optional[tuple[str, str, dict[str, str]]]:
             if line.startswith("Negative prompt:"):
                 target = negative
                 line = line[len("Negative prompt:") :]
+            elif (
+                target is negative
+                and fields.get("App") == "SD.Next"
+                and line.startswith(_SDNEXT_TEMPLATE_LINES)
+            ):
+                # A template can hold several lines, and nothing but templates
+                # stands between the first one and the fields.
+                break
             target.append(line.strip())
         return "\n".join(prompt).strip(), "\n".join(negative).strip(), fields
     return None
