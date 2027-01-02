@@ -71,8 +71,8 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 _BUSY_MESSAGE = (
-    "Another library switch, or a move of pictures between libraries, is "
-    "already in progress. Try again in a moment."
+    "Another library switch is already in progress, or pictures are being added "
+    "to another library. Try again in a moment."
 )
 
 
@@ -317,8 +317,11 @@ class LibrarySwitchService:
             self._lock.release()
 
     @contextmanager
-    def open_other_library(self, library_uuid: str):
+    def open_other_library(self, library_uuid: str, wait_s: float = 0):
         """Open a library that is not the active one, to write pictures into it.
+
+        For a move of pictures into another library, and for a finished ComfyUI
+        run whose library was switched away (``_process_comfyui_outputs``).
 
         Yields ``(library, vault)``. The vault is built exactly as a switch
         builds its candidate (revalidated folder, guarded connection, pending
@@ -329,13 +332,19 @@ class LibrarySwitchService:
         cannot open the same database a second time, and neither can a second
         caller of this.
 
+        Args:
+            library_uuid: The library to open.
+            wait_s: How long to wait for a switch, or for another caller of
+                this, that holds the lock. ``0`` refuses at once, which is what
+                a request wants; a finished run has nobody waiting on it.
+
         Raises:
             LibraryNotFoundError: No such attached library.
             LibrarySwitchError: It is the active library, is still on its first
-                import, cannot be opened, or a switch or another move is
-                running.
+                import, cannot be opened, or a switch or another caller still
+                holds the lock after *wait_s*.
         """
-        if not self._lock.acquire(blocking=False):
+        if not self._lock.acquire(timeout=wait_s):
             raise LibrarySwitchError(_BUSY_MESSAGE)
         try:
             target = self._server.library_registry.by_uuid(library_uuid)
@@ -350,15 +359,18 @@ class LibrarySwitchService:
             if target.pending_import_at:
                 raise LibrarySwitchError(
                     f'"{target.name}" is still on its first import. Finish that '
-                    "before moving pictures into it."
+                    "before adding pictures to it."
                 )
             resolved = self._revalidate(target)
             try:
                 vault = self._server.build_vault(resolved, workers=False)
             except Exception as exc:
-                logger.exception("Could not open library %s to move into", target.name)
+                logger.exception(
+                    "Could not open library %s to add pictures to it", target.name
+                )
                 raise LibrarySwitchError(
-                    f'Could not open "{target.name}": {exc}. Nothing was moved.'
+                    f'Could not open "{target.name}": {exc}. No pictures were '
+                    "added to it."
                 ) from exc
             try:
                 yield target, vault

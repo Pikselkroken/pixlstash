@@ -10,10 +10,12 @@ not apply), and until it succeeds nothing has been given up.
 """
 
 import contextlib
+import io
 import json
 import os
 import sqlite3
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 import threading
 import time
@@ -24,6 +26,7 @@ from sqlmodel import delete, select
 
 from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
+from pixlstash.event_types import EventType
 from pixlstash.hub import training_runs
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
 from pixlstash.utils.snapshot_compression import (
@@ -36,6 +39,7 @@ from pixlstash.hub.registry import (
     read_vault_uuid,
 )
 from pixlstash.server import Server
+from pixlstash.services import comfyui_service, run_log, skin_detail_service
 from pixlstash.services.library_switch_service import (
     LibrarySwitchError,
     SwitchState,
@@ -786,64 +790,9 @@ class TestFailingToSwitch:
             if coordinator.state is SwitchState.SWITCHING:
                 coordinator.restore_ready()
 
-    def test_stale_comfyui_output_is_discarded_after_switch(
-        self, server, tmp_path, monkeypatch
-    ):
-        from pixlstash.services import comfyui_service
-
-        library = server.library_registry.create(
-            str(tmp_path / "comfy-stale"), "Comfy stale"
-        )
-        original = server.library_registry.active_library()
-        origin = server.library_coordinator.acquire_read()
-        assert origin is not None
-        server.library_coordinator.release_read(origin)
-        imported = []
-        failed = []
-        monkeypatch.setattr(
-            comfyui_service,
-            "_wait_for_comfyui_outputs",
-            lambda *_args, **_kwargs: [{"filename": "result.png"}],
-        )
-        monkeypatch.setattr(
-            comfyui_service,
-            "_download_comfyui_image",
-            lambda *_args, **_kwargs: (b"generated", ".png"),
-        )
-        monkeypatch.setattr(
-            comfyui_service,
-            "_import_comfyui_outputs",
-            lambda *_args, **_kwargs: imported.append(True) or ([1], []),
-        )
-        monkeypatch.setattr(
-            comfyui_service,
-            "_emit_comfyui_failure_progress",
-            lambda *_args, **_kwargs: failed.append(True),
-        )
-        try:
-            server.library_switch.switch_to(library.uuid)
-            comfyui_service._process_comfyui_outputs(
-                server,
-                "http://comfy.invalid",
-                "old-prompt",
-                None,
-                None,
-                None,
-                origin_generation=origin.generation,
-                origin_library_uuid=origin.library_uuid,
-            )
-
-            assert imported == []
-            assert failed == []
-            assert _picture_count(server) == 0
-        finally:
-            server.library_switch.switch_to(original.uuid)
-
     def test_stale_comfyui_failure_does_not_notify_new_library(
         self, server, tmp_path, monkeypatch
     ):
-        from pixlstash.services import comfyui_service
-
         library = server.library_registry.create(
             str(tmp_path / "comfy-stale-failure"), "Comfy stale failure"
         )
@@ -1847,3 +1796,425 @@ class TestDowngradingToTheLastRelease:
             backup_revision, backup_columns = revision_and_user_columns(backup)
             assert backup_revision == [(head,)]
             assert "show_set_tabs" in backup_columns
+
+
+def _drawn(colour) -> bytes:
+    """The bytes of a small PNG; another *colour* is another picture."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (48, 48), colour).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _pictures_beside(server, library) -> dict[int, bool]:
+    """Each picture of a library that is not the open one, and whether its file
+    is there."""
+
+    def read(session):
+        return {pic.id: pic.file_path for pic in session.exec(select(Picture)).all()}
+
+    with server.library_switch.open_other_library(library.uuid) as (_library, vault):
+        return {
+            pid: os.path.isfile(os.path.join(vault.image_root, path))
+            for pid, path in vault.db.run_immediate_read_task(read).items()
+        }
+
+
+class TestAFinishedRunAfterASwitch:
+    """A ComfyUI run belongs to the library it was started in, which may no
+    longer be the open one when its pictures are ready."""
+
+    @pytest.fixture
+    def libraries(self, server, tmp_path):
+        """``(origin, other)``: *origin* is open, and is open again afterwards
+        whatever the test switched to."""
+        start = server.library_registry.active_library()
+        origin, other = (
+            server.library_registry.create(
+                str(tmp_path / name), f"{name} {tmp_path.name}"
+            )
+            for name in ("origin", "other")
+        )
+        server.library_switch.switch_to(origin.uuid)
+        try:
+            yield origin, other
+        finally:
+            if server.library_registry.active_library().uuid != start.uuid:
+                server.library_switch.switch_to(start.uuid)
+
+    @pytest.fixture
+    def comfyui_made(self, monkeypatch):
+        """Say what every run has made: one picture of a colour, or none, and
+        the ids a PixlStash saver node reported."""
+
+        def made(colour, saver_ids=None):
+            files = [{"filename": "result.png"}] if colour else []
+            monkeypatch.setattr(
+                comfyui_service,
+                "_wait_for_comfyui_outputs",
+                lambda *_args, **_kwargs: (files, saver_ids),
+            )
+            monkeypatch.setattr(
+                comfyui_service,
+                "_download_comfyui_image",
+                lambda *_args, **_kwargs: (_drawn(colour), ".png"),
+            )
+
+        return made
+
+    @pytest.fixture
+    def finish_run(self, server, comfyui_made):
+        """End a run that was started in the library that is open now.
+
+        The returned function takes what happens before its pictures are ready,
+        and returns the kept outcome.
+        """
+
+        def finish(
+            prompt_id, meanwhile=None, *, colour="teal", saver_ids=None, **kwargs
+        ):
+            origin = server.library_coordinator.acquire_read()
+            server.library_coordinator.release_read(origin)
+            comfyui_made(colour, saver_ids)
+            if meanwhile is not None:
+                meanwhile()
+            comfyui_service._process_comfyui_outputs(
+                server,
+                "http://comfy.invalid",
+                prompt_id,
+                None,
+                None,
+                kwargs.pop("source_picture_id", None),
+                origin_generation=origin.generation,
+                origin_library_uuid=origin.library_uuid,
+                **kwargs,
+            )
+            return comfyui_service.run_outcome(prompt_id)
+
+        return finish
+
+    def test_its_pictures_go_into_its_own_library_not_the_open_one(
+        self, server, libraries, finish_run, monkeypatch
+    ):
+        origin, other = libraries
+        told = []
+
+        def switch_away():
+            server.library_switch.switch_to(other.uuid)
+            monkeypatch.setattr(
+                server, "handle_vault_event", lambda *event: told.append(event)
+            )
+
+        outcome = finish_run("beside", switch_away)
+        assert outcome["status"] == "completed", outcome
+        assert outcome["message"] is None
+        assert _picture_count(server) == 0
+        assert [event for event in told if "picture_ids" in str(event)] == []
+        assert _pictures_beside(server, origin) == {
+            pid: True for pid in outcome["picture_ids"]
+        }
+        assert len(outcome["picture_ids"]) == 1
+        # The library is not left open: it can be switched to again.
+        server.library_switch.switch_to(origin.uuid)
+        assert _picture_count(server) == 1
+
+    def test_switching_away_and_back_does_not_lose_them(
+        self, server, libraries, finish_run
+    ):
+        origin, other = libraries
+
+        def there_and_back():
+            server.library_switch.switch_to(other.uuid)
+            server.library_switch.switch_to(origin.uuid)
+
+        outcome = finish_run("there-and-back", there_and_back)
+        assert outcome["status"] == "completed", outcome
+        assert _picture_count(server) == len(outcome["picture_ids"]) == 1
+
+    def test_a_switch_back_while_it_waits_for_its_library(
+        self, server, libraries, finish_run, monkeypatch
+    ):
+        origin, other = libraries
+        open_other = server.library_switch.open_other_library
+
+        def back_first(*args, **kwargs):
+            server.library_switch.switch_to(origin.uuid)
+            return open_other(*args, **kwargs)
+
+        monkeypatch.setattr(server.library_switch, "open_other_library", back_first)
+        outcome = finish_run(
+            "back-meanwhile", lambda: server.library_switch.switch_to(other.uuid)
+        )
+        assert outcome["status"] == "completed", outcome
+        assert _picture_count(server) == len(outcome["picture_ids"]) == 1
+
+    def test_it_waits_for_a_switch_or_a_move_that_is_going(
+        self, server, libraries, finish_run, monkeypatch
+    ):
+        origin, other = libraries
+        lock = server.library_switch._lock
+        waiting = threading.Event()
+        open_other = server.library_switch.open_other_library
+
+        def seen(*args, **kwargs):
+            waiting.set()
+            return open_other(*args, **kwargs)
+
+        monkeypatch.setattr(server.library_switch, "open_other_library", seen)
+
+        def switch_away_then_hold():
+            server.library_switch.switch_to(other.uuid)
+            lock.acquire()
+
+            def let_go():
+                waiting.wait(30)
+                time.sleep(0.2)
+                lock.release()
+
+            threading.Thread(target=let_go, daemon=True).start()
+
+        outcome = finish_run("waits", switch_away_then_hold)
+        assert outcome["status"] == "completed", outcome
+        assert list(_pictures_beside(server, origin)) == outcome["picture_ids"]
+
+    def test_one_that_waited_too_long_ends_as_failed(
+        self, server, libraries, finish_run, monkeypatch
+    ):
+        _origin, other = libraries
+        monkeypatch.setattr(comfyui_service, "ORIGIN_LIBRARY_WAIT_S", 0.05)
+        lock = server.library_switch._lock
+
+        def switch_away_then_hold():
+            server.library_switch.switch_to(other.uuid)
+            lock.acquire()
+
+        try:
+            outcome = finish_run("waited-too-long", switch_away_then_hold)
+        finally:
+            lock.release()
+        assert outcome["status"] == "failed"
+        assert "could not be opened" in outcome["message"]
+        assert _picture_count(server) == 0
+
+    @pytest.mark.parametrize("gone", ["detached", "drive"])
+    def test_a_library_that_cannot_be_opened_fails_the_run(
+        self, server, libraries, finish_run, tmp_path, caplog, gone
+    ):
+        origin, other = libraries
+
+        def switch_away_and_lose_it():
+            server.library_switch.switch_to(other.uuid)
+            if gone == "detached":
+                server.library_registry.detach(origin.id)
+            else:
+                os.rename(tmp_path / "origin", tmp_path / "unplugged")
+
+        outcome = finish_run(f"gone-{gone}", switch_away_and_lose_it)
+        assert outcome["status"] == "failed"
+        assert "could not be opened" in outcome["message"]
+        # The folder is for the log: a remote owner can read the outcome.
+        assert str(tmp_path) not in outcome["message"]
+        why = "No attached library" if gone == "detached" else str(tmp_path)
+        assert why in caplog.text
+        assert _picture_count(server) == 0
+        assert not server.library_switch._lock.locked()
+
+    @pytest.mark.parametrize("back", [False, True], ids=["away", "away-and-back"])
+    def test_picture_ids_a_saver_node_reports_are_not_used_after_a_switch(
+        self, server, libraries, finish_run, back
+    ):
+        """The node uploaded into whichever library was open, so its ids may be
+        another library's pictures."""
+        origin, other = libraries
+        [mine] = finish_run("saver-first")["picture_ids"]
+
+        def switch():
+            server.library_switch.switch_to(other.uuid)
+            if back:
+                server.library_switch.switch_to(origin.uuid)
+
+        only_saver = finish_run("saver-only", switch, colour=None, saver_ids=[mine])
+        assert only_saver["status"] == "failed"
+        assert "PixlStash save node" in only_saver["message"]
+        assert not only_saver["picture_ids"]
+
+        server.library_switch.switch_to(origin.uuid)
+        both = finish_run("saver-both", switch, colour="navy", saver_ids=[mine])
+        assert both["status"] == "completed", both
+        assert len(both["picture_ids"]) == 1 and mine not in both["picture_ids"]
+
+    def test_without_a_switch_a_saver_nodes_ids_are_used(self, finish_run, libraries):
+        [mine] = finish_run("saver-stay-first")["picture_ids"]
+        outcome = finish_run("saver-stay", colour=None, saver_ids=[mine])
+        assert outcome["status"] == "completed"
+        assert outcome["picture_ids"] == [mine]
+
+    @pytest.mark.parametrize("away", [False, True], ids=["stayed", "away"])
+    def test_the_skin_detail_is_only_drawn_in_the_open_library(
+        self, server, libraries, finish_run, monkeypatch, away
+    ):
+        _origin, other = libraries
+        [source] = finish_run("skin-source")["picture_ids"]
+        drawn = []
+        monkeypatch.setattr(
+            skin_detail_service,
+            "then_on_outputs",
+            lambda _server, _pinned, source_id, *_rest: drawn.append(source_id),
+        )
+        outcome = finish_run(
+            f"skin-{away}",
+            (lambda: server.library_switch.switch_to(other.uuid)) if away else None,
+            colour="maroon",
+            source_picture_id=source,
+            skin_detail={"strength": 1},
+        )
+        assert outcome["status"] == "completed", outcome
+        assert drawn == ([] if away else [source])
+        assert ("skin detail was not applied" in (outcome["message"] or "")) is away
+
+    @pytest.fixture
+    def follow_after_restart(self, server, comfyui_made, monkeypatch):
+        """Start PixlStash anew with a run that ComfyUI finished meanwhile.
+
+        The returned function takes the run's id and what was noted of it, and
+        returns the kept outcome.
+        """
+        # Another test's server, closed since, may be the one told of endings.
+        monkeypatch.setattr(
+            comfyui_service,
+            "_ending_listener",
+            lambda outcome: run_log.ended(server.hub, outcome),
+        )
+
+        def restart(run_id, *, colour="teal", saver_ids=None, library=None, **noted):
+            library = library or server.library_registry.active_library()
+            comfyui_made(colour, saver_ids)
+            run_log.queued(server.hub, run_id, run_id, None, "Run", library.uuid)
+            run_log.followed(
+                server.hub,
+                run_id,
+                {
+                    "base_url": "http://comfy.invalid",
+                    "prompt_id": f"prompt-of-{run_id}",
+                    "output_node_ids": None,
+                    "stack_id": None,
+                    "source_picture_id": None,
+                    "origin_library_uuid": library.uuid,
+                    "accepted": datetime.now(timezone.utc).isoformat(),
+                    **noted,
+                },
+            )
+            monkeypatch.setattr(
+                run_log, "_STARTED", datetime.now(timezone.utc).isoformat()
+            )
+            run_log.follow_again(server)
+            # The run has let go of its library only once its thread has ended.
+            for thread in threading.enumerate():
+                if thread.name == f"follow-{run_id}":
+                    thread.join(60)
+                    assert not thread.is_alive(), "the run never ended"
+            return comfyui_service.run_outcome(run_id)
+
+        return restart
+
+    @pytest.mark.parametrize("away", [False, True], ids=["open", "beside"])
+    def test_a_run_that_outlived_a_restart_goes_into_its_library(
+        self, server, libraries, follow_after_restart, away
+    ):
+        origin, other = libraries
+        if away:
+            server.library_switch.switch_to(other.uuid)
+        outcome = follow_after_restart(f"restart-{away}", library=origin)
+        assert outcome["status"] == "completed", outcome
+        assert len(outcome["picture_ids"]) == 1
+        if away:
+            assert _picture_count(server) == 0
+            server.library_switch.switch_to(origin.uuid)
+        assert _picture_count(server) == 1
+
+    def test_a_run_that_cannot_be_followed_says_so_and_holds_up_no_other(
+        self, server, libraries, follow_after_restart
+    ):
+        """One that a newer PixlStash noted, for example."""
+        origin, _other = libraries
+        run_log.queued(server.hub, "unknown", "unknown", None, "Run", origin.uuid)
+        run_log.followed(server.hub, "unknown", {"from_a_newer_version": 1})
+        assert follow_after_restart("after-unknown")["status"] == "completed"
+        outcome = comfyui_service.run_outcome("unknown")
+        assert outcome["status"] == "failed"
+        assert outcome["message"] == run_log.LOST_MESSAGE
+
+    @pytest.mark.parametrize("before", [False, True], ids=["by-the-run", "earlier"])
+    def test_a_picture_added_before_the_restart_counts_as_the_runs_own(
+        self, server, libraries, finish_run, follow_after_restart, before
+    ):
+        """PixlStash may have stopped between adding a picture and filing it."""
+        accepted = datetime.now(timezone.utc)
+        [added] = finish_run("added", colour="olive")["picture_ids"]
+        if before:
+            accepted = datetime.now(timezone.utc)
+        outcome = follow_after_restart(
+            f"added-{before}",
+            colour="olive",
+            accepted=accepted.isoformat(),
+            run_workflow_id="made-by",
+        )
+        assert outcome["status"] == "completed", outcome
+        assert ("already has" in (outcome["message"] or "")) is before
+        assert outcome["picture_ids"] == ([] if before else [added])
+        picture = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, added)
+        )
+        assert picture.run_workflow_id == (None if before else "made-by")
+
+    def test_a_picture_added_before_the_restart_is_held_for_a_run_that_holds(
+        self, server, libraries, finish_run, follow_after_restart, monkeypatch
+    ):
+        accepted = datetime.now(timezone.utc).isoformat()
+        [added] = finish_run("to-hold", colour="purple")["picture_ids"]
+        announced = []
+        monkeypatch.setattr(
+            server.vault,
+            "notify",
+            lambda event, *_data: announced.append(event),
+        )
+        outcome = follow_after_restart(
+            "holds", colour="purple", accepted=accepted, hold=True
+        )
+        assert outcome["picture_ids"] == [added]
+        picture = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, added)
+        )
+        assert picture.deleted
+        assert EventType.PICTURE_IMPORTED not in announced
+
+    def test_a_picture_another_run_made_is_not_the_followed_runs(
+        self, server, libraries, finish_run, follow_after_restart
+    ):
+        """Two equal runs with one seed: the first had ended, so it is filed."""
+        origin, _other = libraries
+        accepted = datetime.now(timezone.utc).isoformat()
+        [first] = finish_run("equal-first", colour="orange")["picture_ids"]
+        run_log.queued(server.hub, "equal", "equal", None, "Run", origin.uuid)
+        run_log.ended(
+            server.hub,
+            {"run_id": "equal", "status": "completed", "picture_ids": [first]},
+        )
+        outcome = follow_after_restart(
+            "equal-second", colour="orange", accepted=accepted, hold=True
+        )
+        assert outcome["status"] == "completed", outcome
+        assert outcome["picture_ids"] == []
+        picture = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, first)
+        )
+        assert not picture.deleted
+
+    def test_ids_a_saver_node_reported_are_not_used_after_a_restart(
+        self, libraries, finish_run, follow_after_restart
+    ):
+        """Which library was open when the node uploaded is not known."""
+        [mine] = finish_run("saver-before-restart")["picture_ids"]
+        outcome = follow_after_restart("saver", colour=None, saver_ids=[mine])
+        assert outcome["status"] == "failed"
+        assert "PixlStash save node" in outcome["message"]
+        assert not outcome["picture_ids"]

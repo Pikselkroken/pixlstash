@@ -27,13 +27,16 @@ refused credential is live.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.util
+import inspect
 import ipaddress
 import json
 from pathlib import Path
 import logging
 import os
+import queue
 import re
 import shutil
 import socket
@@ -27541,6 +27544,95 @@ def test_a_finished_run_is_listed_and_carries_the_offer_to_save_it(saving):
     listed = {b["id"] for b in run_log.finished(hub, library, lambda _ids: set())}
     assert "run-hour" in listed
     assert "run-3h" not in listed
+
+
+def test_a_restart_goes_on_following_the_runs_comfyui_has(saving):
+    """What the run endpoint notes of a run is what a restarted PixlStash
+    follows it with: ComfyUI and Comfy Cloud went on drawing meanwhile.
+
+    Wrong if a run is followed twice, if one that ended is followed again, or
+    if one ComfyUI never had is taken for one it has.
+    """
+    hub = saving.server.hub
+    follow = comfyui_service._process_comfyui_outputs
+    calls = queue.Queue()
+
+    @functools.wraps(follow)
+    def poller(*args, **kwargs):
+        calls.put(inspect.signature(follow).bind(*args, **kwargs).arguments)
+
+    saving.monkeypatch.setattr(comfyui_service, "_process_comfyui_outputs", poller)
+
+    def restart():
+        """A start of PixlStash: nothing of a run is left but its row."""
+        with comfyui_service._run_outcomes_lock:
+            for kept in ("_live_runs", "_run_outcomes", "_run_ids"):
+                getattr(comfyui_service, kept).clear()
+        saving.monkeypatch.setattr(
+            run_log, "_STARTED", datetime.now(timezone.utc).isoformat()
+        )
+        run_log.follow_again(saving.server)
+
+    # The module's other tests leave runs of their own.
+    with hub.transaction() as conn:
+        conn.execute("DELETE FROM workflow_run_log")
+    r = saving.owner.post(
+        f"{API}/workflows/run",
+        json={"workflow_id": saving.manual, "count": 2, **SKIP_FIVE},
+    )
+    assert r.status_code == 200, r.text
+    going, done = r.json()["prompts"]
+    comfyui_service.record_run_outcome(done["prompt_id"], "completed")
+    library = saving.server.vault.library_uuid
+    run_log.queued(hub, "run-held", "run-held", saving.manual, "Held", library)
+    accepted = datetime.now(timezone.utc)
+
+    restart()
+    call = calls.get(timeout=10)
+    assert call["server"] is saving.server
+    assert call["prompt_id"] == going["prompt_id"]
+    assert call["base_url"] == saving.submitted[0]["url"]
+    assert call["workflow_id"] == saving.manual
+    assert call["origin_library_uuid"] == library
+    # The library is open for another time, and the run was accepted before.
+    generation = saving.server.library_coordinator.acquire_read()
+    saving.server.library_coordinator.release_read(generation)
+    assert call["origin_generation"] != generation.generation
+    assert datetime.fromisoformat(call["accepted"]) < accepted
+    # Known by both its ids and in flight for the Tasks tab, as before.
+    for known_as in (going["run_id"], going["prompt_id"]):
+        r = saving.owner.get(f"{API}/workflows/runs/{known_as}")
+        assert (r.status_code, r.json()["status"]) == (200, "running"), r.text
+    [live] = comfyui_service.live_runs(library)
+    assert live["workflow_id"] == saving.manual
+    assert live["label"] == call["label"]
+    # ComfyUI never had the held one, so there is nothing to follow.
+    assert comfyui_service.run_outcome("run-held") is None
+
+    # Taken up once, and once more by the next restart if it is still going.
+    run_log.follow_again(saving.server)
+    assert calls.empty()
+    noted = {k: call[k] for k in call if k not in ("server", "origin_generation")}
+    run_log.followed(hub, going["run_id"], {**noted, "face_nodes": ["4", "5"]})
+    restart()
+    assert calls.get(timeout=10)["prompt_id"] == going["prompt_id"]
+    assert calls.empty()
+    [live] = comfyui_service._live_runs.values()
+    assert live["faces"] == 2
+
+    # Its ending settles its row, and what followed it is forgotten.
+    comfyui_service.record_run_outcome(
+        going["prompt_id"], "completed", picture_ids=[saving.picture_id]
+    )
+    restart()
+    assert calls.empty()
+    assert not hub.fetchall("SELECT 1 FROM workflow_run_log WHERE follow IS NOT NULL")
+    listed = {
+        b["id"]: b
+        for b in saving.owner.get(f"{API}/workers/progress").json()["finished"]
+    }
+    assert listed[going["run_id"]]["picture_ids"] == [saving.picture_id]
+    assert listed["run-held"]["message"] == run_log.LOST_MESSAGE
 
 
 @pytest.fixture

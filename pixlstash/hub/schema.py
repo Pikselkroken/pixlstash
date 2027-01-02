@@ -1920,7 +1920,10 @@ CREATE TABLE IF NOT EXISTS user_reduced_motion (
 # (``comfyui_service.record_run_outcome``), so what a run made outlives a
 # restart; the outcomes themselves are in memory only. ``status`` is
 # ``queued``, ``completed`` or ``failed``; ``picture_ids`` a JSON list, ids in
-# ``library_uuid``'s vault. The newest 10 batches of the last 24 hours are
+# ``library_uuid``'s vault. ``follow`` is what a restarted PixlStash needs to go
+# on following the run: a JSON object, from the moment ComfyUI has the run
+# until it ends. ``queued_at`` is when the run was queued, or last taken up
+# again after a restart. The newest 10 batches of the last 2 hours are
 # kept, and a batch a workflow's run set names (``workflow_change.changes``'
 # ``run_id``) until that set goes (``services/run_log.py``).
 _V2_WORKFLOW_RUN_LOG = """
@@ -1934,7 +1937,8 @@ CREATE TABLE IF NOT EXISTS workflow_run_log (
     message       TEXT,
     picture_ids   TEXT NOT NULL DEFAULT '[]',
     queued_at     TEXT NOT NULL,
-    ended_at      TEXT
+    ended_at      TEXT,
+    follow        TEXT
 )
 """
 
@@ -2471,6 +2475,14 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     # need is judged against the card's total, as before.
     if "room_mb" not in peak_columns:
         conn.execute("ALTER TABLE workflow_vram_peak ADD COLUMN room_mb INTEGER")
+
+    # What a restart needs to go on following a run, the same way. A run an
+    # older build queued has none, and is lost with the restart as before.
+    run_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(workflow_run_log)").fetchall()
+    }
+    if "follow" not in run_columns:
+        conn.execute("ALTER TABLE workflow_run_log ADD COLUMN follow TEXT")
 
     # The icon column (shelf plan, the sixth verb) lands the same way the rest
     # of v2 does: amended in place rather than as a v3, because a build shipped

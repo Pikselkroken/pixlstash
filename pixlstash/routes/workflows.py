@@ -48,7 +48,7 @@ import time
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field as dataclass_field
-from datetime import datetime
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from typing import Annotated, Any, Literal, get_args
 
@@ -9850,9 +9850,10 @@ def create_router(server) -> APIRouter:
             "GPU has room), running, completed (with the pictures it added) "
             "or failed, with the message the app shows - the node that failed "
             "and why. stopped marks a failed run that was interrupted or "
-            "taken off ComfyUI's queue. Kept in memory for the most recent "
-            "runs only, so a restart, or enough later runs, answers 404; so "
-            "does a run started in another library."
+            "taken off ComfyUI's queue. A run ComfyUI had when PixlStash "
+            "restarted is followed again. The rest is kept in memory for the "
+            "most recent runs only, so a restart, or enough later runs, "
+            "answers 404; so does a run started in another library."
         ),
         response_model=RunOutcome,
     )
@@ -10396,6 +10397,19 @@ def create_router(server) -> APIRouter:
                 workflow_id,
             )
 
+    def _log_followed(run_id, follow: dict) -> None:
+        """Note what a restarted PixlStash needs to go on following a run that
+        ComfyUI now has. Never fails the run: without it, only a restart loses
+        what the run makes, which is logged."""
+        try:
+            run_log.followed(_hub(), run_id, follow)
+        except Exception:
+            logger.exception(
+                "[workflows] Run %s could not be noted as followed, so a restart "
+                "before it ends would lose what it makes.",
+                run_id,
+            )
+
     def _vram_lease(
         comfyui_url: str,
         graph: dict,
@@ -10482,6 +10496,21 @@ def create_router(server) -> APIRouter:
                 run_id=run_id,
             )
             return None
+        # Arguments of `_process_comfyui_outputs` by name: `follow_again` calls
+        # it with them after a restart, so the names are stored ones.
+        _log_followed(
+            run_id,
+            {
+                **{k: v for k, v in poll_kwargs.items() if k != "origin_generation"},
+                "base_url": comfyui_url,
+                "prompt_id": str(prompt_id),
+                "output_node_ids": output_node_ids,
+                "stack_id": stack_id,
+                "source_picture_id": source_id,
+                "rejected": rejected,
+                "accepted": datetime.now(timezone.utc).isoformat(),
+            },
+        )
         # Before the thread, so a read straight after this answer never finds
         # the run unknown.
         follow_run(
