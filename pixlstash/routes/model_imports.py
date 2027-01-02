@@ -63,6 +63,7 @@ from pixlstash.utils.training_run_folder import (
     read_output_root,
     read_run,
 )
+from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.known_base_models import training_base_tile
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.system_utils import TRASH_NAME
@@ -647,11 +648,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="No such sample.")
         if not os.path.isfile(sample_path):
             raise HTTPException(status_code=404, detail="No such sample.")
-        return FileResponse(
-            sample_path,
-            media_type=media_type,
-            headers={"X-Content-Type-Options": "nosniff"},
-        )
+        return conditional_file_response(request, sample_path, media_type)
 
     def _samples_location(model_id: int) -> Optional[dict]:
         """The first present copy of a model whose samples directory is there.
@@ -787,11 +784,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="No such sample.")
         if not os.path.isfile(sample_path):
             raise HTTPException(status_code=404, detail="No such sample.")
-        return FileResponse(
-            sample_path,
-            media_type=media_type,
-            headers={"X-Content-Type-Options": "nosniff"},
-        )
+        return conditional_file_response(request, sample_path, media_type)
 
     @router.post(
         "/model-imports",

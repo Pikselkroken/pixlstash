@@ -5845,6 +5845,8 @@ def test_a_sample_inside_the_registered_root_is_served(shelf_env, import_folders
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/png"
     assert r.headers["x-content-type-options"] == "nosniff"
+    # Never kept by a proxy or CDN in front, which goes by the `.png` otherwise.
+    assert r.headers["cache-control"] == "private, no-cache"
     assert r.content.startswith(b"\x89PNG")
 
 
@@ -6105,6 +6107,7 @@ def test_an_import_leaves_the_samples_and_an_earlier_copy_is_still_served(
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/jpeg"
     assert served.headers["x-content-type-options"] == "nosniff"
+    assert served.headers["cache-control"] == "private, no-cache"
     assert served.content == b"\xff\xd8\xff500-1"
 
 
