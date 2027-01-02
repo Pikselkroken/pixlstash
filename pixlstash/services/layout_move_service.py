@@ -243,6 +243,14 @@ def picture_facets(session: Session, picture_ids: Iterable[int]) -> dict:
     ids = sorted({int(pid) for pid in picture_ids})
     if not ids:
         return {}
+    if len(ids) > SQLITE_ID_CHUNK:
+        # A preview asks for the whole library. Every query below orders the
+        # rows of one picture, and one picture's rows are never split.
+        return {
+            pid: facets
+            for chunk in chunked(ids)
+            for pid, facets in picture_facets(session, chunk).items()
+        }
     facets: dict = {
         pid: {Facet.PROJECT: [], Facet.SET: [], Facet.PERSON: [], Facet.TAG: []}
         for pid in ids
@@ -2094,16 +2102,16 @@ def claim_own_moves(session: Session, pairs: Iterable[tuple]) -> set:
     wanted = [(str(old), str(new)) for old, new in pairs]
     if not wanted:
         return set()
-    olds = {old for old, _ in wanted}
-    rows = session.exec(
-        select(PictureMove)
-        .where(PictureMove.old_path.in_(olds))
-        .where(PictureMove.consumed.is_(False))
-        .order_by(PictureMove.id)
-    ).all()
+    olds = sorted({old for old, _ in wanted})
     by_pair: dict = {}
-    for row in rows:
-        by_pair.setdefault((row.old_path, row.new_path), []).append(row)
+    for chunk in chunked(olds):
+        for row in session.exec(
+            select(PictureMove)
+            .where(PictureMove.old_path.in_(chunk))
+            .where(PictureMove.consumed.is_(False))
+            .order_by(PictureMove.id)
+        ).all():
+            by_pair.setdefault((row.old_path, row.new_path), []).append(row)
 
     claimed = set()
     for pair in wanted:

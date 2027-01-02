@@ -154,7 +154,9 @@ def list_suggestions(
         if source:
             q = q.where(TagSuggestion.source == source)
         if picture_ids is not None:
-            q = q.where(TagSuggestion.picture_id.in_(picture_ids))
+            q = q.where(
+                TagSuggestion.picture_id.in_(scope_id_subquery(session, picture_ids))
+            )
         q = (
             q.order_by(
                 TagSuggestion.score.desc(),
@@ -581,7 +583,10 @@ def _confidence_map(session: Session, pids: list[int], tag: str) -> dict[int, fl
             TagPrediction.picture_id,
             TagPrediction.confidence,
             TagPrediction.predicted_at,
-        ).where(TagPrediction.picture_id.in_(pids), TagPrediction.tag == tag)
+        ).where(
+            TagPrediction.picture_id.in_(scope_id_subquery(session, pids)),
+            TagPrediction.tag == tag,
+        )
     ).all():
         prev = best.get(pid)
         if prev is None or (at is not None and (prev[1] is None or at > prev[1])):
@@ -750,7 +755,9 @@ def bulk_accept(
         if direction:
             q = q.where(TagSuggestion.direction == direction)
         if picture_ids is not None:
-            q = q.where(TagSuggestion.picture_id.in_(picture_ids))
+            q = q.where(
+                TagSuggestion.picture_id.in_(scope_id_subquery(session, picture_ids))
+            )
         if review_id is not None:
             q = q.where(TagSuggestion.review_id == review_id)
         rows = list(session.exec(q).all())

@@ -8,12 +8,14 @@ path. The second half puts files on a disk and a session over them - still no
 
 import json
 import os
+import sqlite3
 import time
 import unicodedata
 from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import func, insert
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.db_models import (
@@ -724,6 +726,17 @@ def library(tmp_path):
         engine_.dispose()
 
 
+def _cap_sqlite_variables(session, limit=999):
+    """Let this session's connection bind at most *limit* values in a statement.
+
+    The SQLite in the desktop app stops at 32766 and Debian's at 250000, so a
+    test sets a low cap instead of filling a library that large.
+    """
+    session.connection().connection.driver_connection.setlimit(
+        sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit
+    )
+
+
 def _swap_project(library):
     """Take the picture out of the project its folder is named after."""
     session = library["session"]
@@ -875,6 +888,20 @@ def test_the_scan_claims_our_own_move_and_not_the_owners(library):
     # Consumed once and only once: a second, genuine move between the same two
     # folders is the owner's and must not be waved through as ours.
     assert engine.claim_own_moves(session, [ours]) == set()
+
+
+def test_the_scan_claims_our_own_moves_past_the_sqlite_variable_limit(library):
+    """A migration can move more files than SQLite binds values in one statement."""
+    session = library["session"]
+    ours = [(f"a/{i}.png", f"b/{i}.png") for i in range(1000)]
+    session.add_all(PictureMove(old_path=old, new_path=new) for old, new in ours)
+    session.commit()
+    _cap_sqlite_variables(session)
+
+    theirs = ("a/0.png", "Holiday/0.png")
+    assert engine.claim_own_moves(session, [*ours, theirs]) == set(ours)
+    session.commit()
+    assert engine.claim_own_moves(session, ours) == set()
 
 
 def test_undo_puts_the_file_back(library):
@@ -1705,15 +1732,9 @@ def test_a_flush_changing_more_pictures_than_sqlite_binds_stamps_them_all(stampe
     bundled with the desktop app is built with; Debian's SQLite raises it, so
     the test sets it.
     """
-    import sqlite3
-
-    from sqlalchemy import func, insert
-
     session = stamped["session"]
     cap = 32766
-    session.connection().connection.driver_connection.setlimit(
-        sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, cap
-    )
+    _cap_sqlite_variables(session, cap)
     session.connection().execute(
         insert(Picture.__table__),
         [
@@ -2910,6 +2931,63 @@ def test_the_device_probe_reads_a_folder_that_does_not_exist_yet(library):
     assert migration._nearest_existing(
         os.path.join(root, "not", "yet", "created")
     ) == os.path.abspath(root)
+
+
+def test_the_preview_reads_a_library_past_the_sqlite_variable_limit(library):
+    """The preview asks for the whole library at once, and SQLite binds a
+    limited number of values in one statement."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    set_ = PictureSet(name="Best")
+    session.add(set_)
+    session.commit()
+    session.connection().execute(
+        insert(Picture.__table__),
+        [{"file_path": f"{i}.png"} for i in range(1000)],
+    )
+    session.commit()
+    ids = session.exec(
+        select(Picture.id).where(Picture.id != library["picture_id"])
+    ).all()
+    last = session.get(Picture, max(ids))
+    last.project_id = library["other_project_id"]
+    session.add(last)
+    session.add_all(
+        PictureProjectMember(picture_id=pid, project_id=library["project_id"])
+        for pid in ids
+    )
+    session.add_all(
+        [
+            PictureProjectMember(
+                picture_id=last.id, project_id=library["other_project_id"]
+            ),
+            PictureSetMember(picture_id=last.id, set_id=set_.id),
+            Face(picture_id=last.id, character_id=library["person_id"]),
+            Tag(picture_id=last.id, tag="sky"),
+            Tag(picture_id=last.id, tag="cloud"),
+        ]
+    )
+    session.commit()
+    last_id = last.id
+    _cap_sqlite_variables(session)
+
+    facets = engine.picture_facets(session, ids)
+    assert facets.keys() == set(ids)
+    assert facets[min(ids)] == {
+        Facet.PROJECT: ["2024 Shoots"],
+        Facet.SET: [],
+        Facet.PERSON: [],
+        Facet.TAG: [],
+    }
+    assert facets[last_id] == {
+        Facet.PROJECT: ["Client · Nordvik", "2024 Shoots"],
+        Facet.SET: ["Best"],
+        Facet.PERSON: ["Mira"],
+        Facet.TAG: ["cloud", "sky"],
+    }
+
+    preview = migration.preview_in_session(session, root)
+    assert sum(preview["skipped_counts"].values()) == 1000
 
 
 def test_the_preview_counts_the_move_without_making_it(library):

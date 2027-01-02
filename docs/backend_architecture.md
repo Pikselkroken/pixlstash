@@ -10436,9 +10436,9 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   one.
 - **The residue no ordering removes** is a power loss between the last rename
   and the commit: the file is at the new path and the row still names the old
-  one. In a reference folder the scan repairs it by `pixel_sha` every
-  300 s, well inside the purge sweep's hour; in the library's own root there is
-  no scan, which is why the batch is 200 files rather than the whole library.
+  one. The reference-folder scan, which also covers the library's own root,
+  repairs it by `pixel_sha` every 300 s, well inside the purge sweep's hour. The
+  batch of 200 files keeps the residue small.
 - **A symlinked source is refused.** `os.link` follows the link, so moving one
   would pull whatever it points at — anywhere on the machine — into the library
   under the link's name. That is a read escape wearing a write sink's clothes,

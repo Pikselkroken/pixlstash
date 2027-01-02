@@ -90,6 +90,7 @@ from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -721,11 +722,14 @@ class ReferenceFolderScanTask(BaseTask):
         if override_path_shas:
 
             def clear_ledger(session: Session, shas: list[str]) -> int:
-                result = session.exec(
-                    delete(DeletedFileLog).where(DeletedFileLog.path_sha.in_(shas))
-                )
+                cleared = 0
+                for chunk in chunked(shas):
+                    result = session.exec(
+                        delete(DeletedFileLog).where(DeletedFileLog.path_sha.in_(chunk))
+                    )
+                    cleared += int(result.rowcount or 0)
                 session.commit()
-                return int(result.rowcount or 0)
+                return cleared
 
             cleared = self._db.run_task(
                 clear_ledger, sorted(override_path_shas), priority=DBPriority.LOW
