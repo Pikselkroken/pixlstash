@@ -18,6 +18,7 @@ import pytest
 import zstandard
 
 from pixlstash import trusted_sqlite
+from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services import library_backup_service as backup_module
@@ -38,9 +39,11 @@ def make_vault(folder, *, pictures=3, reference_folders=()):
     conn.execute("CREATE TABLE picture (id INTEGER PRIMARY KEY, file_path TEXT)")
     for index in range(pictures):
         conn.execute("INSERT INTO picture (file_path) VALUES (?)", (f"{index}.png",))
-    conn.execute("CREATE TABLE referencefolder (id INTEGER PRIMARY KEY, folder TEXT)")
+    # The model's own table name, so the backup is checked against the real one.
+    table = ReferenceFolder.__tablename__
+    conn.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, folder TEXT)")
     for path in reference_folders:
-        conn.execute("INSERT INTO referencefolder (folder) VALUES (?)", (path,))
+        conn.execute(f"INSERT INTO {table} (folder) VALUES (?)", (path,))
     conn.commit()
     conn.close()
 
