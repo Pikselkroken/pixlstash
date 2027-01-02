@@ -19,6 +19,7 @@ from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.utils.service.turned_pictures import stored_orientations, turned_since
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -130,6 +131,7 @@ class OcrTask(BaseTask):
                     continue
             path_to_id[path] = pic.id
 
+        orientations = stored_orientations(self._db, path_to_id.values())
         lines_by_path: dict = {}
         if path_to_id and not self._stop_event.is_set():
             lines_by_path = self._engine.read_text(list(path_to_id)) or {}
@@ -172,15 +174,27 @@ class OcrTask(BaseTask):
         changed = self._db.run_task(
             OcrTask._persist_text,
             results,
+            orientations,
             priority=DBPriority.HIGH if self._interactive else DBPriority.LOW,
         )
         return {"changed_count": len(changed or []), "changed": changed or []}
 
     @staticmethod
-    def _persist_text(session: Session, results: dict[int, list]) -> list:
-        """Write ``ocr_text`` and ``ocr_words`` for each picture read."""
+    def _persist_text(
+        session: Session,
+        results: dict[int, list],
+        orientations: dict[int, int | None],
+    ) -> list:
+        """Write ``ocr_text`` and ``ocr_words`` for each picture read.
+
+        One turned since it was read is left out: the turn cleared its text, so
+        the finder offers it again.
+        """
         changed = []
+        turned = turned_since(session, orientations, "text")
         for picture_id, lines in results.items():
+            if picture_id in turned:
+                continue
             pic = session.get(Picture, picture_id)
             if pic is None:
                 continue

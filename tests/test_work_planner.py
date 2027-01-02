@@ -1237,7 +1237,7 @@ class _EmbedDb:
 
     image_root = ""
 
-    def run_task(self, fn, updates, **kwargs):
+    def run_task(self, fn, updates, orientations, **kwargs):
         return [update[0] for update in updates]
 
 

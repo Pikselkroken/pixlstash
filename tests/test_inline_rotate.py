@@ -37,13 +37,16 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from passlib.hash import bcrypt
 from PIL import Image, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import event
+from sqlalchemy.orm import selectinload
 from sqlmodel import delete, select
 
 from pixlstash.db_models import (
@@ -58,10 +61,21 @@ from pixlstash.db_models import (
     UserToken,
 )
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service
 from pixlstash.tasks import TaskType
+from pixlstash.tasks.detection_task import DetectionTask
+from pixlstash.tasks.drawn_face_task import DrawnFaceTask
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
+from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.ocr_task import OcrTask
+from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     read_orientation,
@@ -102,6 +116,9 @@ _REGENERATION_FINDERS = (
     # the picture turned instead of skipped (`assert [] == [2]`). The import
     # reads the orientation itself, so no upload here waits on this finder.
     TaskType.ORIENTATION,
+    # LikenessParametersTask fills an empty perceptual hash from the file, so a
+    # hash the rotate cleared comes back before the row is read.
+    TaskType.LIKENESS_PARAMETERS,
 )
 
 
@@ -111,7 +128,7 @@ def _disable_regeneration_finders(server):
     The planner keeps running: ``POST /pictures/import`` refuses a picture
     outright unless a ``TaskType.FACE_EXTRACTION`` finder is registered
     (``vault.worker_unavailable_reason``), and nearly every test here uploads.
-    Only the two finders above go, and neither is consulted by the import path.
+    Only the finders above go, and none is consulted by the import path.
 
     Thumbnail columns are still populated - the import writes them itself
     (``ImageUtils`` renders the bitmap from the uploaded bytes), so a picture
@@ -430,6 +447,306 @@ def test_rotate_requeues_the_embedding_and_perceptual_hash(client, server):
         "it set strands a stale embedding of the pre-rotate decode"
     )
     assert after["perceptual_hash"] is None
+
+
+# ---------------------------------------------------------------------------
+# 1b. A rotate that lands while a background task has the picture in memory
+# ---------------------------------------------------------------------------
+
+_OLD_BOX = [2, 2, 12, 10]
+_SEEN_BOX = [30, 6, 50, 26]
+
+
+def _held_picture(server):
+    """A 64x48 JPEG on disk with a row, that no background sweep picks up."""
+    _counter[0] += 1
+    name = f"turned{_counter[0]}.jpg"
+    path = ImageUtils.resolve_picture_path(server.vault.image_root, name)
+    Image.new("RGB", (64, 48), (90, 120, 40)).save(path, format="JPEG")
+
+    def _write(session):
+        picture = Picture(
+            file_path=name, format="jpg", width=64, height=48, orientation=1
+        )
+        session.add(picture)
+        session.flush()
+        server.vault.db.unprocessable_images.mark_unprocessable(picture.id, path)
+        session.commit()
+        return picture.id
+
+    return server.vault.db.run_task(_write)
+
+
+def _derived(server, picture_id):
+    """Everything the tasks below store for a picture."""
+
+    def _read(session):
+        picture = session.get(Picture, picture_id)
+        return {
+            "thumbnail": (picture.thumbnail_width, picture.thumbnail_height),
+            "text": picture.ocr_text,
+            "embedding": (picture.image_embedding, picture.perceptual_hash),
+            "checked": picture.drawn_faces_checked,
+            "faces": session.exec(
+                select(Face.face_index, Face.bbox_, Face.model_pack)
+                .where(Face.picture_id == picture_id)
+                .order_by(Face.face_index)
+            ).all(),
+            "detections": session.exec(
+                select(Detection.label, Detection.bbox_).where(
+                    Detection.picture_id == picture_id
+                )
+            ).all(),
+        }
+
+    return server.vault.db.run_task(_read)
+
+
+def _thumbnail_run(server, monkeypatch, picture_id, read):
+    render = ImageUtils.render_thumbnail
+    monkeypatch.setattr(
+        ImageUtils,
+        "render_thumbnail",
+        staticmethod(lambda img, **kwargs: (read(), render(img, **kwargs))[1]),
+    )
+    return ThumbnailGenerationTask(
+        server.vault.db,
+        _offered(server, MissingThumbnailFinder.fetch_missing, picture_id),
+        server.vault.library_picture_path,
+    )
+
+
+def _embedding_run(server, monkeypatch, picture_id, read):
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", True)
+    workflow = SimpleNamespace(
+        is_ready=lambda: True,
+        ensure_ready=lambda: None,
+        reduce_for_preprocess=lambda images: images,
+        preprocess_images=lambda images: images,
+        encode_images=lambda images, tensors=None: (
+            read(),
+            np.ones((len(images), 4), dtype=np.float32),
+        )[1],
+    )
+    offered = _offered(
+        server,
+        lambda session, limit: ImageEmbeddingTask.fetch_work(session, limit=limit),
+        picture_id,
+    )
+    task = ImageEmbeddingTask(
+        server.vault.db, workflow, [(row.id, row.file_path) for row in offered]
+    )
+    task.on_queued()
+    return task
+
+
+def _text_run(server, monkeypatch, picture_id, read):
+    server.vault.db.run_task(
+        lambda session: (
+            setattr(session.get(Picture, picture_id), "text_score", 0.9),
+            session.commit(),
+        )
+    )
+
+    class Reader:
+        def read_text(self, paths):
+            read()
+            word = {"text": "OPEN", "box": [0.1, 0.1, 0.5, 0.2]}
+            return {path: [[word]] for path in paths}
+
+    return OcrTask(
+        server.vault.db,
+        Reader(),
+        _offered(server, OcrTask.find_unread_pictures, picture_id),
+    )
+
+
+def _objects_run(server, monkeypatch, picture_id, read):
+    _seed_detection(server, picture_id, _OLD_BOX)
+
+    class Engine:
+        def detect_objects(self, paths, prompt=None):
+            read()
+            return {path: [("dog", _SEEN_BOX, 0.9)] for path in paths}
+
+    return DetectionTask(server.vault.db, Engine(), _loaded(server, picture_id))
+
+
+def _drawn_faces_run(server, monkeypatch, picture_id, read):
+    _seed_face(server, picture_id, _OLD_BOX)
+    monkeypatch.setattr(
+        AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
+    )
+    monkeypatch.setattr(
+        AnimeFaceDetector,
+        "detect",
+        staticmethod(lambda session, img: (read(), [[*_SEEN_BOX, 0.9]])[1]),
+    )
+    return DrawnFaceTask(
+        server.vault.db,
+        None,
+        _offered(server, MissingDrawnFaceFinder.fetch_missing, picture_id),
+    )
+
+
+def _stub_face_model(monkeypatch, task, read):
+    monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+    task._insightface_app = SimpleNamespace(det_model=None, models={})
+    found = SimpleNamespace(
+        bbox=np.array(_SEEN_BOX, dtype="float32"),
+        embedding=np.ones(512, dtype="float32"),
+    )
+    monkeypatch.setattr(
+        FaceExtractionTask,
+        "detect_faces_in_images",
+        staticmethod(
+            lambda app, images, det_thresh=None: (read(), [[found] for _ in images])[1]
+        ),
+    )
+    return task
+
+
+def _faces_run(server, monkeypatch, picture_id, read):
+    task = FaceExtractionTask(
+        server.vault.db,
+        _FACE_ENGINE,
+        _offered(
+            server, MissingFaceExtractionFinder.fetch_missing_features, picture_id
+        ),
+    )
+    return _stub_face_model(monkeypatch, task, read)
+
+
+def _refreshed_faces_run(server, monkeypatch, picture_id, read):
+    def _seed(session):
+        session.add(
+            Face(
+                picture_id=picture_id,
+                face_index=0,
+                bbox=_OLD_BOX,
+                features=np.ones(512, dtype="float32").tobytes(),
+                model_pack="an-older-pack",
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+    task = FaceModelRefreshTask(
+        server.vault.db, _FACE_ENGINE, _loaded(server, picture_id)
+    )
+    return _stub_face_model(monkeypatch, task, read)
+
+
+_FACE_ENGINE = SimpleNamespace(
+    insightface_model_pack=DEFAULT_MODEL_PACK, keep_models_in_memory=True
+)
+
+
+def _offered(server, query, picture_id):
+    """*picture_id* as the task's own finder loads it, detached."""
+    pictures = server.vault.db.run_immediate_read_task(query, 10_000)
+    return [picture for picture in pictures if picture.id == picture_id]
+
+
+def _loaded(server, picture_id):
+    return server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture)
+            .where(Picture.id == picture_id)
+            .options(selectinload(Picture.faces))
+        ).all()
+    )
+
+
+@pytest.mark.parametrize("turned", [True, False], ids=["turned", "left-alone"])
+@pytest.mark.parametrize(
+    "make_task",
+    [
+        pytest.param(_thumbnail_run, id="thumbnail"),
+        pytest.param(_embedding_run, id="embedding"),
+        pytest.param(_text_run, id="text"),
+        pytest.param(_objects_run, id="objects"),
+        pytest.param(_drawn_faces_run, id="drawn-faces"),
+        pytest.param(_faces_run, id="faces"),
+        pytest.param(_refreshed_faces_run, id="refreshed-faces"),
+    ],
+)
+def test_a_result_read_before_a_rotate_is_not_stored_after_it(
+    client, server, monkeypatch, make_task, turned
+):
+    """A rotate turns the stored boxes and clears the rest, but a task that has
+    already read the file holds a result for the picture as it was. Stored
+    after the turn it stays wrong: no finder offers the picture again."""
+    picture_id = _held_picture(server)
+    before = []
+
+    def read():
+        if before:
+            return
+        if turned:
+            assert _rotate(client, [picture_id], "cw").status_code == 200
+            # The turn rewrote the file, which lifts the hold on the sweeps.
+            server.vault.db.unprocessable_images.mark_unprocessable(
+                picture_id, _file_path(server, picture_id)
+            )
+        before.append(_derived(server, picture_id))
+
+    task = make_task(server, monkeypatch, picture_id, read)
+    task._run_task()
+    for write in getattr(task, "pending_writes", None) or []:
+        write.result()
+
+    assert before, "the task never read the picture"
+    if turned:
+        assert _derived(server, picture_id) == before[0]
+    else:
+        assert _derived(server, picture_id) != before[0]
+
+
+@pytest.mark.parametrize(
+    "make_task",
+    [
+        pytest.param(_text_run, id="text"),
+        pytest.param(_objects_run, id="objects"),
+        pytest.param(_refreshed_faces_run, id="refreshed-faces"),
+    ],
+)
+def test_a_run_turned_while_it_waits_in_the_queue_is_stored(
+    client, server, monkeypatch, make_task
+):
+    """A person starts these and nothing starts them again. The file was read
+    after the turn, so the result fits the picture."""
+    picture_id = _held_picture(server)
+    task = make_task(server, monkeypatch, picture_id, lambda: None)
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    server.vault.db.unprocessable_images.mark_unprocessable(
+        picture_id, _file_path(server, picture_id)
+    )
+    before = _derived(server, picture_id)
+
+    task._run_task()
+
+    assert _derived(server, picture_id) != before
+
+
+def test_filling_in_the_orientation_does_not_count_as_a_rotate(server, monkeypatch):
+    """A library older than the column gets it filled in by a background task.
+    Objects a person asked for meanwhile would be lost for good: nothing runs
+    that detection again."""
+    picture_id = _held_picture(server)
+
+    def _store(orientation):
+        def _write(session):
+            session.get(Picture, picture_id).orientation = orientation
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    _store(None)
+    task = _objects_run(server, monkeypatch, picture_id, lambda: _store(1))
+    task._run_task()
+
+    assert [label for label, _ in _derived(server, picture_id)["detections"]] == ["dog"]
 
 
 # ---------------------------------------------------------------------------

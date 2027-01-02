@@ -33,6 +33,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.turned_pictures import turned_since
 from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
@@ -136,7 +137,10 @@ class DrawnFaceTask(BaseTask):
         if not found:
             return {"changed_count": 0, "picture_ids": []}
         gained = self._db.run_task(
-            DrawnFaceTask.persist, found, priority=DBPriority.MEDIUM
+            DrawnFaceTask.persist,
+            found,
+            {pic.id: pic.orientation for pic in self._pictures},
+            priority=DBPriority.MEDIUM,
         )
         logger.debug(
             "DrawnFaceTask: %d picture(s) checked, %d gained faces, in %.2fs",
@@ -165,14 +169,20 @@ class DrawnFaceTask(BaseTask):
         )
 
     @staticmethod
-    def persist(session: Session, found: dict) -> list[int]:
+    def persist(
+        session: Session, found: dict, orientations: dict[int, int | None]
+    ) -> list[int]:
         """Write each picture's new faces and its marker; return who gained faces.
 
         One commit per picture, so one that cannot be written costs only itself.
-        A picture someone else already marked is left alone.
+        A picture someone else already marked is left alone. One turned since it
+        was read stays unchecked, so the finder offers it again.
         """
         gained: list[int] = []
+        turned = turned_since(session, orientations, "drawn faces")
         for picture_id, entry in found.items():
+            if picture_id in turned:
+                continue
             try:
                 if DrawnFaceTask._persist_one(session, picture_id, entry):
                     gained.append(picture_id)

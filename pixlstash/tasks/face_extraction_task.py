@@ -34,6 +34,7 @@ from pixlstash.utils.insightface_model_utils import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.service.turned_pictures import turned_since
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
 
 # Suppress noisy FutureWarning from insightface's face_align.py about
@@ -1182,6 +1183,8 @@ class FaceExtractionTask(BaseTask):
         if not bulk_faces and not bulk_thumbnail_crops:
             return None
 
+        orientations = {pic.id: pic.orientation for pic in self._pictures}
+
         def bulk_write(session, faces, crops):
             # A picture is detected only while it has no face row, but since the
             # batch was read a face drawn by hand may hold a slot these
@@ -1194,6 +1197,8 @@ class FaceExtractionTask(BaseTask):
                     )
                 ).all()
             )
+            # A turned one stays faceless, so the finder offers it again.
+            still_faceless -= turned_since(session, orientations, "faces")
             for face in faces:
                 if face.picture_id in still_faceless:
                     session.add(face)

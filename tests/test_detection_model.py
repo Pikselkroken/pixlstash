@@ -147,7 +147,11 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
         florence_service=SimpleNamespace(description_batch_size=lambda: 1),
     )
     task = DetectionTask(
-        SimpleNamespace(image_root="/images", run_task=_runner(engine)),
+        SimpleNamespace(
+            image_root="/images",
+            run_task=_runner(engine),
+            run_immediate_read_task=_runner(engine),
+        ),
         inference,
         [
             SimpleNamespace(id=i, file_path=f"{n}.jpg", orientation=1)
@@ -218,7 +222,11 @@ def test_new_boxes_are_not_turned_when_the_orientation_is_first_read(tmp_path):
     the orientation was stored."""
     engine = _make_engine()
     pic = _seed_photo(engine, tmp_path, 6, [5, 3, 17, 9])
-    db = SimpleNamespace(image_root=str(tmp_path), run_task=_runner(engine))
+    db = SimpleNamespace(
+        image_root=str(tmp_path),
+        run_task=_runner(engine),
+        run_immediate_read_task=_runner(engine),
+    )
     inference = SimpleNamespace(
         detect_objects=lambda paths, prompt=None: {
             path: [("dog", [2, 4, 20, 30], None)] for path in paths

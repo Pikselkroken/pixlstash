@@ -76,13 +76,14 @@ class MissingThumbnailFinder(BaseTaskFinder):
                 # likeness_parameters) or Face.features off disk. Narrow it to
                 # exactly what ThumbnailGenerationTask reads from a DETACHED
                 # picture: ``pic.id`` (task params + claim filter), ``pic.file_path``
-                # (source resolution + thumbnail write path), and each face's
+                # (source resolution + thumbnail write path), ``pic.orientation``
+                # (to notice a rotate during the batch), and each face's
                 # ``bbox`` (the square-crop weighting), which is a Python property
                 # over the ``bbox_`` column. ``Face.picture_id`` is the selectin
                 # correlation column and must not be deferred. Anything else read
                 # downstream would raise DetachedInstanceError, because
                 # ``run_immediate_read_task`` closes the session before the task runs.
-                load_only(Picture.id, Picture.file_path),
+                load_only(Picture.id, Picture.file_path, Picture.orientation),
                 selectinload(Picture.faces).load_only(Face.bbox_, Face.picture_id),
             )
             .order_by(Picture.id)

@@ -8264,6 +8264,15 @@ re-derives, per picture:
 - `thumbnail_width` / `thumbnail_height`, NULLed so `MissingThumbnailFinder`
   regenerates the bitmap.
 
+A task that read the file before the turn still holds a result for the picture
+as it was. The face, text, object, thumbnail and image embedding tasks
+therefore compare the orientation they loaded with the stored one when they
+write (`utils/service/turned_pictures.turned_since`), and drop a result from
+before the turn. A finder offers the picture again. The runs a person can start
+(text, objects, the face refresh) and the image embedding, whose batch holds no
+orientation, read it right before the file instead (`stored_orientations`), so
+a turn made while they were queued costs nothing.
+
 **The thumbnail cache version had to grow an orientation component.**
 `ImageUtils.thumbnail_cache_version` was `"<W>x<H>"`, and thumbnails are served
 `Cache-Control: private, max-age=3600, must-revalidate`. A 180° rotate leaves W

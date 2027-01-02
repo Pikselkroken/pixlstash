@@ -633,7 +633,7 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
     task = FaceExtractionTask(
         vault.db,
         SimpleNamespace(keep_models_in_memory=True),
-        [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+        [SimpleNamespace(id=pic_id, file_path=path, orientation=1, description=None)],
     )
     # No model is loaded: a file that is not there never reaches detection.
     task._init_insightface_app = lambda: None
@@ -685,7 +685,11 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         faces = FaceExtractionTask(
             vault.db,
             SimpleNamespace(keep_models_in_memory=True),
-            [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+            [
+                SimpleNamespace(
+                    id=pic_id, file_path=path, orientation=1, description=None
+                )
+            ],
         )
         # No model is loaded: a file that will not decode never reaches
         # detection.

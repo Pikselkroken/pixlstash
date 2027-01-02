@@ -380,7 +380,7 @@ def test_regeneration_announces_the_pictures_it_repaired(tmp_path):
     """
     _write_source(tmp_path, "announced.png", 800, 400)
     pic = SimpleNamespace(
-        id=77, file_path="announced.png", width=800, height=400, faces=[]
+        id=77, file_path="announced.png", orientation=1, width=800, height=400, faces=[]
     )
     announcements = []
     task = ThumbnailGenerationTask(
@@ -422,7 +422,9 @@ def test_a_broken_notifier_cannot_fail_a_persisted_batch(tmp_path):
     """The bitmap is already on disk by then; losing the announcement is the
     lesser failure and must not be escalated into a failed task."""
     _write_source(tmp_path, "noisy.png", 800, 400)
-    pic = SimpleNamespace(id=79, file_path="noisy.png", width=800, height=400, faces=[])
+    pic = SimpleNamespace(
+        id=79, file_path="noisy.png", orientation=1, width=800, height=400, faces=[]
+    )
 
     def _explode(event, data):
         raise RuntimeError("socket is gone")

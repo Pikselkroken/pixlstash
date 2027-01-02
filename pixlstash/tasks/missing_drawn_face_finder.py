@@ -65,7 +65,7 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
         """Up to *limit* unchecked pictures with faces, none of *suppressed_ids*."""
         stmt = (
             select(Picture)
-            .options(load_only(Picture.id, Picture.file_path))
+            .options(load_only(Picture.id, Picture.file_path, Picture.orientation))
             .where(Picture.drawn_faces_checked.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))

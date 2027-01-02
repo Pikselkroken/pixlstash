@@ -54,6 +54,7 @@ from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtracti
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
+from pixlstash.utils.service.turned_pictures import stored_orientations, turned_since
 from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
@@ -155,6 +156,8 @@ class FaceModelRefreshTask(BaseTask):
         self._insightface_app = None
         self._cpu_spillover_enabled = False
         self._stop_event = threading.Event()
+        # Read right before each picture's file, for ``turned_since``.
+        self._orientations: dict[int, int | None] = {}
 
     @property
     def priority(self) -> TaskPriority:
@@ -392,6 +395,7 @@ class FaceModelRefreshTask(BaseTask):
                 break
             if pic.id is None:
                 continue
+            self._orientations.update(stored_orientations(self._db, [pic.id]))
             try:
                 pic_units = self._load_detection_units(pic)
             except Exception as exc:
@@ -521,7 +525,8 @@ class FaceModelRefreshTask(BaseTask):
                 continue
             new_faces = new_faces_by_picture[pic.id]
             future = self._db.submit_task(
-                self._refresh_picture_faces,
+                self._refresh_unless_turned,
+                self._orientations.get(pic.id),
                 pic.id,
                 new_faces,
                 model_pack,
@@ -539,7 +544,7 @@ class FaceModelRefreshTask(BaseTask):
         new_faces = 0
         for picture_id, future in pending:
             try:
-                new_faces += future.result() or 0
+                added = future.result()
             except Exception as exc:
                 logger.error(
                     "FaceModelRefreshTask: in-place refresh did not commit for "
@@ -550,6 +555,9 @@ class FaceModelRefreshTask(BaseTask):
                     exc_info=True,
                 )
                 continue
+            if added is None:
+                continue
+            new_faces += added
             changed_ids.append(picture_id)
 
         # `new_faces` counts faces that match no stored one: zero is the cue
@@ -691,6 +699,19 @@ class FaceModelRefreshTask(BaseTask):
                     next_idx += 1
                 f.face_index = next_idx
                 next_idx += 1
+
+    @classmethod
+    def _refresh_unless_turned(
+        cls, session, orientation: int | None, picture_id: int, *args
+    ) -> int | None:
+        """``_refresh_picture_faces``, or None for a picture turned since the read.
+
+        Its stored faces were turned with it and keep their old pack, so the
+        finder offers the picture again.
+        """
+        if turned_since(session, {picture_id: orientation}, "refreshed faces"):
+            return None
+        return cls._refresh_picture_faces(session, picture_id, *args)
 
     @classmethod
     def _refresh_picture_faces(

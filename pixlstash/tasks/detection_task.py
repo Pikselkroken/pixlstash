@@ -15,6 +15,7 @@ from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.service.turned_pictures import stored_orientations, turned_since
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -149,10 +150,14 @@ class DetectionTask(BaseTask):
 
         source = "florence2:grounding" if self._prompt else "florence2:od"
         detections_by_path: dict = {}
+        loaded_orientations: dict[int, int | None] = {}
         for i in range(0, len(image_paths), chunk_size):
             if self._stop_event.is_set():
                 break
             chunk = image_paths[i : i + chunk_size]
+            loaded_orientations.update(
+                stored_orientations(self._db, [path_to_pic[p] for p in chunk])
+            )
             try:
                 chunk_results = self._engine.detect_objects(chunk, prompt=self._prompt)
                 detections_by_path.update(chunk_results or {})
@@ -198,6 +203,7 @@ class DetectionTask(BaseTask):
             self._replace_detections,
             rows_by_pic,
             orientations,
+            loaded_orientations,
             priority=DBPriority.HIGH,
         )
 
@@ -208,16 +214,26 @@ class DetectionTask(BaseTask):
 
     @staticmethod
     def _replace_detections(
-        session: Session, rows_by_pic: dict, orientations: dict[int, int]
+        session: Session,
+        rows_by_pic: dict,
+        orientations: dict[int, int],
+        loaded_orientations: dict[int, int | None],
     ) -> list:
         """Replace each picture's detection rows with the freshly-detected set.
 
         *orientations* holds the file's orientation for each picture that had
         none stored. It is stored with the new boxes, which are as shown
         already: left empty, OrientationTask would turn them again.
+
+        *loaded_orientations* holds what was stored right before each file was
+        read. A picture turned since keeps the rows it had: the turn moved those
+        with the picture, and these would be in the wrong place.
         """
         changed_ids: list[int] = []
+        turned = turned_since(session, loaded_orientations, "detected objects")
         for pic_id, rows in rows_by_pic.items():
+            if pic_id in turned:
+                continue
             session.exec(delete(Detection).where(Detection.picture_id == pic_id))
             for row in rows:
                 session.add(row)

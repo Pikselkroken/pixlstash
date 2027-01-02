@@ -329,6 +329,7 @@ def test_a_new_image_embedding_queues_the_picture_again(server, pictures):
     server.vault.db.run_task(
         ImageEmbeddingTask._save_results,
         [(pictures["scored"], FOX.tobytes(), None, None)],
+        {},
     )
     assert _scores(server, pictures)["scored"] is None
     assert pictures["scored"] in _candidates(server, pictures)
@@ -350,6 +351,7 @@ def test_a_score_for_replaced_inputs_is_not_stored(server, pictures):
                 server.vault.db.run_task(
                     ImageEmbeddingTask._save_results,
                     [(pictures["fox"], (-FOX).tobytes(), None, None)],
+                    {},
                 )
                 server.vault.db.run_task(new_prompt)
             return super().encode_texts(texts)
