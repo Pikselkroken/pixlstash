@@ -457,7 +457,7 @@ describe("ImageImporter staging", () => {
       expect.objectContaining({ stagingId: "s1" }),
     );
     expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
-      "Network Error",
+      "Import commit failed. The PixlStash server could not be reached.",
     );
   });
 

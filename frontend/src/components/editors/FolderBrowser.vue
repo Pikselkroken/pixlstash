@@ -170,7 +170,7 @@ import {
 } from "../../api/folders";
 import Tooltip from "../widgets/Tooltip.vue";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
@@ -344,7 +344,7 @@ async function browseDir(path, { focusPath = "" } = {}) {
     browsePath.value = listing?.path ?? path ?? "/";
     browseParent.value = listing?.parent ?? "";
   } catch (error) {
-    browseError.value = errorDetail(error) || "Cannot browse this directory.";
+    browseError.value = detailOr(error, "Cannot browse this directory.");
     browseEntries.value = [];
     browseParent.value = "";
   } finally {
@@ -481,7 +481,7 @@ async function submitNewFolder() {
     entriesRef.value?.focus();
   } catch (error) {
     if (browsePath.value !== here) return;
-    createFolderError.value = errorDetail(error) || "Could not create folder.";
+    createFolderError.value = detailOr(error, "Could not create folder.");
   }
 }
 

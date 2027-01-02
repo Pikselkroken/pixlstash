@@ -17,7 +17,7 @@ import { computed, ref } from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 import { patchUserConfig } from "../../api/config";
 import TaggerPluginSettingsDialog from "./TaggerPluginSettingsDialog.vue";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import AppButton from "./AppButton.vue";
 import Tooltip from "./Tooltip.vue";
@@ -181,7 +181,7 @@ async function choose(value) {
       [activeKey.value]: value,
     });
   } catch (e) {
-    activeError.value = errorDetail(e) || "Failed to update.";
+    activeError.value = detailOr(e, "Failed to update.");
   } finally {
     settingActive.value = false;
   }

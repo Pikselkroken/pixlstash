@@ -901,7 +901,7 @@ async function startImport(files, options = {}) {
   } catch (error) {
     // The server's reason first: opening the session onto a locked set answers
     // 409 with why, and axios's own message says only the status code.
-    const message = errorMessage(error, String(error));
+    const message = errorMessage(error, "Could not import the pictures.");
     finalizeError(message);
     logImportTrace("Import failed", { message });
   }

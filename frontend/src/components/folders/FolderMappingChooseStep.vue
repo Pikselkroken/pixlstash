@@ -28,7 +28,7 @@
 import { computed, onMounted, ref } from "vue";
 
 import { addLibrary, inspectLibraryPath } from "../../api/libraries";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import {
   useLibrariesStore,
   useLibrarySwitchStore,
@@ -142,7 +142,7 @@ async function inspect() {
     if (!nameEdited.value) name.value = body.suggested_name ?? "";
   } catch (error) {
     if (startedAt !== inspectEpoch) return;
-    inspectError.value = errorDetail(error) || "Could not read that folder.";
+    inspectError.value = detailOr(error, "Could not read that folder.");
   } finally {
     if (startedAt === inspectEpoch) inspecting.value = false;
   }
@@ -180,7 +180,7 @@ async function add() {
     // verdict is refused here rather than in the card above. Re-ask so the card
     // agrees with the refusal, and only then write the message: `inspect`
     // clears it, being the thing that runs whenever the path changes.
-    const refusal = errorDetail(error) || "Could not add that folder.";
+    const refusal = detailOr(error, "Could not add that folder.");
     // Force the re-ask past the no-op guard: the point is that the answer may
     // have changed under us, which is the one case where asking again is not a
     // repeat.

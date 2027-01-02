@@ -19,7 +19,7 @@ import AppDialog from "../widgets/AppDialog.vue";
 import AppInput from "../widgets/AppInput.vue";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { getCaptionSettings, setCaptionSettings } from "../../api/serverConfig";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -86,7 +86,7 @@ async function load() {
     if (seq !== loadSeq) return;
     refused.value = err?.response?.status === 403;
     if (!refused.value) {
-      error.value = errorDetail(err) || "Could not read the caption settings.";
+      error.value = detailOr(err, "Could not read the caption settings.");
     }
   } finally {
     if (seq === loadSeq) loading.value = false;
@@ -109,7 +109,7 @@ async function save() {
     );
     emit("close");
   } catch (err) {
-    error.value = errorDetail(err) || "Could not save the caption settings.";
+    error.value = detailOr(err, "Could not save the caption settings.");
   } finally {
     saving.value = false;
   }

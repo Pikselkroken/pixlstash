@@ -309,7 +309,7 @@ import {
   searchPictures,
   streamPictures,
 } from "../../api/pictures";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { PIL_IMAGE_EXTENSIONS } from "../../utils/media";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -671,7 +671,7 @@ async function load({ append = false } = {}) {
     nextOffset.value = Number(batch?.next_offset) || 0;
   } catch (err) {
     if (seq !== loadSeq) return;
-    error.value = errorDetail(err) || "Could not read the library.";
+    error.value = detailOr(err, "Could not read the library.");
   } finally {
     if (seq === loadSeq) loading.value = false;
   }

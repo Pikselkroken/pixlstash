@@ -22,7 +22,7 @@ import AppSelect from "../widgets/AppSelect.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import SettingsSection from "./SettingsSection.vue";
 import ConnectAgentDialog from "./ConnectAgentDialog.vue";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { expiryDayError, expiryTime } from "../../utils/expiryDay";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -261,7 +261,7 @@ async function createUserToken() {
     tokenWatermark.value = false;
     await fetchUserTokens();
   } catch (e) {
-    tokensError.value = errorDetail(e) || "Failed to create token.";
+    tokensError.value = detailOr(e, "Failed to create token.");
   } finally {
     tokensLoading.value = false;
   }
@@ -283,7 +283,7 @@ async function updateTokenSetting(token, key, value) {
   try {
     await patchToken(token.id, { [key]: value });
   } catch (e) {
-    tokensError.value = errorDetail(e) || "Failed to update token.";
+    tokensError.value = detailOr(e, "Failed to update token.");
     token[key] = previousValue;
   } finally {
     watermarkUpdating.delete(token.id);
@@ -319,7 +319,7 @@ async function updateTokenLibraries(token, value) {
   try {
     await setTokenLibraries(token.id, value);
   } catch (e) {
-    tokensError.value = errorDetail(e) || "Failed to update token.";
+    tokensError.value = detailOr(e, "Failed to update token.");
     token.all_libraries = previousValue;
   } finally {
     librariesUpdating.delete(token.id);
@@ -344,7 +344,7 @@ async function deleteUserToken() {
     tokenToDelete.value = null;
     await fetchUserTokens();
   } catch (e) {
-    tokensError.value = errorDetail(e) || "Failed to delete token.";
+    tokensError.value = detailOr(e, "Failed to delete token.");
   } finally {
     tokensLoading.value = false;
   }
@@ -391,7 +391,7 @@ async function submitPasswordChange() {
       }
     }
   } catch (e) {
-    settingsError.value = errorDetail(e) || "Failed to update password.";
+    settingsError.value = detailOr(e, "Failed to update password.");
   } finally {
     settingsLoading.value = false;
   }

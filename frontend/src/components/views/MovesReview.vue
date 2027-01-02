@@ -242,7 +242,7 @@ import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { useMovesStore } from "../../stores/useMovesStore";
-import { errorDetail } from "../../utils/apiError";
+import { errorMessage } from "../../utils/apiError";
 
 const store = useMovesStore();
 const loading = computed(() => store.loading);
@@ -387,7 +387,7 @@ async function applyOne(reviewId) {
   try {
     warnIfSkipped(await store.applyReview(reviewId));
   } catch (err) {
-    error.value = errorDetail(err) || err?.message || "Could not apply that move.";
+    error.value = errorMessage(err, "Could not apply that move.");
   } finally {
     busyIds.value.delete(reviewId);
   }
@@ -398,7 +398,7 @@ async function dismissOne(reviewId) {
   try {
     await store.dismissReviews([reviewId]);
   } catch (err) {
-    error.value = errorDetail(err) || err?.message || "Could not dismiss that move.";
+    error.value = errorMessage(err, "Could not dismiss that move.");
   } finally {
     busyIds.value.delete(reviewId);
   }
@@ -409,7 +409,7 @@ async function applyAll() {
   try {
     warnIfSkipped(await store.applyAllUnambiguous());
   } catch (err) {
-    error.value = errorDetail(err) || err?.message || "Could not apply those moves.";
+    error.value = errorMessage(err, "Could not apply those moves.");
   } finally {
     applyingAll.value = false;
   }
@@ -420,7 +420,7 @@ async function dismissAll() {
   try {
     await store.dismissAll();
   } catch (err) {
-    error.value = errorDetail(err) || err?.message || "Could not dismiss the queue.";
+    error.value = errorMessage(err, "Could not dismiss the queue.");
   } finally {
     dismissingAll.value = false;
   }

@@ -39,7 +39,7 @@ import {
 import { useFolderMappingStore } from "../../stores/useFolderMappingStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { copyText } from "../../utils/clipboard";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppInput from "../widgets/AppInput.vue";
@@ -209,7 +209,7 @@ async function commitRename() {
     // Stay open on the name that was refused. The server's reason names the
     // library already holding it, which is the one thing that tells the owner
     // what to type instead.
-    renameError.value = errorDetail(error) || "Could not rename that library.";
+    renameError.value = detailOr(error, "Could not rename that library.");
   } finally {
     renameBusy.value = false;
   }
@@ -244,7 +244,7 @@ async function stopUsing(library) {
     });
   } catch (error) {
     noticeStore.error(
-      errorDetail(error) || `Could not stop using ${library.name}.`,
+      detailOr(error, `Could not stop using ${library.name}.`),
       { key: "libraries-detach" },
     );
   } finally {

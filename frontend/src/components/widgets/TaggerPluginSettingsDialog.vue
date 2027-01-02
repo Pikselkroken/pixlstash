@@ -16,7 +16,7 @@
 import { computed, ref, watch } from "vue";
 import { patchUserConfig } from "../../api/config";
 import TaggerParametersUI from "./TaggerParametersUI.vue";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import AppButton from "./AppButton.vue";
 import AppDialog from "./AppDialog.vue";
 
@@ -79,7 +79,7 @@ async function save() {
     emit("saved", { name: props.plugin.name, params: { ...formParams.value } });
     open.value = false;
   } catch (e) {
-    saveError.value = errorDetail(e) || "Failed to save settings.";
+    saveError.value = detailOr(e, "Failed to save settings.");
   } finally {
     saving.value = false;
   }

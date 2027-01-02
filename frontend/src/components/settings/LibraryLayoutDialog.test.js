@@ -967,6 +967,34 @@ describe("LibraryLayoutDialog", () => {
     );
   });
 
+  it.each([
+    [
+      "the server cannot be reached",
+      Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }),
+      "The PixlStash server could not be reached",
+    ],
+    [
+      "the server's reason has no full stop",
+      { response: { status: 409, data: { detail: "test-busy" } } },
+      "test-busy",
+    ],
+  ])(
+    "says why a move stopped, with one full stop, when %s",
+    async (_, err, why) => {
+      runLayoutMigrationPass.mockRejectedValueOnce(err);
+
+      const wrapper = mountDialog();
+      await flushPromises();
+      await buttonWith(wrapper, "Move them now").trigger("click");
+      await flushPromises();
+
+      expect(wrapper.find(".layout-dlg__error").text()).toBe(
+        `The move stopped part way: ${why}. Nothing is half-written. ` +
+          "Press Move again to finish it.",
+      );
+    },
+  );
+
   it("shows the locality sentence rather than controls a remote owner cannot use", async () => {
     setActivePinia(createPinia());
     const store = useLibrariesStore();

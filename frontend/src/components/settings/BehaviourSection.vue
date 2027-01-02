@@ -13,7 +13,7 @@ import SettingsFieldBlock from "./SettingsFieldBlock.vue";
 import SettingsChipGrid from "./SettingsChipGrid.vue";
 import SettingsChip from "./SettingsChip.vue";
 import SettingsAddTagRow from "./SettingsAddTagRow.vue";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
 const props = defineProps({
@@ -92,8 +92,10 @@ async function saveUndesiredTags(nextTags) {
       undesiredTagsSuccess.value = "";
     }, 2000);
   } catch (e) {
-    undesiredTagsError.value =
-      errorDetail(e) || "Failed to update undesired tags.";
+    undesiredTagsError.value = detailOr(
+      e,
+      "Failed to update undesired tags.",
+    );
   }
 }
 
@@ -139,8 +141,10 @@ async function setKeepModelsInMemory(value) {
     await patchUserConfig({ keep_models_in_memory: nextValue });
     keepModelsInMemory.value = nextValue;
   } catch (e) {
-    keepModelsInMemoryError.value =
-      errorDetail(e) || "Failed to update model memory setting.";
+    keepModelsInMemoryError.value = detailOr(
+      e,
+      "Failed to update model memory setting.",
+    );
   } finally {
     keepModelsInMemoryLoading.value = false;
   }

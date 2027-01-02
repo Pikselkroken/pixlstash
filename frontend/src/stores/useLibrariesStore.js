@@ -12,7 +12,7 @@ import { listLibraries, setActiveLibrary } from "../api/libraries";
 import { useConfirm } from "../composables/useConfirm";
 import { onSessionReset } from "../utils/apiClient";
 import { reloadPage } from "../utils/reloadPage";
-import { errorDetail } from "../utils/apiError";
+import { detailOr } from "../utils/apiError";
 
 /**
  * App-level owner view of the hub registry.
@@ -60,8 +60,10 @@ export const useLibrariesStore = defineStore("libraries", () => {
     } catch (error) {
       if (startedAt !== epoch) return;
       hasLoadedSuccessfully.value = false;
-      loadError.value =
-        errorDetail(error) || "Could not read the list of libraries.";
+      loadError.value = detailOr(
+        error,
+        "Could not read the list of libraries.",
+      );
     } finally {
       if (startedAt === epoch) loading.value = false;
     }
@@ -149,8 +151,10 @@ export const useLibrarySwitchStore = defineStore("library-switch", () => {
       await setActiveLibrary(target.uuid);
       reloadPage();
     } catch (requestError) {
-      error.value =
-        errorDetail(requestError) || `Could not switch to ${target.name}.`;
+      error.value = detailOr(
+        requestError,
+        `Could not switch to ${target.name}.`,
+      );
       phase.value = "failed";
     }
   }

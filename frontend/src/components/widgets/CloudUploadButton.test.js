@@ -75,6 +75,18 @@ describe("CloudUploadButton", () => {
     expect(wrapper.text()).toContain("Upload to Comfy Cloud");
   });
 
+  it("names the upload first when the server never answered", async () => {
+    uploadCloudLora.mockRejectedValue(
+      Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }),
+    );
+    const wrapper = mountButton();
+    await wrapper.trigger("click");
+    await flushPromises();
+    expect(useNoticeStore().notices[0].text).toBe(
+      "Could not upload mine.safetensors. The PixlStash server could not be reached.",
+    );
+  });
+
   it("is cancelled from its row in the task list", async () => {
     const tasks = useTasksStore();
     tasks.uploadStarted(upload);

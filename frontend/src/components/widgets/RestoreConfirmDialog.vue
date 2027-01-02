@@ -17,7 +17,7 @@ import { computed, ref, watch } from "vue";
 import { useSnapshotsStore } from "../../stores/useSnapshotsStore";
 import { formatUserDate } from "../../utils/utils";
 import { kindChipColor, relativeDate } from "../../utils/snapshots";
-import { errorDetail } from "../../utils/apiError";
+import { errorMessage } from "../../utils/apiError";
 import {
   beginFullRestoreRequest,
   endFullRestoreRequest,
@@ -156,8 +156,7 @@ async function fetchPreview(cpId) {
       );
       return;
     }
-    previewError.value =
-      errorDetail(err) || err?.message || "Failed to load preview.";
+    previewError.value = errorMessage(err, "Failed to load preview.");
   } finally {
     if (seq === previewSeq) previewLoading.value = false;
   }

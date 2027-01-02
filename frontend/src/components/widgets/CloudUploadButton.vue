@@ -30,7 +30,7 @@ import { DEFAULT_TIMEOUTS, useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { isReadOnly } from "../../utils/apiClient";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import AppButton from "./AppButton.vue";
 
 const props = defineProps({
@@ -65,7 +65,7 @@ async function start() {
       key: `cloud-upload-started-${props.sha256}`,
     });
   } catch (err) {
-    notices.error(errorDetail(err) || `Could not upload ${name.value}.`, {
+    notices.error(detailOr(err, `Could not upload ${name.value}.`), {
       key: `cloud-upload-refused-${props.sha256}`,
     });
   } finally {

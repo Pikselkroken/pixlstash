@@ -534,7 +534,7 @@ import {
   listComfyuiModels,
   pictureThumbnailUrl,
 } from "../../api/pictures";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { listWorkflowCards, workflowCoverUrl } from "../../api/workflows";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useGridStore } from "../../stores/useGridStore";
@@ -842,7 +842,7 @@ async function loadClusters() {
       `Failed to load face clusters for person ${person} at ${clusterStrictness.value}`,
       err,
     );
-    clusterError.value = errorDetail(err) || "Could not group the faces.";
+    clusterError.value = detailOr(err, "Could not group the faces.");
   }
 }
 

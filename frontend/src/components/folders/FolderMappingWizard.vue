@@ -34,7 +34,7 @@ import {
   cancelFolderStructureRead,
   getFolderStructureReadStatus,
 } from "../../api/folderStructure";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr, errorDetail } from "../../utils/apiError";
 import { reloadPage } from "../../utils/reloadPage";
 import { useFolderMappingStore } from "../../stores/useFolderMappingStore";
 import {
@@ -245,7 +245,7 @@ async function build(accepted, answered = null) {
     emit("close");
     await switchStore.begin(library, librariesStore.activeLibrary, null);
   } catch (error) {
-    buildError.value = errorDetail(error) || "Could not add that folder.";
+    buildError.value = detailOr(error, "Could not add that folder.");
   } finally {
     building.value = false;
   }

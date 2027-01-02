@@ -362,6 +362,35 @@ describe("FolderBrowser drives and places", () => {
   });
 });
 
+// With the server down, the listing said only that the server could not be
+// reached, and not that it was the folder listing that did not open.
+describe("FolderBrowser when a folder cannot be listed", () => {
+  it("names the action first when the server never answered", async () => {
+    browseFilesystem.mockRejectedValue(
+      Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }),
+    );
+    const wrapper = await open();
+
+    expect(wrapper.find(".browse-error").text()).toBe(
+      "Cannot browse this directory. The PixlStash server could not be reached.",
+    );
+  });
+
+  it("shows the server's own reason alone when it answered", async () => {
+    browseFilesystem.mockRejectedValue({
+      response: {
+        status: 403,
+        data: { detail: "That folder is not readable." },
+      },
+    });
+    const wrapper = await open();
+
+    expect(wrapper.find(".browse-error").text()).toBe(
+      "That folder is not readable.",
+    );
+  });
+});
+
 // Windows round 13: the rows were click-only divs, so the keyboard could reach
 // the rail and the footer but never open a folder in the list.
 describe("FolderBrowser keyboard reach", () => {

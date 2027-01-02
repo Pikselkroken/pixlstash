@@ -4,7 +4,7 @@ import { setActivePinia, createPinia } from "pinia";
 
 import { useFilterStore } from "../stores/useFilterStore.js";
 import { useGridScoring } from "./useGridScoring.js";
-import { setPicturesFavourite } from "../api/pictures";
+import { applyScores, setPicturesFavourite } from "../api/pictures";
 import { setStackMemberPosition } from "../api/stacks";
 import { useNoticeStore } from "../stores/useNoticeStore.js";
 
@@ -106,6 +106,30 @@ describe("favouriting from the grid", () => {
     useFilterStore().favouriteOnlyFilter = true;
     await h.scoring.setFavourite([3], false);
     expect(h.removeImagesById).toHaveBeenCalledWith(["3"]);
+  });
+});
+
+// With the server out of reach, the notice says so instead of stopping at
+// "Couldn't set that score." with no reason.
+describe("a rating or heart the server never got", () => {
+  const offline = () =>
+    Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+  const notice = (key) => useNoticeStore().notices.find((n) => n.key === key);
+
+  it("says the server could not be reached", async () => {
+    const h = makeHarness();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    applyScores.mockRejectedValueOnce(offline());
+    expect(await h.scoring.applyScore({ id: 2 }, 4)).toBe(false);
+    expect(notice("score-set").text).toBe(
+      "Couldn't set that score. The PixlStash server could not be reached.",
+    );
+
+    setPicturesFavourite.mockRejectedValueOnce(offline());
+    expect(await h.scoring.setFavourite([2], true)).toBe(false);
+    expect(notice("favourite-set").text).toContain(
+      "The PixlStash server could not be reached.",
+    );
   });
 });
 
