@@ -57,6 +57,7 @@ from pixlstash.services.model_mover import (
     MoveRefused,
     copy_and_digest,
     discard_partial,
+    discard_publication,
     file_digest,
     file_signature,
     publish_no_clobber,
@@ -65,6 +66,7 @@ from pixlstash.services.model_mover import (
     same_device,
     unlink_source,
 )
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 
 logger = get_logger(__name__)
@@ -380,7 +382,13 @@ def _copy_in(
         written = copy_and_digest(source_path, partial)
         if file_digest(partial) != written:
             raise OSError(f"The copy of {source_path} did not verify.")
+        published = os.lstat(partial)
         publish_no_clobber(partial, target)
+        try:
+            _fsync_directory(os.path.dirname(target))
+        except OSError:
+            discard_publication(target, published)
+            raise
     except (OSError, MoveRefused) as exc:
         discard_partial(partial)
         logger.error(

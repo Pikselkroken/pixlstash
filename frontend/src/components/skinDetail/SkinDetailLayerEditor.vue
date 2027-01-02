@@ -105,10 +105,9 @@
     </template>
 
     <!-- Freckles: one slider per dial the server gives limits for, then the two-ended sliders (each freckle
-         takes its own size, darkness and colour between the two ends). Each row: its name and value on one
-         line, the slider the panel's full width below; all drawn alike. -->
+         takes its own size, darkness and colour between the two ends). One line each: name, slider, value. -->
     <template v-if="kind === 'freckles'">
-      <!-- The three looks measured on real faces (Subtle, Medium, Full) set every slider below; moving any
+      <!-- The three looks measured on real faces (Subtle, Medium, Rich) set every slider below; moving any
            slider makes it Custom. -->
       <Segmented
         v-if="presetOptions"
@@ -119,18 +118,11 @@
         class="skin-layer__presets"
         data-testid="skin-layer-presets"
       />
-      <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field skin-layer__field--stacked">
-        <span>{{ dial.label }}</span>
-        <output>
-          <span
-            v-if="dial.key === 'colour' && colourSwatch"
-            class="colour-mark skin-layer__colour-mark"
-            :style="{ '--swatch': colourSwatch }"
-            aria-hidden="true"
-            data-testid="skin-layer-colour-mark"
-          ></span>
-          {{ fmt(dials[dial.key]) }}
-        </output>
+      <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field">
+        <span
+          >{{ dial.label
+          }}<Tooltip v-if="dial.tip" :text="dial.tip" activator="parent"
+        /></span>
         <span class="skin-layer__range skin-layer__range--single" :style="singleFill(dial.key)">
           <input
             v-model.number="dials[dial.key]"
@@ -141,27 +133,28 @@
             :data-testid="`skin-layer-${dial.key}`"
           />
         </span>
+        <output>
+          <span
+            v-if="dial.key === 'colour' && colourSwatch"
+            class="colour-mark skin-layer__colour-mark"
+            :style="{ '--swatch': colourSwatch }"
+            aria-hidden="true"
+            data-testid="skin-layer-colour-mark"
+          ></span>
+          {{ fmt(dials[dial.key]) }}
+        </output>
       </label>
       <div
         v-for="dial in freckleRanges"
         :key="dial.key"
-        class="skin-layer__field skin-layer__field--stacked"
+        class="skin-layer__field"
         role="group"
         :aria-label="dial.label"
       >
-        <span>{{ dial.label }}</span>
-        <output>
-          <template v-if="dial.key === 'colours' && rangeSwatches">
-            <span
-              v-for="(swatch, i) in rangeSwatches"
-              :key="i"
-              class="colour-mark skin-layer__colour-mark"
-              :style="{ '--swatch': swatch }"
-              aria-hidden="true"
-            ></span>
-          </template>
-          <template v-else>{{ fmt(ranges[dial.key][0]) }}–{{ fmt(ranges[dial.key][1]) }}</template>
-        </output>
+        <span
+          >{{ dial.label
+          }}<Tooltip v-if="dial.tip" :text="dial.tip" activator="parent"
+        /></span>
         <div class="skin-layer__range" :style="rangeFill(dial.key)">
           <input
             v-for="end in [0, 1]"
@@ -177,6 +170,18 @@
             @input="keepOrder(dial.key, end)"
           />
         </div>
+        <output>
+          <template v-if="dial.key === 'colours' && rangeSwatches">
+            <span
+              v-for="(swatch, i) in rangeSwatches"
+              :key="i"
+              class="colour-mark skin-layer__colour-mark"
+              :style="{ '--swatch': swatch }"
+              aria-hidden="true"
+            ></span>
+          </template>
+          <template v-else>{{ fmt(ranges[dial.key][0]) }}–{{ fmt(ranges[dial.key][1]) }}</template>
+        </output>
       </div>
     </template>
 
@@ -253,6 +258,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
+import Tooltip from "../widgets/Tooltip.vue";
 import Segmented from "../widgets/Segmented.vue";
 import { faceMapForPicture } from "../../api/skinDetail.js";
 import { errorMessage } from "../../utils/apiError.js";
@@ -297,8 +303,8 @@ const FRECKLE_DIALS = [
   { key: "nose", label: "Nose" },
   { key: "size", label: "Size" },
   { key: "uneven", label: "Unevenness" },
-  { key: "edges", label: "Edges (smooth to frayed)" },
-  { key: "paler", label: "Large ones paler" },
+  { key: "edges", label: "Edges", tip: "Smooth to frayed" },
+  { key: "paler", label: "Large paler", tip: "Large ones are drawn paler" },
   { key: "colour", label: "Colour" },
 ];
 const FRECKLE_RANGES = [
@@ -470,7 +476,7 @@ watch(
 );
 
 // The freckle presets the server gives (each a set of slider values), then Custom: whatever matches none.
-const PRESET_LABELS = { subtle: "Subtle", medium: "Medium", full: "Full" };
+const PRESET_LABELS = { subtle: "Subtle", medium: "Medium", rich: "Rich" };
 // The research the freckles are drawn from, on the website: opens outside the app.
 const FRECKLE_RESEARCH_PDF = "https://pixlstash.dev/freckle-distributions.pdf";
 const presetOptions = computed(() => {
@@ -587,12 +593,13 @@ function removeMole(index) {
 .skin-layer {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-3);
+  gap: 0;
+  padding: 0;
 }
 
 .skin-layer__shared {
   display: flex;
+  margin-bottom: var(--space-3);
   gap: var(--space-2);
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
@@ -762,10 +769,21 @@ function removeMole(index) {
 
 .skin-layer__field {
   display: grid;
-  grid-template-columns: 6.5rem 1fr 3.5rem;
+  grid-template-columns: 84px minmax(0, 1fr) 68px;
+  min-height: var(--control-h);
   align-items: center;
   gap: var(--space-3);
   font-size: var(--text-sm);
+}
+
+.skin-layer__field > span:first-child {
+  white-space: nowrap;
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+}
+
+.skin-layer__field input {
+  accent-color: rgb(var(--v-theme-primary));
+  min-width: 0;
 }
 
 .skin-layer__field output {
@@ -774,17 +792,8 @@ function removeMole(index) {
   white-space: nowrap;
 }
 
-/* A freckle row: the name and the value on one line, the slider the panel's full width below. */
 .skin-layer__presets {
-  margin-bottom: var(--space-1);
-}
-
-.skin-layer__field--stacked {
-  grid-template-columns: 1fr auto;
-  row-gap: var(--space-2);
-}
-.skin-layer__field--stacked .skin-layer__range {
-  grid-column: 1 / -1;
+  margin-bottom: var(--space-2);
 }
 
 /* A freckle slider: one or two native range inputs over one track. The wrapper draws the track and the filled
@@ -891,6 +900,7 @@ function removeMole(index) {
 }
 
 .skin-layer__footer {
+  margin-top: var(--space-2);
   display: flex;
   align-items: center;
   gap: var(--space-2);

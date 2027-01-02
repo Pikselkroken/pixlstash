@@ -1,5 +1,5 @@
 {
- "note": "The freckle generator's numbers (research idea 139, version v5), set once against a model-made freckle map. They describe how freckles and skin grain are spread, sized and coloured; no picture or model is needed. Version v7: the dots are placed by the freckle rule's measured density, per cm2 of skin.",
+ "note": "The freckle generator's numbers (research idea 139, version v5), set once against a model-made freckle map. They describe how freckles and skin grain are spread, sized and coloured; no picture or model is needed. Version v7: the dots are placed by the freckle rule's measured density, per cm2 of skin. Version v8: dots past the 95th percentile of darkness are no longer drawn.",
  "layer_blur_map_px": 1.422,
  "patch": 0.25,
  "dots_per_10k": 34.779729314193595,
@@ -7,6 +7,7 @@
  "sd_lsig": 0.3023387957320135,
  "mu_ldep": 0.43114861521044145,
  "sd_ldep": 0.9989447053184568,
+ "depth_top": 0.95,
  "rho": 0.6044023449520681,
  "sd_lasp": 0.30104866506827754,
  "band_rms": [

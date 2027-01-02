@@ -299,6 +299,75 @@ function humanizeOpType(opType) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** The order the kinds of skipped part are named in. */
+const SKIPPED_KINDS = [
+  "picture",
+  "face",
+  "set",
+  "project",
+  "person",
+  "pending",
+];
+
+/**
+ * Say what an undo or redo could not put back, from the server's results.
+ *
+ * Each result lists, per kind of part, how many pictures or faces had nothing
+ * left to write to and the deleted sets, projects or people they named
+ * (`skipped`). The server applied the rest. The counts of every result are
+ * added up per kind, and the deleted targets joined, before the note is
+ * worded, so two steps that each skipped one picture read as two. When every
+ * result says that left nothing to change, the note says so first.
+ *
+ * @param {Array<Object|null>} results - the undo or redo responses of one step.
+ * @returns {string} the note, or "" when nothing was skipped.
+ */
+export function skippedNote(results) {
+  const list = results.filter(Boolean);
+  const totals = new Map();
+  for (const result of list) {
+    for (const part of Array.isArray(result.skipped) ? result.skipped : []) {
+      if (!SKIPPED_KINDS.includes(part?.kind)) continue;
+      const total = totals.get(part.kind) ?? { count: 0, targets: new Set() };
+      total.count += Number(part.count) || 0;
+      for (const id of part.target_ids ?? []) total.targets.add(id);
+      totals.set(part.kind, total);
+    }
+  }
+  const was = (n) => (n === 1 ? "was" : "were");
+  const pictures = (n) => (n === 1 ? "1 picture" : `${n} pictures`);
+  const faces = (n) => (n === 1 ? "1 face" : `${n} faces`);
+  const deleted = (kind, targets) => {
+    const noun = kind === "pending" ? "person" : kind;
+    if (targets === 1) return `a deleted ${noun}`;
+    return `${targets} deleted ${noun === "person" ? "people" : `${noun}s`}`;
+  };
+  const sentences = SKIPPED_KINDS.filter((kind) => totals.has(kind)).map(
+    (kind) => {
+      const { count: n, targets } = totals.get(kind);
+      const where = deleted(kind, targets.size);
+      if (kind === "picture") {
+        return `${pictures(n)} ${was(n)} deleted for good and ${was(n)} skipped`;
+      }
+      if (kind === "face") {
+        return `${faces(n)} no longer ${n === 1 ? "exists" : "exist"}`;
+      }
+      if (kind === "person") {
+        return `${faces(n)} ${was(n)} not put back on ${where}`;
+      }
+      if (kind === "pending") {
+        return `${pictures(n)} ${was(n)} not left waiting for ${where}`;
+      }
+      return `${pictures(n)} ${was(n)} not put back in ${where}`;
+    },
+  );
+  if (!sentences.length) return "";
+  const text = sentences.join(". ");
+  return list.every((result) => result.nothing_applied)
+    ? `Nothing changed: ${text}`
+    : text;
+}
+
 /**
  * Local time-of-day label for a history row, matching the design's `14:02`.
  * @param {string} createdAt - ISO timestamp from the API (UTC, naive).
@@ -375,8 +444,10 @@ export const useOperationStore = defineStore("operation", () => {
   // Coalesce overlapping refreshes: WS bursts collapse into one in-flight
   // request plus at most one trailing refetch. A queued call that wanted a
   // receipt keeps it: the refetch narrates if any caller behind it asked to.
+  // A queued caller goes on once that refetch is in, so an undo never names a
+  // step from a read that started before it.
   let inFlight = false;
-  let refetchQueued = false;
+  let queuedReads = [];
   let queuedNarrate = false;
 
   // Every request belongs to exactly one authentication epoch. Reset aborts
@@ -537,9 +608,17 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Object|null} [pictures=null] - the step's whole-batch count and
    *   previews from {@link getOperationPictures}. Without it the count comes
    *   from the rows already loaded, and there is nothing to show large.
+   * @param {string} [skipped=""] - what an undo or redo could not put back,
+   *   from {@link skippedNote}.
    * @returns {Object} the receipt.
    */
-  function buildReceipt(operation, mode, steps = 1, pictures = null) {
+  function buildReceipt(
+    operation,
+    mode,
+    steps = 1,
+    pictures = null,
+    skipped = "",
+  ) {
     const opType = operation?.op_type ?? "";
     const loss = lossOfOpType(opType);
     const batchId = operation?.batch_id ?? null;
@@ -575,6 +654,9 @@ export const useOperationStore = defineStore("operation", () => {
       // What the action deliberately left alone, as a second sentence on the
       // same pill. Empty for everything that has nothing to add.
       note,
+      // What the undo or redo behind this pill could not put back. Unlike the
+      // note it stays once the pill reads "Undone": that is when it applies.
+      skipped,
       targetCount,
       pictures,
       steps,
@@ -599,9 +681,10 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Object} operation
    * @param {'did'|'undone'|'blocked'} mode
    * @param {number} [steps=1]
+   * @param {string} [skipped=""] - from {@link skippedNote}.
    * @returns {Promise<void>}
    */
-  async function raiseReceipt(operation, mode, steps = 1) {
+  async function raiseReceipt(operation, mode, steps = 1, skipped = "") {
     let pictures = null;
     if (steps === 1 && operation?.target_type !== TARGET_TAG_GROUP) {
       const live = receipt.value;
@@ -628,7 +711,7 @@ export const useOperationStore = defineStore("operation", () => {
         if (!requestIsCurrent(request) || receiptKey !== raisedBefore) return;
       }
     }
-    showReceipt(buildReceipt(operation, mode, steps, pictures));
+    showReceipt(buildReceipt(operation, mode, steps, pictures, skipped));
   }
 
   /**
@@ -638,13 +721,30 @@ export const useOperationStore = defineStore("operation", () => {
    * the note and the operation it describes arrive together. A blank note
    * clears any armed one rather than queueing an empty sentence.
    *
+   * An action sent as several requests under one batch can be narrated by a
+   * picture event before its last request answers. Given that batch, a note
+   * arriving after its pill is up is written onto the pill instead.
+   *
    * @param {string} opType - the dotted op type the note belongs to.
    * @param {string} note - the sentence, already worded for the user.
+   * @param {string|null} [batchId=null] - the action's batch, if it has one.
    * @returns {void}
    */
-  function noteNextReceipt(opType, note) {
+  function noteNextReceipt(opType, note, batchId = null) {
     const text = String(note ?? "").trim();
-    pendingReceiptNote = text ? { opType: String(opType ?? ""), note: text } : null;
+    const type = String(opType ?? "");
+    const live = receipt.value;
+    if (
+      batchId != null &&
+      live?.mode === "did" &&
+      live.batchId === batchId &&
+      live.opType === type
+    ) {
+      receipt.value = { ...live, note: text };
+      pendingReceiptNote = null;
+      return;
+    }
+    pendingReceiptNote = text ? { opType: type, note: text } : null;
   }
 
   /**
@@ -663,6 +763,8 @@ export const useOperationStore = defineStore("operation", () => {
       entry.batchId != null &&
       live.batchId === entry.batchId &&
       live.level === entry.level;
+    // The pill's second sentence belongs to the whole batch.
+    if (grew && !entry.note && live.note) entry.note = live.note;
     receipt.value = entry;
     armReceiptTimer(entry.durationMs);
     if (!grew) {
@@ -750,6 +852,7 @@ export const useOperationStore = defineStore("operation", () => {
       icon,
       summary: String(summary ?? "").replace(/\.$/, ""),
       note: "",
+      skipped: "",
       targetCount: 0,
       pictures: null,
       steps: 1,
@@ -1029,9 +1132,8 @@ export const useOperationStore = defineStore("operation", () => {
   async function refresh({ narrate = true } = {}) {
     if (isReadOnly.value) return;
     if (inFlight) {
-      refetchQueued = true;
       queuedNarrate = queuedNarrate || narrate;
-      return;
+      return new Promise((resolve) => queuedReads.push(resolve));
     }
     inFlight = true;
     const request = beginRequest();
@@ -1071,11 +1173,14 @@ export const useOperationStore = defineStore("operation", () => {
       finishRequest(request);
       if (requestIsCurrent(request)) {
         inFlight = false;
-        if (refetchQueued) {
+        if (queuedReads.length) {
           const narrateNext = narrate || queuedNarrate;
-          refetchQueued = false;
+          const waiting = queuedReads;
+          queuedReads = [];
           queuedNarrate = false;
-          refresh({ narrate: narrateNext });
+          refresh({ narrate: narrateNext }).then(() =>
+            waiting.forEach((resolve) => resolve()),
+          );
         }
       }
     }
@@ -1241,6 +1346,15 @@ export const useOperationStore = defineStore("operation", () => {
     }
   }
 
+  /** A press waited behind an undo, and another window's step landed meanwhile. */
+  function reportNewerStep() {
+    useNoticeStore().push({
+      level: "warning",
+      text: "Something else changed after that. The Undo button now shows it.",
+      key: "operation-undo",
+    });
+  }
+
   /** A notice's own step is no longer the newest, so it cannot go back alone. */
   function reportBuriedStep(error) {
     console.warn("useOperationStore: the notice's step is not the newest", error);
@@ -1250,6 +1364,18 @@ export const useOperationStore = defineStore("operation", () => {
       text: "Something else changed after this. Open History to undo back to it.",
       key: "operation-undo",
     });
+  }
+
+  /**
+   * Did the server refuse *named* only because this window's own newer step
+   * came after it? Its event is debounced, so an undo pressed right after an
+   * action still names the step before it. Another window's newer step is not
+   * ours to take back unseen, so for that the refusal stands.
+   */
+  async function ownStepCameAfter(error, named) {
+    if (error?.response?.data?.detail?.code !== UNDO_NOT_LATEST) return false;
+    await refresh({ narrate: false });
+    return !nextUndoIsExternal.value && nextUndo.value?.id > (named?.id ?? 0);
   }
 
   /**
@@ -1319,9 +1445,11 @@ export const useOperationStore = defineStore("operation", () => {
    * (up to `MAX_QUEUED_STEPS`) rather than dropped, or four of five presses
    * would silently do nothing.
    *
-   * A notice names its own step (`operationId`). A red one can outlive the top
-   * of the stack (another tab, a background file move), and its Undo must never
-   * take back something else: the server refuses a step that is not the newest.
+   * Every press names the step it takes back: a notice its own
+   * (`operationId`), the button and Ctrl+Z the one this window shows. Another
+   * tab or a background file move can put a newer step on top, and an undo must
+   * never take back something this window did not show: the server refuses a
+   * step that is not the newest.
    *
    * @param {Object} [options]
    * @param {number|null} [options.operationId=null]
@@ -1337,16 +1465,23 @@ export const useOperationStore = defineStore("operation", () => {
       reportNothingToDo("undo");
       return null;
     }
-    const target =
+    let target =
       operationId == null
         ? nextUndo.value
         : (operations.value.find((op) => op?.id === operationId) ?? null);
     busy.value = true;
     const request = beginRequest();
-    try {
-      const result = await undoLastOperation({
-        operationId,
+    const send = () =>
+      undoLastOperation({
+        operationId: operationId ?? target?.id ?? null,
         signal: request.controller.signal,
+      });
+    try {
+      const result = await send().catch(async (e) => {
+        if (operationId != null || !(await ownStepCameAfter(e, target))) throw e;
+        if (!requestIsCurrent(request)) throw e;
+        target = nextUndo.value;
+        return send();
       });
       if (!requestIsCurrent(request)) return null;
       // Before the receipt: the raise below would otherwise read as "a pill
@@ -1357,7 +1492,17 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) await raiseReceipt(reverted, "undone");
+      if (reverted) {
+        await raiseReceipt(reverted, "undone", 1, skippedNote([result]));
+      }
+      if (
+        queuedUndos > 0 &&
+        nextUndoIsExternal.value &&
+        nextUndo.value.id > (reverted?.id ?? 0)
+      ) {
+        queuedUndos = 0;
+        reportNewerStep();
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1384,20 +1529,28 @@ export const useOperationStore = defineStore("operation", () => {
   }
 
   /**
-   * Re-apply the most recently undone operation (and its whole batch).
+   * Re-apply the most recently undone operation (and its whole batch). Names
+   * the step like `undo`, so the server refuses when another one is next.
+   *
+   * @param {Object} [options]
+   * @param {number|null} [options.operationId=null] - a notice's own step.
    * @returns {Promise<Object|null>} the API result, or null when it failed.
    */
-  async function redo() {
+  async function redo({ operationId = null } = {}) {
     if (isReadOnly.value || busy.value) return null;
     if (!canRedo.value) {
       reportNothingToDo("redo");
       return null;
     }
-    const target = nextRedo.value;
+    const target =
+      operations.value.find((op) => op?.id === operationId) ?? nextRedo.value;
     busy.value = true;
     const request = beginRequest();
     try {
-      const result = await redoOperation({ signal: request.controller.signal });
+      const result = await redoOperation({
+        operationId: operationId ?? target?.id ?? null,
+        signal: request.controller.signal,
+      });
       if (!requestIsCurrent(request)) return null;
       reloadRestoredDomains(result);
       await refresh({ narrate: false });
@@ -1410,7 +1563,9 @@ export const useOperationStore = defineStore("operation", () => {
         markGhosted(rescrapheaped);
       }
       const replayed = target ?? result?.operations?.[0] ?? null;
-      if (replayed) await raiseReceipt(replayed, "did");
+      if (replayed) {
+        await raiseReceipt(replayed, "did", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1453,6 +1608,7 @@ export const useOperationStore = defineStore("operation", () => {
     busy.value = true;
     const request = beginRequest();
     let reverted = 0;
+    const results = [];
     // One POST per step: a 20-step walk on a slow link would otherwise look
     // like the app froze, with the popover shut and both buttons greyed until
     // a receipt appeared from nowhere. Say what is happening while it happens.
@@ -1475,6 +1631,7 @@ export const useOperationStore = defineStore("operation", () => {
           signal: request.controller.signal,
         });
         if (!requestIsCurrent(request)) return reverted;
+        results.push(result);
         applyLifecycleToGhosts(result);
         reloadRestoredDomains(result);
         const done = new Set((result?.operations ?? []).map((op) => op?.id));
@@ -1486,7 +1643,9 @@ export const useOperationStore = defineStore("operation", () => {
       }
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return reverted;
-      if (oldest) await raiseReceipt(oldest, "undone", steps);
+      if (oldest) {
+        await raiseReceipt(oldest, "undone", steps, skippedNote(results));
+      }
       return reverted;
     } catch (e) {
       if (!requestIsCurrent(request)) return reverted;
@@ -1531,7 +1690,9 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) await raiseReceipt(reverted, "undone");
+      if (reverted) {
+        await raiseReceipt(reverted, "undone", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1550,7 +1711,8 @@ export const useOperationStore = defineStore("operation", () => {
     for (const request of activeRequests) request.controller.abort();
     activeRequests.clear();
     inFlight = false;
-    refetchQueued = false;
+    queuedReads.forEach((resolve) => resolve());
+    queuedReads = [];
     queuedNarrate = false;
     busy.value = false;
     dismissReceipt();

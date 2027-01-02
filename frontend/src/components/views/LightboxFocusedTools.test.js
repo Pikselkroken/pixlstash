@@ -8,6 +8,7 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 
+import { isReadOnly } from "../../utils/apiClient";
 import Lightbox from "./Lightbox.vue";
 import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 
@@ -47,7 +48,8 @@ const STUBS = {
   RailTags: {
     name: "RailTags",
     props: ["boxedTags"],
-    template: "<div class='tags-stub' />",
+    template:
+      '<div><slot name="lead" /><div class="tags-stub" /><slot name="sections" /></div>',
   },
   LightboxFilmstrip: true,
   // Closing the lightbox ends an edit and resets the copy state through it.
@@ -223,8 +225,185 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
     }
     expect(bar.find(".lightbox-segmentation-btn").exists()).toBe(true);
     expect(bar.find(".zoom-btn").exists()).toBe(true);
-    expect(bar.find(".lightbox-compare-btn").exists()).toBe(true);
     expect(bar.find(".lightbox-fullscreen-btn").exists()).toBe(true);
+  });
+
+  // The bar shows a tool only while it can act on the picture; the ⋯ has them
+  // all, so nothing is lost with a button.
+  it("shows Compare only while the filmstrip holds a pair", async () => {
+    const wrapper = await openMeasured();
+    const compare = () => wrapper.find(".lightbox-topbar .lightbox-compare-btn");
+    expect(compare().exists()).toBe(false);
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
+    expect(compare().exists()).toBe(true);
+    compare().element.focus();
+    await compare().trigger("click");
+    await flush();
+    await flush();
+    expect(compare().exists()).toBe(false);
+    expect(document.activeElement).toBe(
+      wrapper.find(".lightbox-canvas").element,
+    );
+  });
+
+  it("offers Set and Project on every picture, greyed with why on a stacked one", async () => {
+    const wrapper = await openMeasured({
+      // Both sit inside their tooltip's activator slot.
+      "v-tooltip": { template: "<div><slot name='activator' :props='{}' /></div>" },
+    });
+    const groupings = () =>
+      wrapper.findAll(
+        ".lightbox-topbar add-to-entity-control-stub[type='set'], .lightbox-topbar add-to-entity-control-stub[type='project']",
+      );
+    expect(groupings()).toHaveLength(2);
+    for (const control of groupings()) {
+      expect(control.attributes("disabled")).toBe("false");
+    }
+    wrapper.vm.image.stackCount = 3;
+    await flush();
+    expect(groupings()).toHaveLength(2);
+    for (const control of groupings()) {
+      expect(control.attributes("disabled")).toBe("true");
+    }
+  });
+});
+
+// The open rail takes 288px from the bar. The bar used to scroll sideways as a
+// whole, with no scrollbar, so the rail toggle and undo scrolled off its end
+// at the default window. jsdom evaluates no container query, so the mounted
+// tests hold the DOM contract and the last one holds the CSS halves together.
+describe("the lightbox toolbar on a narrow column", () => {
+  const openMenu = async (wrapper) => {
+    await wrapper.find(".lightbox-overflow .tbo-trigger").trigger("click");
+    await flush();
+  };
+
+  it("keeps the ⋯, undo and the rail toggle outside the scrolling tools", async () => {
+    const wrapper = await openMeasured();
+    const bar = wrapper.find(".lightbox-topbar");
+    const tools = bar.find(".lightbox-topbar-tools");
+    expect(tools.exists()).toBe(true);
+    expect(tools.find(".lightbox-back").exists()).toBe(true);
+    expect(tools.find(".lightbox-segmentation-btn").exists()).toBe(true);
+    for (const kept of [".tb-stats-btn", ".uc-btn--undo", ".tbo-trigger"]) {
+      expect(bar.find(kept).exists(), kept).toBe(true);
+      expect(tools.find(kept).exists(), kept).toBe(false);
+    }
+  });
+
+  it("gives each view tool a row in the ⋯ that does what its button does", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const panel = wrapper.find(".lightbox-overflow .tbo-panel");
+    const labels = panel
+      .findAll(".ctx-item .ctx-label-text")
+      .map((label) => label.text());
+    expect(labels).toEqual([
+      "Segmentation boxes",
+      "Compare the two pictures picked",
+    ]);
+    const button = wrapper.find(".lightbox-segmentation-btn");
+    const row = panel.find(".lightbox-overflow-segmentation");
+    expect(row.attributes("aria-checked")).toBe(
+      button.attributes("aria-pressed"),
+    );
+    await row.trigger("click");
+    await flush();
+    expect(button.attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(false);
+
+    await openMenu(wrapper);
+    const compare = wrapper.find(".lightbox-overflow-compare");
+    expect(compare.attributes("aria-disabled")).toBe("true");
+    await compare.trigger("click");
+    await flush();
+    // Nothing picked: the row stays put, greyed.
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(true);
+    // Full screen is always on the bar, so the ⋯ does not repeat it.
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").text()).not.toContain(
+      "Full screen",
+    );
+  });
+
+  it("leaves focus on the ⋯ after its Compare row, since the ⋯ stays", async () => {
+    const wrapper = await openMeasured();
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
+    await openMenu(wrapper);
+    await wrapper.find(".lightbox-overflow-compare").trigger("click");
+    await flush();
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual([]);
+    expect(document.activeElement).toBe(
+      wrapper.find(".lightbox-overflow .tbo-trigger").element,
+    );
+  });
+
+  it("moves between the ⋯ rows with the arrows, not between pictures", async () => {
+    const wrapper = await openMeasured();
+    const before = wrapper.find(".lightbox-position").text();
+    await openMenu(wrapper);
+    const rows = wrapper.findAll(".lightbox-overflow .ctx-item");
+    expect(document.activeElement).toBe(rows[0].element);
+    // With a pair picked both rows are live, so the arrow moves to Compare.
+    wrapper.vm.filmstripPicks = ["7", "8"];
+    await flush();
+    press("ArrowDown", { target: rows[0].element });
+    await flush();
+    expect(document.activeElement).toBe(rows[1].element);
+    expect(wrapper.find(".lightbox-position").text()).toBe(before);
+  });
+
+  it("gives Escape back to the lightbox once the ⋯ menu is closed", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const row = wrapper.find(".lightbox-overflow .ctx-item").element;
+    press("Escape", { target: row });
+    await flush();
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(false);
+    expect(wrapper.emitted("close")).toBeUndefined();
+
+    const trigger = wrapper.find(".lightbox-overflow .tbo-trigger").element;
+    expect(document.activeElement).toBe(trigger);
+    press("Escape", { target: trigger });
+    await flush();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("hides each folded button in the rung that shows the ⋯", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(
+      `${process.cwd()}/src/components/views/Lightbox.css`,
+      "utf8",
+    );
+    const block = (selector) => {
+      const start = css.indexOf(`${selector} {`);
+      expect(start, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf("\n}", start));
+    };
+    // The shrink chain: the bar never scrolls, its tools do.
+    expect(block("\n.lightbox-topbar")).not.toMatch(/overflow/);
+    expect(block(".lightbox-topbar-tools")).toMatch(/min-width: 0;/);
+    expect(block(".lightbox-topbar-tools")).toMatch(/overflow-x: auto;/);
+    const rung = block("@container lbbar (max-width: 820px)");
+    for (const folded of [
+      // With the bar's class: the button's own loses to App.css's `.bar-btn`.
+      ".lightbox-topbar .lightbox-segmentation-btn",
+      ".lightbox-topbar .lightbox-compare-btn",
+    ]) {
+      expect(rung, folded).toContain(folded);
+    }
+    expect(block("\n.lightbox-overflow")).toMatch(/display: none;/);
+    expect(rung).toContain(".lightbox-topbar .lightbox-overflow {");
+  });
+
+  it("keeps Full screen in sight: outside the scroller, and never folded", async () => {
+    const wrapper = await openMeasured();
+    const button = wrapper.find(".lightbox-topbar .lightbox-fullscreen-btn");
+    expect(button.element.closest(".lightbox-topbar-tools")).toBeNull();
+    await button.trigger("click");
+    expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -506,6 +685,81 @@ describe("boxes are drawn while asked about or switched on", () => {
       wrapper.find(".lightbox-segmentation-btn").attributes("aria-pressed"),
     ).toBe("true");
     expect(shownBoxes(wrapper)).toEqual(["dragon"]);
+  });
+
+  describe("with no detection boxes", () => {
+    const note = (wrapper) => wrapper.find(".face-bbox-empty");
+    const button = (wrapper) => wrapper.find(".lightbox-segment-btn");
+    let answer;
+    let rows;
+
+    beforeEach(() => {
+      rows = [];
+      answer = getMock.getMockImplementation();
+      getMock.mockImplementation(async (url) =>
+        String(url).includes("/detections") ? { data: rows } : answer(url),
+      );
+    });
+    afterEach(() => {
+      getMock.mockImplementation(answer);
+      isReadOnly.value = false;
+    });
+
+    // As the grid does it: it reports every run, and the prop re-reads.
+    let key = 0;
+    async function signal(wrapper, pictureIds) {
+      wrapper.vm.segmentationFinished(pictureIds);
+      await wrapper.setProps({ detectionUpdate: { key: ++key, pictureIds } });
+      await flush();
+    }
+
+    async function openNote(props = {}) {
+      const wrapper = await openMeasured();
+      await wrapper.setProps(props);
+      await wrapper.find(".lightbox-segmentation-btn").trigger("click");
+      return wrapper;
+    }
+
+    it("offers Segment for the picture on screen", async () => {
+      const wrapper = await openNote();
+      expect(note(wrapper).text()).toContain("No objects found");
+      await button(wrapper).trigger("click");
+      expect(wrapper.emitted("segment")[0][0].id).toBe(7);
+      expect(wrapper.emitted("close")).toBeUndefined();
+    });
+
+    it("says the run started, and offers again when its signal finds nothing", async () => {
+      const wrapper = await openNote();
+      wrapper.vm.showSegmentation([7]);
+      await flush();
+      expect(note(wrapper).text()).toBe("Object detection started");
+      // Another picture's run is not this one's answer.
+      await signal(wrapper, [8]);
+      expect(note(wrapper).text()).toBe("Object detection started");
+      await signal(wrapper, [7]);
+      expect(note(wrapper).text()).toContain("No objects found");
+      expect(button(wrapper).exists()).toBe(true);
+    });
+
+    it("gives way to the boxes a run found", async () => {
+      const wrapper = await openNote();
+      wrapper.vm.showSegmentation([7]);
+      rows = [{ label: "dragon", bbox: [1, 1, 9, 9], frame_index: 0 }];
+      await signal(wrapper, [7]);
+      expect(note(wrapper).exists()).toBe(false);
+      expect(shownBoxes(wrapper)).toEqual(["dragon"]);
+    });
+
+    it("keeps the note without the button for a guest and in the Scrapheap", async () => {
+      const wrapper = await openNote({ inScrapheap: true });
+      expect(note(wrapper).text()).toContain("No objects found");
+      expect(button(wrapper).exists()).toBe(false);
+      await wrapper.setProps({ inScrapheap: false });
+      expect(button(wrapper).exists()).toBe(true);
+      isReadOnly.value = true;
+      await flush();
+      expect(button(wrapper).exists()).toBe(false);
+    });
   });
 
   it("rings a face's crop while the face on the picture is pointed at", async () => {

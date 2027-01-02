@@ -6,14 +6,15 @@
 // one slip of the pointer away from writing a file nobody chose - and the flag
 // is opt-in on both sides, so every other picker keeps a directory-only list.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 
 const browseFilesystem = vi.fn();
 const fetchFilesystemPlaces = vi.fn();
+const createFilesystemFolder = vi.fn();
 vi.mock("../../api/folders", () => ({
   browseFilesystem: (...args) => browseFilesystem(...args),
-  createFilesystemFolder: vi.fn(),
+  createFilesystemFolder: (...args) => createFilesystemFolder(...args),
   fetchFilesystemPlaces: (...args) => fetchFilesystemPlaces(...args),
 }));
 
@@ -77,6 +78,7 @@ beforeEach(() => {
   browseFilesystem.mockResolvedValue(LISTING);
   fetchFilesystemPlaces.mockReset();
   fetchFilesystemPlaces.mockResolvedValue({ drives: [], places: [] });
+  createFilesystemFolder.mockReset();
 });
 
 describe("FolderBrowser in file mode", () => {
@@ -143,7 +145,7 @@ describe("FolderBrowser plain-Enter accept", () => {
   it("selects the browsed directory, but not while a new folder is being named", async () => {
     // The new-folder field's own Enter creates the folder; the dialog-level
     // accept must not also confirm the picker behind it.
-    const wrapper = await open({ allowCreateFolder: true });
+    const wrapper = await open();
     const dialog = wrapper.findComponent({ name: "AppDialog" });
 
     await wrapper
@@ -153,11 +155,110 @@ describe("FolderBrowser plain-Enter accept", () => {
     dialog.vm.$emit("accept");
     expect(wrapper.emitted("select")).toBeUndefined();
 
-    await wrapper
-      .findAll("button")
-      .find((b) => b.text() === "Cancel")
-      .trigger("click");
+    await wrapper.find(".browse-entry--naming input").trigger("keydown", {
+      key: "Escape",
+    });
     dialog.vm.$emit("accept");
+    expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads"]);
+  });
+});
+
+function newFolderButton(wrapper) {
+  return wrapper.findAll("button").find((b) => b.text() === "New folder");
+}
+
+async function settle(wrapper) {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await wrapper.vm.$nextTick();
+}
+
+describe("FolderBrowser New folder", () => {
+  it("is in every folder picker and not in the file picker", async () => {
+    expect(newFolderButton(await open())).toBeDefined();
+    expect(newFolderButton(await open({ pickModelFile: true }))).toBeUndefined();
+  });
+
+  it("names the folder in the list, then stays with it picked for Select", async () => {
+    createFilesystemFolder.mockResolvedValue({
+      path: "/home/u/Downloads/summer",
+    });
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+
+    // Nothing is chosen while the name is typed.
+    expect(selectButton(wrapper).attributes("disabled")).toBeDefined();
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("summer");
+    await input.trigger("keydown", { key: "Enter" });
+    await settle(wrapper);
+
+    expect(createFilesystemFolder).toHaveBeenCalledWith(
+      "/home/u/Downloads/summer",
+    );
+    // No navigation: the listing is the one it was made in.
+    expect(browseFilesystem).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".browse-entry--naming").exists()).toBe(false);
+    const picked = wrapper.find(".browse-entry--picked");
+    expect(picked.attributes("data-path")).toBe("/home/u/Downloads/summer");
+    expect(picked.text()).toContain("New");
+    expect(wrapper.findAll(".browse-entry").at(1).element).toBe(picked.element);
+    expect(selectButton(wrapper).text()).toContain('Select "summer"');
+
+    await selectButton(wrapper).trigger("click");
+    expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads/summer"]);
+  });
+
+  it("keeps the name and says why when the folder cannot be made", async () => {
+    createFilesystemFolder.mockRejectedValue({
+      response: { data: { detail: "Folder already exists." } },
+    });
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("sub");
+    await input.trigger("keydown", { key: "Enter" });
+    await settle(wrapper);
+
+    const row = wrapper.find(".browse-entry--naming");
+    expect(row.text()).toContain("Folder already exists.");
+    expect(row.find("input").element.value).toBe("sub");
+  });
+
+  it("picks nothing when the folder is made after another one was opened", async () => {
+    let finish;
+    createFilesystemFolder.mockReturnValue(
+      new Promise((resolve) => (finish = resolve)),
+    );
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("late");
+    await input.trigger("keydown", { key: "Enter" });
+
+    browseFilesystem.mockResolvedValue({ ...LISTING, path: "/home/u/Downloads/sub" });
+    await wrapper.find('[data-path="/home/u/Downloads/sub"]').trigger("click");
+    await settle(wrapper);
+    finish({ path: "/home/u/Downloads/late" });
+    await settle(wrapper);
+
+    expect(wrapper.find(".browse-entry--picked").exists()).toBe(false);
+    expect(wrapper.find('[data-path="/home/u/Downloads/late"]').exists()).toBe(false);
+    await selectButton(wrapper).trigger("click");
+    expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads/sub"]);
+  });
+
+  it("drops the pick when another row is opened", async () => {
+    createFilesystemFolder.mockResolvedValue({ path: "/home/u/Downloads/new" });
+    const wrapper = await open();
+    await newFolderButton(wrapper).trigger("click");
+    const input = wrapper.find(".browse-entry--naming input");
+    await input.setValue("new");
+    await input.trigger("keydown", { key: "Enter" });
+    await settle(wrapper);
+
+    await wrapper.find('[data-path="/home/u/Downloads/sub"]').trigger("click");
+    await settle(wrapper);
+    await selectButton(wrapper).trigger("click");
     expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads"]);
   });
 });
@@ -258,5 +359,147 @@ describe("FolderBrowser drives and places", () => {
     expect(wrapper.findAll(".browse-entry").length).toBeGreaterThan(0);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+// Windows round 13: the rows were click-only divs, so the keyboard could reach
+// the rail and the footer but never open a folder in the list.
+describe("FolderBrowser keyboard reach", () => {
+  const SUB = {
+    path: "/home/u/Downloads/sub",
+    parent: "/home/u/Downloads",
+    entries: [
+      { name: "deeper", path: "/home/u/Downloads/sub/deeper", is_dir: true, is_file: false },
+    ],
+  };
+
+  let wrapper;
+
+  async function openAttached(props = {}) {
+    wrapper = mount(FolderBrowser, {
+      ...globalOpts,
+      attachTo: document.body,
+      props: { open: false, ...props },
+    });
+    await wrapper.setProps({ open: true });
+    await settle();
+    return wrapper;
+  }
+
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await wrapper.vm.$nextTick();
+  }
+
+  function row(path) {
+    return wrapper.find(`.browse-entry[data-path="${path}"]`);
+  }
+
+  afterEach(() => {
+    wrapper?.unmount();
+    wrapper = null;
+  });
+
+  it("makes every row a button, and keeps a refused row focusable", async () => {
+    await openAttached({ registeredPaths: ["/home/u/Downloads/sub"] });
+
+    const rows = wrapper.findAll(".browse-entry");
+    expect(rows.length).toBe(3);
+    for (const r of rows) {
+      expect(r.element.tagName).toBe("BUTTON");
+      expect(r.attributes("type")).toBe("button");
+    }
+    expect(wrapper.find(".browse-entry--up").attributes("aria-label")).toBe(
+      "Up one folder",
+    );
+    // aria-disabled, not disabled: the row stays in the Tab order so its
+    // reason is read out, and the click handler refuses it.
+    const sub = row("/home/u/Downloads/sub");
+    expect(sub.attributes("aria-disabled")).toBe("true");
+    expect(sub.attributes("disabled")).toBeUndefined();
+    expect(row("/home/u/Downloads/loose.safetensors").attributes("aria-disabled")).toBeUndefined();
+  });
+
+  it("moves focus to the first row of the folder it opens", async () => {
+    await openAttached();
+    const sub = row("/home/u/Downloads/sub");
+    sub.element.focus();
+    expect(document.activeElement).toBe(sub.element);
+
+    browseFilesystem.mockResolvedValue(SUB);
+    // Enter or Space on a focused button is a click.
+    await sub.trigger("click");
+    await settle();
+
+    expect(browseFilesystem).toHaveBeenLastCalledWith(
+      "/home/u/Downloads/sub",
+      expect.any(Object),
+    );
+    // The first row is the up row, so a second Enter goes straight back.
+    expect(document.activeElement).toBe(
+      wrapper.find(".browse-entry--up").element,
+    );
+  });
+
+  it("puts focus on the folder it came from after going up", async () => {
+    browseFilesystem.mockResolvedValue(SUB);
+    await openAttached();
+    const up = wrapper.find(".browse-entry--up");
+    up.element.focus();
+
+    browseFilesystem.mockResolvedValue(LISTING);
+    await up.trigger("click");
+    await settle();
+
+    expect(browseFilesystem).toHaveBeenLastCalledWith(
+      "/home/u/Downloads",
+      expect.any(Object),
+    );
+    expect(document.activeElement).toBe(row("/home/u/Downloads/sub").element);
+  });
+
+  it("keeps focus in the list when the opened folder has no rows", async () => {
+    await openAttached();
+    const sub = row("/home/u/Downloads/sub");
+    sub.element.focus();
+
+    browseFilesystem.mockResolvedValue({ path: "/home/u/Downloads/sub", parent: null, entries: [] });
+    await sub.trigger("click");
+    await settle();
+
+    expect(document.activeElement).toBe(wrapper.find(".browse-entries").element);
+  });
+
+  it("does not take focus back from a control chosen while the folder loads", async () => {
+    await openAttached();
+    const sub = row("/home/u/Downloads/sub");
+    sub.element.focus();
+
+    let finish;
+    browseFilesystem.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await sub.trigger("click");
+    const select = selectButton(wrapper);
+    select.element.focus();
+    finish(SUB);
+    await settle();
+
+    expect(wrapper.find(".browse-entry--up").exists()).toBe(true);
+    expect(document.activeElement).toBe(select.element);
+  });
+
+  it("leaves focus alone when the list did not have it", async () => {
+    await openAttached();
+    const select = selectButton(wrapper);
+    select.element.focus();
+
+    browseFilesystem.mockResolvedValue(SUB);
+    await row("/home/u/Downloads/sub").trigger("click");
+    await settle();
+
+    expect(document.activeElement).toBe(select.element);
   });
 });
