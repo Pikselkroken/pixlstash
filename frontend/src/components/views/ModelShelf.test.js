@@ -7,7 +7,7 @@
 // checkpoint.
 
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { flushPromises, mount } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setActivePinia, createPinia } from "pinia";
@@ -275,7 +275,12 @@ const globalOpts = {
         name: "ModelSetGrid",
         emits: ["works-with", "menu"],
         // The real grid exposes the cards it draws selected; a test sets it.
-        data: () => ({ selectedCardGroups: [] }),
+        data: () => ({ selectedCardGroups: [], pickerOpens: 0 }),
+        methods: {
+          openTemplatePicker() {
+            this.pickerOpens += 1;
+          },
+        },
         template: "<div class='set-grid-stub'></div>",
       },
       // The host-path picker `Add file` opens. Real, it would drag Vuetify's
@@ -432,6 +437,10 @@ beforeEach(() => {
 // then, reads the idle status, and pushes "Nothing moved." into THAT test's
 // notices - which a starved runner turned into a random failure.
 afterEach(() => useModelMovesStore().resetForSession());
+
+// The shelf listens on the window, so one left mounted answers the next test's
+// keys.
+enableAutoUnmount(afterEach);
 
 describe("a row with nothing in its header", () => {
   it("shows a name derived from the filename, never a blank", async () => {
@@ -4243,6 +4252,47 @@ describe("the set grid is what the shelf opens on", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(deleteWorkflowSet).toHaveBeenCalledWith(10);
+  });
+
+  it("N opens the New workflow set picker with the focus outside the grid", async () => {
+    const { wrapper, store } = await shelfOnTheGrid();
+    const grid = wrapper.findComponent({ name: "ModelSetGrid" });
+    const press = async (target, init = {}) => {
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "n",
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        }),
+      );
+      await wrapper.vm.$nextTick();
+    };
+
+    await press(document.body);
+    expect(grid.vm.pickerOpens).toBe(1);
+
+    // A chord, a held key, typing, and a press the grid already answered.
+    await press(document.body, { ctrlKey: true });
+    await press(document.body, { repeat: true });
+    const field = document.body.appendChild(document.createElement("input"));
+    await press(field);
+    field.remove();
+    const answered = (event) => event.preventDefault();
+    document.body.addEventListener("keydown", answered);
+    await press(document.body);
+    document.body.removeEventListener("keydown", answered);
+    expect(grid.vm.pickerOpens).toBe(1);
+
+    // The list has no New tile. The press must not wait for the grid either.
+    store.setView({ groupBy: "none" });
+    await wrapper.vm.$nextTick();
+    await press(document.body);
+    store.setView({ groupBy: "workflow_set" });
+    await wrapper.vm.$nextTick();
+    expect(
+      wrapper.findComponent({ name: "ModelSetGrid" }).vm.pickerOpens,
+    ).toBe(0);
   });
 
   it("renames a selected hand-made set on F2, as its pill says (#1520)", async () => {

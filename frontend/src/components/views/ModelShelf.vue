@@ -2394,6 +2394,16 @@ function onShelfKeydown(event) {
     if (!event.repeat) toggleFavouriteFromKey();
     return;
   }
+  // N starts a set from anywhere on the set grid, as its New tile says. A press
+  // inside the grid was already answered there (`onHandKey`).
+  if (isSetGrid.value && isNewSetKey(event)) {
+    if (event.defaultPrevented || event.repeat || !shelfOwnsTheKey(event)) {
+      return;
+    }
+    event.preventDefault();
+    newSetAsked.value = true;
+    return;
+  }
   const wantsSelectAll =
     (event.ctrlKey || event.metaKey) &&
     !event.altKey &&
@@ -2510,6 +2520,17 @@ function onShelfKeydown(event) {
 function isFavouriteKey(event) {
   return (
     String(event.key).toLowerCase() === FAVOURITE_KEY &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey
+  );
+}
+
+/** N with no modifiers: the key drawn on the set grid's New tile. */
+function isNewSetKey(event) {
+  return (
+    String(event.key).toLowerCase() === "n" &&
     !event.ctrlKey &&
     !event.metaKey &&
     !event.altKey &&
