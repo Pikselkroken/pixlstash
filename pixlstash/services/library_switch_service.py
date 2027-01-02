@@ -64,6 +64,7 @@ from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
+from pixlstash.utils.path_utils import plain_path
 
 if TYPE_CHECKING:
     from pixlstash.server import Server
@@ -781,8 +782,9 @@ class LibrarySwitchService:
         registry = self._server.library_registry
         folder = registry.scratch_folder()
         resolved = resolve_path(folder)
+        key = plain_path(resolved)
         existing = next(
-            (lib for lib in registry.list_libraries() if lib.path == resolved),
+            (lib for lib in registry.list_libraries() if plain_path(lib.path) == key),
             None,
         )
         if existing is None:

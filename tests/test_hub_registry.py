@@ -7,15 +7,18 @@ world-readable.
 """
 
 import io
+import ntpath
 import os
 from pathlib import Path
 import shutil
 import sqlite3
 import stat
+from types import SimpleNamespace
 import uuid
 
 import pytest
 
+from pixlstash.hub import registry as registry_module
 from pixlstash.hub.db import HUB_FILE_MODE, HubDatabase
 from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.registry import (
@@ -31,6 +34,7 @@ from pixlstash.hub.registry import (
 from pixlstash.hub.schema import CURRENT_SCHEMA_VERSION, read_schema_version
 from pixlstash.cli import main as cli_main
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.path_utils import strip_windows_namespace
 from tests.utils import URI_HOSTILE_FOLDER
 
 
@@ -314,6 +318,41 @@ class TestAttachAndList:
         # this must not become a second library over one vault.
         with pytest.raises(LibraryExistsError):
             registry.attach(link)
+
+    def test_registering_behind_a_namespace_prefix_is_refused_as_a_duplicate(
+        self, registry, monkeypatch
+    ):
+        r"""Wrong if ``\\?\C:\Photos`` registers as a second library beside
+        ``C:\Photos``: one folder then has two registry rows, each with its own
+        uuid and share links."""
+        monkeypatch.setattr(registry_module, "os", SimpleNamespace(path=ntpath))
+        monkeypatch.setattr(registry_module, "plain_path", strip_windows_namespace)
+        registry.register_pending("C:\\Photos")
+
+        with pytest.raises(LibraryExistsError):
+            registry.register_pending("\\\\?\\C:\\Photos")
+
+    def test_a_detached_folder_with_a_row_per_spelling_revives_its_exact_row(
+        self, registry, hub, monkeypatch
+    ):
+        r"""Wrong if re-adding ``C:\Photos`` picks the detached row at
+        ``\\?\C:\Photos`` because its name sorts first: that row's other
+        fingerprint sets it aside, and the new row then clashes with the row
+        already at ``C:\Photos``, so the library there cannot come back."""
+        monkeypatch.setattr(registry_module, "os", SimpleNamespace(path=ntpath))
+        monkeypatch.setattr(registry_module, "plain_path", strip_windows_namespace)
+        registry.register_pending("D:\\Active")
+        photos = registry.register_pending("C:\\Photos", "B")
+        older = registry.register_pending("C:\\Older", "A")
+        registry.detach(photos.id)
+        registry.detach(older.id)
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE library SET path = ?, vault_uuid = ? WHERE id = ?",
+                ("\\\\?\\C:\\Photos", "another-vault", older.id),
+            )
+
+        assert registry.register_pending("C:\\Photos").id == photos.id
 
     def test_attach_ignores_credentials_embedded_in_the_vault(
         self, registry, hub, tmp_path
