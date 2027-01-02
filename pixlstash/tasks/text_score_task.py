@@ -1,5 +1,6 @@
 """Task that computes text_score for pictures."""
 
+import math
 import time
 
 from sqlalchemy import func
@@ -25,6 +26,12 @@ class TextScoreTask(BaseTask):
 
     BATCH_SIZE = 64
     SCAN_LIMIT = 512
+    # Quality._calculate_text_score counts a letter from 0.3 % of the short side,
+    # but never below 4 px. At 1440 px the two floors are the same, so a picture
+    # reduced to that keeps the letters it has at full size. A fixed longest side
+    # would not: small text on a screenshot, or any text on a very long one,
+    # falls below 4 px.
+    SHORT_SIDE = 1440
 
     @property
     def priority(self) -> TaskPriority:
@@ -50,7 +57,7 @@ class TextScoreTask(BaseTask):
             file_path = ImageUtils.resolve_picture_path(
                 self._db.image_root, pic.file_path
             )
-            img = ImageUtils.load_image_or_video(str(file_path))
+            img = self._load_for_scoring(pic, str(file_path))
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.
@@ -86,6 +93,17 @@ class TextScoreTask(BaseTask):
             len(changed or []),
         )
         return {"changed_count": len(changed or []), "changed": changed or []}
+
+    @classmethod
+    def _load_for_scoring(cls, pic, file_path: str):
+        """Load *pic* with its short side at most ``SHORT_SIDE`` px, or at full
+        size while its dimensions are not known."""
+        if not (pic.width and pic.height):
+            return ImageUtils.load_image_or_video(file_path)
+        short, long = sorted((pic.width, pic.height))
+        return ImageUtils.load_image_reduced(
+            file_path, math.ceil(cls.SHORT_SIDE * long / short), cls.SHORT_SIDE
+        )
 
     @staticmethod
     def _persist_text_scores(

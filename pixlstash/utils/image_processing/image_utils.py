@@ -1156,7 +1156,9 @@ class ImageUtils:
             return None
 
     @staticmethod
-    def load_image_reduced(file_path: str, max_side: int) -> Optional[np.ndarray]:
+    def load_image_reduced(
+        file_path: str, max_side: int, short_side: Optional[int] = None
+    ) -> Optional[np.ndarray]:
         """Load an image at reduced resolution, returning an RGB numpy array.
 
         For JPEG files, PIL's ``draft()`` instructs the JPEG decoder to use DCT
@@ -1166,15 +1168,20 @@ class ImageUtils:
         WebP, and other formats ``draft()`` is a no-op and a normal decode +
         cv2 resize is performed instead.
 
+        ``draft()`` keeps both sides at or above the size it is given, so a wide
+        photo is only decoded smaller when ``short_side`` names the short side
+        that is wanted.
+
         The returned array has its longest side <= ``max_side``.
         """
         try:
             require_regular_file(file_path)
             arr = None
+            side = short_side or max_side
             try:
                 with Image.open(file_path) as img:
                     # Must be called before load()/convert(); no-op for non-JPEG.
-                    img.draft("RGB", (max_side, max_side))
+                    img.draft("RGB", (side, side))
                     img = exif_transposed(img)
                     arr = np.array(opaque_rgb(img, source=file_path))
             except Image.DecompressionBombError:
