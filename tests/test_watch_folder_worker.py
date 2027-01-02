@@ -671,6 +671,50 @@ def test_claim_if_settled_requires_a_wall_clock_quiet_window():
     assert finder._claim_if_settled(path, complete, 2 * settle + 60.0) is False
 
 
+def test_the_watch_folder_finder_scans_once_per_settle_window(tmp_path, monkeypatch):
+    """The planner asks every finder for work on each cycle, as often as every
+    50ms while anything is busy, and a watched file becomes importable only
+    after ``SETTLE_SECONDS`` of quiet. Wrong if a cycle inside that window walks
+    the watch folders and writes their ``last_checked`` again, or if a cycle
+    after it does not."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    walked = []
+    walk = os.walk
+
+    def note_walk(top, *args, **kwargs):
+        if os.path.realpath(top) == os.path.realpath(watch):
+            walked.append(top)
+        return walk(top, *args, **kwargs)
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        # The server's own finder would walk the folder and write its
+        # last_checked too.
+        server.vault._work_planner.detach_finders([TaskType.WATCH_FOLDERS])
+        db = server.vault.db
+
+        def add_folder(session):
+            session.add(ImportFolder(id=1, folder=str(watch), label="watch"))
+            session.commit()
+
+        def last_checked(session):
+            return session.get(ImportFolder, 1).last_checked
+
+        db.run_task(add_folder)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0.5)
+        monkeypatch.setattr(os, "walk", note_walk)
+
+        assert finder.find_task() is None
+        first = db.run_task(last_checked)
+        assert finder.find_task() is None
+        assert (len(walked), db.run_task(last_checked)) == (1, first)
+
+        time.sleep(0.6)
+        assert finder.find_task() is None
+        assert (len(walked), db.run_task(last_checked) > first) == (2, True)
+
+
 def test_watch_folder_listing_refuses_rather_than_reporting_none():
     """#1177 item 59's import-folder sibling, from the review of #1201.
 

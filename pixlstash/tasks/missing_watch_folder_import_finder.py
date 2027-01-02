@@ -197,6 +197,11 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         return "MissingWatchFolderImportFinder"
 
     def find_task(self):
+        # The planner asks as often as every 50ms while busy, but a file is
+        # importable only after SETTLE_SECONDS of quiet, so one scan per
+        # SETTLE_SECONDS is enough.
+        if not self._due(self.SETTLE_SECONDS):
+            return None
         db_folders = self._load_db_watch_folders()
         if not db_folders:
             return None
