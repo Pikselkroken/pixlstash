@@ -228,6 +228,50 @@ def test_the_bgr_loader_reads_a_picture_under_pillows_limit(tmp_path, monkeypatc
     assert bgr[0, 0].tolist() == [0, 0, 255]
 
 
+def test_the_bgr_loader_decodes_the_picture_pillow_checked(tmp_path, monkeypatch):
+    """No file that two parsers read at different sizes has been built, so an
+    OpenCV read answering a larger picture stands in for one."""
+    path = tmp_path / "picture.png"
+    Image.new("RGB", (40, 20), (255, 0, 0)).save(path)
+    monkeypatch.setattr(
+        cv2, "imread", lambda *_args: np.zeros((200, 400, 3), dtype=np.uint8)
+    )
+
+    bgr = ImageUtils.load_image_or_video_bgr(str(path))
+
+    assert bgr.shape == (20, 40, 3)
+    assert bgr[0, 0].tolist() == [0, 0, 255]
+
+
+def test_the_bgr_loader_reads_a_grey_picture_as_colour(tmp_path):
+    """Grey with alpha: OpenCV's colour conversion copies a lone grey channel
+    to three, but refuses two channels."""
+    path = tmp_path / "grey.png"
+    Image.new("LA", (40, 20), (77, 255)).save(path)
+
+    bgr = ImageUtils.load_image_or_video_bgr(str(path))
+
+    assert bgr.shape == (20, 40, 3)
+    assert bgr[0, 0].tolist() == [77, 77, 77]
+
+
+def test_the_bgr_loader_scales_a_16_bit_picture_to_8_bits(tmp_path):
+    """Pillow's convert to RGB clips a 16-bit grey picture at 255, so these
+    values would read as [0, 255, 255, 255, 255, 255]. The loader keeps each
+    value's high byte, as OpenCV's own read of the file does."""
+    path = tmp_path / "grey16.png"
+    values = np.array([[0, 255, 256, 4096, 32768, 65535]], dtype=np.uint16)
+    assert cv2.imwrite(str(path), values)
+    with Image.open(path) as img:
+        assert img.mode == "I;16"
+
+    bgr = ImageUtils.load_image_or_video_bgr(str(path))
+
+    assert bgr.shape == (1, 6, 3)
+    for channel in range(3):
+        assert bgr[..., channel].tolist() == [[0, 0, 1, 16, 128, 255]]
+
+
 @pytest.mark.parametrize(
     "load",
     [

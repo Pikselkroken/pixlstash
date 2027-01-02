@@ -936,15 +936,9 @@ class ImageUtils:
 
         try:
             # Opening reads only the header, where Pillow refuses a picture
-            # past its pixel limit. OpenCV's own limit is far higher.
-            # OpenCV reads a CMYK picture with no colour management, and it
-            # drops alpha but keeps the colour hidden under it, so those two
-            # go through Pillow.
+            # past its pixel limit, so the picture is decoded from this same
+            # image: another parser could read the file as a larger one.
             with Image.open(file_path) as pil_img:
-                if pil_img.mode != "CMYK" and not pil_img.has_transparency_data:
-                    img = cv2.imread(file_path)
-                    if img is not None:
-                        return img
                 rgb = np.array(opaque_rgb(exif_transposed(pil_img), source=file_path))
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Image.DecompressionBombError as exc:
@@ -952,7 +946,7 @@ class ImageUtils:
             return None
         except Exception as exc:
             logger.debug(
-                "Could not load image %s via PIL fallback (%s); returning None.",
+                "Could not load image %s with Pillow (%s); returning None.",
                 file_path,
                 exc,
             )
