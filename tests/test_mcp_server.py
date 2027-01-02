@@ -27,11 +27,17 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash import mcp_server
+from pixlstash.db_models import Picture, Tag
+from pixlstash.hub.workflow_group_writes import (
+    create_manual_workflow,
+    delete_manual_workflow,
+)
 from pixlstash.route_inventory import api_endpoint_set
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
 API = "/api/v1"
 PICTURE_TOOLS = ("get_picture", "view_picture", "get_recipe")
@@ -100,6 +106,8 @@ def env():
                 assert status["status"] == "completed", status
             ids = [p["id"] for p in client.get(f"{API}/pictures").json()]
             assert len(ids) == 2, ids
+            # A sweep may rewrite the tags and the workflow a test gives a picture.
+            quiesce_background_work(server)
 
             def mint(**body):
                 r = client.post(
@@ -111,6 +119,7 @@ def env():
             # A client with no session cookie, so the token is the only credential.
             bare = TestClient(server.api, raise_server_exceptions=True)
             yield SimpleNamespace(
+                server=server,
                 api=server.api,
                 pic_a=ids[0],
                 pic_b=ids[1],
@@ -567,7 +576,7 @@ def test_membership_filters_reach_the_listing_as_query_params():
 WORKFLOW_ID = "auto:" + "a" * 64
 
 
-def test_a_workflow_id_filters_the_listing_and_the_count_but_not_search():
+def test_a_workflow_id_filters_the_listing_the_count_and_the_search():
     seen = []
 
     def fetch(path, params):
@@ -577,18 +586,61 @@ def test_a_workflow_id_filters_the_listing_and_the_count_but_not_search():
     manual = "manual:" + "b" * 32
     _call(fetch, "list_pictures", workflow_id=WORKFLOW_ID)
     _call(fetch, "count_pictures", workflow_id=manual)
-    assert [path for path, _ in seen] == ["/pictures", "/pictures/count"]
+    _call(fetch, "search_pictures", query="cat", workflow_id=WORKFLOW_ID)
+    assert [path for path, _ in seen] == [
+        "/pictures",
+        "/pictures/count",
+        "/pictures/search",
+    ]
     # `?workflow=` is the route's parameter (#1623); the card key is gone.
-    assert [params.get("workflow") for _, params in seen] == [WORKFLOW_ID, manual]
+    assert [params.get("workflow") for _, params in seen] == [
+        WORKFLOW_ID,
+        manual,
+        WORKFLOW_ID,
+    ]
     assert not any("workflow_key" in params for _, params in seen)
 
-    # The search route has no such filter; ignoring it would widen the answer.
-    result = _call(fetch, "search_pictures", query="cat", workflow_id=WORKFLOW_ID)
-    assert result["isError"] is True
     # A bare 32-hex id was a hand-made group's, gone since data step 6.
     for bad in (7, "k" * 64, "auto:xyz", "auto:" + "a" * 64 + "/x", "b" * 32):
         assert _call(fetch, "list_pictures", workflow_id=bad)["isError"] is True
-    assert len(seen) == 2
+    assert len(seen) == 3
+
+
+def test_a_search_in_a_workflow_finds_only_its_pictures(env, monkeypatch):
+    """Both pictures match the query and one is the workflow's, so a filter
+    the tool drops or the route ignores finds one picture too many."""
+    # No query embeddings: the tags alone decide what answers.
+    vault, hub = env.server.vault, env.server.hub
+    monkeypatch.setattr(vault, "generate_text_embedding", lambda query: None)
+    monkeypatch.setattr(vault, "generate_clip_text_embedding", lambda query: None)
+
+    def search(**filters):
+        return _picture_ids(
+            _call(env.owner, "search_pictures", query="lighthouse", **filters)
+        )
+
+    def prepare(session):
+        for pid in (env.pic_a, env.pic_b):
+            session.add(Tag(picture_id=pid, tag="lighthouse"))
+        session.get(Picture, env.pic_a).run_workflow_id = workflow_id
+        session.commit()
+
+    def undo(session):
+        for tag in session.exec(select(Tag).where(Tag.tag == "lighthouse")):
+            session.delete(tag)
+        session.get(Picture, env.pic_a).run_workflow_id = None
+        session.commit()
+
+    workflow_id = create_manual_workflow(hub, "Mine", {}, "import")
+    try:
+        vault.db.run_task(prepare)
+        assert search() == {env.pic_a, env.pic_b}
+        assert search(workflow_id=workflow_id) == {env.pic_a}
+        # A workflow no picture has: nothing, not everything.
+        assert search(workflow_id=WORKFLOW_ID) == set()
+    finally:
+        vault.db.run_task(undo)
+        delete_manual_workflow(hub, workflow_id)
 
 
 def test_a_rejected_token_says_to_reconnect():

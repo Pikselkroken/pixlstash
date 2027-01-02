@@ -1027,11 +1027,11 @@ Tools: `search_pictures`, `list_pictures`, `count_pictures`, `get_picture`,
 `list_picture_workflows`, `get_recipe`.
 `list_picture_workflows` lists the workflows the pictures the token can see were
 made with, how many pictures each, and the LoRAs each one loads.
-`list_pictures` and `search_pictures` also narrow by `set_id`, `character_id`,
-`project_id` and `tags`; `list_pictures` and `count_pictures` also by the
-`workflow_id` a recipe names. `get_recipe` says whether the model forks into
-several sampler passes and which LoRAs feed each, and gives the path that opens
-the picture's workflow in PixlStash.
+`list_pictures`, `search_pictures` and `count_pictures` also narrow by `set_id`,
+`character_id`, `project_id`, `tags` and the `workflow_id` a recipe names.
+`get_recipe` says whether the model forks into several sampler passes and which
+LoRAs feed each, and gives the path that opens the picture's workflow in
+PixlStash.
 
 The MCP server reads `PIXLSTASH_TOKEN` once, when it starts. After you replace
 or revoke the token, restart or reconnect it in your MCP client.

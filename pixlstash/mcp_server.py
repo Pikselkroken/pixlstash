@@ -132,8 +132,8 @@ view_picture.
 in (workflow_id, and a workflow_link to open it in PixlStash), whether its \
 model forks into several sampler passes and which LoRAs feed each \
 (lora_chain), and how many nodes of each class it runs (node_class_counts).
-- "other pictures made with that workflow" -> list_pictures or count_pictures \
-with its workflow_id.
+- "other pictures made with that workflow" -> list_pictures, count_pictures or \
+search_pictures with its workflow_id.
 - "what workflows do I have" -> list_picture_workflows: every workflow the \
 visible pictures were made with, how many pictures each, and the LoRAs each \
 variant loads."""
@@ -217,8 +217,6 @@ _PROJECT_ID = {
     "description": "Only pictures in this project id (see list_projects), or "
     "'UNASSIGNED' for those in none.",
 }
-# `GET /pictures` and `/pictures/count` take it; `/pictures/search` does not,
-# so search_pictures leaves it out rather than drop it without a word.
 # A workflow id: `auto:<core and families digest>` or `manual:<uuid hex>`. The pattern is
 # also the JSON-schema one, where `$` is the end; Python checks it with
 # `fullmatch`, since there `$` also matches before a trailing newline.
@@ -235,6 +233,7 @@ _FILTERS = {
     "set_id": _SET_ID,
     "character_id": _CHARACTER_ID,
     "project_id": _PROJECT_ID,
+    "workflow_id": _WORKFLOW_FILTER,
     "limit": _LIMIT,
     "offset": _OFFSET,
 }
@@ -263,7 +262,7 @@ READ_TOOLS = [
         "filesystem does not show as a collection.",
         "inputSchema": {
             "type": "object",
-            "properties": {**_FILTERS, "workflow_id": _WORKFLOW_FILTER},
+            "properties": _FILTERS,
         },
     },
     {
@@ -274,12 +273,9 @@ READ_TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                **{
-                    key: value
-                    for key, value in _FILTERS.items()
-                    if key not in ("limit", "offset")
-                },
-                "workflow_id": _WORKFLOW_FILTER,
+                key: value
+                for key, value in _FILTERS.items()
+                if key not in ("limit", "offset")
             },
         },
     },
@@ -336,8 +332,8 @@ READ_TOOLS = [
         "graph loads, in order along the model path. Read off the pictures' "
         "own files without asking ComfyUI, so whether the model forks into "
         "several sampler passes is not told apart here: get_recipe on the "
-        "example_picture_id says. Pass a workflow_id to list_pictures or "
-        "count_pictures for its pictures.",
+        "example_picture_id says. Pass a workflow_id to list_pictures, "
+        "count_pictures or search_pictures for its pictures.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -937,10 +933,6 @@ def call_tool(
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
             raise ToolError("query must be a non-empty string")
-        if arguments.get("workflow_id") is not None:
-            raise ToolError(
-                "search_pictures cannot filter by workflow_id; use list_pictures"
-            )
         params = {"query": query, **_paging(arguments)}
         return _json_content(_get(fetch, "/pictures/search", params)[1])
     if name == "list_pictures":

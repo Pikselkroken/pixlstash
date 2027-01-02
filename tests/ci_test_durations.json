@@ -2566,7 +2566,7 @@
     "tests/test_mcp_server.py::test_a_wait_that_is_not_a_time_is_refused_before_anything_runs[nan]": 0.0,
     "tests/test_mcp_server.py::test_a_wait_that_is_not_a_time_is_refused_before_anything_runs[soon]": 0.0,
     "tests/test_mcp_server.py::test_a_workflow_id_cannot_reshape_the_request_path": 0.0,
-    "tests/test_mcp_server.py::test_a_workflow_id_filters_the_listing_and_the_count_but_not_search": 0.0,
+    "tests/test_mcp_server.py::test_a_workflow_id_filters_the_listing_the_count_and_the_search": 0.0,
     "tests/test_mcp_server.py::test_an_import_naming_a_workflow_saves_the_graph_over_it": 0.0,
     "tests/test_mcp_server.py::test_an_unknown_protocol_version_gets_ours": 0.0,
     "tests/test_mcp_server.py::test_an_unreadable_config_falls_back_to_the_default_port[[]]": 0.0,
