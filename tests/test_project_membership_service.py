@@ -27,6 +27,7 @@ import tempfile
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
@@ -279,6 +280,38 @@ def test_reconcile_reference_aware_retention(server, kind):
     memberships, pointer, p1_id, p2_id = _run(server, scenario)
     assert memberships == {p1_id, p2_id}
     assert pointer == p2_id
+
+
+def test_adding_pictures_to_a_project_runs_the_same_statements_for_any_count(server):
+    """An entity's pictures join its project in a fixed number of statements."""
+
+    def statements_to_add(session, count):
+        project = Project(name=f"bulk-{count}")
+        pictures = [Picture(file_path=f"bulk-{count}-{i}.jpg") for i in range(count)]
+        session.add(project)
+        session.add_all(pictures)
+        session.flush()
+        executed = []
+        connection = session.connection()
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            executed.append(statement)
+
+        event.listen(connection, "before_cursor_execute", record)
+        try:
+            reconcile_entity_projects_change(
+                session,
+                picture_ids=[pic.id for pic in pictures],
+                ensure_project_ids=[project.id],
+                remove_project_ids=[],
+            )
+            session.flush()
+        finally:
+            event.remove(connection, "before_cursor_execute", record)
+        session.commit()
+        return len(executed)
+
+    assert _run(server, statements_to_add, 2) == _run(server, statements_to_add, 10)
 
 
 # ===========================================================================
