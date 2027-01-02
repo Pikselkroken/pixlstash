@@ -1,0 +1,1 @@
+- Fixed: In the lightbox, Set, Project and the G key are now locked on every picture of a stack. They were locked on the first picture only, so filing a later picture moved the whole stack without saying so.

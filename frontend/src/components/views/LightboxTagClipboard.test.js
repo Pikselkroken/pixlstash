@@ -59,8 +59,8 @@ const RailPictureStub = {
 
 // The Set menu's shared last set, where the lightbox's G reads it.
 const AddToEntityControlStub = {
-  props: ["type"],
-  template: "<div />",
+  props: ["type", "disabled"],
+  template: "<div class='filing' :data-type='type' :data-disabled='disabled' />",
   setup(_, { expose }) {
     const lists = useEntityListsStore();
     expose({
@@ -89,7 +89,7 @@ const STUBS = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openLightbox(picture = {}) {
+async function openLightbox(picture = {}, props = {}) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
@@ -99,6 +99,7 @@ async function openLightbox(picture = {}) {
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
       smartScoreUpdate: { key: 0, pictureIds: [] },
+      ...props,
     },
     global: { stubs: STUBS },
     attachTo: document.body,
@@ -276,6 +277,131 @@ describe("Lightbox - the left-hand keys (#3898)", () => {
     expect(
       wrapper.emitted("lightbox-change").map(([change]) => change.imageId),
     ).toEqual([42]);
+  });
+});
+
+// The server files a stack as a whole, so Set, Project and G stay locked on
+// every picture of one. Its count is on the cover alone.
+describe("Lightbox - Set and Project on a picture of a stack", () => {
+  const member = (id, extra = {}) => ({
+    id,
+    format: "jpg",
+    tags: [],
+    score: 0,
+    stack_id: 5,
+    stack_position: id - 7,
+    ...extra,
+  });
+  const cover = member(7, { stack_count: 3 });
+  const loose = { id: 20, format: "jpg", tags: [], score: 0 };
+
+  beforeEach(() => {
+    getMock.mockImplementation(async (url) => {
+      if (url === "/stacks/5/pictures") {
+        return { data: [member(7), member(8), member(9)] };
+      }
+      const id = Number(/^\/pictures\/(\d+)\/metadata/.exec(url)?.[1]);
+      if (id === 8) return { data: { ...member(8), description: null } };
+      return { data: [] };
+    });
+  });
+  afterEach(() => {
+    getMock.mockImplementation(async () => ({ data: [] }));
+  });
+
+  async function open(props) {
+    const wrapper = await openLightbox({}, props);
+    useEntityListsStore().lastUsedSet = { id: 3, name: "Calendar 2027" };
+    await flush();
+    return wrapper;
+  }
+
+  /** What Set, Project and G do on the picture on screen. */
+  function filing(wrapper) {
+    addToLastSet.mockClear();
+    press("g");
+    const disabled = Object.fromEntries(
+      wrapper
+        .findAll(".filing")
+        .map((n) => [n.attributes("data-type"), n.attributes("data-disabled")]),
+    );
+    return {
+      id: Number(wrapper.vm.image.id),
+      set: disabled.set,
+      project: disabled.project,
+      filedByG: addToLastSet.mock.calls.length,
+    };
+  }
+  const LOCKED = { set: "true", project: "true", filedByG: 0 };
+  const FREE = { set: "false", project: "false", filedByG: 1 };
+
+  it("stay locked on the later pictures of a stack opened in the grid", async () => {
+    const wrapper = await open({
+      allImages: [cover, member(8), member(9), loose],
+      initialExpandedStackIds: ["5"],
+    });
+    expect(filing(wrapper)).toEqual({ id: 7, ...LOCKED });
+    press("ArrowRight");
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
+    press("ArrowRight");
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 9, ...LOCKED });
+    press("ArrowRight");
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 20, ...FREE });
+  });
+
+  it("stay locked on a picture stepped to inside a closed stack", async () => {
+    const wrapper = await open({ allImages: [cover, loose] });
+    press("ArrowRight", { shiftKey: true });
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
+  });
+
+  it("are locked under the Random sort, which lists every picture without a count", async () => {
+    const wrapper = await open({
+      allImages: [member(9), loose, member(7), member(8)],
+      foldsStacks: false,
+    });
+    expect(filing(wrapper)).toEqual({ id: 7, ...LOCKED });
+  });
+
+  it("are locked on a later picture opened by its id over the folded grid", async () => {
+    const wrapper = await open({
+      allImages: [cover, loose],
+      initialImageId: "8",
+    });
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
+    expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
+      "2 / 3 in this stack",
+    );
+  });
+
+  it("are locked under the Random sort when a filter hides the rest of the stack", async () => {
+    const wrapper = await open({
+      allImages: [member(8), loose],
+      foldsStacks: false,
+      initialImageId: "8",
+    });
+    expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
+    press("ArrowRight");
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 20, ...FREE });
+  });
+
+  it("are locked on a picture opened by its address with its stack outside the view", async () => {
+    const wrapper = await open({ allImages: [loose], initialImageId: "8" });
+    await flush();
+    expect(filing(wrapper)).toEqual({ id: 8, ...LOCKED });
+  });
+
+  it("are free on a stack with one picture left", async () => {
+    const wrapper = await open({
+      allImages: [member(7, { stack_count: 1 }), loose],
+    });
+    expect(filing(wrapper)).toEqual({ id: 7, ...FREE });
   });
 });
 
