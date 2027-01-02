@@ -1000,13 +1000,25 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
     serverProcess = null;
   }
   let moveError: unknown;
+  const moved: Accel[] = [];
   try {
     for (const accel of await manager.listInstalled()) {
       await moveDir(join(oldRoot, accel), join(targetRoot, accel));
+      moved.push(accel);
     }
     setBackendsRoot(normalizeBackendsRoot(targetRoot, defaultBackendsRoot()));
   } catch (e) {
     moveError = e;
+    // The setting still names the old root, where a pack left in the new one
+    // reads as not installed. The pack that failed is not moved back: its
+    // target may be an older folder, not one this move made.
+    for (const accel of moved) {
+      try {
+        await moveDir(join(targetRoot, accel), join(oldRoot, accel));
+      } catch (backErr) {
+        console.warn(`[overlay] could not move ${accel} back to ${oldRoot}: ${(backErr as Error).message}`);
+      }
+    }
   }
   // Whether the move succeeded or threw, relaunch the backend if we stopped it.
   // On success it comes up on the new path; on failure backendsRoot() is still

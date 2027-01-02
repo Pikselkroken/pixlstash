@@ -186,6 +186,29 @@ describe('computeDefaultBackendsRoot — where GPU overlays default to', () => {
   });
 });
 
+/**
+ * Source text: `main.ts` registers its handlers as a side effect of an Electron
+ * app boot and exposes no module boundary to import.
+ */
+describe('changeBackendsLocation undoes a move that fails partway', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf('async function changeBackendsLocation(');
+  const body = main.slice(start, main.indexOf('\n}\n', start));
+
+  it('moves the packs it already moved back to the folder the setting still names', () => {
+    assert.match(
+      body,
+      /await moveDir\(join\(oldRoot, accel\), join\(targetRoot, accel\)\);\s*moved\.push\(accel\);/,
+      'only a pack whose move finished may be moved back',
+    );
+    assert.match(
+      body,
+      /moveError = e;[\s\S]*for \(const accel of moved\)[\s\S]*moveDir\(join\(targetRoot, accel\), join\(oldRoot, accel\)\)[\s\S]*startWithOverlayFallback\(active\)/,
+      'a pack left in the new folder reads as not installed while the setting names the old one',
+    );
+  });
+});
+
 describe('normalizeBackendsRoot — custom vs default persistence rule', () => {
   const def = resolve('/data/backends');
 
