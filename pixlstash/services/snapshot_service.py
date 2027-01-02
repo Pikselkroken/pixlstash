@@ -5,26 +5,40 @@ a JSON manifest sidecar, records a ``Snapshot`` row in the live DB, and prunes
 old snapshots according to the GFS retention constants.
 """
 
+import glob
 import json
 import os
+import re
 import shutil
 import sqlite3
+import stat
 import tempfile
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import bindparam as sa_bindparam, update as sa_update
-from sqlmodel import select
+from fastapi import HTTPException
+from sqlalchemy import bindparam as sa_bindparam, func, update as sa_update
+from sqlmodel import delete, select
 
 from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
-from pixlstash.db_models import Character, Picture, PictureSet, Project
+from pixlstash.db_models import (
+    Character,
+    LibrarySettings,
+    Picture,
+    PictureSet,
+    Project,
+)
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.portable_identity import sanitize_vault_file
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
+    LEGACY_SUFFIX,
+    SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
     SNAPSHOT_SCRATCH_PREFIX,
     compress_snapshot,
     snapshot_scratch_dir,
@@ -56,6 +70,12 @@ SKIN_DETAIL_DIR = "skin_detail"
 # NULL. The batched helper holds every picture it was asked for (embedding
 # blobs included) until it returns, so the batch bounds that memory.
 _NULL_HASH_BATCH = 500
+
+# What create_snapshot names its files: one uuid, then one of these endings.
+_SNAPSHOT_FILE = re.compile(
+    r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+    r"(\.sqlite\.zst|\.sqlite|\.manifest\.json|\.hashes\.json|\.skin_detail)"
+)
 
 
 def _link_or_copy(src: str, dest: str) -> None:
@@ -181,12 +201,17 @@ class SnapshotService:
             vault: The owning Vault instance.
         """
         self._vault = vault
+        self._create_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
-    def create_snapshot(self, kind: str, label: Optional[str] = None) -> Snapshot:
+    def create_snapshot(
+        self,
+        kind: str,
+        label: Optional[str] = None,
+    ) -> Snapshot:
         """Create a full SQLite snapshot of the live vault database.
 
         The snapshot is written to
@@ -228,60 +253,69 @@ class SnapshotService:
         rel_hashes = os.path.join(rel_dir, f"{snapshot_uuid}.hashes.json")
         abs_hashes = os.path.join(vault_root, rel_hashes)
 
-        # --- VACUUM + manifest + Snapshot row (one atomic writer task) --------
-        # The VACUUM INTO, the manifest read (resource counts), and the Snapshot
-        # INSERT all run in a single writer-thread task so they describe one
-        # consistent point-in-time: no other write can interleave between the
-        # snapshot file and the manifest it is paired with.  ``_vacuum_into``
-        # uses its own dedicated connection (see its docstring) but still runs
-        # inside this writer task, so the serialisation guarantee holds.
+        # --- Copy + manifest on the writer, archive here, then the row --------
+        # The VACUUM INTO, the manifest read (resource counts) and the
+        # skin-detail map copy run in a single writer-thread task so they
+        # describe one consistent point-in-time: no other write can interleave
+        # between the snapshot file and the manifest and maps it is paired
+        # with.  ``_vacuum_into`` uses its own dedicated connection (see its
+        # docstring) but still runs inside that task.  Stripping, scrubbing and
+        # compressing touch only the private scratch copy, so they run on this
+        # thread while other writes carry on, and a second writer task records
+        # the Snapshot row.
         logger.info(
             "SnapshotService: creating %s snapshot → %s",
             kind,
             rel_snapshot,
         )
 
-        def _write_and_insert(session):
-            # VACUUM the live DB into a scratch .sqlite, drop the live
-            # pipeline-state tables, then compress the archive to .sqlite.zst.
-            # The expensive GPU-regenerated blobs (CLIP image/text embeddings,
-            # InsightFace face features) are deliberately KEPT now - zstd makes
-            # carrying them affordable (~3x smaller) so a restore no longer
-            # triggers a full re-embedding / re-detection pass. Only the .zst
-            # is retained; the scratch file is always removed.
-            tmp_dir = tempfile.mkdtemp(
-                prefix=SNAPSHOT_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
-            )
-            tmp_sqlite = os.path.join(tmp_dir, "snapshot.sqlite")
-            try:
-                self._vacuum_into(tmp_sqlite)
-                self._prepare_snapshot_for_archive(tmp_sqlite)
-                sanitize_vault_file(tmp_sqlite)
-                byte_size = compress_snapshot(tmp_sqlite, abs_snapshot)
-                if os.name != "nt":
-                    os.chmod(abs_snapshot, 0o600)
-            finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+        # VACUUM the live DB into a scratch .sqlite, drop the live
+        # pipeline-state tables, then compress the archive to .sqlite.zst.
+        # The expensive GPU-regenerated blobs (CLIP image/text embeddings,
+        # InsightFace face features) are deliberately KEPT now - zstd makes
+        # carrying them affordable (~3x smaller) so a restore no longer
+        # triggers a full re-embedding / re-detection pass. Only the .zst
+        # is retained; the scratch file is always removed.
+        tmp_dir = tempfile.mkdtemp(
+            prefix=SNAPSHOT_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
+        )
+        tmp_sqlite = os.path.join(tmp_dir, "snapshot.sqlite")
 
+        def _copy_and_read(session):
+            self._vacuum_into(tmp_sqlite)
             manifest, picture_hashes = self._build_manifest(session)
-            manifest["snapshot_uuid"] = snapshot_uuid
-            manifest["kind"] = kind
-            manifest["created_at"] = now.isoformat()
-
-            with open(abs_manifest, "w", encoding="utf-8") as _fh:
-                json.dump(manifest, _fh, indent=2)
-
-            # Hash-map sidecar (separate so the list endpoint's manifest reads
-            # stay lean). compact JSON - no indent - to keep it small.
-            with open(abs_hashes, "w", encoding="utf-8") as _fh:
-                json.dump(picture_hashes, _fh, separators=(",", ":"))
-
+            # Saves the hashes the manifest computed for rows that had none.
+            session.commit()
             # The skin-detail freckle maps are files, not rows, so the snapshot
             # carries its own copy of them beside the database archive.
             _copy_skin_detail_maps(
                 vault_root, self._skin_detail_relative_path(rel_manifest)
             )
+            return manifest, picture_hashes
 
+        def _discard_files():
+            # No Snapshot row was committed, so nothing would ever remove the
+            # files this attempt wrote: a disk that filled up while the
+            # archive was compressed would keep the partial archive for good.
+            for orphan in (abs_snapshot, abs_manifest, abs_hashes):
+                if not os.path.lexists(orphan):
+                    continue
+                try:
+                    os.remove(orphan)
+                except OSError as exc:
+                    logger.warning(
+                        "SnapshotService: could not remove %s of a failed snapshot: %s",
+                        orphan,
+                        exc,
+                    )
+            _remove_snapshot_maps(
+                vault_root, self._skin_detail_relative_path(rel_manifest)
+            )
+
+        recorded = False
+
+        def _insert(session):
+            nonlocal recorded
             cp = Snapshot(
                 kind=kind,
                 created_at=now,
@@ -291,7 +325,7 @@ class SnapshotService:
                 picture_count=manifest.get("picture_count", 0),
                 schema_version=manifest.get("schema_version", ""),
                 label=label,
-                # Stamped because ``sanitize_vault_file`` above already scrubbed
+                # Stamped because ``sanitize_vault_file`` has already scrubbed
                 # the scratch database this archive was compressed from. Marking
                 # it here is what makes NULL mean exactly one thing: a legacy
                 # archive written before the hub, which the background scrub
@@ -299,35 +333,58 @@ class SnapshotService:
                 identity_scrubbed_at=now,
             )
             session.add(cp)
-            session.commit()
-            return cp
-
-        def _create_and_record(session):
-            try:
-                cp = _write_and_insert(session)
-            except Exception:
-                # No Snapshot row was committed, so nothing would ever remove the
-                # files this attempt wrote: a disk that filled up while the
-                # archive was compressed would keep the partial archive for good.
-                for orphan in (abs_snapshot, abs_manifest, abs_hashes):
-                    if not os.path.lexists(orphan):
-                        continue
-                    try:
-                        os.remove(orphan)
-                    except OSError as exc:
-                        logger.warning(
-                            "SnapshotService: could not remove %s of a failed snapshot: %s",
-                            orphan,
-                            exc,
-                        )
-                _remove_snapshot_maps(
-                    vault_root, self._skin_detail_relative_path(rel_manifest)
+            session.flush()
+            # Another process that opened this library since the files were
+            # written has listed them already: one archive has one row.
+            session.exec(
+                delete(Snapshot).where(
+                    Snapshot.relative_path == rel_snapshot, Snapshot.id != cp.id
                 )
-                raise
+            )
+            session.commit()
+            recorded = True
             session.refresh(cp)
             return cp
 
-        snapshot = db.run_task(_create_and_record, priority=DBPriority.IMMEDIATE)
+        # Held from the copy to the row: ``snapshots_containing`` looks through the
+        # listed snapshots, so one still being archived must have its row by
+        # then.
+        with self._create_lock:
+            try:
+                try:
+                    manifest, picture_hashes = db.run_task(
+                        _copy_and_read, priority=DBPriority.IMMEDIATE
+                    )
+                    self._prepare_snapshot_for_archive(tmp_sqlite)
+                    sanitize_vault_file(tmp_sqlite)
+                    byte_size = compress_snapshot(tmp_sqlite, abs_snapshot)
+                    if os.name != "nt":
+                        os.chmod(abs_snapshot, 0o600)
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+                manifest["snapshot_uuid"] = snapshot_uuid
+                manifest["kind"] = kind
+                manifest["created_at"] = now.isoformat()
+
+                # On disk before the row: settle_unlisted_files takes an archive
+                # without a readable manifest for one that was never finished.
+                with open(abs_manifest, "w", encoding="utf-8") as _fh:
+                    json.dump(manifest, _fh, indent=2)
+                    _fh.flush()
+                    os.fsync(_fh.fileno())
+
+                # Hash-map sidecar (separate so the list endpoint's manifest reads
+                # stay lean). compact JSON - no indent - to keep it small.
+                with open(abs_hashes, "w", encoding="utf-8") as _fh:
+                    json.dump(picture_hashes, _fh, separators=(",", ":"))
+
+                # Raises without running ``_insert`` once the database closes.
+                snapshot = db.run_task(_insert, priority=DBPriority.IMMEDIATE)
+            except Exception:
+                if not recorded:
+                    _discard_files()
+                raise
 
         # --- GFS retention ------------------------------------------------
         self._apply_gfs_retention(now)
@@ -349,6 +406,194 @@ class SnapshotService:
             snapshot.picture_count,
         )
         return snapshot
+
+    def settle_unlisted_files(self) -> None:
+        """List again or remove the snapshot files that no row names.
+
+        Called once as the vault opens, before a snapshot can start. The row
+        is saved after the files and deleted before them, and a full restore
+        swaps in an older database before it puts the newer rows back, so an
+        app that stops in between leaves files that no row names.
+        """
+        snapshots_root = os.path.join(real_path(self._vault.image_root), "snapshots")
+
+        def _read(session):
+            paths = session.exec(
+                select(Snapshot.relative_path, Snapshot.manifest_relative_path)
+            ).all()
+            library_uuid = session.exec(select(LibrarySettings.library_uuid)).first()
+            return paths, library_uuid
+
+        try:
+            paths, library_uuid = self._vault.db.run_immediate_read_task(_read)
+        except Exception as exc:
+            logger.error(
+                "SnapshotService: could not read which snapshots are listed; "
+                "leaving every file in %s alone: %s",
+                snapshots_root,
+                exc,
+                exc_info=True,
+            )
+            return
+        listed = {
+            match[1]
+            for pair in paths
+            for path in pair
+            for match in _SNAPSHOT_FILE.finditer(path)
+        }
+
+        found: list[Snapshot] = []
+        for date_dir in glob.glob(
+            "[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]", root_dir=snapshots_root
+        ):
+            folder = os.path.join(snapshots_root, date_dir)
+            # A linked folder may hold another library's snapshots.
+            if real_path(folder) != folder:
+                continue
+            # Spelled as create_snapshot spells it.
+            rel_dir = os.path.join("snapshots", date_dir.replace(os.sep, "/"))
+            unlisted: dict[str, dict[str, os.DirEntry]] = {}
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        match = _SNAPSHOT_FILE.fullmatch(entry.name)
+                        if match and match[1] not in listed:
+                            unlisted.setdefault(match[1], {})[match[2]] = entry
+            except OSError as exc:
+                logger.warning(
+                    "SnapshotService: could not list snapshot files in %s: %s",
+                    folder,
+                    exc,
+                )
+                continue
+            for snapshot_uuid, files in unlisted.items():
+                try:
+                    row = self._settle_unlisted_set(rel_dir, files, library_uuid)
+                except Exception as exc:
+                    logger.warning(
+                        "SnapshotService: left the unlisted files of snapshot %s "
+                        "in %s: %s",
+                        snapshot_uuid,
+                        folder,
+                        exc,
+                        exc_info=True,
+                    )
+                    continue
+                if row is not None:
+                    found.append(row)
+        if not found:
+            return
+
+        names = [row.relative_path for row in found]
+
+        def _list_again(session):
+            # Added first, so the write has begun: a row another process saved
+            # for the same archive is visible now, and none can follow.
+            session.add_all(found)
+            session.flush()
+            listed_twice = session.exec(
+                select(Snapshot.relative_path)
+                .where(Snapshot.relative_path.in_(names))
+                .group_by(Snapshot.relative_path)
+                .having(func.count() > 1)
+            ).all()
+            for row in found:
+                if row.relative_path in listed_twice:
+                    session.delete(row)
+            session.commit()
+            return [name for name in names if name not in listed_twice]
+
+        try:
+            names = self._vault.db.run_task(_list_again, priority=DBPriority.IMMEDIATE)
+        except Exception as exc:
+            logger.error(
+                "SnapshotService: could not list %s again; the files stay: %s",
+                names,
+                exc,
+                exc_info=True,
+            )
+            return
+        if names:
+            logger.warning("SnapshotService: listed %s again; no row named them", names)
+
+    def _settle_unlisted_set(
+        self,
+        rel_dir: str,
+        files: dict[str, os.DirEntry],
+        library_uuid: Optional[str],
+    ) -> Optional[Snapshot]:
+        """Remove one unlisted snapshot that is incomplete, or return its row.
+
+        Args:
+            rel_dir: The folder of the files, relative to the vault root.
+            files: What is on disk for one snapshot, by the ending of its name.
+            library_uuid: The id of the library this vault holds.
+
+        Returns:
+            The row to list a whole snapshot of this library with. ``None``
+            when the files were removed or left alone.
+        """
+        stats = {end: entry.stat(follow_symlinks=False) for end, entry in files.items()}
+        for end, info in stats.items():
+            plain = stat.S_ISDIR if end == ".skin_detail" else stat.S_ISREG
+            if not plain(info.st_mode):
+                logger.warning(
+                    "SnapshotService: left %s and the files beside it alone: "
+                    "a snapshot is not made with a link",
+                    files[end].path,
+                )
+                return None
+
+        archive = COMPRESSED_SUFFIX if COMPRESSED_SUFFIX in files else LEGACY_SUFFIX
+        manifest = None
+        if archive in files and ".manifest.json" in files:
+            try:
+                with open(files[".manifest.json"].path, encoding="utf-8") as fh:
+                    manifest = json.load(fh)
+            except ValueError as exc:
+                logger.warning(
+                    "SnapshotService: the manifest %s was not written to its end: %s",
+                    files[".manifest.json"].path,
+                    exc,
+                )
+        if not manifest:
+            # Nothing stops a second process from working on the same library,
+            # so a newer set may still be being written.
+            newest = max(max(info.st_mtime, info.st_ctime) for info in stats.values())
+            if time.time() - newest < SNAPSHOT_SCRATCH_MAX_AGE_SECONDS:
+                return None
+            for end, entry in files.items():
+                if end == ".skin_detail":
+                    shutil.rmtree(entry.path)
+                else:
+                    os.remove(entry.path)
+                logger.info(
+                    "SnapshotService: removed %s of an unfinished snapshot", entry.path
+                )
+            return None
+
+        # A folder can hold the snapshots of an earlier library, and restoring
+        # one would replace this library with it. Versions before this one did
+        # not write the id.
+        if library_uuid is None or manifest.get("library_uuid") != library_uuid:
+            logger.warning(
+                "SnapshotService: left the unlisted snapshot %s alone: its "
+                "manifest does not name this library",
+                files[archive].path,
+            )
+            return None
+        created_at = datetime.fromisoformat(manifest["created_at"])
+        return Snapshot(
+            kind=manifest["kind"],
+            created_at=created_at,
+            relative_path=os.path.join(rel_dir, files[archive].name),
+            manifest_relative_path=os.path.join(rel_dir, files[".manifest.json"].name),
+            byte_size=stats[archive].st_size,
+            picture_count=manifest["picture_count"],
+            schema_version=manifest["schema_version"],
+            # A manifest that names the library was written after the scrub.
+            identity_scrubbed_at=created_at,
+        )
 
     def list_snapshots(self) -> list[Snapshot]:
         """Return all snapshot rows ordered by creation time (newest first).
@@ -397,8 +642,12 @@ class SnapshotService:
         wanted = {int(p) for p in picture_ids if p is not None}
         if not wanted:
             return []
+        # A snapshot still being archived may hold the pictures and has no row
+        # yet, so wait for it.
+        with self._create_lock:
+            snapshots = self.list_snapshots()
         result: list[dict] = []
-        for cp in self.list_snapshots():
+        for cp in snapshots:
             manifest = self.load_manifest(cp.id)
             manifest_ids = manifest.get("picture_ids") or []
             matched = wanted.intersection(manifest_ids)
@@ -422,10 +671,20 @@ class SnapshotService:
 
         Returns:
             True if the snapshot was found and deleted, False otherwise.
+
+        Raises:
+            HTTPException: 409 if a full restore of this snapshot is running;
+                it still needs the snapshot's files.
         """
         vault_root = self._vault.image_root
 
         def _delete(session):
+            if snapshot_id == self._snapshot_id_being_restored():
+                raise HTTPException(
+                    status_code=409,
+                    detail="This snapshot is being restored. Delete it when the "
+                    "restore has ended.",
+                )
             cp = session.get(Snapshot, snapshot_id)
             if cp is None:
                 return False
@@ -434,11 +693,9 @@ class SnapshotService:
                 cp.manifest_relative_path,
                 self._hashes_relative_path(cp.manifest_relative_path),
             )
+            rel_maps = self._skin_detail_relative_path(cp.manifest_relative_path)
             session.delete(cp)
             session.commit()
-            _remove_snapshot_maps(
-                vault_root, self._skin_detail_relative_path(cp.manifest_relative_path)
-            )
             for rel_path in rel_paths:
                 try:
                     path = resolve_path_within(vault_root, rel_path)
@@ -458,6 +715,9 @@ class SnapshotService:
                     logger.warning(
                         "SnapshotService: could not remove %s: %s", path, exc
                     )
+            # After the archive: a delete that is cut short must not leave a
+            # whole snapshot without its maps for the next start to list again.
+            _remove_snapshot_maps(vault_root, rel_maps)
             return True
 
         deleted = self._vault.db.run_task(_delete, priority=DBPriority.IMMEDIATE)
@@ -791,7 +1051,7 @@ class SnapshotService:
             ``.hashes.json`` sidecar so the list endpoint's manifest reads stay
             lean).
         """
-        from sqlalchemy import func, text
+        from sqlalchemy import text
 
         # Pull id + metadata_hash together. The hash map lets the interactive
         # restore preview and hash-compare read hashes from the sidecar and
@@ -842,6 +1102,7 @@ class SnapshotService:
             schema_version = ""
 
         manifest = {
+            "library_uuid": session.exec(select(LibrarySettings.library_uuid)).first(),
             "picture_count": len(picture_ids),
             "picture_ids": picture_ids,
             "picture_set_count": picture_set_count,
@@ -850,6 +1111,20 @@ class SnapshotService:
             "schema_version": schema_version,
         }
         return manifest, picture_hashes
+
+    def _snapshot_id_being_restored(self) -> Optional[int]:
+        """The snapshot a running full restore reads from, or ``None``.
+
+        The restore takes the skin-detail maps from it after the swap, so it
+        must not be removed before that. Ask on the writer thread: a restore
+        that starts just after the answer waits there for the removal, then
+        finds the archive gone and refuses before it changes anything.
+
+        The id holds for as long as it is needed: the snapshot rows get new ids
+        in the clean-up after the swap, and by then the maps are copied.
+        """
+        job = self._vault.restore_service.get_active_job()
+        return job["snapshot_id"] if job else None
 
     def _apply_gfs_retention(self, now: datetime) -> None:
         """Prune snapshots beyond GFS retention limits.
@@ -860,12 +1135,14 @@ class SnapshotService:
         - ``GFS_KEEP_MONTHLY`` most-recent MONTHLY snapshots.
         - ``GFS_KEEP_OPPORTUNISTIC`` most-recent OPPORTUNISTIC snapshots.
         - All MANUAL snapshots (user-curated; user must delete them manually).
+        - The snapshot being restored; a later run removes it as usual.
 
         Args:
             now: Current UTC datetime (used only for logging).
         """
 
         def _prune(session):
+            in_use = self._snapshot_id_being_restored()
             for kind, keep in (
                 ("DAILY", GFS_KEEP_DAILY),
                 ("WEEKLY", GFS_KEEP_WEEKLY),
@@ -877,7 +1154,7 @@ class SnapshotService:
                     .where(Snapshot.kind == kind)
                     .order_by(Snapshot.created_at.desc())
                 ).all()
-                to_delete = rows[keep:]
+                to_delete = [cp for cp in rows[keep:] if cp.id != in_use]
                 for cp in to_delete:
                     vault_root = self._vault.image_root
                     _remove_snapshot_maps(

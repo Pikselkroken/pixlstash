@@ -152,7 +152,7 @@ describe("SkinDetailSection", () => {
   it("Add layer sits in the heading, and only while a set is shown", async () => {
     const wrapper = mountSection();
     await settle();
-    expect(wrapper.find('.skin-detail__title [data-testid="skin-detail-add-layer"]').exists()).toBe(true);
+    expect(wrapper.find('section[aria-label="Face"] .section-head [data-testid="skin-detail-add-layer"]').exists()).toBe(true);
 
     skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS, sets: [] });
     const empty = mountSection();
@@ -535,7 +535,7 @@ describe("SkinDetailSection", () => {
 
   // The row has its own Undo, right after the layer name, for as long as the set is open. It moves
   // the focus to the slider since the button goes.
-  it("a saved strength offers Undo on its row, beside the name", async () => {
+  it("a saved strength offers Undo under its row", async () => {
     let sets = SETS;
     skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
     skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
@@ -553,7 +553,7 @@ describe("SkinDetailSection", () => {
     await settle();
 
     const undo = wrapper.get('[data-testid="skin-detail-undo-8"]');
-    expect(undo.element.previousElementSibling.classList.contains("skin-detail__name")).toBe(true);
+    expect(undo.element.closest('[data-testid="skin-detail-layer"]').textContent).toContain("Blemishes · six");
     expect(undo.attributes("aria-label")).toBe("Undo Blemishes · six visibility, back to 0.80");
     expect(wrapper.find('[data-testid="skin-detail-undo-7"]').exists()).toBe(false);
 

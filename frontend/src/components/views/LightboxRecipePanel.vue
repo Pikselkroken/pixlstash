@@ -1,14 +1,12 @@
 <template>
-  <!-- The body of the sidebar's Recipe tab. Not a collapsible section: the tab
-       band is the disclosure, and a second chevron inside it would be a control
-       that hides the thing the reader just chose. -->
+  <!-- The body of the sidebar's Recipe tab: a line per section, open for as
+       long as they fit (`FoldList`), over the pinned footer. -->
   <div class="recipe-pane">
     <div v-if="!recipe" class="recipe-empty">
       Nothing here was made in ComfyUI, so there is no recipe to show.
     </div>
 
     <template v-else>
-      <div class="recipe-scroll">
         <!-- Design order: the "Matches your saved recipe X" banner, then
              Workflow, Prompt, Models, Settings. -->
         <!-- The name is the way THERE. Saying a recipe keeps this look and
@@ -37,8 +35,10 @@
             >
           </span>
         </div>
-        <div class="section-label section-label--on-dark recipe-sec">
-          <span>Workflow</span>
+      <FoldList>
+        <FoldSection name="recipe.workflow" label="Workflow" :rank="2">
+          <template #summary>{{ workflowName || recipe.summary }}</template>
+          <template #actions>
           <button
             v-if="workflowQuery"
             class="recipe-sec-act"
@@ -53,7 +53,7 @@
             Open
             <v-icon size="14">mdi-chevron-right</v-icon>
           </button>
-        </div>
+          </template>
         <!-- The design names the workflow. The name is the card's, read from
              the workflow cards; the file's own description (API or editor
              graph, how big) stays under it, and is all there is when the
@@ -66,19 +66,30 @@
         >
           {{ recipe.summary }}
         </div>
+        </FoldSection>
 
-        <template v-if="recipe.positive_prompt">
-          <div class="section-label section-label--on-dark recipe-sec">
-            <span>Prompt</span>
-            <button class="recipe-sec-act" type="button" @click="copyPrompt">
+        <FoldSection
+          v-if="recipe.positive_prompt"
+          name="recipe.prompt"
+          label="Prompt"
+          :rank="6"
+        >
+          <template #summary>{{ recipe.positive_prompt.slice(0, 80) }}</template>
+          <template #actions>
+            <button
+              class="recipe-sec-act"
+              type="button"
+              aria-label="Copy the prompt"
+              @click="copyPrompt"
+            >
               <Tooltip
                 text="Copy the prompt"
                 activator="parent"
                 :describe="false"
               />
-              <v-icon size="14">mdi-content-copy</v-icon>
+              <v-icon size="16">mdi-content-copy</v-icon>
             </button>
-          </div>
+          </template>
           <!-- A JSON prompt is drawn as its fields, not its braces. The copy
                button above still copies the raw text, which is what a re-run
                or a paste into ComfyUI needs. Cut at 15 lines so a long prompt
@@ -122,15 +133,19 @@
               promptClamp.expanded ? "mdi-chevron-up" : "mdi-chevron-down"
             }}</v-icon>
           </button>
-        </template>
+        </FoldSection>
 
-        <!-- Models. A chip that reached a shelf row is a link to it; one that
-             did not is the same chip without the affordance, because "this file
-             is not on your shelf" is information and an inert chip says it. -->
-        <template v-if="models.length">
-          <div class="section-label section-label--on-dark recipe-sec">
-            <span>Models</span>
-          </div>
+        <!-- Models. A row that reached a shelf row is a link to it; one that
+             did not is the same row without the affordance, because "this file
+             is not on your shelf" is information and an inert row says it. -->
+        <FoldSection
+          v-if="models.length"
+          name="recipe.models"
+          label="Models"
+          :count="models.length"
+          :rank="4"
+        >
+          <template #summary>{{ modelsSummary }}</template>
           <div class="recipe-chip-row">
             <component
               :is="model.model_id ? 'button' : 'span'"
@@ -168,23 +183,25 @@
               >
             </component>
           </div>
-        </template>
+        </FoldSection>
 
-        <!-- Settings, Seed and Negative are one key/value grid, as drawn. The
+        <!-- Settings and Seed are one key/value grid, as drawn. The
              design also shows the workflow's own value beside an overridden one
              ("workflow: 8"); that comparison needs the workflow defaults read,
              which is not built yet. -->
-        <template v-if="settingRows.length">
-          <div class="section-label section-label--on-dark recipe-sec">
-            <span>Settings</span>
-          </div>
+        <FoldSection
+          v-if="settingRows.length"
+          name="recipe.settings"
+          label="Settings"
+          :rank="5"
+        >
+          <template #summary>{{ settingsSummary }}</template>
           <dl class="inspector-kv recipe-kv">
             <div
               v-for="row in settingRows"
               :key="row.label"
               class="recipe-kv-item"
             >
-              <Tooltip v-if="row.note" :text="row.note" activator="parent" />
               <dt>{{ row.label }}</dt>
               <dd
                 :class="{
@@ -192,49 +209,59 @@
                   'recipe-kv-mono': row.mono,
                 }"
               >
-                <!-- The negative prompt is cut at 10 lines, like the prompt
-                     at 15. -->
-                <template v-if="row.clamp">
-                  <div
-                    :id="negativeClamp.id"
-                    :ref="negativeClamp.bind"
-                    class="recipe-clamp recipe-clamp--negative"
-                    :class="{ 'recipe-clamp--open': negativeClamp.expanded }"
-                  >
-                    {{ row.value }}
-                  </div>
-                  <button
-                    v-if="negativeClamp.overflows"
-                    class="recipe-sec-act recipe-clamp-toggle"
-                    type="button"
-                    :aria-controls="negativeClamp.id"
-                    :aria-expanded="negativeClamp.expanded"
-                    @click="negativeClamp.toggle"
-                  >
-                    {{
-                      negativeClamp.expanded ? "Show less" : "Show full prompt"
-                    }}
-                    <v-icon size="14">{{
-                      negativeClamp.expanded
-                        ? "mdi-chevron-up"
-                        : "mdi-chevron-down"
-                    }}</v-icon>
-                  </button>
-                </template>
-                <template v-else>{{ row.value }}</template>
+                {{ row.value }}
               </dd>
             </div>
           </dl>
-        </template>
+        </FoldSection>
+
+        <!-- Always there: "none" is worth reading. The text is cut at 10
+             lines, like the prompt at 15. -->
+        <FoldSection name="recipe.negative" label="Negative" :rank="1">
+          <template #summary>{{ negativeSummary }}</template>
+          <div v-if="recipe.negativePrompt" class="recipe-negative">
+                <!-- The negative prompt is cut at 10 lines, like the prompt
+             at 15. -->
+          <div
+            :id="negativeClamp.id"
+            :ref="negativeClamp.bind"
+            class="recipe-clamp recipe-clamp--negative"
+            :class="{ 'recipe-clamp--open': negativeClamp.expanded }"
+          >
+            {{ recipe.negativePrompt }}
+          </div>
+          <button
+            v-if="negativeClamp.overflows"
+            class="recipe-sec-act recipe-clamp-toggle"
+            type="button"
+            :aria-controls="negativeClamp.id"
+            :aria-expanded="negativeClamp.expanded"
+            @click="negativeClamp.toggle"
+          >
+            {{
+              negativeClamp.expanded ? "Show less" : "Show full prompt"
+            }}
+            <v-icon size="14">{{
+              negativeClamp.expanded
+                ? "mdi-chevron-up"
+                : "mdi-chevron-down"
+            }}</v-icon>
+          </button>
+          </div>
+          <p v-else class="recipe-negative recipe-kv-none">{{ negativeNote }}</p>
+        </FoldSection>
 
         <!-- The resolution lock, which #1313 asks for and the design does not
              draw: which picture each input of the run actually loaded, not
              which one its picker would choose today. Only a run PixlStash
              submitted has these. -->
-        <template v-if="inputs.length">
-          <div class="section-label section-label--on-dark recipe-sec">
-            <span>Inputs</span>
-          </div>
+        <FoldSection
+          v-if="inputs.length"
+          name="recipe.inputs"
+          label="Inputs"
+          :count="inputs.length"
+          :rank="3"
+        >
           <div class="recipe-input-row">
             <div
               v-for="input in inputs"
@@ -258,18 +285,20 @@
               >
             </div>
           </div>
-        </template>
+        </FoldSection>
         <!-- The raw graph, with Copy and Download. The v1.12 design drops this
              in favour of Open, but pasting a workflow into ComfyUI and saving
              the JSON are both things people actually do with it, so it is kept
-             from the Metadata panel's old ComfyUI box - collapsed, so it does
-             not crowd the reading above it. -->
-        <details class="recipe-details" @toggle="onWorkflowToggle">
-          <summary class="recipe-summary">
-            <span class="recipe-summary-title">{{
-              graph && graph.isApiFormat ? "API Workflow JSON" : "Workflow JSON"
-            }}</span>
-            <span class="recipe-summary-actions">
+             from the Metadata panel's old ComfyUI box - folded until it is
+             asked for, because the file is only read then. -->
+        <FoldSection
+          name="recipe.json"
+          :label="graph?.isApiFormat ? 'API workflow JSON' : 'Workflow JSON'"
+          :default-open="false"
+          class="recipe-json"
+          @update:open="onWorkflowOpen"
+        >
+          <template #actions>
               <!-- Copy only for the editor's format. The Metadata panel this
                    box came from guarded it the same way: an API graph is not
                    what the ComfyUI editor opens, so offering to copy one for
@@ -293,8 +322,7 @@
                 <v-icon size="14">mdi-download</v-icon>
                 Download
               </button>
-            </span>
-          </summary>
+          </template>
           <p v-if="graphState === 'loading'" class="recipe-empty">Reading…</p>
           <p v-else-if="graphState === 'none'" class="recipe-empty">
             This picture carries no graph that ComfyUI can open.
@@ -305,8 +333,8 @@
             readonly
             :value="workflowJson"
           ></textarea>
-        </details>
-      </div>
+        </FoldSection>
+      </FoldList>
 
       <!-- The footer the design pins at the bottom: Run… (the Run popup,
            #1407), Save as recipe, and *Use as input for…* (#1406) - the same
@@ -371,7 +399,7 @@
             size="sm"
             block
             data-guide="recipes.save-as-recipe"
-            :icon-left="matched ? 'check' : 'bookmark-plus-outline'"
+            :icon-left="matched ? 'check' : ''"
             :aria-disabled="matched ? 'true' : undefined"
             :aria-describedby="matched ? savedReasonId : undefined"
             @click="onSave"
@@ -387,7 +415,11 @@
             />
             {{ matched ? "Saved" : "Save as recipe" }}
           </AppButton>
-          <p v-if="matched" :id="savedReasonId" class="recipe-run-reason">
+          <p
+            v-if="matched"
+            :id="savedReasonId"
+            class="recipe-run-reason recipe-foot-note"
+          >
             Already kept as “{{ matched.name || "Untitled" }}”.
           </p>
           <AppButton
@@ -401,8 +433,7 @@
             :tooltip="useAsInputReason || 'Run another workflow on this picture'"
             @click="onUseAsInput"
           >
-            <v-icon size="16">mdi-sitemap-outline</v-icon>
-            Use as input for…
+            Use as input…
           </AppButton>
         </div>
       </div>
@@ -415,7 +446,7 @@
     v-if="saveOpen"
     :workflow-id="recipe?.workflowId || ''"
     :prompt="recipe?.positive_prompt || ''"
-    :negative="recipe?.negativePrompt || ''"
+    :negative="recipe?.negativePrompt || null"
     :loras="saveLoras"
     :seed="recipe?.seedText || ''"
     :settings-aside="settingsAside"
@@ -454,6 +485,8 @@ import {
 } from "vue";
 import { useRouter } from "vue-router";
 import SaveRecipeDialog from "../io/SaveRecipeDialog.vue";
+import FoldList from "../widgets/FoldList.vue";
+import FoldSection from "../widgets/FoldSection.vue";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { getPictureWorkflow } from "../../api/comfyui";
@@ -989,41 +1022,54 @@ const settingRows = computed(() => {
     push(SETTING_LABELS[field] || field, format(value));
   }
 
-  // Always shown: "no negative prompt" and "no seed" are both worth reading.
-  //
-  // **"none" is a claim about the graph, so it is only made about a graph that
-  // was read.** The negative prompt and the sampler settings come off the
-  // resolved API graph; a picture whose editor graph would not rebuild has no
-  // resolved graph, so PixlStash did not read them rather than found them
-  // absent. Printing "none" there tells the reader the workflow has no
-  // negative prompt, which is a different and possibly false thing. The seed
-  // IS read off the editor graph directly, so it keeps its own answer.
+  // Always shown: "no seed" is worth reading.
   rows.push({
     label: "Seed",
     value: recipe.seedText || "none",
     absent: !recipe.seedText,
     mono: Boolean(recipe.seedText),
   });
-  rows.push(
-    unreadable.value
-      ? {
-          label: "Negative",
-          value: "not read",
-          absent: true,
-          note:
-            "PixlStash could not rebuild this workflow, so its negative " +
-            "prompt and settings were not read off it.",
-        }
-      : {
-          label: "Negative",
-          value: recipe.negativePrompt || "none",
-          absent: !recipe.negativePrompt,
-          clamp: Boolean(recipe.negativePrompt),
-          note: recipe.negativePrompt || null,
-        },
-  );
   return rows;
 });
+
+/** A folded head's one line, from the rows the section shows. */
+const settingsSummary = computed(() => {
+  const value = (label) =>
+    settingRows.value.find((row) => row.label === label)?.value;
+  const steps = value("Steps");
+  const cfg = value("CFG");
+  const parts = [
+    steps && `${steps} steps`,
+    cfg && `CFG ${cfg}`,
+    value("Sampler"),
+  ].filter(Boolean);
+  // The seed is the one row that is always there.
+  return parts.join(" · ") || `Seed ${value("Seed")}`;
+});
+
+const modelsSummary = computed(() => {
+  const [first, ...rest] = models.value;
+  if (!first) return "";
+  return modelLabel(first) + (rest.length ? `, ${rest.length} more` : "");
+});
+
+// **"none" is a claim about the graph, so it is only made about a graph that
+// was read.** The negative prompt and the sampler settings come off the
+// resolved API graph; a picture whose editor graph would not rebuild has no
+// resolved graph, so PixlStash did not read them rather than found them
+// absent. The seed IS read off the editor graph directly, so it keeps its own
+// answer.
+const negativeSummary = computed(
+  () =>
+    props.recipe?.negativePrompt?.slice(0, 80) ||
+    (unreadable.value ? "not read" : "none"),
+);
+const negativeNote = computed(() =>
+  unreadable.value
+    ? "Not read: PixlStash could not rebuild this workflow, so its negative " +
+      "prompt and settings were not read off it."
+    : "No negative prompt.",
+);
 
 function format(value) {
   if (value === null || value === undefined) return null;
@@ -1096,7 +1142,7 @@ function openSavedRecipes() {
   });
 }
 
-// ── The graph's bytes, read only when the box is opened ────────────────────
+// ── The graph's bytes, read only when the section is open ────────────────────
 //
 // The recipe read answers what the picture was made with; the editor's graph is
 // a separate route because it is the one thing here that is large, and shipping
@@ -1104,17 +1150,25 @@ function openSavedRecipes() {
 // half of a cheap read.
 const graph = ref(null);
 const graphState = ref("idle"); // idle | loading | ready | none
+const jsonOpen = ref(false);
 
 watch(
   () => props.pictureId,
   () => {
     graph.value = null;
     graphState.value = "idle";
+    // The section stays open from picture to picture.
+    if (jsonOpen.value) void readWorkflow();
   },
 );
 
-async function onWorkflowToggle(event) {
-  if (!event.target.open || graphState.value !== "idle") return;
+function onWorkflowOpen(open) {
+  jsonOpen.value = open;
+  if (open) void readWorkflow();
+}
+
+async function readWorkflow() {
+  if (graphState.value !== "idle") return;
   // The panel outlives a filmstrip step, so an answer for a picture the
   // panel has since left is dropped rather than shown under the next one.
   const pictureId = props.pictureId;
@@ -1185,31 +1239,15 @@ async function copyPrompt() {
   flex: 1;
 }
 
-.recipe-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
+
+.recipe-pane > .recipe-empty {
+  padding: var(--space-4);
 }
 
 .recipe-empty {
+  margin: 0;
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-on-dark-surface), 0.6);
-}
-
-/* A section label with an action on its right, the shape the design draws for
-   "Workflow … Open ›". Type and ink come from the shared `.section-label`. */
-.recipe-sec {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-2);
-  padding: var(--space-4) 0 var(--space-1);
-}
-
-.recipe-scroll > .recipe-sec:first-child {
-  padding-top: 0;
 }
 
 .recipe-sec-act {
@@ -1233,6 +1271,7 @@ async function copyPrompt() {
 /* The design's banner: quiet, above the reading, and never an alert - it says
    something good happened once, not that something is wrong. */
 .recipe-match {
+  margin: var(--space-4);
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -1279,7 +1318,8 @@ async function copyPrompt() {
 }
 
 /* A paragraph, not a scrolling box: the design reads the prompt as text. */
-.recipe-prompt {
+.recipe-prompt,
+.recipe-negative {
   margin: 0;
   font-size: var(--text-sm);
   line-height: 1.45;
@@ -1349,21 +1389,20 @@ async function copyPrompt() {
 
 .recipe-chip-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  align-items: center;
+  flex-direction: column;
 }
 
+/* A row per model, the width of the pane. */
 .recipe-chip {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: var(--space-2);
-  max-width: 100%;
-  font-size: var(--text-2xs);
-  background: rgba(var(--v-theme-on-dark-surface), 0.1);
-  color: rgba(var(--v-theme-on-dark-surface), 0.85);
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-h-sm);
   border-radius: var(--radius-sm);
-  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-dark-surface));
+  text-align: left;
 }
 
 .recipe-chip--linked {
@@ -1371,8 +1410,7 @@ async function copyPrompt() {
 }
 
 .recipe-chip--linked:hover {
-  background: rgba(var(--v-theme-on-dark-surface), 0.18);
-  color: rgb(var(--v-theme-on-dark-surface));
+  background: rgba(var(--v-theme-on-dark-surface), 0.16);
 }
 
 .recipe-chip-kind {
@@ -1381,6 +1419,8 @@ async function copyPrompt() {
 }
 
 .recipe-chip-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1396,13 +1436,18 @@ async function copyPrompt() {
 .recipe-chip-quant,
 .recipe-chip-strength {
   flex: none;
+  font-size: var(--text-2xs);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: rgba(var(--v-theme-on-dark-surface), 0.6);
 }
 
-/* `.inspector-kv` is the inspector's own two-column grid; this only sets what
-   is local to the tab. */
+/* The inspector's key/value grid, three across. */
+.recipe-pane .recipe-kv {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
 .recipe-kv-item {
   min-width: 0;
 }
@@ -1453,53 +1498,12 @@ async function copyPrompt() {
   border: 1px dashed rgba(var(--v-theme-on-dark-surface), 0.25);
 }
 
-.recipe-details {
-  margin-top: var(--space-4);
-  background: rgba(var(--v-theme-shadow), 0.25);
-  border-radius: var(--radius-md);
-  padding: var(--space-3) var(--space-4);
-}
-
-.recipe-details summary {
-  cursor: pointer;
-  font-size: var(--text-2xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.75);
-}
-
-.recipe-details summary::-webkit-details-marker {
-  display: none;
-}
-
-.recipe-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.recipe-summary-title {
-  color: rgb(var(--v-theme-on-dark-surface));
-  font-weight: var(--weight-medium);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.recipe-summary-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: none;
-}
-
 .recipe-textarea {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
   min-height: 160px;
   max-height: 280px;
-  margin-top: var(--space-3);
   border-radius: var(--radius-md);
   border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.15);
   background: rgba(var(--v-theme-shadow), 0.35);
@@ -1513,10 +1517,6 @@ async function copyPrompt() {
   word-break: normal;
 }
 
-.recipe-details:not([open]) .recipe-textarea {
-  display: none;
-}
-
 /* Pinned under the scrolling body, as the design draws it. */
 .recipe-foot {
   flex: none;
@@ -1524,18 +1524,30 @@ async function copyPrompt() {
   /* A column now: the reason sits above the buttons, which stay in a row. */
   flex-direction: column;
   gap: var(--space-3);
-  padding-top: var(--space-4);
-  margin-top: var(--space-4);
+  padding: var(--space-4);
   border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
 }
 
-/* Stacked, not side by side: the pane is --stats-panel-w (288px) and these two
-   labels are ~314px together, so a row wraps raggedly with the first button
-   stretched. The design's own footer holds "Run…" and "Save", which do fit. */
+/* Run takes the row; the two quieter actions share the one under it. */
 .recipe-foot-actions {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.recipe-foot-actions > * {
+  flex: 1 1 110px;
+  width: auto;
+}
+
+.recipe-foot-actions > .recipe-run,
+.recipe-foot-actions > .recipe-foot-note {
+  flex-basis: 100%;
+}
+
+/* Under the two buttons, which share a row: it says why the first is off. */
+.recipe-foot-actions > .recipe-foot-note {
+  order: 1;
 }
 
 /* The same secondary ink the rest of the pane's prose uses. */
@@ -1559,9 +1571,5 @@ async function copyPrompt() {
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
   color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
-}
-
-.recipe-run {
-  flex: 1;
 }
 </style>
