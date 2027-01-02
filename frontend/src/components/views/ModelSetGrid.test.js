@@ -3933,12 +3933,15 @@ describe("hand-made sets (#1520)", () => {
     it("searches file names and filters by kind", async () => {
       const { wrapper } = await openPicker();
       const field = wrapper.find('[data-testid="workflow-template-picker"] input');
-      await field.setValue("wan_low");
-      expect(
+      const found = () =>
         wrapper
           .findAll('[data-testid="template-row"]')
-          .map((r) => r.attributes("data-key")),
-      ).toEqual(["head:wan"]);
+          .map((r) => r.attributes("data-key"));
+      await field.setValue("wan_low");
+      expect(found()).toEqual(["head:wan"]);
+      // Words that stand apart in the template, and in the other order.
+      await field.setValue("low title");
+      expect(found()).toEqual(["head:wan"]);
     });
 
     // A detached field never takes focus, so the tries run on; a test file

@@ -288,6 +288,7 @@ import { VIcon } from "vuetify/components";
 import { isReadOnly } from "../../utils/apiClient";
 import { formatModelSize } from "../../utils/modelShelf";
 import { templateName } from "../../utils/workflowSets";
+import { hasEveryWord } from "../../utils/utils";
 import AppButton from "../widgets/AppButton.vue";
 import ModelDownloadButton from "../widgets/ModelDownloadButton.vue";
 import ModelMark from "../widgets/ModelMark.vue";
@@ -405,7 +406,7 @@ const shown = computed(() => {
       (row) =>
         (kind.value === "all" ||
           row.variants.some((v) => v.kind === kind.value)) &&
-        (!needle || haystack(row).includes(needle)),
+        hasEveryWord(haystack(row), needle),
     )
     .map((row) => ({ key: row.key, row, variant: variantOf(row) }));
 });

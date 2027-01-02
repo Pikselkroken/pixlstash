@@ -24,6 +24,7 @@ import {
 } from "../utils/workflowCard";
 import { onSessionReset } from "../utils/apiClient";
 import { errorMessage } from "../utils/apiError";
+import { hasEveryWord } from "../utils/utils";
 import { favouritesFirst, useFavouritesStore } from "./useFavouritesStore";
 import { useNoticeStore } from "./useNoticeStore";
 import { useOperationStore } from "./useOperationStore";
@@ -267,12 +268,9 @@ export const useWorkflowsStore = defineStore("workflows", () => {
    */
   const filteredCards = computed(() => {
     const view = filters.value;
-    const needle = view.name.trim().toLowerCase();
     const since = Date.now() - RECENT_MS;
     return cards.value.filter((card) => {
-      if (needle && !(card.name ?? "").toLowerCase().includes(needle)) {
-        return false;
-      }
+      if (!hasEveryWord(card.name, view.name)) return false;
       if (view.favouritesOnly && !favourites.isFavourite("workflow", card.id)) {
         return false;
       }

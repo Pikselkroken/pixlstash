@@ -4,6 +4,7 @@ import { defineStore } from "pinia";
 import { addTemplates, listTemplates } from "../api/comfyui";
 import { onSessionReset } from "../utils/apiClient";
 import { errorMessage } from "../utils/apiError";
+import { hasEveryWord } from "../utils/utils";
 
 /**
  * The Workflows view's Templates tab (#2000): what the owner's ComfyUI serves,
@@ -452,7 +453,6 @@ export const useWorkflowTemplatesStore = defineStore("workflowTemplates", () => 
 
   const filtered = computed(() => {
     const f = filters.value;
-    const words = f.name.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return templates.value.filter((template) => {
       if (template.source === "partner" && partnersHidden.value) return false;
       const misses = (key, matches) => f[key].length && !f[key].some(matches);
@@ -465,9 +465,7 @@ export const useWorkflowTemplatesStore = defineStore("workflowTemplates", () => 
       if (misses("readiness", (id) => templateReadiness(template) === id)) {
         return false;
       }
-      if (!words.length) return true;
-      const text = haystack(template);
-      return words.every((word) => text.includes(word));
+      return hasEveryWord(haystack(template), f.name);
     });
   });
 
