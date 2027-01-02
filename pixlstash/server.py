@@ -1628,6 +1628,8 @@ class Server(
         # removed connection's key is revoked (#2194).
         comfyui_link_service.adopt_single_record(self)
         comfyui_connections.forget_unlisted_cloud_key(self.auth.get_user())
+        # A link to a ComfyUI on another computer has its key revoked (#5396).
+        comfyui_link_service.retire_other_computers(self)
         # A link from before the ComfyUI scope (#1811) is held to it.
         comfyui_link_service.narrow_recorded_key(self)
         # Each linked ComfyUI on this computer is told where PixlStash is, once
