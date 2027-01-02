@@ -7,12 +7,23 @@ platform:
 | File | Platform | Size | Notes |
 |------|----------|------|-------|
 | `PixlStash-desktop-*-win-x64.exe` | Windows | ~400 MB | Installer. Digitally signed — Windows shows **Open Source Developer Gaute Lindkvist** as the publisher |
-| `PixlStash-desktop-*-linux-x86_64.AppImage` | Linux | ~690 MB | Portable — `chmod +x` and run, nothing to install |
+| `PixlStash-desktop-*-linux-x86_64.AppImage` | Linux | ~690 MB | Portable — `chmod +x` and run. Needs FUSE 2, see below |
 | `PixlStash-desktop-*-linux-amd64.deb` | Debian / Ubuntu | ~500 MB | `sudo apt install ./PixlStash-desktop-*.deb` |
 | `PixlStash-desktop-*-mac-arm64.dmg` | macOS (Apple Silicon) | ~430 MB | Signed and notarised |
 
 They are large because each one bundles its own Python runtime and the AI
 stack — that is the whole point: download, install, done.
+
+**The AppImage needs FUSE 2.** Many current Linux systems do not have it. The
+app then stops with `error loading libfuse.so.2`. Install this package once:
+
+- Ubuntu 24.04 or later, Debian 13: `libfuse2t64`
+- Ubuntu 22.04, Debian 12: `libfuse2`
+- Fedora: `fuse-libs`
+- Arch: `fuse2`
+- openSUSE: `libfuse2`
+
+On Debian and Ubuntu you can use the `.deb` instead, which does not need it.
 
 ### Running it headless instead
 
