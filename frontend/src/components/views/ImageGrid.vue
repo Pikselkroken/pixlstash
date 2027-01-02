@@ -9784,7 +9784,8 @@ async function handleLightboxScrapheapRestore() {
     return;
   }
   removeImagesById([id]);
-  closeLightbox(false);
+  // The restored picture has left the Scrapheap: step on as a delete does.
+  leaveDeletedLightboxPictures([id]);
   emit("refresh-sidebar");
   fetchAllGridImages().then(() => {
     loadedRanges.value = [];
