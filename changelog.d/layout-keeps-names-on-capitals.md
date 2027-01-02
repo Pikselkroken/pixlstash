@@ -1,0 +1,1 @@
+- Arranging the library into folders keeps your file names when a folder differs from its project, person or set only in capitals. On Windows and macOS those pictures were renamed to `-2`, and once more on every later run.

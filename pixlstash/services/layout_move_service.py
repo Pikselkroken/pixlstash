@@ -1048,11 +1048,15 @@ def describe_drift(
             continue
         current = relative_folder(source, root)
         facets = facets_by_id.get(int(picture.id), {})
+        suggested = match_destination(current, facets, root.layout, vocabulary)
+        if suggested is not None and _is_same_directory(
+            os.path.dirname(source), os.path.join(root.path, *suggested.split("/"))
+        ):
+            # Another spelling of the folder it is in: nothing to offer.
+            suggested = None
         report[int(picture.id)] = {
             "current_folder": current,
-            "suggested_folder": match_destination(
-                current, facets, root.layout, vocabulary
-            ),
+            "suggested_folder": suggested,
             "layout": format_layout(root.layout),
         }
     return report
@@ -1181,6 +1185,14 @@ def _prepare_move(
     # suffix instead. Either way the containment check above still holds: the
     # suffix changes the basename and never the folder.
     if destination_path in claimed or os.path.exists(destination_path):
+        # Windows and macOS read ``summer`` and ``Summer`` as one folder, and
+        # then the file found there is this very picture. The folders are
+        # compared and not the files, because a hard link in another folder is
+        # a name that really is taken.
+        if _is_same_directory(
+            os.path.dirname(source), os.path.dirname(destination_path)
+        ):
+            return None, "already_matches"
         renamed = _free_name(destination_path, claimed) if uniquify else None
         if renamed is None:
             return None, "destination_taken"
@@ -1825,8 +1837,8 @@ def _is_same_directory(left: str, right: str) -> bool:
         return False
     except OSError as exc:
         logger.warning(
-            "Layout rename: cannot tell whether %s and %s are one folder (%s); "
-            "pictures stored under the first are not repointed.",
+            "Layout: cannot tell whether %s and %s are one folder (%s); they are "
+            "treated as two.",
             left,
             right,
             exc,

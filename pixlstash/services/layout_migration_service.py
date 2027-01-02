@@ -168,7 +168,9 @@ def plan_migration(
             picture, root, source, destination, claimed, uniquify=True
         )
         if move is None:
-            skipped.append((last_id, reason))
+            # In place under another spelling of its folder is no refusal either.
+            if reason != "already_matches":
+                skipped.append((last_id, reason))
             continue
         if not _same_volume(move, devices):
             # A mount point or a bind mount inside the library. This is not a

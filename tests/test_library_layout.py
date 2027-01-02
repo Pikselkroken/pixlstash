@@ -1147,6 +1147,20 @@ def test_a_row_spelled_unlike_its_folder_follows_the_rename(
     assert os.path.isfile(picture.description_file)
 
 
+def _reach_the_project_folder_by_both_spellings(library, tmp_path) -> None:
+    """Keep the pictures in ``2024 shoots``, and let ``2024 Shoots`` reach it too.
+
+    What Windows and macOS do by themselves. Where the runner's filesystem
+    respects capitals, a link makes the second spelling the same directory.
+    """
+    root = library["root"]
+    _spell_the_project_folder(library, "2024 shoots")
+    wanted = os.path.join(root, "2024 Shoots")
+    if not os.path.exists(wanted):
+        _require_symlinks(tmp_path, directory=True)
+        os.symlink(os.path.join(root, "2024 shoots"), wanted, target_is_directory=True)
+
+
 def test_a_rename_leaves_rows_of_a_second_folder_spelled_alike(library):
     """On a case-sensitive filesystem the two spellings are two folders."""
     session, root = library["session"], library["root"]
@@ -1982,6 +1996,20 @@ def test_move_to_match_skips_a_picture_that_already_matches(library):
     plan, skipped = engine.plan_match_moves(session, [library["picture_id"]], root)
     assert plan == []
     assert skipped == [(library["picture_id"], "already_matches")]
+
+
+def test_move_to_match_offers_nothing_where_only_the_capitals_differ(library, tmp_path):
+    session, root = library["session"], library["root"]
+    _reach_the_project_folder_by_both_spellings(library, tmp_path)
+    picture_id = library["picture_id"]
+
+    entry = engine.describe_drift(session, [picture_id], root)[picture_id]
+    assert entry["current_folder"] == "2024 shoots/Mira/2026-08"
+    assert entry["suggested_folder"] is None
+    assert engine.plan_match_moves(session, [picture_id], root) == (
+        [],
+        [(picture_id, "already_matches")],
+    )
 
 
 def test_restore_location_refuses_a_path_outside_the_root(library, tmp_path):
@@ -2827,6 +2855,58 @@ def test_the_migration_is_resumable_by_id_and_idempotent_when_rerun(library):
     # story - no checkpoint table, just an idempotent plan.
     plan, skipped, _examined, _last = migration.plan_migration(session, root)
     assert (plan, skipped) == ([], [])
+
+
+def test_arranging_keeps_names_where_only_the_folders_capitals_differ(
+    library, tmp_path
+):
+    """The picture's own file is what sits at the destination, not a collision.
+
+    Read as one, it was suffixed ``-2``, and once more on every later run.
+    """
+    session, root = library["session"], library["root"]
+    _settled(library)
+    _reach_the_project_folder_by_both_spellings(library, tmp_path)
+
+    preview = migration.preview_in_session(session, root)
+    assert (preview["picture_count"], preview["collision_count"]) == (0, 0)
+    assert preview["skipped_counts"] == {}
+
+    for _ in range(2):
+        result = migration.run_migration_pass(_StubVault(session, root))
+        assert (result["moved_picture_ids"], result["skipped"]) == ([], [])
+    names = os.listdir(os.path.join(root, "2024 shoots", "Mira"))
+    assert [name for name in names if name.endswith(".png")] == ["0412.png"]
+    assert (
+        session.get(Picture, library["picture_id"]).file_path
+        == "2024 shoots/Mira/0412.png"
+    )
+
+
+def test_arranging_still_moves_between_two_folders_spelled_alike(library):
+    """On a case-sensitive filesystem the two spellings are two folders.
+
+    One file name is taken there by a hard link to the very same file, so this
+    also holds the check to comparing folders: comparing files would call that
+    picture already in place.
+    """
+    session, root = library["session"], library["root"]
+    _settled(library)
+    if os.path.exists(os.path.join(root, "2024 shoots")):
+        pytest.skip("this filesystem reads both spellings as one folder")
+    free = _plant(library, "2024 shoots/Mira/0001.png")
+    taken = _plant(library, "2024 shoots/Mira/0002.png")
+    os.link(
+        os.path.join(root, "2024 shoots", "Mira", "0002.png"),
+        os.path.join(root, "2024 Shoots", "Mira", "0002.png"),
+    )
+
+    result = migration.run_migration_pass(_StubVault(session, root))
+
+    assert result["moved_picture_ids"] == [free, taken]
+    assert session.get(Picture, free).file_path == "2024 Shoots/Mira/0001.png"
+    assert session.get(Picture, taken).file_path == "2024 Shoots/Mira/0002-2.png"
+    assert os.listdir(os.path.join(root, "2024 shoots", "Mira")) == []
 
 
 def test_one_undo_puts_every_migrated_file_back(library):

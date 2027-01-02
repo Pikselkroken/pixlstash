@@ -10610,6 +10610,13 @@ tree. The flag is an option on the gesture, sent with the preview and with every
 pass, not a stored setting. **It is already where the layout wants it.** Or its
 path carries `.`/`..` and is refused whole exactly as `is_true` refuses it.
 
+`migrate_destination` compares names, so it still answers `Summer` for a picture
+in `summer`. Whether those are one folder is the disk's answer, and
+`_prepare_move` asks it (`_is_same_directory`): on Windows and macOS the picture
+is already in place, keeps its name and is not counted as skipped, and the folder
+keeps its capitals. Where the filesystem respects capitals they are two folders,
+and the picture moves.
+
 What it deliberately does *not* share with `relocate` and `match_destination` is
 the override: a folder of the owner's own stays put under the rule and under the
 drift offer, and is flattened into the layout here. The first version kept the
