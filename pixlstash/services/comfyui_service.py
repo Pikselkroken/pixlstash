@@ -72,7 +72,7 @@ from pixlstash.services.face_passes import pass_of
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
-from pixlstash.stacking import place_at_stack_front
+from pixlstash.stacking import parse_stack_tags_from_filename, place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -1751,7 +1751,15 @@ def _import_comfyui_outputs(
     output_dir: str | None = None,
     reference_folder_id: int | None = None,
     source_file_stem: str | None = None,
+    taken_in_first: Callable[[list[int]], dict[int, Picture]] | None = None,
 ) -> tuple[list[int], list[int]]:
+    """Import a run's outputs; the ids it added, and those it already had.
+
+    *taken_in_first* says which of some pictures are the run's own that a
+    watched output folder imported first (``_taken_in_first``). One of those
+    the owner has thrown away since is left in the Scrapheap and is in neither
+    list. Any other output found there is imported again, as without it.
+    """
     if not image_entries:
         return [], []
 
@@ -1767,10 +1775,17 @@ def _import_comfyui_outputs(
     candidates = server.vault.db.run_immediate_read_task(
         import_dedup_service.load_match_candidates_in_session,
         [(sampled, size) for sampled, size, _full in fingerprints],
-        False,
+        taken_in_first is not None,
     )
+    deleted = [m.id for found in candidates.values() for m in found if m.deleted]
+    if deleted:
+        own = taken_in_first(deleted)
+        candidates = {
+            key: [m for m in found if not m.deleted or m.id in own]
+            for key, found in candidates.items()
+        }
     learned: import_dedup_service.LearnedShas = {}
-    existing_map, _scrapheaped_map = import_dedup_service.partition_confirmed_matches(
+    existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
         candidates, fingerprints, server.vault.image_root, learned
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
@@ -1784,7 +1799,11 @@ def _import_comfyui_outputs(
 
     new_picture_map = {}
     for (img_bytes, ext), fingerprint in zip(image_entries, fingerprints):
-        if fingerprint in existing_map or fingerprint in new_picture_map:
+        if (
+            fingerprint in existing_map
+            or fingerprint in scrapheaped_map
+            or fingerprint in new_picture_map
+        ):
             continue
         sampled_sha, _size_bytes, _full_sha = fingerprint
         create = functools.partial(
@@ -2181,8 +2200,8 @@ def _set_run_workflow_id(
 ) -> None:
     """File the pictures a manual workflow's run made on that workflow.
 
-    Only the ones this run imported or its saver reported: a duplicate was
-    already in the library, made by something else, and keeps its filing.
+    Only the ones this run made: a duplicate held before it began was made by
+    something else, and keeps its filing.
     *version* is the version of the workflow's document the run submitted
     (``Picture.run_workflow_version``), written with the id. A picture the
     filename tag or the extraction already filed on this same workflow gets
@@ -2229,6 +2248,63 @@ def _held_before(server, picture_ids: list[int], started: datetime) -> list[int]
         return held
 
     return server.vault.db.run_immediate_read_task(read)
+
+
+def _taken_in_first(
+    server, started: datetime, file_names: set[str], picture_ids: list[int]
+) -> dict[int, Picture]:
+    """The rows of those *picture_ids* that a watched output folder imported
+    from a run's own files, *file_names*, since the run *started*.
+
+    The time alone does not tell: another run can make the same bytes meanwhile.
+    A picture a run imports itself has no folder and no file name on its row,
+    and one a folder took in keeps the name ComfyUI gave the file.
+    """
+    if not picture_ids:
+        return {}
+
+    def read(session):
+        rows = {pid: session.get(Picture, pid) for pid in picture_ids}
+        return {
+            pid: pic
+            for pid, pic in rows.items()
+            if pic is not None
+            and pic.imported_at is not None
+            and pic.imported_at >= started
+            and (pic.import_source_folder or pic.reference_folder_id)
+            and pic.original_file_name in file_names
+        }
+
+    return server.vault.db.run_immediate_read_task(read)
+
+
+def _in_output_order(
+    server, entries: list[tuple[bytes, str]], picture_ids: list[int]
+) -> list[int]:
+    """*picture_ids* in the order of the run's outputs, *entries*, as a caller
+    takes a run's last picture as its result."""
+    if len(picture_ids) < 2:
+        return picture_ids
+
+    def read(session):
+        columns = select(Picture.id, Picture.pixel_sha)
+        return dict(session.exec(columns.where(Picture.id.in_(picture_ids))).all())
+
+    hashes = server.vault.db.run_immediate_read_task(read)
+    place = {}
+    for data, _ext in entries:
+        place.setdefault(ImageUtils.calculate_hash_from_bytes(data), len(place))
+    return sorted(picture_ids, key=lambda pid: place.get(hashes.get(pid), len(place)))
+
+
+def _wants_stacking(picture: Picture) -> bool:
+    """Whether a picture taken in first still has to be put in the run's stack.
+
+    The watch folder stacks a file whose name says where, so one of those that
+    is in no stack has been taken out of it since.
+    """
+    tagged = any(parse_stack_tags_from_filename(picture.original_file_name))
+    return picture.stack_id is None and not (picture.import_source_folder and tagged)
 
 
 def _duplicates_notice(added: int, duplicates: int) -> str:
@@ -2315,8 +2391,14 @@ def _process_comfyui_outputs(
     fails, the picture with the faces before it is imported as the run's own
     would be, and the run still ends as failed, naming the face.
 
+    A watched output folder can import a picture before this poller does. It is
+    the run's all the same (``_taken_in_first``) and filed like the others. One
+    the library held before the run began, or that another run made, is not
+    touched.
+
     *hold* imports them held: soft-deleted at once and announced to nobody,
     left in the Scrapheap for the caller to cut from or the owner to restore.
+    One a watch folder has already shown is announced as removed.
 
     *vram_lease* is the run's lease from the VRAM arbiter. It is released the
     moment ComfyUI's history gives the run's final status - not after the
@@ -2338,25 +2420,27 @@ def _process_comfyui_outputs(
 
     *run_workflow_id* is the manual workflow that ran, whose pictures these
     are (``Picture.run_workflow_id``), and *run_workflow_version* the version
-    of its document the run submitted (``Picture.run_workflow_version``). An output the watch folder imports
-    before this poller sees it is filed by the tag ``_tag_for_workflow`` put
-    in its filename instead.
+    of its document the run submitted (``Picture.run_workflow_version``). The
+    tag ``_tag_for_workflow`` put in the filename files a watched one when it is
+    imported, without the version.
 
     *lora_character_ids* are the people whose LoRAs the run loaded, or the one
     its request named where no LoRA did, whom its pictures are then of
     (``_assign_outputs_to_lora_people``). Like the workflow, only what this run
-    imported or its saver reported: a duplicate keeps the people it has.
+    made: a duplicate held before it began keeps the people it has.
 
     This is the documented single-event import path (see
     ``docs/backend_architecture.md`` §15). It is a deliberate exception to the
     origin-aware event envelope and its emission contract must be preserved
     byte-for-byte:
 
-    - On success with newly imported pictures it emits exactly ONE
+    - On success with pictures this run made it emits exactly ONE
       ``EventType.PICTURE_IMPORTED`` event - never a second event, and none for
-      already-existing re-imports (``duplicate_ids`` are already in the grid
+      pictures held before the run began (they are already in the grid
       and need no event; the ``completed`` event's ``notice`` says the run made
-      a picture the library already had).
+      a picture the library already had). One a watched folder took in first is
+      named again, for the views it is only now in, and then in one
+      ``EventType.CHANGED_PICTURES``, for the views that already show it.
     - The payload carries ``source: "ui"`` and ``change_kind: "added"``.
     - It deliberately does NOT echo an ``origin_client_id``. In-app ComfyUI
       generation is UI-initiated but async: there is no optimistic client-side
@@ -2646,18 +2730,45 @@ def _process_comfyui_outputs(
                 raw = src_pic.original_file_name or os.path.basename(src_pic.file_path)
                 source_file_stem = os.path.splitext(raw)[0] if raw else None
 
-        # Already-existing re-imports (`duplicate_ids`) get no import event:
-        # they are already in the grid. The ending says so instead.
+        names = {entry["filename"] for entry in images}
+        own_taken_in = functools.partial(_taken_in_first, pinned_server, started, names)
         new_ids, duplicate_ids = _import_comfyui_outputs(
             pinned_server,
             entries,
             output_dir=output_dir,
             reference_folder_id=ref_folder_id,
             source_file_stem=source_file_stem,
+            # A held run's older copies lie in the Scrapheap too, and it needs
+            # its own.
+            taken_in_first=None if hold else own_taken_in,
         )
-        # Only what this run itself imported new may be held: a saver-reported
-        # id, or a duplicate, can be a picture the library already had.
+        # Only a picture this run made may be held: a saver-reported id, or a
+        # duplicate held before the run, can be one the library already had.
         imported_ids = list(new_ids)
+        held = []
+        taken_in_first: dict[int, Picture] = {}
+        if duplicate_ids:
+            try:
+                held = _held_before(pinned_server, duplicate_ids, started)
+                known = {*held, *new_ids, *(pixlstash_ids or ())}
+                taken_in_first = own_taken_in(
+                    [pid for pid in duplicate_ids if pid not in known]
+                )
+            except Exception as exc:
+                # The run is done and its pictures are in: what cannot be told
+                # apart is left as it is rather than failing the run.
+                logger.warning(
+                    "Could not read whether pictures %s were in the library "
+                    "before prompt %s ran, so its ending says nothing of "
+                    "duplicates and none of them is filed with the run: %s",
+                    duplicate_ids,
+                    prompt_id,
+                    exc,
+                )
+        if taken_in_first:
+            new_ids = _in_output_order(
+                pinned_server, entries, [*taken_in_first, *new_ids]
+            )
         if pixlstash_ids:
             # A PixlStash saver node uploaded these itself, so there is nothing
             # left to import - but everything below (stacking, source lineage,
@@ -2674,7 +2785,15 @@ def _process_comfyui_outputs(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
             )
         if stack_id and new_ids:
-            _assign_outputs_to_stack_front(pinned_server, stack_id, new_ids)
+            _assign_outputs_to_stack_front(
+                pinned_server,
+                stack_id,
+                [
+                    pid
+                    for pid in new_ids
+                    if pid not in taken_in_first or _wants_stacking(taken_in_first[pid])
+                ],
+            )
         if new_ids:
             # Both I2I and T2I defer to the same mechanism: mark the output with
             # its source, let face extraction find the output's REAL faces, and
@@ -2708,6 +2827,13 @@ def _process_comfyui_outputs(
 
         announced = new_ids
         if new_ids and hold:
+            # A reference folder's row is the owner's own file, which emptying
+            # the Scrapheap would delete.
+            imported_ids += [
+                pid
+                for pid, picture in taken_in_first.items()
+                if picture.reference_folder_id is None
+            ]
             held_now = (
                 pinned_server.vault.db.run_task(_hold_in_session, imported_ids)
                 if imported_ids
@@ -2719,6 +2845,13 @@ def _process_comfyui_outputs(
             # What a locked set kept live, and a saver's own ids, are ordinary
             # pictures: they still get their import event.
             announced = [pid for pid in new_ids if pid not in held_now]
+            shown = [pid for pid in taken_in_first if pid in held_now]
+            if shown:
+                # The watch folder announced these when it took them in.
+                pinned_server.vault.notify(
+                    EventType.CHANGED_PICTURES,
+                    {"picture_ids": shown, "source": "ui", "change_kind": "removed"},
+                )
         if new_ids:
             # Stacking and holding outputs move stacks and `deleted` with no
             # event when every output is held.
@@ -2738,26 +2871,27 @@ def _process_comfyui_outputs(
                     "change_kind": "added",
                 },
             )
+            shown = [pid for pid in taken_in_first if pid in announced]
+            if shown:
+                # A tab skips an added picture it already shows. The stack
+                # fields make it read its view again, as after a stack edit, so
+                # the new set, project and stack show and a filter still holds.
+                # After the import event, which a tab reading its view would
+                # turn into a "New pictures" notice.
+                pinned_server.vault.notify(
+                    EventType.CHANGED_PICTURES,
+                    {
+                        "picture_ids": shown,
+                        "source": "ui",
+                        "change_kind": "updated",
+                        "fields": ["stack_count", "stack_id"],
+                    },
+                )
         # After the event: a failure here must not cost the pictures their
         # import event. Before the ending, so a run has one.
         # A held picture is nobody's until it is kept.
         if not hold:
             _assign_outputs_to_lora_people(pinned_server, lora_character_ids, new_ids)
-        held = []
-        if duplicate_ids:
-            try:
-                held = _held_before(pinned_server, duplicate_ids, started)
-            except Exception as exc:
-                # The run is done and its pictures are in: a notice that cannot
-                # be worked out is left unsaid rather than failing the run.
-                logger.warning(
-                    "Could not read whether pictures %s were in the library "
-                    "before prompt %s ran, so its ending says nothing of "
-                    "duplicates: %s",
-                    duplicate_ids,
-                    prompt_id,
-                    exc,
-                )
         notices = [_duplicates_notice(len(new_ids), len(held))] if held else []
         if unsupported:
             notices.append(_unsupported_notice(unsupported))

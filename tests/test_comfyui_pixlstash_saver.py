@@ -1588,7 +1588,12 @@ class TestTheEndingIsToldAndKept:
         # 8 is this run's own file, imported first by a watched output folder.
         pictures = {
             7: SimpleNamespace(imported_at=datetime(2020, 1, 1, tzinfo=timezone.utc)),
-            8: SimpleNamespace(imported_at=datetime(2999, 1, 1, tzinfo=timezone.utc)),
+            8: SimpleNamespace(
+                imported_at=datetime(2999, 1, 1, tzinfo=timezone.utc),
+                import_source_folder="/output",
+                reference_folder_id=None,
+                original_file_name="out.png",
+            ),
         }
         server = _FakeServer()
         server.vault.db = SimpleNamespace(
@@ -1599,9 +1604,10 @@ class TestTheEndingIsToldAndKept:
         comfyui_service._process_comfyui_outputs(
             server, "http://comfy", "ending-duplicate", None, None, None
         )
-        (event,) = server.vault.events
+        imported, changed, event = server.vault.events
+        assert imported[1]["ids"] == changed[1]["picture_ids"] == [8]
         outcome = comfyui_service.run_outcome("ending-duplicate")
-        assert outcome["status"] == "completed" and outcome["picture_ids"] == []
+        assert outcome["status"] == "completed" and outcome["picture_ids"] == [8]
         assert "made a picture this library already has" in outcome["message"]
         assert event[1]["status"] == "completed"
         assert event[1]["notice"] == outcome["message"]

@@ -12,6 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,10 +22,16 @@ from sqlmodel import select
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
 from pixlstash.work_planner import WorkPlanner
+from pixlstash.event_types import EventType
+from pixlstash.services import comfyui_service
 from pixlstash.services.library_settings_service import set_caption_sync
+from pixlstash.db_models.character import Character
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.db_models.picture_stack import PictureStack
+from pixlstash.db_models.project import Project
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag_prediction import TagPrediction
@@ -1809,16 +1816,18 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
 
 @pytest.fixture(scope="module")
 def listing_server():
-    """One logged-in server for the tests that read the import folder list. In
-    its own folder, so the data folder does not contain the tests' folders.
+    """One logged-in server for the tests that read the import folder list or
+    import by hand. In its own folder, so the data folder does not contain the
+    tests' folders.
 
-    The watch-folder scan is taken out of the planner, which keeps running: the
-    scan keeps state by import folder id, and the tests add and remove those
-    rows."""
+    The finders are taken out of the planner, which keeps running: the
+    watch-folder scan keeps state by import folder id, and the tests add and
+    remove those rows; the others would read the pictures the tests import."""
     with tempfile.TemporaryDirectory() as temp_dir:
         with Server(f"{temp_dir}/server-config.json") as server:
-            server.vault._planner_work_finders.pop(TaskType.WATCH_FOLDERS)
-            server.vault._work_planner.detach_finders([TaskType.WATCH_FOLDERS])
+            finders = server.vault._planner_work_finders
+            server.vault._work_planner.detach_finders(list(finders))
+            finders.clear()
             with TestClient(server.api) as client:
                 response = client.post(
                     f"{API_PREFIX}/login",
@@ -2911,3 +2920,409 @@ def test_delete_after_import_removes_a_file_only_once_its_copy_is_on_disk(
         assert ("removed", source) in events
         assert flushed in events[: events.index(("removed", source))]
         assert not os.path.exists(source)
+
+
+def _png(colour) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), color=colour).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _take_in(server, folder, name, data) -> int:
+    """Import one file the way the watch-folder scan does, and return its id."""
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_bytes(data)
+    result = WatchFolderImportTask(
+        server.vault.db,
+        [
+            {
+                "file_path": str(folder / name),
+                "resolved_folder": os.path.realpath(folder),
+                "import_source_folder": str(folder),
+            }
+        ],
+        total_candidates=1,
+    ).run()
+    (picture_id,) = result["imported_picture_ids"]
+    return picture_id
+
+
+def _add(server, row) -> int | None:
+    """Store one row and return its id, or None for a row that has none."""
+
+    def add(session):
+        session.add(row)
+        session.commit()
+        return getattr(row, "id", None)
+
+    return server.vault.db.run_task(add)
+
+
+def _change(server, picture_id, **fields) -> None:
+    def change(session):
+        picture = session.get(Picture, picture_id)
+        for name, value in fields.items():
+            setattr(picture, name, value)
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(change)
+
+
+def _filing(server, picture_id) -> dict:
+    """What a picture is filed as, for the tests of a run's pictures."""
+
+    def read(session):
+        picture = session.get(Picture, picture_id)
+        return {
+            "sets": set(
+                session.exec(
+                    select(PictureSetMember.set_id).where(
+                        PictureSetMember.picture_id == picture_id
+                    )
+                )
+            ),
+            "projects": set(
+                session.exec(
+                    select(PictureProjectMember.project_id).where(
+                        PictureProjectMember.picture_id == picture_id
+                    )
+                )
+            ),
+            "person": picture.pending_character_id,
+            "stack": picture.stack_id,
+            "source": picture.source_picture_id,
+            "workflow": (picture.run_workflow_id, picture.run_workflow_version),
+            "deleted": picture.deleted,
+        }
+
+    return server.vault.db.run_task(read)
+
+
+_NOT_FILED = {
+    "sets": set(),
+    "projects": set(),
+    "person": None,
+    "stack": None,
+    "source": None,
+    "workflow": (None, None),
+    "deleted": False,
+}
+
+
+@pytest.fixture
+def watched_run(listing_server, monkeypatch, tmp_path):
+    """Run a workflow on a source picture, which is in a set, into another set,
+    a project, a stack and a person. ``run(outputs, meanwhile)`` hands the poller
+    *outputs*, bytes by the file name ComfyUI saved them under, once *meanwhile*
+    has been called, which is after the run began."""
+    server, _client = listing_server
+    source_set_id, set_id, project_id, person_id, stack_id = (
+        _add(server, row)
+        for row in (
+            PictureSet(name="the source's"),
+            PictureSet(name="asked for"),
+            Project(name=f"asked for {tmp_path.name}"),
+            Character(name="the LoRA's person"),
+            PictureStack(),
+        )
+    )
+    colour = list(os.urandom(3))
+
+    def png(offset) -> bytes:
+        return _png((colour[0], colour[1], (colour[2] + offset) % 256))
+
+    source_id = _take_in(server, tmp_path / "own", "source.png", png(0))
+    _change(server, source_id, stack_id=stack_id, stack_position=0)
+    _add(server, PictureSetMember(set_id=source_set_id, picture_id=source_id))
+    detailed, events = [], []
+    real_notify = server.vault.notify
+
+    def notify(kind, data=None):
+        events.append((kind, data))
+        return real_notify(kind, data)
+
+    monkeypatch.setattr(server.vault, "notify", notify)
+    monkeypatch.setattr(
+        comfyui_service.skin_detail_service,
+        "then_on_outputs",
+        lambda _server, _pinned, _source, ids, _spec: detailed.extend(ids),
+    )
+
+    def run(outputs, meanwhile, **kwargs):
+        waiting = [meanwhile]
+
+        def download(_base_url, entry):
+            if waiting:
+                waiting.pop()()
+            return outputs[entry["filename"]], ".png"
+
+        monkeypatch.setattr(
+            comfyui_service,
+            "_wait_for_comfyui_outputs",
+            lambda *a, **k: ([{"filename": name} for name in outputs], None),
+        )
+        monkeypatch.setattr(comfyui_service, "_download_comfyui_image", download)
+        events.clear()
+        detailed.clear()
+        comfyui_service._process_comfyui_outputs(
+            server,
+            "http://comfy",
+            tmp_path.name,
+            None,
+            stack_id,
+            source_id,
+            {"set_id": set_id, "project_id": project_id},
+            run_workflow_id="a" * 32,
+            run_workflow_version=3,
+            lora_character_ids=[person_id],
+            skin_detail={"spec": True},
+            **kwargs,
+        )
+        outcome = comfyui_service.run_outcome(tmp_path.name)
+        assert outcome["status"] == "completed", outcome
+        return outcome
+
+    return SimpleNamespace(
+        run=run,
+        server=server,
+        png=png,
+        watch=tmp_path / "output",
+        detailed=detailed,
+        events=events,
+        named=lambda kind: [data for got, data in events if got == kind],
+        filed={
+            "sets": {source_set_id, set_id},
+            "projects": {project_id},
+            "person": person_id,
+            "stack": stack_id,
+            "source": source_id,
+            "workflow": ("a" * 32, 3),
+            "deleted": False,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["early.png", "early__stack_{stack}__src_{source}.png"]
+)
+def test_a_runs_picture_the_watch_folder_took_in_first_is_filed_with_the_run(
+    watched_run, name
+):
+    """ComfyUI lists a prompt's files when the whole prompt is done, so a
+    watched output folder can import an early one before the run's poller. Wrong
+    if that picture misses the set, project, person, source, stack or skin
+    detail the run was given, the run does not count it as its own, or a tab
+    that already shows it is not told to read its view again."""
+    w = watched_run
+    name = name.format(**w.filed)
+    taken = []
+    outcome = w.run(
+        {name: w.png(1), "last.png": w.png(2)},
+        lambda: taken.append(_take_in(w.server, w.watch, name, w.png(1))),
+    )
+
+    early, last = outcome["picture_ids"]
+    assert [early] == taken
+    assert _filing(w.server, early) == w.filed
+    assert _filing(w.server, last) == w.filed
+    assert w.detailed == [early, last]
+    assert outcome["message"] is None, "the run's own picture is no duplicate"
+    (event,) = w.named(EventType.PICTURE_IMPORTED)
+    assert event["ids"] == [early, last]
+    # A tab skips an import event's picture it already shows. These fields make
+    # it read its view again, as after a stack edit.
+    (changed,) = w.named(EventType.CHANGED_PICTURES)
+    assert changed == {
+        "picture_ids": [early],
+        "source": "ui",
+        "change_kind": "updated",
+        "fields": ["stack_count", "stack_id"],
+    }
+
+
+def test_a_run_lists_its_pictures_in_the_order_it_saved_them(watched_run):
+    """A caller takes a run's last picture as its result, and only the folder
+    that one is saved to may be watched. Wrong if the picture the watched folder
+    took in first is listed before one the run saved earlier."""
+    w = watched_run
+    taken = []
+    outcome = w.run(
+        {"first.png": w.png(1), "last.png": w.png(2)},
+        lambda: taken.append(_take_in(w.server, w.watch, "last.png", w.png(2))),
+    )
+
+    first, last = outcome["picture_ids"]
+    assert [last] == taken
+    assert w.detailed == [first, last]
+    (event,) = w.named(EventType.PICTURE_IMPORTED)
+    assert event["ids"] == [first, last]
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_run_leaves_a_picture_the_library_held_before_it_as_it_was(watched_run, hold):
+    """Wrong if a run that makes a picture the library already had files it,
+    announces it, or holds it in the Scrapheap."""
+    w = watched_run
+    older = _take_in(w.server, w.watch, "older.png", w.png(1))
+    outcome = w.run({"older.png": w.png(1)}, lambda: None, hold=hold)
+
+    assert _filing(w.server, older) == _NOT_FILED
+    assert outcome["picture_ids"] == w.detailed == []
+    assert "already has" in outcome["message"]
+    assert not w.named(EventType.PICTURE_IMPORTED)
+    assert not w.named(EventType.CHANGED_PICTURES)
+
+
+@pytest.mark.parametrize("restacked", [True, False])
+def test_a_run_keeps_what_its_owner_did_to_a_picture_taken_in_first(
+    watched_run, restacked
+):
+    """Wrong if filing the picture drops the owner's own tag or set, or puts it
+    back in the stack they took it out of."""
+    w = watched_run
+    own_set, own_stack = (
+        _add(w.server, row) for row in (PictureSet(name="own"), PictureStack())
+    )
+    own_stack = own_stack if restacked else None
+
+    name = "early__stack_{stack}__src_{source}.png".format(**w.filed)
+
+    def meanwhile():
+        picture_id = _take_in(w.server, w.watch, name, w.png(1))
+        assert _filing(w.server, picture_id)["stack"] == w.filed["stack"]
+        _change(w.server, picture_id, stack_id=own_stack, stack_position=None)
+        _add(w.server, PictureSetMember(set_id=own_set, picture_id=picture_id))
+        _add(w.server, Tag(tag="own tag", picture_id=picture_id))
+
+    (picture_id,) = w.run({name: w.png(1)}, meanwhile)["picture_ids"]
+    filing = _filing(w.server, picture_id)
+    assert filing == {
+        **w.filed,
+        "sets": w.filed["sets"] | {own_set},
+        "stack": own_stack,
+    }
+    tags = w.server.vault.db.run_task(
+        lambda s: s.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
+    )
+    assert "own tag" in tags
+
+
+def test_a_run_does_not_bring_back_a_picture_thrown_away_meanwhile(watched_run):
+    """Wrong if a picture the watch folder took in and its owner put in the
+    Scrapheap is filed, restored or imported a second time when the run ends.
+    One thrown away before the run began does not stop the run from adding its
+    own copy."""
+    w = watched_run
+    binned = {}
+
+    def throw_away(when, data):
+        binned[when] = _take_in(w.server, w.watch, f"{when}.png", data)
+        w.server.vault.db.run_task(_bin, [binned[when]])
+
+    throw_away("before", w.png(1))
+    outcome = w.run(
+        {"before.png": w.png(1), "during.png": w.png(2)},
+        lambda: throw_away("during", w.png(2)),
+    )
+
+    (added,) = outcome["picture_ids"]
+    assert added not in binned.values()
+    assert _filing(w.server, added) == w.filed
+    for picture_id in binned.values():
+        assert _filing(w.server, picture_id) == {**_NOT_FILED, "deleted": True}
+    data = w.png(2)
+    copies = w.server.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.id).where(
+                Picture.pixel_sha == ImageUtils.calculate_hash_from_bytes(data)
+            )
+        ).all()
+    )
+    assert copies == [binned["during"]]
+
+
+@pytest.mark.parametrize("hold", [False, True])
+@pytest.mark.parametrize("came_in", ["by its run", "by its file", "by upload"])
+def test_a_run_leaves_a_picture_another_run_made_meanwhile_as_it_was(
+    watched_run, hold, came_in
+):
+    """Two runs can make the same bytes at the same time. Wrong if the second
+    one files, announces or puts in the Scrapheap the picture of the first,
+    whether that run imported it, a folder took in its file, or it was uploaded
+    under a name the second run used too."""
+    w = watched_run
+    others = []
+
+    def meanwhile():
+        if came_in == "by its run":
+            new_ids, _duplicates = comfyui_service._import_comfyui_outputs(
+                w.server, [(w.png(1), ".png")]
+            )
+            others.extend(new_ids)
+            return
+        name = "other.png" if came_in == "by its file" else "mine.png"
+        others.append(_take_in(w.server, w.watch, name, w.png(1)))
+        if came_in == "by upload":
+            _change(w.server, others[0], import_source_folder=None)
+
+    outcome = w.run({"mine.png": w.png(1)}, meanwhile, hold=hold)
+
+    (other,) = others
+    assert _filing(w.server, other) == _NOT_FILED
+    assert outcome["picture_ids"] == w.detailed == []
+    assert not w.named(EventType.PICTURE_IMPORTED)
+    assert not w.named(EventType.CHANGED_PICTURES)
+
+
+def test_a_run_adds_its_own_copy_of_a_picture_another_run_holds(watched_run):
+    """Wrong if a picture that another run made meanwhile, and that waits in the
+    Scrapheap, keeps this run from adding its own."""
+    w = watched_run
+    held = []
+
+    def meanwhile():
+        new_ids, _duplicates = comfyui_service._import_comfyui_outputs(
+            w.server, [(w.png(1), ".png")]
+        )
+        held.extend(new_ids)
+        w.server.vault.db.run_task(_bin, new_ids)
+
+    (added,) = w.run({"mine.png": w.png(1)}, meanwhile)["picture_ids"]
+    assert added not in held
+    assert _filing(w.server, added) == w.filed
+    assert _filing(w.server, held[0]) == {**_NOT_FILED, "deleted": True}
+
+
+@pytest.mark.parametrize("in_reference_folder", [False, True])
+def test_a_held_run_holds_a_picture_the_watch_folder_took_in_first(
+    watched_run, tmp_path, in_reference_folder
+):
+    """A held run's pictures wait in the Scrapheap. Wrong if the one a watched
+    folder took in first stays in the library, or is missing from the run. The
+    owner's own file in a reference folder is not put in the Scrapheap, which
+    would delete it when it is emptied."""
+    w = watched_run
+    taken = []
+
+    def meanwhile():
+        taken.append(_take_in(w.server, w.watch, "early.png", w.png(1)))
+        if in_reference_folder:
+            folder = ReferenceFolder(folder=str(tmp_path / "reference"))
+            _change(
+                w.server,
+                taken[0],
+                reference_folder_id=_add(w.server, folder),
+                import_source_folder=None,
+            )
+
+    outcome = w.run({"early.png": w.png(1)}, meanwhile, hold=True)
+    assert outcome["picture_ids"] == taken
+    assert _filing(w.server, taken[0])["deleted"] is not in_reference_folder
+    changed = [
+        (data["picture_ids"], data["change_kind"])
+        for data in w.named(EventType.CHANGED_PICTURES)
+    ]
+    announced = [data["ids"] for data in w.named(EventType.PICTURE_IMPORTED)]
+    assert changed == [(taken, "updated" if in_reference_folder else "removed")]
+    assert announced == ([taken] if in_reference_folder else [])
