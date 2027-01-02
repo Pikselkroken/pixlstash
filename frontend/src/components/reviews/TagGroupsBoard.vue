@@ -129,6 +129,15 @@
           @drop="onGroupDrop(g, $event)"
         >
           <span class="tgb-row-name">{{ g.name }}</span>
+          <span v-if="g.hidden_from_stats" class="tgb-row-hidden">
+            <Tooltip
+              text="Hidden from statistics"
+              activator="parent"
+              :describe="false"
+            />
+            <v-icon size="14" aria-hidden="true">mdi-eye-off-outline</v-icon>
+            <span class="visually-hidden">Hidden from statistics</span>
+          </span>
           <span class="tgb-row-count">{{ fmt(g.tag_count || 0) }}</span>
           <span
             v-if="canDrop && dropKey === g.id"
@@ -146,6 +155,17 @@
             {{ currentName }}
             <span class="tgb-title-count">{{ fmt(currentTotal) }}</span>
           </h3>
+          <!-- Keyed by the group: a save that fails puts back its own box, not
+               the box of a group chosen meanwhile. -->
+          <label v-if="currentGroup" :key="currentGroup.id" class="tgb-hide">
+            <Tooltip :text="HIDE_HINT" activator="parent" />
+            <input
+              type="checkbox"
+              :checked="currentGroup.hidden_from_stats"
+              @change="onHideChange(currentGroup, $event)"
+            />
+            Hide from statistics
+          </label>
           <select
             class="tgb-sort"
             :value="sortKey"
@@ -339,6 +359,9 @@ const IMPORT_ACCEPT = [
 const IMPORT_HINT =
   "Import tag groups from a Danbooru tag database: an .xlsx or .csv file with english, category and subcategory columns, such as the ComfyUI Danbooru Tag Toolkit's danbooru_tags.xlsx. Tags are filed by their category.";
 
+const HIDE_HINT =
+  "Leaves this group's tags out of Top tags and Co-occurrences in the statistics panel. The tags stay on your pictures.";
+
 const props = defineProps({
   // The board's filter field: narrows the tag list here too.
   filter: { type: String, default: "" },
@@ -365,6 +388,14 @@ function choose(key) {
   choice.value = key;
 }
 
+async function onHideChange(group, event) {
+  const box = event.target;
+  const saved = await tagGroups.setHiddenFromStats(group.id, box.checked);
+  // A refused save changes nothing the template draws from, so the box keeps
+  // the click until it is put back here.
+  if (!saved) box.checked = !!tagGroups.byId.get(group.id)?.hidden_from_stats;
+}
+
 function fmt(n) {
   return Number(n || 0).toLocaleString();
 }
@@ -376,6 +407,8 @@ const currentName = computed(() => {
   if (current.value === NONE) return "Ungrouped";
   return tagGroups.byId.get(current.value)?.name || "Group";
 });
+// The chosen group, or null on All and Ungrouped, which cannot be hidden.
+const currentGroup = computed(() => tagGroups.byId.get(current.value) ?? null);
 const currentTotal = computed(() => {
   if (current.value === ALL) return tagGroups.allCount;
   if (current.value === NONE) return tagGroups.ungroupedCount;
@@ -1128,5 +1161,24 @@ defineExpose({ clearSelection, escape, selected });
 }
 .tgb-review-wrap {
   display: inline-flex;
+}
+.tgb-row-hidden {
+  display: inline-flex;
+  flex: none;
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+}
+.tgb-hide {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tgb-hide input {
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
+  cursor: pointer;
 }
 </style>

@@ -5,11 +5,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
-  apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() },
+  apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn() },
 }));
 
 import { apiClient } from "../utils/apiClient";
-import { importTagGroups, listGroupTags } from "./tagGroups";
+import { importTagGroups, listGroupTags, setTagGroupHidden } from "./tagGroups";
 
 beforeEach(() => {
   apiClient.get.mockReset();
@@ -24,6 +24,16 @@ describe("api/tagGroups: the paged tag list", () => {
       params: { group: "none", q: "pin", sort: "name", offset: 200, limit: 200 },
     });
     expect(body).toEqual({ total: 2, tags: [] });
+  });
+});
+
+describe("api/tagGroups: a group's statistics setting", () => {
+  it("patches the one field on that group and answers with the map", async () => {
+    apiClient.patch.mockResolvedValue({ data: { groups: [] } });
+    expect(await setTagGroupHidden(3, true)).toEqual({ groups: [] });
+    expect(apiClient.patch).toHaveBeenCalledWith("/tag_groups/3", {
+      hidden_from_stats: true,
+    });
   });
 });
 

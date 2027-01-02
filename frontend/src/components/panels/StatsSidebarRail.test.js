@@ -48,13 +48,12 @@ vi.mock("../../api/tags", () => ({
   fetchTagSummary: vi.fn(),
 }));
 // As the server answers for a library with no tag groups.
+const NO_GROUPS = { groups: [], tags: {}, ungrouped_count: 0, all_count: 0 };
+const getTagGroups = vi.fn(async () => NO_GROUPS);
+const setTagGroupHidden = vi.fn();
 vi.mock("../../api/tagGroups", () => ({
-  getTagGroups: vi.fn(async () => ({
-    groups: [],
-    tags: {},
-    ungrouped_count: 0,
-    all_count: 0,
-  })),
+  getTagGroups: (...args) => getTagGroups(...args),
+  setTagGroupHidden: (...args) => setTagGroupHidden(...args),
 }));
 
 import FoldList from "../widgets/FoldList.vue";
@@ -72,6 +71,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useWsStore } from "../../stores/useWsStore";
 import { foldSection, resetFoldSections } from "../../composables/useFoldSections";
+import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
@@ -460,6 +460,46 @@ describe("the view's stats", () => {
       "1,987Tags",
       "17.9Tags / picture",
     ]);
+  });
+});
+
+describe("the note on hidden tag groups", () => {
+  const map = (hidden) => ({
+    ...NO_GROUPS,
+    groups: [
+      { id: 1, name: "Folders", position: 0, tag_count: 2, hidden_from_stats: hidden },
+      { id: 2, name: "Meta", position: 1, tag_count: 1, hidden_from_stats: false },
+    ],
+  });
+  const notes = (wrapper) =>
+    wrapper.findAll(".stats-hidden-note").map((n) => n.text());
+  afterEach(() => getTagGroups.mockImplementation(async () => NO_GROUPS));
+
+  it("names the groups under the tag lists, and is absent when none is hidden", async () => {
+    getTagGroups.mockImplementation(async () => map(true));
+    const wrapper = mountRail();
+    await flush();
+    expect(notes(wrapper)[0]).toMatch(/^Hiding tags in\s+Folders$/);
+    // The first answer already left those tags out: the map adds no read.
+    expect(getPictureStats).toHaveBeenCalledTimes(1);
+    setTagGroupHidden.mockResolvedValue(map(false));
+    await useTagGroupsStore().setHiddenFromStats(1, false);
+    await flush();
+    expect(notes(wrapper)).toEqual([]);
+    expect(getPictureStats).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the Groups board, also when a review was open last", async () => {
+    getTagGroups.mockImplementation(async () => map(true));
+    const wrapper = mountRail();
+    await flush();
+    const reviews = useReviewSessionsStore();
+    reviews.view = { type: "session", id: 4 };
+    useTagGroupsStore().setBoardView("health");
+    await wrapper.find(".stats-hidden-link").trigger("click");
+    expect(reviews.overlayOpen).toBe(true);
+    expect(reviews.view).toEqual({ type: "board" });
+    expect(useTagGroupsStore().boardView).toBe("groups");
   });
 });
 

@@ -17,6 +17,7 @@ import {
   getTagGroups,
   importTagGroups,
   reorderTagGroups,
+  setTagGroupHidden,
 } from "../api/tagGroups";
 import { isReadOnly, onSessionReset } from "../utils/apiClient";
 import { errorDetail } from "../utils/apiError";
@@ -82,8 +83,9 @@ function readCollapsed() {
 }
 
 export const useTagGroupsStore = defineStore("tagGroups", () => {
-  /** Groups in rail order: `{ id, name, position, tag_count }`. `tag_count`
-   * counts every tag filed in the group, known to the library or not. */
+  /** Groups in rail order: `{ id, name, position, tag_count,
+   * hidden_from_stats }`. `tag_count` counts every tag filed in the group,
+   * known to the library or not. */
   const groups = ref([]);
   /**
    * Tag name -> group id, for the tags on some picture in the library only. A
@@ -101,6 +103,13 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
    * view narrowed by a group term (the stats sidebar) knows to re-read.
    */
   const revision = ref(0);
+  /**
+   * Bumped when the statistics' tag lists leave out other tags than before: a
+   * group was hidden or shown again, or tags moved while a group is hidden.
+   * The first read of the map does not bump it: the statistics read before it
+   * already left those tags out.
+   */
+  const hiddenRevision = ref(0);
   let fetchedAt = 0;
   let inflight = null;
   // Reads started, and the number of the one in flight: a forced read joins
@@ -114,15 +123,27 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
 
   const hasGroups = computed(() => groups.value.length > 0);
   const byId = computed(() => new Map(groups.value.map((g) => [g.id, g])));
+  /** The groups whose tags the statistics leave out, in rail order. */
+  const hiddenGroups = computed(() =>
+    groups.value.filter((g) => g.hidden_from_stats),
+  );
+  // Which groups are hidden, whatever order they are drawn in.
+  const hiddenIds = () =>
+    hiddenGroups.value
+      .map((g) => g.id)
+      .sort((a, b) => a - b)
+      .join();
 
   function apply(body) {
     if (!body || !Array.isArray(body.groups)) return;
+    const hiddenBefore = hiddenIds();
     groups.value = [...body.groups].sort(
       (a, b) => a.position - b.position || a.id - b.id,
     );
     groupOf.value = new Map(Object.entries(body.tags || {}));
     ungroupedCount.value = Number(body.ungrouped_count) || 0;
     allCount.value = Number(body.all_count) || 0;
+    if (fetchedAt && hiddenIds() !== hiddenBefore) hiddenRevision.value += 1;
     fetchedAt = Date.now();
   }
 
@@ -195,6 +216,7 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
    */
   function refilterGroupTerms() {
     revision.value += 1;
+    if (hiddenGroups.value.length) hiddenRevision.value += 1;
     const filters = useFilterStore();
     for (const key of ["tagFilter", "tagRejectedFilter"]) {
       if ((filters[key] || []).some(isGroupToken)) {
@@ -325,6 +347,44 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
     }
   }
 
+  /** The last save of a group's place in the statistics; it never rejects. */
+  let lastHide = Promise.resolve();
+
+  /**
+   * Leave a group's tags out of the statistics' tag lists, or show them there
+   * again. Not an undoable step: the same control turns it back.
+   *
+   * One save is sent at a time, in the order of the clicks. Every answer is the
+   * whole map, so a late one would show an older choice than the server holds.
+   * @returns {Promise<boolean>} whether it was saved.
+   */
+  function setHiddenFromStats(groupId, hidden) {
+    if (isReadOnly.value) return Promise.resolve(false);
+    const started = generation;
+    lastHide = lastHide.then(() => saveHidden(groupId, hidden, started));
+    return lastHide;
+  }
+
+  async function saveHidden(groupId, hidden, started) {
+    if (started !== generation) return false;
+    try {
+      const body = await setTagGroupHidden(Number(groupId), !!hidden);
+      if (started !== generation) return false;
+      apply(body);
+      return true;
+    } catch (e) {
+      if (started !== generation) return false;
+      const name = nameOf(groupId);
+      report(
+        hidden
+          ? `hide ${name} from the statistics`
+          : `show ${name} in the statistics`,
+        e,
+      );
+      return false;
+    }
+  }
+
   // ── View choices, this machine's ──────────────────────────────────────────
   /** The rail's tab: `"list"` (Tags) or `"groups"` (By group). */
   const railView = ref(readPref(RAIL_VIEW_KEY, "list") === "groups" ? "groups" : "list");
@@ -366,6 +426,7 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
     fetchedAt = 0;
     generation += 1;
     inflight = null;
+    lastHide = Promise.resolve();
     revision.value += 1;
   });
 
@@ -375,8 +436,10 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
     ungroupedCount,
     allCount,
     revision,
+    hiddenRevision,
     hasGroups,
     byId,
+    hiddenGroups,
     fetch,
     refilterGroupTerms,
     groupFor,
@@ -386,6 +449,7 @@ export const useTagGroupsStore = defineStore("tagGroups", () => {
     previewImport,
     commitImport,
     reorder,
+    setHiddenFromStats,
     railView,
     setRailView,
     isCollapsed,

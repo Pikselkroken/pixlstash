@@ -2999,6 +2999,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {
 }
 _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
+_COLUMNS_ADDED_AFTER_0156 |= {("tag_group", "hidden_from_stats")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3866,7 +3867,8 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
             conn.execute("UPDATE alembic_version SET version_num = ?", (stamped,))
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        merged = "0180_merge_reference_sets_and_face_frame_time"
+        up = run_alembic(["upgrade", merged], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -3874,9 +3876,7 @@ def test_0180_upgrades_a_library_from_either_line(stamped, missing):
                 present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 assert set(columns) <= present
             versions = conn.execute("SELECT version_num FROM alembic_version")
-            assert versions.fetchall() == [
-                ("0180_merge_reference_sets_and_face_frame_time",)
-            ]
+            assert versions.fetchall() == [(merged,)]
 
 
 def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
@@ -3909,3 +3909,40 @@ def test_0179_adds_the_frame_time_empty_and_keeps_every_face():
                 "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
             ).fetchall()
         assert rows == [(0, None), (10, None), (20, None)]
+
+
+def test_0181_adds_hidden_from_stats_to_a_populated_vault():
+    """Every existing tag group arrives as shown, the downgrade drops the column
+    with the groups and their filings kept, and a re-run is a no-op."""
+    previous = "0180_merge_reference_sets_and_face_frame_time"
+
+    def present_columns(conn):
+        return {row[1] for row in conn.execute("PRAGMA table_info(tag_group)")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(conn, "tag_group", id=7, name="Folders")
+            insert_minimal_row(conn, "tag_group_member", tag="output", group_id=7)
+            conn.commit()
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "hidden_from_stats" not in present_columns(conn)
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute(
+                "SELECT id, name, hidden_from_stats FROM tag_group"
+            ).fetchall() == [(7, "Folders", 0)]
+            assert conn.execute(
+                "SELECT tag, group_id FROM tag_group_member"
+            ).fetchall() == [("output", 7)]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr

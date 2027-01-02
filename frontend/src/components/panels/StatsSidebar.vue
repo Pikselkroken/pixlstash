@@ -44,6 +44,7 @@ import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useWsStore } from "../../stores/useWsStore";
 import { useInboxStore } from "../../stores/useInboxStore";
+import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import {
   isGroupToken,
   useTagGroupsStore,
@@ -58,6 +59,7 @@ import {
 // itself. App.vue no longer mirrors any of it through props.
 const filterStore = useFilterStore();
 const tagGroups = useTagGroupsStore();
+const reviewSessions = useReviewSessionsStore();
 const selectionStore = useSelectionStore();
 const projectStore = useProjectStore();
 const userPrefsStore = useUserPrefsStore();
@@ -682,14 +684,34 @@ async function fetchConf() {
 //
 // A group term (`__group:3`) reads the same while a move or its undo changes
 // which pictures it matches, so such a query also carries the map's revision.
+// Hiding a group from the statistics changes the tag lists under any query.
 const statsQueryParams = computed(() => {
   const qs = buildQueryParams();
   const filters = [
     ...(filterStore.tagFilter || []),
     ...(filterStore.tagRejectedFilter || []),
   ];
-  return filters.some(isGroupToken) ? `${qs}#groups=${tagGroups.revision}` : qs;
+  const groups = filters.some(isGroupToken) ? tagGroups.revision : "";
+  return `${qs}#groups=${groups}&hidden=${tagGroups.hiddenRevision}`;
 });
+// The note under the tag lists names the hidden groups, so the map is read when
+// the rail opens. A read-only session cannot read it and gets no note.
+watch(
+  () => sidebarStore.statsOpen,
+  (open) => {
+    if (open) void tagGroups.fetch();
+  },
+  { immediate: true },
+);
+const hiddenGroupNames = computed(() =>
+  tagGroups.hiddenGroups.map((g) => g.name).join(", "),
+);
+// The Groups board, where a group is hidden and shown again.
+function openTagGroups() {
+  tagGroups.setBoardView("groups");
+  reviewSessions.showBoard();
+  reviewSessions.overlayOpen = true;
+}
 // The rail stays mounted while shut and shows none of this, so it reads only
 // while open, and again for the view it opens on.
 watch(
@@ -1570,7 +1592,7 @@ function handleResolutionBarClick(label) {
 
       <!-- Top tags section -->
       <div
-        v-if="stats.top_tags.length || penalisedOnlyTags"
+        v-if="stats.top_tags.length || penalisedOnlyTags || hiddenGroupNames"
         class="inspector-section"
       >
         <SectionHeader v-model:collapsed="topTagsCollapsed" label="Top tags">
@@ -1656,6 +1678,12 @@ function handleResolutionBarClick(label) {
             </g>
           </svg>
         </div>
+        <p v-if="hiddenGroupNames && !topTagsCollapsed" class="stats-hidden-note">
+          Hiding tags in
+          <button type="button" class="stats-hidden-link" @click="openTagGroups">
+            {{ hiddenGroupNames }}
+          </button>
+        </p>
       </div>
 
       <!-- Co-occurrence section -->
@@ -1727,10 +1755,19 @@ function handleResolutionBarClick(label) {
             </span>
             <span class="cooc-count">{{ item.count }}</span>
           </div>
-          <div v-if="displayedCooc.length === 0" class="cooc-empty">
-            No penalised pairs
+          <div
+            v-if="displayedCooc.length === 0 && (penalisedOnlyCooc > 0 || coocLoaded)"
+            class="cooc-empty"
+          >
+            {{ penalisedOnlyCooc > 0 ? "No penalised pairs" : "No pairs" }}
           </div>
         </div>
+        <p v-if="hiddenGroupNames && coocOpen" class="stats-hidden-note">
+          Hiding tags in
+          <button type="button" class="stats-hidden-link" @click="openTagGroups">
+            {{ hiddenGroupNames }}
+          </button>
+        </p>
       </div>
 
       <!-- Confidence distribution section -->
@@ -2389,6 +2426,25 @@ function handleResolutionBarClick(label) {
   font-size: var(--text-2xs);
   color: rgba(var(--v-theme-on-surface), 0.35);
   font-style: italic;
+}
+
+.stats-hidden-note {
+  margin: 0;
+  padding-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+  overflow-wrap: anywhere;
+}
+
+.stats-hidden-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .cooc-tags {

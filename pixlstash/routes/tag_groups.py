@@ -29,6 +29,7 @@ class TagGroupItem(BaseModel):
     name: str
     position: int
     tag_count: int = 0
+    hidden_from_stats: bool = False
 
 
 class TagGroupMapResponse(BaseModel):
@@ -72,6 +73,12 @@ class CreateTagGroupResponse(TagGroupMapResponse):
 
 class ReorderTagGroupsRequest(BaseModel):
     ids: list[int]
+
+
+class UpdateTagGroupRequest(BaseModel):
+    """The fields to change; one left out keeps its value."""
+
+    hidden_from_stats: Optional[bool] = None
 
 
 class AssignTagGroupRequest(BaseModel):
@@ -191,6 +198,39 @@ def create_router(server) -> APIRouter:
             raise _refuse(exc)
         except Exception:
             logger.exception("tag_groups: could not reorder groups ids=%r", payload.ids)
+            raise
+
+    @router.patch(
+        "/tag_groups/{group_id}",
+        summary="Change a tag group's settings",
+        description=(
+            "``hidden_from_stats`` leaves the group's tags out of the top tags and "
+            "co-occurrences of ``GET /pictures/stats``. The totals and every other "
+            "place still count them. A field left out keeps its value."
+        ),
+        response_model=TagGroupMapResponse,
+    )
+    def update_tag_group(
+        request: Request, group_id: int, payload: UpdateTagGroupRequest
+    ) -> dict[str, Any]:
+        try:
+            result = tag_group_service.update_group(
+                server.vault.db,
+                group_id,
+                hidden_from_stats=payload.hidden_from_stats,
+            )
+            # Committed: the cached statistics list other tags now, and no
+            # picture event will clear them.
+            clear_stats_cache()
+            return result
+        except TagGroupError as exc:
+            raise _refuse(exc)
+        except Exception:
+            logger.exception(
+                "tag_groups: could not update group_id=%r hidden_from_stats=%r",
+                group_id,
+                payload.hidden_from_stats,
+            )
             raise
 
     @router.post(

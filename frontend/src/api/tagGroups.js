@@ -14,7 +14,7 @@ import { unwrap } from "../utils/unwrap";
 
 /**
  * Read the groups and which tag sits in which.
- * @returns {Promise<{groups: Array<{id:number,name:string,position:number,tag_count:number}>, tags: Object<string, number>, ungrouped_count: number, all_count: number}>}
+ * @returns {Promise<{groups: Array<{id:number,name:string,position:number,tag_count:number,hidden_from_stats:boolean}>, tags: Object<string, number>, ungrouped_count: number, all_count: number}>}
  */
 export async function getTagGroups() {
   return unwrap(apiClient.get(`/tag_groups`));
@@ -56,6 +56,19 @@ export async function createTagGroup(name) {
  */
 export async function reorderTagGroups(ids) {
   return unwrap(apiClient.put(`/tag_groups/order`, { ids }));
+}
+
+/**
+ * Leave a group's tags out of the statistics' tag lists, or show them there
+ * again. The tags stay on their pictures.
+ * @param {number} id - the group.
+ * @param {boolean} hidden
+ * @returns {Promise<Object>} the whole map.
+ */
+export async function setTagGroupHidden(id, hidden) {
+  return unwrap(
+    apiClient.patch(`/tag_groups/${id}`, { hidden_from_stats: hidden }),
+  );
 }
 
 /**

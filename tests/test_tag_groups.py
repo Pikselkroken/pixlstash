@@ -10,7 +10,7 @@ Covers:
    previous groups, including a tag that was Ungrouped before.
 3. **The filter** - ``tag=__group:<id>`` / ``rejected_tag=__group:<id>`` /
    ``__group:none`` select exactly the right pictures (asserted by identity).
-4. **Authorization** - a READ share token is refused on all five routes, and the
+4. **Authorization** - a READ share token is refused on every route, and the
    owner's call on the same path succeeds (so the 403 is not a dead route).
 5. **Default groups** - seeding on open: the groups in order, the filings as
    defaults, a re-seed that does nothing, a user filing that seeding never touches,
@@ -19,7 +19,9 @@ Covers:
    defaults and Ungrouped, user conflicts with and without ``overwrite_user``,
    skips, new groups, refusal of DTDs, bad types and oversize, and undo/redo of the
    exact groups and provenance.
-7. **Provenance** - a user move turns a default filing into a user one, and undo
+7. **Hidden from statistics** - a hidden group's tags leave the two tag lists of
+   the statistics and come back; the totals never change.
+8. **Provenance** - a user move turns a default filing into a user one, and undo
    turns it back; an undo written by the older bare-group payload still restores.
 
 Every test that needs a defaults file writes its own small one and points
@@ -326,6 +328,7 @@ def test_create_trims_appends_and_refuses_bad_or_duplicate_names(client):
         "name": "Meta",
         "position": 0,
         "tag_count": 0,
+        "hidden_from_stats": False,
     }
     assert body["groups"] == [body["group"]]
 
@@ -504,12 +507,15 @@ def test_a_read_token_is_refused_on_every_route_and_the_owner_is_not(client, ser
     assert client.post(f"{API}/tag_groups", json={"name": "Owner"}).status_code == 200
     ids = [g["id"] for g in client.get(f"{API}/tag_groups").json()["groups"]]
     assert client.put(f"{API}/tag_groups/order", json={"ids": ids}).status_code == 200
+    hide = {"hidden_from_stats": True}
+    assert client.patch(f"{API}/tag_groups/{ids[-1]}", json=hide).status_code == 200
     assert _assign(client, ["grain"], None).status_code == 200
 
     before = client.get(f"{API}/tag_groups").json()
     assert reader.get(f"{API}/tag_groups").status_code == 403
     assert reader.post(f"{API}/tag_groups", json={"name": "Nope"}).status_code == 403
     assert reader.put(f"{API}/tag_groups/order", json={"ids": ids}).status_code == 403
+    assert reader.patch(f"{API}/tag_groups/{meta}", json=hide).status_code == 403
     assert (
         reader.post(
             f"{API}/tag_groups/assign", json={"tags": ["grain"], "group_id": meta}
@@ -586,6 +592,61 @@ def test_group_filtered_stats_follow_a_move_and_its_undo(client, server):
     assert filed != empty, "a cached pre-move answer was served after the move"
     assert client.post(f"{API}/operations/undo", json={}).status_code == 200
     assert stats() == empty, "a cached post-move answer was served after the undo"
+
+
+def test_a_hidden_group_leaves_the_tag_lists_of_the_statistics(client, server):
+    folders = _create(client, "Folders")
+    meta = _create(client, "Meta")
+    pic = _upload(client)
+    _seed_tags(server, pic, ["hide-output", "hide-dated 2024", "hide-cat", "hide-sun"])
+    _assign(client, ["hide-output", "hide-dated 2024"], folders)
+    _assign(client, ["hide-cat"], meta)
+
+    def stats():
+        resp = client.get(
+            f"{API}/pictures/stats", params={"tag": "hide-cat", "include": "cooc"}
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        names = {row["tag"] for row in body.pop("top_tags")}
+        pairs = {tuple(row["tags"]) for row in body.pop("top_cooccurrences")}
+        return names, pairs, body
+
+    def hide(value):
+        resp = client.patch(
+            f"{API}/tag_groups/{folders}", json={"hidden_from_stats": value}
+        )
+        assert resp.status_code == 200, resp.text
+        return {g["id"]: g["hidden_from_stats"] for g in resp.json()["groups"]}
+
+    names, pairs, totals = stats()
+    assert names == {"hide-output", "hide-dated 2024", "hide-cat", "hide-sun"}
+    assert ("hide-cat", "hide-output") in pairs
+
+    assert hide(True) == {folders: True, meta: False}
+    # Only the lists change: the totals still count every tag.
+    assert stats() == (
+        {"hide-cat", "hide-sun"},
+        {("hide-cat", "hide-sun")},
+        totals,
+    )
+
+    assert hide(False) == {folders: False, meta: False}
+    assert stats() == (names, pairs, totals)
+
+
+def test_updating_a_group_keeps_what_is_left_out_and_refuses_an_unknown_id(client):
+    meta = _create(client, "Meta")
+    path = f"{API}/tag_groups/{meta}"
+    assert client.patch(path, json={"hidden_from_stats": True}).status_code == 200
+    assert client.patch(path, json={}).status_code == 200
+    groups = client.get(f"{API}/tag_groups").json()["groups"]
+    assert {g["id"]: g["hidden_from_stats"] for g in groups} == {meta: True}
+
+    missing = client.patch(
+        f"{API}/tag_groups/{meta + 1000}", json={"hidden_from_stats": True}
+    )
+    assert missing.status_code == 404
 
 
 # ---------------------------------------------------------------------------

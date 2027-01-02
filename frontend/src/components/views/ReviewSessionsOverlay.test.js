@@ -112,3 +112,24 @@ describe("ReviewSessionsOverlay - New-review scope prefill", () => {
     w.unmount();
   });
 });
+
+describe("ReviewSessionsOverlay - keys while a control has the focus", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it.each([
+    ["checkbox", 1],
+    ["text", 0],
+  ])("Escape in a focused %s input closes the board %i times", async (type, times) => {
+    const w = await mountOverlay();
+    const input = document.createElement("input");
+    input.type = type;
+    document.body.appendChild(input);
+    input.focus();
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    expect(w.emitted("close") ?? []).toHaveLength(times);
+    input.remove();
+    w.unmount();
+  });
+});

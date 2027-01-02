@@ -131,6 +131,7 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
                 "name": g.name,
                 "position": g.position,
                 "tag_count": int(tag_counts.get(g.id, 0)),
+                "hidden_from_stats": g.hidden_from_stats,
             }
             for g in groups
         ],
@@ -322,6 +323,7 @@ def create_group_in_session(session: Session, name: str) -> dict[str, Any]:
             "id": group.id,
             "name": group.name,
             "position": group.position,
+            "hidden_from_stats": group.hidden_from_stats,
         }
         return result
     except BaseException:
@@ -339,6 +341,28 @@ def reorder_groups_in_session(session: Session, ids: list[int]) -> dict[str, Any
         for position, group_id in enumerate(ids):
             by_id[group_id].position = position
             session.add(by_id[group_id])
+        session.commit()
+        return read_map_in_session(session)
+    except BaseException:
+        session.rollback()
+        raise
+
+
+def update_group_in_session(
+    session: Session, group_id: int, *, hidden_from_stats: Optional[bool] = None
+) -> dict[str, Any]:
+    """Change the given fields of one group and commit (``PATCH /tag_groups/{id}``).
+
+    A field left ``None`` keeps its value. Not recorded in the operation log, like
+    creating and reordering: no filing changes.
+    """
+    try:
+        group = session.get(TagGroup, group_id)
+        if group is None:
+            raise TagGroupError(404, f"No tag group with id {group_id}")
+        if hidden_from_stats is not None:
+            group.hidden_from_stats = hidden_from_stats
+        session.add(group)
         session.commit()
         return read_map_in_session(session)
     except BaseException:
@@ -387,6 +411,15 @@ def create_group(db, name: str) -> dict[str, Any]:
 def reorder_groups(db, ids: list[int]) -> dict[str, Any]:
     """Reorder on the writer queue; see :func:`reorder_groups_in_session`."""
     return db.run_task(reorder_groups_in_session, ids)
+
+
+def update_group(
+    db, group_id: int, *, hidden_from_stats: Optional[bool] = None
+) -> dict[str, Any]:
+    """Update a group on the writer queue; see :func:`update_group_in_session`."""
+    return db.run_task(
+        update_group_in_session, group_id, hidden_from_stats=hidden_from_stats
+    )
 
 
 def assign_tags(

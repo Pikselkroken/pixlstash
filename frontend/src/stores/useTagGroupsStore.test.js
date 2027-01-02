@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 
@@ -20,6 +21,7 @@ vi.mock("../api/tagGroups", () => ({
   reorderTagGroups: vi.fn(),
   assignTagsToGroup: vi.fn(),
   importTagGroups: vi.fn(),
+  setTagGroupHidden: vi.fn(),
 }));
 const refresh = vi.fn().mockResolvedValue();
 vi.mock("./useOperationStore", () => ({
@@ -31,6 +33,7 @@ import {
   getTagGroups,
   importTagGroups,
   reorderTagGroups,
+  setTagGroupHidden,
 } from "../api/tagGroups";
 import { groupToken, isGroupToken, useTagGroupsStore } from "./useTagGroupsStore";
 import { useFilterStore } from "./useFilterStore";
@@ -338,5 +341,122 @@ describe("importing a tag file", () => {
     expect(notice.level).toBe("error");
     expect(notice.text).toContain("Missing columns: english");
     expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe("hiding a group from the statistics", () => {
+  const withHidden = (...ids) => ({
+    ...MAP,
+    groups: MAP.groups.map((g) => ({ ...g, hidden_from_stats: ids.includes(g.id) })),
+  });
+
+  it("saves it, takes the server's map and tells the statistics, not the board's list", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    setTagGroupHidden.mockResolvedValue(withHidden(1));
+    expect(await store.setHiddenFromStats(1, true)).toBe(true);
+    expect(setTagGroupHidden).toHaveBeenCalledWith(1, true);
+    expect(store.hiddenGroups.map((g) => g.name)).toEqual(["General"]);
+    expect(store.hiddenRevision).toBe(1);
+    expect(store.revision).toBe(0);
+    setTagGroupHidden.mockResolvedValue(withHidden());
+    expect(await store.setHiddenFromStats(1, false)).toBe(true);
+    expect(store.hiddenGroups).toEqual([]);
+    expect(store.hiddenRevision).toBe(2);
+  });
+
+  it("asks for no new statistics on the first read, a reorder or a map that is the same", async () => {
+    getTagGroups.mockResolvedValue(withHidden(1, 2));
+    const store = useTagGroupsStore();
+    await store.fetch();
+    await store.fetch({ force: true });
+    const swapped = withHidden(1, 2);
+    swapped.groups = swapped.groups.map((g) => ({ ...g, position: 1 - g.position }));
+    reorderTagGroups.mockResolvedValue(swapped);
+    await store.reorder([1, 2]);
+    expect(store.hiddenGroups.map((g) => g.id)).toEqual([1, 2]);
+    expect(store.hiddenRevision).toBe(0);
+  });
+
+  it("tells the statistics about a move only while a group is hidden", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    assignTagsToGroup.mockResolvedValue(withHidden());
+    await store.moveTags(["forest"], 2);
+    expect(store.hiddenRevision).toBe(0);
+    getTagGroups.mockResolvedValue(withHidden(2));
+    await store.fetch({ force: true });
+    expect(store.hiddenRevision).toBe(1);
+    assignTagsToGroup.mockResolvedValue(withHidden(2));
+    await store.moveTags(["forest"], 2);
+    expect(store.hiddenRevision).toBe(2);
+  });
+
+  it("a refusal says what was not saved and changes nothing", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    setTagGroupHidden.mockRejectedValue(new Error("offline"));
+    expect(await store.setHiddenFromStats(1, true)).toBe(false);
+    expect(store.hiddenGroups).toEqual([]);
+    expect(store.hiddenRevision).toBe(0);
+    expect(useNoticeStore().notices.at(-1).text).toBe(
+      "Couldn't hide General from the statistics: offline",
+    );
+  });
+
+  it("a second click waits for the first save, so the last click wins", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    let answerFirst;
+    setTagGroupHidden.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerFirst = () => resolve(withHidden(1));
+      }),
+    );
+    setTagGroupHidden.mockResolvedValueOnce(withHidden());
+    const hide = store.setHiddenFromStats(1, true);
+    const show = store.setHiddenFromStats(1, false);
+    await flushPromises();
+    expect(setTagGroupHidden.mock.calls).toEqual([[1, true]]);
+    answerFirst();
+    expect(await Promise.all([hide, show])).toEqual([true, true]);
+    expect(setTagGroupHidden.mock.calls.at(-1)).toEqual([1, false]);
+    expect(store.hiddenGroups).toEqual([]);
+  });
+
+  it("a save that fails does not stop the next one", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    setTagGroupHidden.mockRejectedValueOnce(new Error("offline"));
+    setTagGroupHidden.mockResolvedValueOnce(withHidden(2));
+    const saves = [store.setHiddenFromStats(1, true), store.setHiddenFromStats(2, true)];
+    expect(await Promise.all(saves)).toEqual([false, true]);
+    expect(store.hiddenGroups.map((g) => g.id)).toEqual([2]);
+  });
+
+  it("a save left over from the last session does not hold up the next", async () => {
+    getTagGroups.mockResolvedValue(withHidden());
+    const store = useTagGroupsStore();
+    await store.fetch();
+    setTagGroupHidden.mockReturnValueOnce(new Promise(() => {}));
+    store.setHiddenFromStats(1, true);
+    await flushPromises();
+    resetHandlers.at(-1)();
+    await store.fetch();
+    setTagGroupHidden.mockResolvedValueOnce(withHidden(2));
+    store.setHiddenFromStats(2, true);
+    await flushPromises();
+    expect(store.hiddenGroups.map((g) => g.id)).toEqual([2]);
+  });
+
+  it("is not sent from a read-only session", async () => {
+    isReadOnly.value = true;
+    expect(await useTagGroupsStore().setHiddenFromStats(1, true)).toBe(false);
+    expect(setTagGroupHidden).not.toHaveBeenCalled();
   });
 });

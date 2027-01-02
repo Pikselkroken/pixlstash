@@ -593,6 +593,7 @@ and the declarations themselves are pinned by
 | GET | `/api/v1/tag_groups/tags` | owner_only |  | Paged listing of tags by group, with library picture counts; not a picture fact (same reasoning as tag_health). Also on READ_BLOCKED_GET_PATHS |
 | POST | `/api/v1/tag_groups` | owner_only |  | Creates a library-wide group; owner-only write |
 | PUT | `/api/v1/tag_groups/order` | owner_only |  | Reorders the library-wide groups; owner-only write |
+| PATCH | `/api/v1/tag_groups/{group_id}` | owner_only |  | Changes a library-wide group setting (whether the statistics list its tags); owner-only write |
 | POST | `/api/v1/tag_groups/assign` | owner_only |  | Files tag names under a group across the whole library; owner-only write, recorded as one undoable operation |
 | POST | `/api/v1/tag_groups/import` | owner_only |  | Files a whole uploaded tag table (xlsx/csv) into the library-wide map; owner-only write, recorded as one undoable operation |
 
