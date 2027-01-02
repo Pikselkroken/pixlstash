@@ -50,6 +50,7 @@ from tests.cmyk_vectors import (
 from tests.utils import (
     API_PREFIX,
     exif_that_does_not_write_back,
+    exif_whose_exif_ifd_pointer_does_not_seek,
     two_image_jpeg,
     upload_pictures_and_wait,
 )
@@ -492,6 +493,26 @@ def test_a_resized_copy_of_a_picture_whose_exif_does_not_write_back_is_made(
     buffer = BytesIO()
     _pattern().save(buffer, format=fmt, **kwargs)
     library["add"](buffer.getvalue(), f"odd-exif.{fmt.lower()}")
+
+    result = _copy(library, max_long_edge=24, keep_generation_data=True)
+
+    assert result["skipped"] == []
+    (entry,) = result["files"]
+    with Image.open(entry["path"]) as img:
+        assert img.size == (24, 16)
+        assert len(img.getexif()) == 0
+
+
+def test_a_resized_copy_of_a_picture_whose_exif_ifd_pointer_does_not_seek_is_made(
+    library,
+):
+    """Writing the block back follows the pointer with a seek, which raises.
+    Wrong if the picture is left out of the copies as unreadable, or the copy
+    carries the block."""
+    raw = exif_whose_exif_ifd_pointer_does_not_seek(1, "too-large")
+    buffer = BytesIO()
+    _pattern().save(buffer, format="PNG", exif=raw)
+    library["add"](buffer.getvalue(), "odd-exif.png")
 
     result = _copy(library, max_long_edge=24, keep_generation_data=True)
 

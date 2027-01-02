@@ -226,10 +226,11 @@ def read_orientation(file_path: str) -> int:
 EXIF_PARSE_ERRORS = (SyntaxError, struct.error, ValueError)
 
 #: What Pillow's ``Exif.tobytes()`` raises for a block that parses but holds a
-#: value its tag's type cannot write, such as text in a ``SHORT`` tag.
-#: ``ImageOps.exif_transpose`` writes the turned block back, so it raises them
-#: too.
-EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError)
+#: value its tag's type cannot write, such as text in a ``SHORT`` tag, or an
+#: Exif or GPS IFD pointer a seek cannot follow (``OverflowError`` past the
+#: largest offset, ``ValueError`` below zero). ``ImageOps.exif_transpose``
+#: writes the turned block back, so it raises them too.
+EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError, OverflowError, ValueError)
 
 
 def _warn_exif_does_not_parse(img: Image.Image, exc: Exception) -> None:
@@ -661,8 +662,7 @@ def _png_exif_body(data: bytes, orientation: int) -> bytes:
             exif.load(existing)
         exif[ORIENTATION_TAG] = orientation
         block = exif.tobytes()
-    # OverflowError: tobytes() follows a sub-IFD offset too large to seek to.
-    except EXIF_PARSE_ERRORS + EXIF_WRITE_ERRORS + (OverflowError,) as exc:
+    except EXIF_PARSE_ERRORS + EXIF_WRITE_ERRORS as exc:
         logger.warning(
             "EXIF in a rotated PNG does not parse or write back (%s: %s); "
             "it keeps the orientation alone",

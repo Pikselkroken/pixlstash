@@ -609,6 +609,26 @@ def exif_that_does_not_write_back(orientation: int | float) -> bytes:
     )
 
 
+def exif_whose_exif_ifd_pointer_does_not_seek(orientation: int, pointer: str) -> bytes:
+    """An EXIF block Pillow parses but cannot write back: beside *orientation*
+    it points at its Exif IFD past any offset a seek takes (``"too-large"``)
+    or before the start (``"negative"``)."""
+    if pointer == "too-large":
+        entry = struct.pack(">HHII", 0x8769, 16, 1, 38)
+        value = struct.pack(">Q", 2**64 - 1)
+    else:
+        entry = struct.pack(">HHIi", 0x8769, 9, 1, -1)
+        value = b""
+    return (
+        b"Exif\x00\x00MM\x00*\x00\x00\x00\x08"
+        + struct.pack(">H", 2)
+        + struct.pack(">HHIHH", 0x0112, 3, 1, orientation, 0)
+        + entry
+        + struct.pack(">I", 0)
+        + value
+    )
+
+
 def two_image_jpeg() -> bytes:
     """A phone portrait: a JPEG with GPS that holds a second image after the
     photo. Pillow names this layout "MPO"."""

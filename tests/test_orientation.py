@@ -43,7 +43,11 @@ from pixlstash.utils.image_processing.orientation import (
     write_orientation,
 )
 from pixlstash.utils.image_processing.pixel_depth import eight_bit
-from tests.utils import exif_that_does_not_write_back, two_image_jpeg
+from tests.utils import (
+    exif_that_does_not_write_back,
+    exif_whose_exif_ifd_pointer_does_not_seek,
+    two_image_jpeg,
+)
 
 # A 3x2 tile with six distinct pixels: asymmetric in both axes and in colour,
 # so all eight dihedral transforms of it are distinguishable from one another.
@@ -921,6 +925,21 @@ def test_a_picture_whose_exif_does_not_write_back_loads_turned(
         Image.new("RGB", (80, 60)).save(path, "PNG", pnginfo=pnginfo)
     else:
         Image.new("RGB", (80, 60)).save(path, "JPEG", exif=raw)
+
+    assert ImageUtils.load_image_or_video(str(path)).shape[:2] == (80, 60)
+    assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (40, 30)
+    bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
+    assert bgr is not None
+    assert bgr.shape[:2] == (40, 30)
+
+
+@pytest.mark.parametrize("pointer", ["too-large", "negative"])
+def test_a_png_whose_exif_ifd_pointer_does_not_seek_loads_turned(tmp_path, pointer):
+    """Writing the turned block back follows the pointer with a seek, which
+    raises. Wrong if a loader gives nothing."""
+    path = tmp_path / "picture.png"
+    raw = exif_whose_exif_ifd_pointer_does_not_seek(6, pointer)
+    Image.new("RGB", (80, 60)).save(path, "PNG", exif=raw)
 
     assert ImageUtils.load_image_or_video(str(path)).shape[:2] == (80, 60)
     assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (40, 30)
