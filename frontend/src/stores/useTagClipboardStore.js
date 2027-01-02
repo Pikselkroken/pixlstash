@@ -16,6 +16,7 @@ import {
 } from "../utils/apiClient";
 import { addPictureTag, bulkFetchTags } from "../api/tags";
 import { errorDetail } from "../utils/apiError";
+import { copyText } from "../utils/clipboard";
 import {
   isLockedRefusal,
   LOCKED_SKIP_NOTICE_KEY,
@@ -84,26 +85,30 @@ export const useTagClipboardStore = defineStore("tagClipboard", () => {
 
   /**
    * Copy tags: remember them for Ctrl+V and put them on the system clipboard
-   * as comma-separated text for a prompt.
+   * as comma-separated text for a prompt. The notice says when the text did
+   * not get there: Ctrl+V still pastes the tags here, except in a shared view.
    *
    * @param {string[]} tags
+   * @returns {Promise<boolean>} whether the system clipboard has the text.
    */
   async function copyTags(tags) {
     const next = uniqueTags(tags);
-    if (!next.length) return;
+    if (!next.length) return false;
     clipboardTags.value = next;
-    useNoticeStore().push({
-      level: "success",
-      text: `Copied ${plural(next.length, "tag")}`,
-      key: "tag-copy",
-    });
-    try {
-      await navigator.clipboard?.writeText(next.join(", "));
-    } catch (e) {
-      // Ctrl+V still pastes them; only the text copy for a prompt was refused
-      // (no focus, or no permission in a browser).
-      console.warn("Couldn't put the tags on the system clipboard:", e);
+    const copied = await copyText(next.join(", "));
+    const what = plural(next.length, "tag");
+    const key = "tag-copy";
+    if (copied) {
+      useNoticeStore().success(`Copied ${what}`, { key });
+    } else if (isReadOnly.value) {
+      useNoticeStore().error(`Couldn't copy ${what}.`, { key });
+    } else {
+      useNoticeStore().warning(
+        `Couldn't copy ${what} as text. Pasting onto pictures here still works.`,
+        { key },
+      );
     }
+    return copied;
   }
 
   /**

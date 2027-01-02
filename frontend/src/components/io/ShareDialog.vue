@@ -2,7 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import { createToken } from '../../api/users'
 import { patchUserConfig } from '../../api/config'
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { API_BASE_URL } from "../../utils/apiClient";
+import { copyText } from "../../utils/clipboard";
 import {
   expiryDayError,
   expiryTime,
@@ -141,13 +143,15 @@ async function confirmCreate() {
 }
 
 async function copyUrl() {
-  try {
-    await navigator.clipboard.writeText(url.value)
+  if (await copyText(url.value)) {
     copied.value = true
     setTimeout(() => { copied.value = false }, 2000)
-  } catch {
-    // clipboard not available
+    return
   }
+  useNoticeStore().error(
+    "Couldn't copy the link. Select it and press Ctrl+C, or Command-C on a Mac.",
+    { key: 'share-link-copy' },
+  )
 }
 </script>
 
@@ -229,7 +233,7 @@ async function copyUrl() {
         Copy this link. Anyone with it gets read-only access.
       </p>
       <div class="share-dialog-url-row">
-        <div class="share-dialog-url">{{ url }}</div>
+        <div class="share-dialog-url selectable">{{ url }}</div>
         <AppButton
           variant="ghost"
           icon-only

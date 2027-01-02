@@ -96,6 +96,7 @@ import { VSwitch } from "vuetify/components";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { patchUserConfig } from "../../api/config";
 import { getInstallId, recreateInstallId } from "../../api/telemetry";
+import { copyText } from "../../utils/clipboard";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsTwoCol from "./SettingsTwoCol.vue";
 import SettingsRow from "./SettingsRow.vue";
@@ -157,15 +158,11 @@ async function loadIdentity() {
 
 async function copyId() {
   if (!identity.value?.install_id) return;
-  try {
-    await navigator.clipboard.writeText(identity.value.install_id);
+  error.value = "";
+  if (await copyText(identity.value.install_id)) {
     copied.value = true;
     setTimeout(() => (copied.value = false), 1500);
-  } catch (e) {
-    // Clipboard access is origin- and permission-gated and fails outright on a
-    // non-secure context, so say what happened rather than silently doing
-    // nothing to a button the user just pressed.
-    console.error("Clipboard write failed:", e);
+  } else {
     error.value = "Could not copy. Select the ID and copy it manually.";
   }
 }

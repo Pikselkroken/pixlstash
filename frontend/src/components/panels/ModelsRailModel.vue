@@ -135,7 +135,9 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { copyText } from "../../utils/clipboard";
 import {
   baseModelCell,
   fileKindLabel,
@@ -236,14 +238,10 @@ async function addToSet(set) {
 }
 
 async function copyTrigger() {
-  try {
-    await navigator.clipboard.writeText(trigger.value);
-  } catch (error) {
-    console.warn(
-      `Could not copy the trigger word for model ${props.row.id} to the clipboard`,
-      error,
-    );
-  }
+  if (await copyText(trigger.value)) return;
+  useNoticeStore().error("Couldn't copy the trigger word.", {
+    key: "trigger-word-copy",
+  });
 }
 </script>
 

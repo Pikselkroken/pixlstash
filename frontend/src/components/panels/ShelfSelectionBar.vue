@@ -261,6 +261,7 @@ import {
   MAX_BASE_MODEL_LOOKUP,
   trashName,
 } from "../../utils/modelShelf";
+import { copyText } from "../../utils/clipboard";
 import { COVER_OUTLINE } from "../../utils/iconPaths";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { withRef } from "../../utils/withRef.js";
@@ -1001,24 +1002,16 @@ async function copyLines(names, plural) {
   // as the whole selection.
   const total = store.selectedRows.length;
   const skipped = total - names.length;
-  try {
-    await navigator.clipboard.writeText(names.join("\n"));
+  const what = names.length === 1 ? names[0] : `${names.length} ${plural}`;
+  if (await copyText(names.join("\n"))) {
     notices.push({
       level: "success",
       text:
-        (names.length === 1
-          ? `Copied ${names[0]}.`
-          : `Copied ${names.length} ${plural}.`) +
+        `Copied ${what}.` +
         (skipped > 0 ? ` ${skipped} of ${total} selected had none.` : ""),
     });
-  } catch (err) {
-    // Denied permission, an insecure origin, or a browser that has no
-    // clipboard API at all. Named rather than swallowed: the reader pressed a
-    // verb and nothing on screen would otherwise say it did not run.
-    notices.push({
-      level: "error",
-      text: `Could not reach the clipboard: ${err?.message || err}`,
-    });
+  } else {
+    notices.push({ level: "error", text: `Couldn't copy ${what}.` });
   }
 }
 

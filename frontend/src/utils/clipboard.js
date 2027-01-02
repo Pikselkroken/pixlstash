@@ -20,8 +20,8 @@ export async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
-    } catch {
-      // Fall through to execCommand fallback
+    } catch (e) {
+      console.warn("The clipboard API refused the text; using the copy command:", e);
     }
   }
 
@@ -37,7 +37,8 @@ export async function copyText(text) {
     document.execCommand("copy");
     document.removeEventListener("copy", handler);
     return intercepted;
-  } catch {
+  } catch (e) {
+    console.warn("The browser's copy command failed:", e);
     return false;
   }
 }

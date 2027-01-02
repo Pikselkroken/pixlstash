@@ -147,6 +147,7 @@ import { VIcon } from "vuetify/components";
 import { useContextMenuAt } from "../../composables/useContextMenuAt";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { copyText } from "../../utils/clipboard";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { withRef } from "../../utils/withRef.js";
 import { hideSetsVerb } from "../../utils/workflowSets";
@@ -241,17 +242,11 @@ async function copyFilenames() {
   const names = [...new Set(store.selectedMissing.flatMap((head) => head.names))];
   const notices = useNoticeStore();
   if (!names.length) return;
-  try {
-    await navigator.clipboard.writeText(names.join("\n"));
-    notices.push({
-      level: "success",
-      text: names.length === 1 ? `Copied ${names[0]}.` : `Copied ${names.length} filenames.`,
-    });
-  } catch (err) {
-    notices.push({
-      level: "error",
-      text: `Could not reach the clipboard: ${err?.message || err}`,
-    });
+  const what = names.length === 1 ? names[0] : `${names.length} filenames`;
+  if (await copyText(names.join("\n"))) {
+    notices.push({ level: "success", text: `Copied ${what}.` });
+  } else {
+    notices.push({ level: "error", text: `Couldn't copy ${what}.` });
   }
 }
 

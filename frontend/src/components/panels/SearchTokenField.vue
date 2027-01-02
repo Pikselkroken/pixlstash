@@ -706,7 +706,7 @@ function pickRow(row, opposite = false) {
 }
 
 async function copyToken(token) {
-  await tagClipboard.copyTags([token.tag]);
+  if (!(await tagClipboard.copyTags([token.tag]))) return;
   copiedKey.value = token.key;
   clearTimeout(copiedTimer);
   copiedTimer = setTimeout(() => {
