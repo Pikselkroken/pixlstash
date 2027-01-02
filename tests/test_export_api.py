@@ -3,8 +3,10 @@
 import gc
 import json
 import os
+import socket
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import zipfile
@@ -13,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 from PIL import Image, ImageSequence, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
@@ -147,6 +150,61 @@ def test_an_export_nobody_downloads_is_dropped_with_its_zip_by_a_later_export():
         assert not os.path.lexists(abandoned_dir)
         resp = client.get(f"{API_PREFIX}/pictures/export/download/{recent}")
         assert resp.status_code == 200, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_download_that_broke_off_leaves_the_export_to_be_downloaded_again():
+    """Only a download that sent the whole ZIP drops the export. One the client
+    left half way, or one that asked for a part, does not."""
+    from tests.utils import API_PREFIX
+
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        _wait_for_export(client, task_id)
+        task = server.export_tasks[task_id]
+        url = f"{API_PREFIX}/pictures/export/download/{task_id}"
+        # Larger than the socket buffers, so the server cannot have sent it all
+        # when the client leaves.
+        whole = 64 * 1024 * 1024
+        os.truncate(task["file_path"], whole)
+
+        listener = socket.create_server(("127.0.0.1", 0))
+        web = uvicorn.Server(
+            uvicorn.Config(server.api, lifespan="off", log_level="error")
+        )
+        thread = threading.Thread(target=web.run, kwargs={"sockets": [listener]})
+        thread.start()
+        try:
+            cookies = "; ".join(f"{k}={v}" for k, v in client.cookies.items())
+            with socket.create_connection(listener.getsockname(), timeout=30) as conn:
+                conn.sendall(
+                    f"GET {url} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    f"Cookie: {cookies}\r\n\r\n".encode()
+                )
+                assert conn.recv(65536).startswith(b"HTTP/1.1 200")
+        finally:
+            # Waits for the request above, and what runs after it, to end.
+            web.should_exit = True
+            thread.join(30)
+        assert not thread.is_alive()
+
+        resp = client.get(url, headers={"Range": "bytes=0-9"})
+        assert resp.status_code == 206, resp.text
+        assert len(resp.content) == 10
+        assert os.path.isfile(task["file_path"])
+
+        resp = client.get(url)
+        assert resp.status_code == 200, resp.text
+        assert len(resp.content) == whole
+        assert not os.path.lexists(task["private_dir"])
+        assert client.get(url).status_code == 404
     finally:
         server.close()
         temp_dir.cleanup()

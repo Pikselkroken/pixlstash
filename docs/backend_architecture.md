@@ -444,7 +444,7 @@ Key endpoints (see the auto-generated index below for the full set):
 | GET | `/pictures/import/staging/{staging_id}/status` | Staging + background-import progress |
 | GET | `/pictures/export` | Start async ZIP export |
 | GET | `/pictures/export/status?task_id=…` | Export progress |
-| GET | `/pictures/export/download/{task_id}` | Download finished ZIP |
+| GET | `/pictures/export/download/{task_id}` | Download finished ZIP. Dropped once all of it was sent; after a broken-off or range download it stays until the export's expiry |
 | POST | `/pictures/export/cancel/{task_id}` | Stop a running export (Abort); drop a finished one |
 | POST | `/pictures/share-copies` | Share-ready copies in a staging folder (see below) |
 | GET | `/open-with?picture_id=` | Apps the host OS offers for the picture's type (see below) |

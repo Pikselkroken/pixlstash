@@ -50,9 +50,31 @@ from ._listing import select_pictures_for_listing
 logger = get_logger(__name__)
 
 # An export that ended this long ago and was never collected (a ZIP not
-# downloaded, a folder export's status not read, any failed one) is dropped
-# with its files when the next export starts. The app downloads at once.
+# downloaded whole, a folder export's status not read, any failed one) is
+# dropped with its files when the next export starts. The app downloads at once.
 _UNCLAIMED_EXPORT_TTL_S = 3600
+
+
+class _DownloadOnce(FileResponse):
+    """A file whose background task runs only after all of it was sent.
+
+    Starlette also runs that task after a download that broke off, and the
+    export's task deletes the ZIP.
+    """
+
+    async def __call__(self, scope, receive, send):
+        after_send, self.background = self.background, None
+        whole_file = False
+
+        async def watched_send(message):
+            nonlocal whole_file
+            await send(message)
+            if message["type"] == "http.response.start":
+                whole_file = message["status"] == 200
+            elif whole_file and not message.get("more_body"):
+                self.background = after_send
+
+        await super().__call__(scope, receive, watched_send)
 
 
 class ExportStartResponse(BaseModel):
@@ -749,7 +771,9 @@ def register_routes(router, server):
         description=(
             "Downloads the generated export file for a completed task id. Only "
             "the credential that started the export may download it; any other "
-            "gets the 404 an unknown task id gets."
+            "gets the 404 an unknown task id gets. The file is deleted once all "
+            "of it was sent. After a download that broke off, or one that asked "
+            "for a range, it can be downloaded again."
         ),
         response_class=FileResponse,
         responses={200: {"content": {"application/zip": {}}}},
@@ -760,7 +784,7 @@ def register_routes(router, server):
             raise HTTPException(status_code=404, detail="File not ready")
 
         filename = task.get("filename") or os.path.basename(task["file_path"])
-        return FileResponse(
+        return _DownloadOnce(
             task["file_path"],
             filename=filename,
             headers={"X-Content-Type-Options": "nosniff"},

@@ -330,6 +330,30 @@ describe.each(kinds)("$name", (kind) => {
     expect(posted).toEqual(kind.cancelledNotices);
   });
 
+  // An ended export hides the card a few seconds later. The next one has
+  // the card by then, and Abort is on it.
+  it.each(["completed", "failed"])(
+    "keeps the card of an export started right after one that %s",
+    async (end) => {
+      await mountGrid();
+      exportStatus.mockResolvedValueOnce(
+        end === "completed" ? kind.completed(3) : { status: "failed" },
+      );
+      await kind.start(wrapper.vm);
+      expect(card().status).toBe(end);
+
+      exportStatus.mockImplementation(async () => running(statusCalls()));
+      const next = kind.start(wrapper.vm);
+      await advanceSeconds(5);
+
+      expect(card().visible).toBe(true);
+      expect(card().status).toBe("in_progress");
+      wrapper.vm.$.setupState.abortExport();
+      await advanceSeconds(1);
+      await next;
+    },
+  );
+
   // A cancel sent from elsewhere by the export's starter ends it as
   // "cancelled". The loop stopped only on "completed" or "failed".
   it("stops following an export the server reports as cancelled", async () => {
@@ -417,6 +441,94 @@ it("reports a folder export as done when Abort comes too late", async () => {
 
   expect(apiPost).not.toHaveBeenCalledWith(`/pictures/export/cancel/${TASK_ID}`);
   folder.expectFinished(3);
+});
+
+// The server keeps a finished ZIP until all of it was sent.
+it("offers a ZIP whose download broke off again, without a new export", async () => {
+  await mountGrid();
+  exportStatus.mockResolvedValue(kinds[0].completed(3));
+  const answer = apiGet.getMockImplementation();
+  let downloads = 0;
+  apiGet.mockImplementation(async (url, config) => {
+    if (String(url) === ZIP_URL && ++downloads === 1) {
+      throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+    }
+    return answer(url, config);
+  });
+
+  await wrapper.vm.exportCurrentViewToZip({});
+
+  expect(card().status).toBe("failed");
+  const [notice] = noticeStore.notices;
+  expect(notice.level).toBe("error");
+  expect(notice.text).toBe("The export is ready, but its download broke off.");
+  expect(notice.action.label).toBe("Download again");
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+
+  noticeStore.invokeAction(notice.id);
+  await flushPromises();
+
+  kinds[0].expectFinished();
+  expect(downloads).toBe(2);
+  expect(kinds[0].requests()).toHaveLength(1);
+  expect(noticeStore.notices.map(({ level, text }) => [level, text])).toEqual([
+    ["info", "Downloading the export again."],
+  ]);
+});
+
+// The card belongs to the export that is running, with its Abort.
+it("downloads a ZIP again without touching a running export's card", async () => {
+  await mountGrid();
+  exportStatus.mockResolvedValueOnce(kinds[0].completed(3));
+  const answer = apiGet.getMockImplementation();
+  let downloads = 0;
+  apiGet.mockImplementation(async (url, config) => {
+    if (String(url) === ZIP_URL && ++downloads <= 2) {
+      throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+    }
+    return answer(url, config);
+  });
+  await wrapper.vm.exportCurrentViewToZip({});
+  exportStatus.mockImplementation(async () => running(7));
+  const next = kinds[1].start(wrapper.vm);
+  await advanceSeconds(1);
+  const shown = { ...card() };
+  expect(shown).toMatchObject({ visible: true, status: "in_progress" });
+
+  // The first retry breaks off as well and is offered once more.
+  for (const saved of [0, 1]) {
+    noticeStore.invokeAction(noticeStore.notices.find((n) => n.action).id);
+    await flushPromises();
+    expect(card()).toEqual(shown);
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(saved);
+  }
+  await advanceSeconds(5);
+  expect(card()).toEqual(shown);
+
+  wrapper.vm.$.setupState.abortExport();
+  await advanceSeconds(1);
+  await next;
+});
+
+// The server has lost the export, so there is nothing to download again.
+it("offers no second download of a ZIP the server no longer has", async () => {
+  await mountGrid();
+  exportStatus.mockResolvedValue(kinds[0].completed(3));
+  const answer = apiGet.getMockImplementation();
+  apiGet.mockImplementation(async (url, config) => {
+    if (String(url) === ZIP_URL) {
+      throw Object.assign(new Error("Request failed with status code 404"), {
+        response: { status: 404, data: { detail: "File not ready" } },
+      });
+    }
+    return answer(url, config);
+  });
+
+  await wrapper.vm.exportCurrentViewToZip({});
+
+  const [notice] = noticeStore.notices;
+  expect(notice.text).toBe("Export failed. File not ready");
+  expect(notice.action).toBeNull();
 });
 
 // The result pill's "In text" switch narrows a text search in the grid only.
