@@ -31,10 +31,11 @@ from pixlstash.database import (
     VaultDatabase,
     create_configured_engine,
 )
+from pixlstash.db_models.tag import Tag
 from pixlstash.services.restore import schema_upgrade
 from pixlstash.services.restore.schema_upgrade import _alembic_config
 from pixlstash.utils.sqlite_uri import sqlite_url
-from tests.utils import URI_HOSTILE_FOLDER
+from tests.utils import URI_HOSTILE_FOLDER, wipe_tables
 
 
 @pytest.fixture
@@ -99,6 +100,24 @@ def test_existing_pragmas_are_untouched(vault_db):
     assert _pragma(vault_db._engine, "journal_mode") == "wal"
     assert _pragma(vault_db._engine, "synchronous") == 1  # NORMAL
     assert _pragma(vault_db._engine, "foreign_keys") == 1
+
+
+def test_wiping_tables_leaves_foreign_keys_on_for_every_pooled_connection(vault_db):
+    """``wipe_tables`` turns enforcement off on one connection. With several idle
+    ones in the pool, a later test must not be handed that one still off."""
+    for conn in [vault_db._engine.connect() for _ in range(3)]:
+        conn.close()
+
+    vault_db.run_task(wipe_tables, [Tag])
+
+    conns = [vault_db._engine.connect() for _ in range(3)]
+    try:
+        assert [
+            conn.exec_driver_sql("PRAGMA foreign_keys").scalar() for conn in conns
+        ] == [1, 1, 1]
+    finally:
+        for conn in conns:
+            conn.close()
 
 
 def test_writer_waits_past_the_sqlite_default_instead_of_failing(vault_db):

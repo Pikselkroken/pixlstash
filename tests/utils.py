@@ -58,30 +58,37 @@ def wipe_tables(session, models):
     raises rather than asserts because the whole point of the check is that a
     no-opped pragma is silent (``python -O`` would drop an ``assert``).
 
+    The pragma belongs to one connection, and a session gives its connection
+    back at the commit. With a second idle one in the pool the session would
+    turn that one on and leave the first off, so one connection is held here
+    from ``OFF`` to ``ON``.
+
     Args:
-        session: SQLModel Session, as handed to ``db.run_task``.
+        session: SQLModel Session, as handed to ``db.run_task``; only its
+            engine is used.
         models: Table models to delete. FKs are off for the deletes, so the
             order is for readability only.
 
     Raises:
         RuntimeError: If foreign key enforcement is still off afterwards.
     """
-    try:
-        session.exec(text("PRAGMA foreign_keys = OFF"))
-        for model in models:
-            session.exec(delete(model))
-        session.commit()
-    finally:
-        # The pragma needs no transaction pending: the commit above ends it on
-        # the happy path, this rollback ends a half-done wipe on the unhappy
-        # one (and is a no-op after a successful commit).
-        session.rollback()
-        session.exec(text("PRAGMA foreign_keys = ON"))
-        if session.exec(text("PRAGMA foreign_keys")).one()[0] != 1:
-            raise RuntimeError(
-                "PRAGMA foreign_keys = ON no-opped; this connection would "
-                "return to the pool with foreign key enforcement off"
-            )
+    with session.get_bind().connect() as connection:
+        try:
+            connection.execute(text("PRAGMA foreign_keys = OFF"))
+            for model in models:
+                connection.execute(delete(model))
+            connection.commit()
+        finally:
+            # The pragma needs no transaction pending: the commit above ends it
+            # on the happy path, this rollback ends a half-done wipe on the
+            # unhappy one (and is a no-op after a successful commit).
+            connection.rollback()
+            connection.execute(text("PRAGMA foreign_keys = ON"))
+            if connection.execute(text("PRAGMA foreign_keys")).scalar() != 1:
+                raise RuntimeError(
+                    "PRAGMA foreign_keys = ON no-opped; this connection would "
+                    "return to the pool with foreign key enforcement off"
+                )
 
 
 def delete_characters(session, character_ids=None):
