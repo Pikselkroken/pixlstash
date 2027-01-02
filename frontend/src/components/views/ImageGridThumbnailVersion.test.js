@@ -404,3 +404,32 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 });
+
+describe("ImageGrid - leaving the grid", () => {
+  it("sends nothing a pending timer had queued once it is unmounted", async () => {
+    serverHasThumbnail = false;
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    vi.useFakeTimers();
+    try {
+      // No imported_at to pre-fill from and none on the server, so a retry is
+      // queued; the window holds the card, so a shared-badge fetch is too.
+      seedCard(wrapper, { imported_at: null });
+      await wrapper.vm.fetchThumbnailsBatch(0, 1);
+      wrapper.vm.visibleStart = 0;
+      wrapper.vm.visibleEnd = 1;
+      wrapper.vm.scheduleSharedPictureFetch();
+      wrapper.vm.debouncedFetchAllGridImages({ force: true });
+      wrapper.unmount();
+      apiPost.mockClear();
+      apiGet.mockClear();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(apiPost.mock.calls.map(([url]) => url)).toEqual([]);
+      expect(apiGet.mock.calls.map(([url]) => url)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
