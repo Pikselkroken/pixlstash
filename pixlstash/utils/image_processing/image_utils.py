@@ -14,7 +14,7 @@ import uuid
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from fractions import Fraction
 import json
 
@@ -83,6 +83,20 @@ THUMBNAIL_LONG_EDGE_CAP = 1024
 #: ``Image.reduce``) stops before LANCZOS finishes the job. Pillow documents
 #: 3.0 as indistinguishable from resampling the full frame in most cases.
 _THUMBNAIL_REDUCING_GAP = 3.0
+_EXIF_DATE_FORMAT = "%Y:%m:%d %H:%M:%S"
+#: The EXIF dates in the order they are used, each with its own offset tag: when
+#: it was taken, when it was scanned (all a scanner may write), and when the
+#: file was last changed.
+_EXIF_DATE_TAGS = (
+    (ExifTags.Base.DateTimeOriginal, ExifTags.Base.OffsetTimeOriginal),
+    (ExifTags.Base.DateTimeDigitized, ExifTags.Base.OffsetTimeDigitized),
+    (ExifTags.Base.DateTime, ExifTags.Base.OffsetTime),
+)
+_EXIF_ZONE_TAGS = (
+    ExifTags.Base.OffsetTimeOriginal,
+    ExifTags.Base.OffsetTime,
+    ExifTags.Base.OffsetTimeDigitized,
+)
 #: EXIF orientation -> the transpose that makes the frame upright, as in
 #: ``ImageOps.exif_transpose``; the last four swap width and height.
 _EXIF_TRANSPOSE = {
@@ -993,6 +1007,38 @@ class ImageUtils:
         return [x_min, y_min, x_max, y_max]
 
     @staticmethod
+    def exif_date(exif: Image.Exif) -> Optional[tuple[datetime, Optional[tzinfo]]]:
+        """The first date in *exif* that is one, without a zone, and its zone.
+
+        A camera can write a date of zeros or blanks, and a zone of blanks.
+        Such a value counts as missing. The zone is ``None`` when no tag holds
+        one.
+        """
+        tags = {**exif, **exif.get_ifd(ExifTags.IFD.Exif)}
+
+        def parse(tag: int, form: str) -> Optional[datetime]:
+            text = tags.get(tag)
+            if isinstance(text, bytes):
+                text = text.decode(errors="replace")
+            text = str(text).replace("\0", " ").strip()
+            if form == "%z":
+                # Some zones are written as "+01: 00".
+                text = text.replace(" ", "")
+            try:
+                return datetime.strptime(text, form)
+            except ValueError:
+                return None
+
+        for date_tag, zone_tag in _EXIF_DATE_TAGS:
+            date = parse(date_tag, _EXIF_DATE_FORMAT) or parse(
+                date_tag, "%Y-%m-%d %H:%M:%S"
+            )
+            if date:
+                zones = (parse(tag, "%z") for tag in (zone_tag, *_EXIF_ZONE_TAGS))
+                return date, next((zone.tzinfo for zone in zones if zone), None)
+        return None
+
+    @staticmethod
     def extract_created_at_from_metadata(
         image_bytes: bytes, fallback_file_path: str = None
     ) -> Optional[datetime]:
@@ -1004,70 +1050,42 @@ class ImageUtils:
         """
         try:
             with Image.open(BytesIO(image_bytes)) as img:
-                exif_data = img.info.get("exif")
-                if exif_data and piexif:
-                    exif_dict = piexif.load(exif_data)
-                    date_str = None
-                    for tag in ("DateTimeOriginal", "DateTime", "DateTimeDigitised"):
-                        val = exif_dict["0th"].get(
-                            piexif.ImageIFD.__dict__.get(tag)
-                        ) or exif_dict["Exif"].get(piexif.ExifIFD.__dict__.get(tag))
-                        if val:
-                            date_str = val.decode() if isinstance(val, bytes) else val
-                            break
-                    if date_str:
-
-                        def _read_exif_offset() -> Optional[str]:
-                            try:
-                                exif_ifd = exif_dict.get("Exif") or {}
-                                offset_tag_ids = [
-                                    getattr(piexif.ExifIFD, "OffsetTimeOriginal", None),
-                                    getattr(piexif.ExifIFD, "OffsetTime", None),
-                                    getattr(
-                                        piexif.ExifIFD, "OffsetTimeDigitized", None
-                                    ),
-                                    36880,
-                                    36881,
-                                    36882,
-                                ]
-                                for tag_id in offset_tag_ids:
-                                    if tag_id is None:
-                                        continue
-                                    raw_val = exif_ifd.get(tag_id)
-                                    if not raw_val:
-                                        continue
-                                    text = (
-                                        raw_val.decode(errors="replace")
-                                        if isinstance(raw_val, bytes)
-                                        else str(raw_val)
-                                    ).strip()
-                                    if text:
-                                        return text
-                            except Exception as exc:
-                                logger.debug(
-                                    "Could not read EXIF timezone offset (%s).", exc
-                                )
-                                return None
-                            return None
-
-                        try:
-                            offset_text = _read_exif_offset()
-                            if offset_text:
-                                normalized_offset = offset_text.replace(" ", "")
-                                dt = datetime.strptime(
-                                    f"{date_str} {normalized_offset}",
-                                    "%Y:%m:%d %H:%M:%S %z",
-                                )
-                                return dt.astimezone(timezone.utc)
-
-                            dt = datetime.strptime(date_str, "%Y:%m:%d %H:%M:%S")
-                            local_tz = (
-                                datetime.now(timezone.utc).astimezone().tzinfo
-                                or timezone.utc
-                            )
-                            return dt.replace(tzinfo=local_tz).astimezone(timezone.utc)
-                        except Exception as exc:
-                            logger.debug("Failed to parse EXIF datetime: %s", exc)
+                # Pillow decodes a PNG without EXIF whole to look for some. Older
+                # ImageMagick versions store it as text.
+                has_exif = (
+                    img.format != "PNG"
+                    or "exif" in img.info
+                    or "Raw profile type exif" in img.info
+                )
+                taken = ImageUtils.exif_date(img.getexif()) if has_exif else None
+                if taken:
+                    dt, zone = taken
+                    if zone:
+                        return dt.replace(tzinfo=zone).astimezone(timezone.utc)
+                    # No offset tag: the camera wrote local wall time.
+                    # astimezone() on a naive datetime applies the
+                    # system zone's offset for that date, so a summer
+                    # photo keeps its summer offset all year.
+                    try:
+                        return dt.astimezone(timezone.utc)
+                    except (OSError, OverflowError) as exc:
+                        # Windows cannot convert a local time before
+                        # 1970. Take the offset the system zone gives
+                        # the same date and time in 2000 (a leap year,
+                        # so 29 February works too). Logged at INFO:
+                        # the stored date is a substitute.
+                        offset = dt.replace(year=2000).astimezone().utcoffset()
+                        logger.info(
+                            "EXIF date %s is outside the range the system "
+                            "can convert (%s); using the offset for the "
+                            "same date in 2000 (%s).",
+                            dt.strftime(_EXIF_DATE_FORMAT),
+                            exc,
+                            offset,
+                        )
+                        return dt.replace(tzinfo=timezone(offset)).astimezone(
+                            timezone.utc
+                        )
         except Exception as exc:
             logger.debug("Failed to extract EXIF metadata from image: %s", exc)
 

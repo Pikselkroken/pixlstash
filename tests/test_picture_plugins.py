@@ -1,12 +1,15 @@
 import asyncio
 import logging
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import cv2
 import numpy as np
+import piexif
 import pytest
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,12 +18,13 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import ExifTags, Image, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing import ffmpeg_utils
+from pixlstash.utils.image_processing import image_utils as image_utils_module
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.server import Server
@@ -2208,6 +2212,229 @@ def test_video_still_without_a_date_invents_none():
     with Image.open(BytesIO(data)) as out:
         assert out.format == "JPEG"
         assert not out.getexif()
+
+
+def _jpeg_with_exif_dates(exif_ifd: dict, image_ifd: dict) -> bytes:
+    buf = BytesIO()
+    exif = {"0th": image_ifd, "Exif": exif_ifd, "GPS": {}, "1st": {}}
+    Image.new("RGB", (8, 8)).save(buf, format="JPEG", exif=piexif.dump(exif))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("exif_ifd", "image_ifd", "expected"),
+    [
+        # A scanner writes only the time it digitised the print.
+        (
+            {
+                piexif.ExifIFD.DateTimeDigitized: b"2015:06:01 10:00:00",
+                piexif.ExifIFD.OffsetTimeDigitized: b"+00:00",
+            },
+            {},
+            datetime(2015, 6, 1, 10, 0, tzinfo=timezone.utc),
+        ),
+        # DateTime is when the file last changed: the scan date comes first.
+        (
+            {
+                piexif.ExifIFD.DateTimeDigitized: b"2015:06:01 10:00:00",
+                piexif.ExifIFD.OffsetTimeDigitized: b"+02:00",
+                piexif.ExifIFD.OffsetTime: b"+05:00",
+            },
+            {piexif.ImageIFD.DateTime: b"2024:01:02 03:04:05"},
+            datetime(2015, 6, 1, 8, 0, tzinfo=timezone.utc),
+        ),
+        # The time it was taken comes before both.
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+                piexif.ExifIFD.OffsetTimeOriginal: b"+00:00",
+                piexif.ExifIFD.DateTimeDigitized: b"2015:06:01 10:00:00",
+            },
+            {piexif.ImageIFD.DateTime: b"2024:01:02 03:04:05"},
+            datetime(2010, 2, 3, 4, 5, 6, tzinfo=timezone.utc),
+        ),
+        # Some cameras write a zone of blanks: the next zone counts.
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+                piexif.ExifIFD.OffsetTimeOriginal: b"   :  ",
+                piexif.ExifIFD.OffsetTime: b"+01:00",
+            },
+            {},
+            datetime(2010, 2, 3, 3, 5, 6, tzinfo=timezone.utc),
+        ),
+        # Spaces and tabs in a zone do not cost the zone.
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+                piexif.ExifIFD.OffsetTimeOriginal: b"+05: 30",
+            },
+            {},
+            datetime(2010, 2, 2, 22, 35, 6, tzinfo=timezone.utc),
+        ),
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+                piexif.ExifIFD.OffsetTimeOriginal: b"\t+05:30\t",
+            },
+            {},
+            datetime(2010, 2, 2, 22, 35, 6, tzinfo=timezone.utc),
+        ),
+        # A clock that was never set writes zeros: the next date counts.
+        (
+            {
+                piexif.ExifIFD.DateTimeOriginal: b"0000:00:00 00:00:00",
+                piexif.ExifIFD.DateTimeDigitized: b"    :  :     :  :  ",
+                piexif.ExifIFD.OffsetTime: b"+00:00",
+            },
+            {piexif.ImageIFD.DateTime: b"2024-01-02 03:04:05"},
+            datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        ),
+    ],
+    ids=[
+        "digitized-only",
+        "digitized-before-datetime",
+        "original-first",
+        "blank-zone",
+        "zone-with-a-space",
+        "zone-between-tabs",
+        "zero-dates-then-dashes",
+    ],
+)
+def test_exif_capture_date_order(exif_ifd, image_ifd, expected):
+    data = _jpeg_with_exif_dates(exif_ifd, image_ifd)
+    assert ImageUtils.extract_created_at_from_metadata(data) == expected
+
+
+def test_exif_date_is_read_beside_a_tag_of_an_unknown_type():
+    # Action cameras write a tag without a type. It must not cost the date.
+    comment = piexif.ExifIFD.UserComment
+    data = _jpeg_with_exif_dates(
+        {
+            piexif.ExifIFD.DateTimeOriginal: b"2010:02:03 04:05:06",
+            piexif.ExifIFD.OffsetTimeOriginal: b"+00:00",
+            comment: b"comment",
+        },
+        {},
+    )
+    typed = struct.pack(">HH", comment, 7)
+    assert data.count(typed) == 1
+    data = data.replace(typed, struct.pack(">HH", comment, 0))
+    assert ImageUtils.extract_created_at_from_metadata(data) == datetime(
+        2010, 2, 3, 4, 5, 6, tzinfo=timezone.utc
+    )
+
+
+def test_a_tiff_is_dated_by_its_tags():
+    exif = Image.Exif()
+    exif[ExifTags.Base.DateTime] = "2010:02:03 04:05:06"
+    buf = BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="TIFF", exif=exif)
+    assert ImageUtils.extract_created_at_from_metadata(buf.getvalue()) == datetime(
+        2010, 2, 3, 4, 5, 6
+    ).astimezone(timezone.utc)
+
+
+def test_a_png_is_dated_by_the_exif_it_stores_as_text():
+    exif = Image.Exif()
+    exif[ExifTags.Base.DateTime] = "2010:02:03 04:05:06"
+    raw = exif.tobytes()
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+    buf = BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="PNG", pnginfo=info)
+    assert ImageUtils.extract_created_at_from_metadata(buf.getvalue()) == datetime(
+        2010, 2, 3, 4, 5, 6
+    ).astimezone(timezone.utc)
+
+
+def _jpeg_with_exif_date(date_text: str) -> bytes:
+    # The date it was taken, with no offset tag.
+    date = {piexif.ExifIFD.DateTimeOriginal: date_text.encode()}
+    return _jpeg_with_exif_dates(date, {})
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX)")
+def test_exif_date_without_offset_uses_the_offset_in_force_on_that_date(
+    monkeypatch,
+):
+    # A camera that writes no offset tag records local wall time. The offset to
+    # apply is the one in force on the photo's date, not today's: a summer
+    # photo read in winter (or the reverse) must not move by an hour.
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        summer = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("2024:06:01 10:00:00")
+        )
+        winter = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("2024:01:15 10:00:00")
+        )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert summer == datetime(2024, 6, 1, 15, 0, tzinfo=timezone.utc)
+    assert winter == datetime(2024, 1, 15, 16, 0, tzinfo=timezone.utc)
+
+
+class _WindowsDatetime(datetime):
+    """A datetime that, like Windows, cannot convert local times before 1970."""
+
+    def astimezone(self, tz=None):
+        if self.tzinfo is None and self.year < 1970:
+            raise OSError(22, "Invalid argument")
+        return super().astimezone(tz)
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX)")
+def test_exif_date_before_1970_keeps_its_date_where_the_system_cannot_convert_it(
+    monkeypatch,
+):
+    # Scanned photos often carry dates before 1970. On Windows, converting such
+    # a local time raises OSError, and the photo must still get its EXIF date.
+    monkeypatch.setattr(image_utils_module, "datetime", _WindowsDatetime)
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        summer = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("1965:07:01 12:00:00")
+        )
+        leap_day = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("1964:02:29 12:00:00")
+        )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert summer == datetime(1965, 7, 1, 17, 0, tzinfo=timezone.utc)
+    assert leap_day == datetime(1964, 2, 29, 18, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX)")
+def test_exif_date_before_1970_logs_the_substitute_offset_at_info(monkeypatch, caplog):
+    # The year-2000 offset is a substitute, so it is logged where a person
+    # reading the default log sees it: the date, the error and the offset.
+    monkeypatch.setattr(image_utils_module, "datetime", _WindowsDatetime)
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        with caplog.at_level(logging.INFO, logger=image_utils_module.__name__):
+            ImageUtils.extract_created_at_from_metadata(
+                _jpeg_with_exif_date("1965:07:01 12:00:00")
+            )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.INFO and record.name == image_utils_module.__name__
+    ]
+    assert any(
+        "1965:07:01 12:00:00" in message
+        and "Invalid argument" in message
+        and "-1 day, 19:00:00" in message
+        for message in messages
+    ), f"expected an INFO record naming the date, error and offset: {messages}"
 
 
 # ---------------------------------------------------------------------------
