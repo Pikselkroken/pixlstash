@@ -637,6 +637,70 @@ describe("SkinDetailSection", () => {
     expect(skinApi.getSkinDetail).toHaveBeenLastCalledWith(5);
   });
 
+  describe("a change made just before a switch", () => {
+    const OTHER = [{ id: 20, character_id: 5, name: "Studio", colour: 0, layers: [] }];
+    let sets;
+    beforeEach(() => {
+      sets = SETS;
+      picturesApi.listPictureFaces.mockImplementation(async (id) => (id === 43 ? [{ character_id: 5 }] : [{ character_id: 3 }, { character_id: 5 }]));
+      skinApi.getSkinDetail.mockImplementation(async (id) => ({ limits: LIMITS, layers: id === 3 ? LAYERS : [], sets: id === 3 ? sets : OTHER }));
+      skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+        sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      });
+    });
+    const drag = async (wrapper, layerId, value) => {
+      const input = wrapper.get(`[data-testid="skin-detail-strength-${layerId}"]`);
+      input.element.value = value;
+      await input.trigger("input");
+      await input.trigger("change");
+    };
+    const SWITCHES = [
+      ["person", async (wrapper) => wrapper.vm.onPersonPick(5)],
+      ["picture", (wrapper) => wrapper.setProps({ picture: { id: 43, format: "jpg" } })],
+    ];
+
+    // Both strengths are in one set, and each save sends the whole set: the second must not undo the first.
+    it.each(SWITCHES)("a switch of %s saves every waiting strength for the person it was made for", async (_what, go) => {
+      const wrapper = mountSection();
+      await settle();
+      await drag(wrapper, 7, "0.4");
+      await drag(wrapper, 8, "0.6");
+      await go(wrapper);
+      await vi.waitFor(() => expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(skinApi.patchSkinSet.mock.calls.map(([who, setId]) => [who, setId])).toEqual([[3, 1], [3, 1]]);
+      expect(sets[0].layers).toEqual([{ layer_id: 7, strength: 0.4 }, { layer_id: 8, strength: 0.6 }]);
+      expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Studio");
+    });
+
+    it.each(SWITCHES)("a strength that fails to save after a switch of %s says so", async (_what, go) => {
+      skinApi.patchSkinSet.mockRejectedValue(new Error("offline"));
+      const wrapper = mountSection();
+      await settle();
+      const notices = useNoticeStore();
+      await drag(wrapper, 8, "0.6");
+      await go(wrapper);
+      await vi.waitFor(() => expect(notices.notices.some((n) => n.key === "skin-detail-save" && n.level === "error")).toBe(true));
+    });
+
+    // Removing a layer first saves the settings still open on it, so the switch can come before the removal runs.
+    it("a layer taken out of a set leaves the set of the person it was taken from", async () => {
+      let land;
+      skinApi.patchSkinLayer.mockImplementation(() => new Promise((resolve) => (land = resolve)));
+      const wrapper = mountSection();
+      await settle();
+      await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+      wrapper.getComponent(SkinDetailLayerEditor).vm.$emit("draft", { moles: LAYERS[0].moles });
+      const removing = wrapper.vm.removeFromSet(LAYERS[0]);
+      await settle();
+      wrapper.vm.onPersonPick(5);
+      await settle();
+      land();
+      await removing;
+      expect(skinApi.patchSkinSet.mock.calls).toEqual([[3, 1, { layers: [{ layer_id: 8, strength: 0.8 }] }]]);
+    });
+  });
+
   // A reading of the people that fails after the picture has moved on must not
   // wipe the newer picture's people.
   it("a stale failed reading of the people leaves the newer picture's people", async () => {
