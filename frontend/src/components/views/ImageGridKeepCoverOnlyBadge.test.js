@@ -71,6 +71,7 @@ vi.mock("vue-router", () => ({
 }));
 
 import ImageGrid from "./ImageGrid.vue";
+import KeepCoverOnlyDialog from "../widgets/KeepCoverOnlyDialog.vue";
 
 const ALL_PICTURES_ID = "ALL";
 const COVER_ID = 101;
@@ -338,6 +339,30 @@ describe("the stack badge after a collapse and after its undo", () => {
     expect(errors).toHaveBeenCalled();
     errors.mockRestore();
 
+    wrapper.unmount();
+  });
+});
+
+describe("Keep cover only over a selection the server refuses", () => {
+  it("hands the dialog the server's reason", async () => {
+    const reason = "stack_ids exceeds the maximum of 2000 ids per request";
+    const wrapper = await mountGrid();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    apiPost.mockImplementation((url) =>
+      String(url ?? "").includes("/keep-cover-only/preview")
+        ? Promise.reject({ response: { status: 400, data: { detail: reason } } })
+        : Promise.resolve({ data: {} }),
+    );
+    wrapper.vm.selectedImageIds = [COVER_ID];
+    await wrapper.vm.$nextTick();
+
+    await wrapper.vm.openKeepCoverOnly();
+    await wrapper.vm.$nextTick();
+
+    const dialog = wrapper.findComponent(KeepCoverOnlyDialog);
+    expect(dialog.props("previewFailed")).toBe(true);
+    expect(dialog.props("previewError")).toBe(reason);
+    errors.mockRestore();
     wrapper.unmount();
   });
 });

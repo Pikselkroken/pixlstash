@@ -68,6 +68,8 @@ const props = defineProps({
    * "nobody was able to ask".
    */
   previewFailed: { type: Boolean, default: false },
+  /** The server's reason for refusing the preview, when it gave one. */
+  previewError: { type: String, default: "" },
   /** True while the real run is in flight. */
   busy: { type: Boolean, default: false },
 });
@@ -209,8 +211,8 @@ watch(
 
     <p v-if="previewFailed" class="kco-failed" role="status">
       <v-icon size="16" class="kco-icon">mdi-alert-outline</v-icon>
-      The preview could not be read, so these counts are unknown. Close this and
-      try again.
+      The preview could not be read, so these counts are unknown.
+      {{ previewError || "Close this and try again." }}
     </p>
 
     <!-- The headline. One instance of the figure, and the confirm button below

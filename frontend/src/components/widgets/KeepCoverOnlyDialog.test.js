@@ -137,8 +137,19 @@ describe("KeepCoverOnlyDialog: before the numbers land", () => {
 
   // A failed preview and a genuinely empty one must not be the same screen.
   it("says so when the preview could not be read", () => {
-    expect(mountDialog({ preview: null, previewFailed: true }).find(".kco-failed").exists()).toBe(true);
+    const failed = mountDialog({ preview: null, previewFailed: true });
+    expect(failed.get(".kco-failed").text()).toContain("try again");
     expect(mountDialog().find(".kco-failed").exists()).toBe(false);
+    // A refusal the server explained says why, not to try again.
+    const refused = mountDialog({
+      preview: null,
+      previewFailed: true,
+      previewError: "stack_ids exceeds the maximum of 2000 ids per request",
+    }).get(".kco-failed");
+    expect(refused.text()).toContain(
+      "stack_ids exceeds the maximum of 2000 ids per request",
+    );
+    expect(refused.text()).not.toContain("try again");
   });
 
   // Zero is a real answer, not a placeholder, and it still must not be
