@@ -490,7 +490,7 @@
     </div>
 
     <div
-      v-else-if="store.error && !store.hasGroups"
+      v-else-if="store.listUnconfirmed && !store.hasGroups"
       class="dq-state"
       role="alert"
     >
@@ -797,6 +797,7 @@ import {
   groupUnits,
   serverDetail,
   isLockedRefusal,
+  isStaleGroupRefusal,
   isMixedStackStackable,
   lockedPictureIds,
   lockedSetsSentence,
@@ -1810,7 +1811,9 @@ async function onStack(group) {
       const because = serverReason(store.error);
       const sentence = result.uncertain
         ? `The server outcome became uncertain after ${result.completed} of ${result.requested} confirmed stacks. The queue was reloaded from the server before you retry.`
-        : `Stacked ${result.completed} of ${result.requested} groups.${because} The remaining groups stayed in the queue.`;
+        : result.stale
+          ? `Stacked ${result.completed} of ${result.requested} groups. A group changed since the page was read, so the rest were left alone. ${REREAD_SENTENCE}`
+          : `Stacked ${result.completed} of ${result.requested} groups.${because} The remaining groups stayed in the queue.`;
       announcement.value = sentence;
       noticeStore.error(sentence);
       return;
@@ -1918,7 +1921,9 @@ async function onKeepSeparate(group) {
     const because = serverReason(store.error);
     const sentence = result.uncertain
       ? `The server outcome became uncertain after ${result.completed} of ${result.requested} confirmed decisions. The queue was reloaded from the server before you retry.`
-      : `Kept ${result.completed} of ${result.requested} groups separate.${because} The remaining groups stayed selected in the queue.`;
+      : result.stale
+        ? `Kept ${result.completed} of ${result.requested} groups separate. A group changed since the page was read, so the rest were left alone. ${REREAD_SENTENCE}`
+        : `Kept ${result.completed} of ${result.requested} groups separate.${because} The remaining groups stayed selected in the queue.`;
     announcement.value = sentence;
     noticeStore.error(sentence);
     return;
@@ -1970,6 +1975,9 @@ async function onClearDecision(group) {
     : "Decision cleared. The group returns to the queue after the next scan.";
 }
 
+/** The close of a verdict refused for a stale row, once the list is re-read. */
+const REREAD_SENTENCE = "The list has been re-read, so check it and try again.";
+
 /** The server's reason as a sentence to follow another, or "". */
 function serverReason(err) {
   const detail = serverDetail(err);
@@ -1994,6 +2002,15 @@ function reportVerdictFailure(what, err, group = null) {
     noticeStore.error(
       `The outcome is uncertain. The queue was reloaded from the server; check the current row before retrying.`,
     );
+    return;
+  }
+  if (isStaleGroupRefusal(err) && !store.listUnconfirmed) {
+    // The store has re-read the list, so the row this verdict was given on is
+    // gone or redrawn. The server's detail names the group by its signature,
+    // which is for the server log, so it is not quoted here.
+    const sentence = `Could not ${what}. The group changed since the page was read. ${REREAD_SENTENCE}`;
+    announcement.value = sentence;
+    noticeStore.warning(sentence);
     return;
   }
   const because = serverReason(err);

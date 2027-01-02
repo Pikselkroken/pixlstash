@@ -992,7 +992,7 @@ def test_reopening_returns_the_group_and_keeps_the_history(server):
         ).first(),
     )
     assert row is not None and row.reopened_at is not None
-    with pytest.raises(DedupVerdictError, match="already reopened"):
+    with pytest.raises(DedupVerdictError, match="already cleared"):
         _run(server, verdicts.reopen_verdict_in_session, signature)
 
 
@@ -1021,7 +1021,7 @@ def test_reopening_a_stack_verdict_dissolves_the_verdicts_stack(server):
 
 
 def test_reopening_an_unknown_signature_is_rejected(server):
-    with pytest.raises(DedupVerdictError, match="No verdict recorded"):
+    with pytest.raises(DedupVerdictError, match="No decision is recorded"):
         _run(server, verdicts.reopen_verdict_in_session, "0" * 64)
 
 

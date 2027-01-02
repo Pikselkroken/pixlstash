@@ -47,7 +47,14 @@
 // user's `1`-`9` and `X` choices.
 
 import { defineStore } from "pinia";
-import { ref, computed, onScopeDispose, watch } from "vue";
+import {
+  ref,
+  shallowRef,
+  computed,
+  onScopeDispose,
+  toRaw,
+  watch,
+} from "vue";
 import {
   getPolicy,
   listGroups,
@@ -78,6 +85,7 @@ import {
   includedUnits,
   flaggedStackIdSet,
   isLockedRefusal,
+  isStaleGroupRefusal,
   lockedSets,
   mixedStackEngineMarks,
 } from "../utils/dedup";
@@ -460,6 +468,14 @@ export const useDedupStore = defineStore("dedup", () => {
   let prevInFlight = null;
   const loadingMore = ref(false);
   const error = ref(null);
+  // The verdict error the list was re-read after. It explains why a verdict
+  // failed but says nothing against the list, which was just read cleanly.
+  const rereadAfterError = shallowRef(null);
+  /** Whether the current error leaves the list itself unconfirmed. */
+  const listUnconfirmed = computed(
+    () =>
+      Boolean(error.value) && toRaw(error.value) !== rereadAfterError.value,
+  );
   const busy = ref(false);
   /** `{ done, total }` while the bulk auto-stack runs, else null. */
   const autoStackProgress = ref(null);
@@ -833,13 +849,20 @@ export const useDedupStore = defineStore("dedup", () => {
    * because a locked set freezes a whole stack: one frozen member takes its
    * deck's whole visible membership out with it.
    *
+   * An exclusion whose picture is no longer in the group is left out: the server
+   * refuses an excluded id that is not a member.
+   *
    * @param {Object} group
    * @returns {Array<number>}
    */
   function effectiveExcludedFor(group) {
     if (!group) return [];
-    const merged = new Set(excludedFor(group.signature));
-    for (const unit of unitsFor(group)) {
+    const units = unitsFor(group);
+    const members = new Set(units.flatMap((unit) => unit.pictureIds));
+    const merged = new Set(
+      excludedFor(group.signature).filter((id) => members.has(id)),
+    );
+    for (const unit of units) {
       if (unit.stackable) continue;
       for (const id of unit.pictureIds) merged.add(id);
     }
@@ -2422,12 +2445,16 @@ export const useDedupStore = defineStore("dedup", () => {
           commitStackedGroups(targets.slice(0, progress.done));
           narrateVerdictOperation();
         }
-        if (isAmbiguousMutationError(err)) {
+        if (mustRereadAfterVerdictError(err)) {
           await reconcileAfterUncertainMutation(err);
+        }
+        if (isStaleGroupRefusal(err)) {
+          forgetUnlistedCovers(targets.slice(progress.done));
         }
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
+          stale: isStaleGroupRefusal(err) && !listUnconfirmed.value,
           completed: progress.done,
           requested: targets.length,
         };
@@ -2460,13 +2487,34 @@ export const useDedupStore = defineStore("dedup", () => {
     } catch (err) {
       error.value = err;
       console.warn(`[dedup] failed to stack group ${group.signature}`, err);
-      if (isAmbiguousMutationError(err)) {
+      if (mustRereadAfterVerdictError(err)) {
         await reconcileAfterUncertainMutation(err);
       }
+      if (isStaleGroupRefusal(err)) forgetUnlistedCovers([group]);
       return null;
     } finally {
       busy.value = false;
     }
+  }
+
+  /**
+   * Drop the chosen covers a refused stack can have failed on.
+   *
+   * A cover may be a stack member the group never lists, so the row cannot tell
+   * whether that picture still exists. After a refusal only a choice the re-read
+   * row still lists is kept.
+   *
+   * @param {Object[]} refusedGroups
+   */
+  function forgetUnlistedCovers(refusedGroups) {
+    const covers = { ...coverChoices.value };
+    for (const { signature } of refusedGroups) {
+      const row = groups.value.find((g) => g.signature === signature);
+      if (!unitForPictureId(unitsFor(row), covers[signature])) {
+        delete covers[signature];
+      }
+    }
+    coverChoices.value = covers;
   }
 
   /**
@@ -2574,12 +2622,13 @@ export const useDedupStore = defineStore("dedup", () => {
           commitSeparatedGroups(targets.slice(0, progress.done));
           narrateVerdictOperation();
         }
-        if (isAmbiguousMutationError(err)) {
+        if (mustRereadAfterVerdictError(err)) {
           await reconcileAfterUncertainMutation(err);
         }
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
+          stale: isStaleGroupRefusal(err) && !listUnconfirmed.value,
           completed: progress.done,
           requested: targets.length,
         };
@@ -2605,7 +2654,7 @@ export const useDedupStore = defineStore("dedup", () => {
         `[dedup] failed to keep group ${group.signature} separate`,
         err,
       );
-      if (isAmbiguousMutationError(err)) {
+      if (mustRereadAfterVerdictError(err)) {
         await reconcileAfterUncertainMutation(err);
       }
       return null;
@@ -2678,12 +2727,28 @@ export const useDedupStore = defineStore("dedup", () => {
     return Number(err?.response?.status) >= 500;
   }
 
+  /**
+   * Whether a refused verdict leaves the queue untrustworthy until re-read.
+   *
+   * A 5xx may have committed anyway. A 400 means the row was already stale:
+   * pressing again would be refused the same way until the list is re-read.
+   *
+   * @param {*} err
+   * @returns {boolean}
+   */
+  function mustRereadAfterVerdictError(err) {
+    return isAmbiguousMutationError(err) || isStaleGroupRefusal(err);
+  }
+
   async function reconcileAfterUncertainMutation(mutationError) {
-    // A 5xx can arrive after the transaction committed. Re-read before a retry
-    // so the user never submits the same verdict against a stale row.
+    // A 5xx can arrive after the transaction committed, and a 400 means the
+    // row no longer matches the server. Re-read before a retry so the user
+    // never submits the same verdict against a stale row.
     await loadFirstPage();
+    const reread = !error.value;
     await refreshCounts();
     error.value = mutationError;
+    rereadAfterError.value = reread ? toRaw(mutationError) : null;
   }
 
   /**
@@ -3672,6 +3737,7 @@ export const useDedupStore = defineStore("dedup", () => {
     loading,
     loadingMore,
     error,
+    listUnconfirmed,
     busy,
     stackedCount,
     separatedCount,

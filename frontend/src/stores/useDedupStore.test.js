@@ -3523,6 +3523,45 @@ describe("useDedupStore: a scrapheap move while the queue is open", () => {
     expect(store.coverIdFor(store.groups[0])).toBe(first);
   });
 
+  // The picture went away while this window heard nothing of it, so only the
+  // refused Stack and its re-read tell the store.
+  it("stacks after a refusal over a left-out picture that is gone", async () => {
+    servePage([group("g1", 3)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const [first, second, gone] = idsOf(store.groups[0]);
+    store.toggleExcluded(store.groups[0], gone);
+    stackGroup.mockRejectedValueOnce({ response: { status: 400 } });
+    servePage([group("g1", 2)], { total: 1 });
+    await store.stack(store.groups[0]);
+
+    stackGroup.mockResolvedValue({ picture_ids: [first, second] });
+    await store.stack(store.groups[0]);
+
+    expect(stackGroup.mock.calls[0][1].excludedPictureIds).toEqual([gone]);
+    expect(stackGroup.mock.calls[1][1].excludedPictureIds).toEqual([]);
+    expect(store.groups).toHaveLength(0);
+  });
+
+  it("forgets a chosen cover that is gone after a refusal, and keeps one still listed", async () => {
+    servePage([group("g1", 3), group("g2", 3)], { total: 2 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const [first, , gone] = idsOf(store.groups[0]);
+    const listed = idsOf(store.groups[1])[1];
+    store.setCover("g1", gone);
+    store.setCover("g2", listed);
+    store.toggleSelected(0);
+    store.toggleSelected(1);
+    applyVerdictBatch.mockRejectedValueOnce({ response: { status: 400 } });
+    servePage([group("g1", 2), group("g2", 3)], { total: 2 });
+
+    await store.stack(store.groups[0]);
+
+    expect(store.coverIdFor(store.groups[0])).toBe(first);
+    expect(store.coverIdFor(store.groups[1])).toBe(listed);
+  });
+
   // The decided page reviews decisions that have already been made; hiding a
   // row because its pictures were scrapheaped would strand the decision with no
   // way back to it.
