@@ -584,13 +584,29 @@ def _import_output_images(
     candidates = server.vault.db.run_immediate_read_task(
         import_dedup_service.load_match_candidates_in_session,
         [(sha, size) for sha, size, _full in fingerprints],
-        False,
     )
     learned: import_dedup_service.LearnedShas = {}
-    existing_map, _scrapheaped = import_dedup_service.partition_confirmed_matches(
+    existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
         candidates, fingerprints, server.vault.image_root, learned
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
+    if scrapheaped_map:
+        # Not at the top of the file, as in comfyui_service: scrapheap_service
+        # leads back here through the workflow modules.
+        from pixlstash.services import scrapheap_service
+
+        # An output identical to a picture in the Scrapheap brings it back, as
+        # importing the same file does, instead of adding a second copy. A
+        # match deleted forever before the restore ran is not restored, and
+        # its output is imported as new.
+        restored = set(
+            scrapheap_service.restore_pictures(
+                server.vault, list({match.id for match in scrapheaped_map.values()})
+            )
+        )
+        existing_map.update(
+            {fp: match for fp, match in scrapheaped_map.items() if match.id in restored}
+        )
 
     # Byte-identical outputs of one run become one picture, which every source
     # then links to, as it would to a match already in the library.
