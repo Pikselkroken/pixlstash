@@ -15,11 +15,12 @@ from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.routes import taggers as taggers_routes
-from pixlstash.tagger_plugins import florence2
+from pixlstash.tagger_plugins import florence2, joycaption
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 from pixlstash.tagger_plugins.wd14 import WD14Service
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from pixlstash.utils.service.caption_utils import normalize_undesired_tags
 
 
@@ -722,3 +723,129 @@ def test_tag_scores_and_the_tagger_plugin_turn_a_picture_upright(sideways_photo)
     plugin.tag_images([sideways_photo], {})
 
     assert seen == [(20, 40), (20, 40)]
+
+
+def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeypatch):
+    """Florence-2 and JoyCaption shrink a picture to 512 or 640 pixels before
+    the model reads it, so a large JPEG is decoded at a reduced scale rather
+    than at full size first."""
+    path = str(tmp_path / "large.jpg")
+    Image.new("RGB", (2560, 1920), "white").save(path, quality=90)
+    decoded = []
+    for module in (florence2, joycaption):
+
+        def resize(image, max_dim, _resize=module._resize_to_max_dim):
+            decoded.append(image.size)
+            return _resize(image, max_dim)
+
+        monkeypatch.setattr(module, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._model = object()
+    florence._infer_single = lambda image: "caption"
+    describer = joycaption.JoyCaptionPlugin()
+    describer._service = SimpleNamespace(
+        generate_caption=lambda image, *_args: "caption",
+        generate_captions_batch=lambda images, *_args: ["tag"] * len(images),
+    )
+
+    # With no processor the batch falls back to one picture at a time, so a
+    # set: a full-size decode on either path still shows.
+    def sizes(call):
+        decoded.clear()
+        call()
+        return set(decoded)
+
+    assert [
+        sizes(lambda: florence.generate_caption(path)),
+        sizes(lambda: florence.generate_captions_batch([path])),
+        sizes(lambda: describer.tag_images([path], {})),
+        sizes(lambda: describer.generate_descriptions([path], {})),
+    ] == [{(1280, 960)}] * 4
+
+
+def test_florence_reads_and_detects_in_a_large_jpeg_decoded_at_a_reduced_scale(
+    tmp_path, monkeypatch
+):
+    """Text reading and object detection decode a large JPEG at a reduced
+    scale too, and a detection box still comes back in the picture's own size,
+    upright, also when the reduced decode is square or the picture is a TIFF,
+    which opens turned."""
+    upright = str(tmp_path / "upright.jpg")
+    turned = str(tmp_path / "turned.jpg")
+    Image.new("RGB", (2560, 2048), "white").save(upright, quality=90)
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (2560, 2048), "white").save(turned, quality=90, exif=exif)
+    decoded = []
+
+    def resize(image, max_dim, _resize=florence2._resize_to_max_dim):
+        decoded.append(image.size)
+        return _resize(image, max_dim)
+
+    class Processor:
+        tokenizer = SimpleNamespace(pad_token_id=0)
+
+        def __call__(self, text, images, **_kwargs):
+            return {"input_ids": None, "pixel_values": None}
+
+        def batch_decode(self, generated, **_kwargs):
+            return [""] * len(generated)
+
+        def post_process_generation(self, _text, task, image_size):
+            if task == "<OCR_WITH_REGION>":
+                return {}
+            return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+
+    monkeypatch.setattr(florence2, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._processor = Processor()
+    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0, 0])
+
+    florence.read_text([upright])
+    boxes = florence.detect_objects([upright, turned])
+
+    assert decoded == [(1280, 1024), (1280, 1024), (1024, 1280)]
+    assert boxes == {
+        upright: [("page", [0, 0, 2560, 2048], None)],
+        turned: [("page", [0, 0, 2048, 2560], None)],
+    }
+
+    # 72 x 65 decodes at 1/8 as 9 x 9, which a quarter turn leaves 9 x 9.
+    square = str(tmp_path / "square.jpg")
+    tiff = str(tmp_path / "turned.tif")
+    Image.new("RGB", (72, 65), "white").save(square, quality=90, exif=exif)
+    Image.new("RGB", (72, 65), "white").save(tiff, exif=exif)
+    decoded.clear()
+    boxes = florence.detect_objects([square, tiff], max_dim=8)
+
+    assert decoded[0] == (9, 9)
+    assert boxes == {
+        square: [("page", [0, 0, 65, 72], None)],
+        tiff: [("page", [0, 0, 65, 72], None)],
+    }
+
+
+def test_florence_loads_a_caption_batch_side_by_side(tmp_path, monkeypatch):
+    """Florence-2 loads a caption batch's pictures on a small pool, so the
+    worker waits for the slowest picture rather than for all of them in turn.
+    Two pictures meet at the barrier only if they are loaded at once."""
+    paths = [str(tmp_path / name) for name in ("a.jpg", "b.jpg")]
+    for path in paths:
+        Image.new("RGB", (64, 48), "white").save(path)
+    together = threading.Barrier(2, timeout=5)
+    met = []
+
+    def resize(image, max_dim, _resize=florence2._resize_to_max_dim):
+        if len(met) < 2:
+            together.wait()
+            met.append(image.size)
+        return _resize(image, max_dim)
+
+    monkeypatch.setattr(florence2, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._model = object()
+    florence._infer_single = lambda image: "caption"
+
+    florence.generate_captions_batch(paths)
+
+    assert met == [(64, 48), (64, 48)]

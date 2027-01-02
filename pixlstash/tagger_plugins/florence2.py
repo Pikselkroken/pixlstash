@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Callable, Optional
 
 from PIL import Image
@@ -19,7 +20,12 @@ from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, is_device_error
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
-from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.orientation import (
+    ORIENTATION_TAG,
+    exif_transposed,
+    opens_upright,
+    readable_exif,
+)
 from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
@@ -32,6 +38,7 @@ logger = get_logger(__name__)
 
 FLORENCE_BATCH_SIZE_GPU = 32
 FLORENCE_BATCH_SIZE_CPU = 2
+FLORENCE_DECODE_THREADS = 4  # Threads a caption batch loads its pictures on
 FLORENCE_BASE_VRAM_MB = 900  # Florence-2-base model footprint (fp16 on GPU)
 FLORENCE_LARGE_FT_VRAM_MB = 2600  # Florence-2-large-ft footprint (0.77B, fp16 on GPU)
 FLORENCE_PER_IMAGE_VRAM_MB = 40  # Activation scratch per image in a GPU mini-batch
@@ -380,8 +387,9 @@ class Florence2Service:
                         )
                         break
             else:
-                image = opaque_rgb(Image.open(image_path))
-                image = _resize_to_max_dim(image, max_dim=640)
+                image = Image.open(image_path)
+                image.draft("RGB", (640, 640))
+                image = _resize_to_max_dim(opaque_rgb(image), max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
                     logger.debug("Florence-2 caption: %d characters", len(caption))
@@ -429,25 +437,36 @@ class Florence2Service:
             logger.error("Florence-2 model is not initialised")
             return {}
 
-        try:
-            valid_items = []
-            for image_path in image_paths:
-                if stop_event and stop_event.is_set():
-                    logger.debug(
-                        "Florence-2 generate captions batch stop-event reached, ending early"
-                    )
-                    return {}
-                try:
-                    image = opaque_rgb(Image.open(image_path))
-                    image = _resize_to_max_dim(image, max_dim=640)
-                    valid_items.append((image_path, image))
-                except Exception as image_error:
-                    logger.error(
-                        "Florence-2 failed to load image for batch %s: %s",
-                        image_path,
-                        image_error,
-                    )
+        def load(image_path):
+            if stop_event and stop_event.is_set():
+                return None
+            try:
+                image = Image.open(image_path)
+                image.draft("RGB", (640, 640))
+                return _resize_to_max_dim(opaque_rgb(image), max_dim=640)
+            except Exception as image_error:
+                logger.error(
+                    "Florence-2 failed to load image for batch %s: %s",
+                    image_path,
+                    image_error,
+                )
+                return None
 
+        try:
+            # Pillow releases the GIL while it decodes and resizes, so the
+            # pictures load side by side.
+            with ThreadPoolExecutor(max_workers=FLORENCE_DECODE_THREADS) as pool:
+                loaded = list(pool.map(load, image_paths))
+            if stop_event and stop_event.is_set():
+                logger.debug(
+                    "Florence-2 generate captions batch stop-event reached, ending early"
+                )
+                return {}
+            valid_items = [
+                (image_path, image)
+                for image_path, image in zip(image_paths, loaded)
+                if image is not None
+            ]
             if not valid_items:
                 return {}
 
@@ -651,9 +670,10 @@ class Florence2Service:
     ) -> dict:
         """Run one Florence-2 task over a batch of still images.
 
-        Returns ``{path: parse(generated text, original size, fed size)}``; a
-        path that fails to load is omitted, and a failed batch is ``{}`` after
-        one retry on CPU when the failure was the GPU's.
+        Returns ``{path: parse(generated text, original size, fed size)}``,
+        the original size being the picture's full size, turned with it under
+        *exif_transpose*; a path that fails to load is omitted, and a failed
+        batch is ``{}`` after one retry on CPU when the failure was the GPU's.
         """
         import torch
 
@@ -669,11 +689,21 @@ class Florence2Service:
                 for image_path in image_paths:
                     try:
                         image = Image.open(image_path)
+                        # Read before draft, which shrinks a JPEG's size to
+                        # the scale it decodes at.
+                        original = image.size
+                        image.draft("RGB", (max_dim, max_dim))
                         if exif_transpose:
+                            # Swap by the tag, not by the drafted size: a draft
+                            # rounded to a square keeps its size when turned a
+                            # quarter. A TIFF opens with its size already turned.
+                            tag = readable_exif(image).get(ORIENTATION_TAG)
+                            if tag in (5, 6, 7, 8) and not opens_upright(image.format):
+                                original = original[::-1]
                             image = exif_transposed(image)
                         image = opaque_rgb(image)
                         fed = _resize_to_max_dim(image, max_dim)
-                        valid_items.append((image_path, image.size, fed))
+                        valid_items.append((image_path, original, fed))
                     except Exception as image_error:
                         logger.error(
                             "Florence-2 failed to load image for %s %s: %s",
