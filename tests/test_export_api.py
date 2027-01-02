@@ -522,6 +522,33 @@ def test_an_unmarked_cached_render_is_never_served_to_a_watermark_token(
         gc.collect()
 
 
+def test_a_new_watermark_is_drawn_on_a_picture_whose_old_mark_is_cached():
+    """A watermarked render is cached; after the owner saves a new watermark,
+    a watermark token gets the picture with the new mark, not the cached one."""
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+        first = marked.get(f"{API_PREFIX}/pictures/{pid}.png")
+        assert first.status_code == 200
+
+        red = BytesIO()
+        Image.new("RGBA", (64, 64), (255, 0, 0, 255)).save(red, format="PNG")
+        resp = client.post(
+            f"{API_PREFIX}/users/me/watermark",
+            files={"file": ("mark.png", red.getvalue(), "image/png")},
+        )
+        assert resp.status_code == 200, resp.text
+
+        second = marked.get(f"{API_PREFIX}/pictures/{pid}.png")
+        assert second.status_code == 200
+        assert _pixels(second.content) != _pixels(first.content)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
     """Face boxes are on the picture as shown, so a photo stored on its side
     is turned upright before its faces are cut out of it."""

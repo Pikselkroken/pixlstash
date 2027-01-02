@@ -32,7 +32,7 @@ from pixlstash.utils.image_processing.generation_data import strip_generation_da
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
     ORIENTED_CACHE_SUFFIX,
-    WATERMARK_CACHE_SUFFIX,
+    watermark_cache_suffix,
 )
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
@@ -465,7 +465,7 @@ def register_routes(router, server):
         # this branch.
         #
         # Disk cache for watermarked images: stored as
-        # {stem}{WATERMARK_CACHE_SUFFIX}{ext}
+        # {stem}{watermark_cache_suffix(watermark)}{ext}
         # next to the original. Valid while the cached file is at least as new as
         # the source. Served directly via FileResponse so the browser can also
         # cache it by ETag.
@@ -539,7 +539,7 @@ def register_routes(router, server):
         wm_cache_path = ImageUtils.render_cache_path(
             server.vault.image_root,
             pic.file_path,
-            WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
+            watermark_cache_suffix(wm_bytes) if apply_wm else ORIENTED_CACHE_SUFFIX,
         )
         if not transcoded and wm_cache_path and (apply_wm or needs_transpose):
             if os.path.isfile(wm_cache_path):

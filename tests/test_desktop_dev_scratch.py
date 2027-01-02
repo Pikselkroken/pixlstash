@@ -81,6 +81,7 @@ def test_refresh_copies_the_data_and_never_points_at_the_real_library(tmp_path):
     (library_dir / "a_watermarked.png").write_bytes(b"twin")
     (library_dir / "a_watermarked-v2.png").write_bytes(b"twin")
     (library_dir / "a_watermarked-v3.png").write_bytes(b"twin")
+    (library_dir / "a_watermarked-v3-0123abcd.png").write_bytes(b"twin")
     (library_dir / "a_oriented-v2.png").write_bytes(b"twin")
     (library_dir / "holiday_oriented.png").write_bytes(b"the owner's own")
     (tmp_path / "elsewhere.png").write_bytes(b"outside")
@@ -106,6 +107,7 @@ def test_refresh_copies_the_data_and_never_points_at_the_real_library(tmp_path):
     assert not (copy / "a_watermarked.png").exists()
     assert not (copy / "a_watermarked-v2.png").exists()
     assert not (copy / "a_watermarked-v3.png").exists()
+    assert not (copy / "a_watermarked-v3-0123abcd.png").exists()
     assert not (copy / "a_oriented-v2.png").exists()
     assert os.path.samefile(
         copy / "holiday_oriented.png", library_dir / "holiday_oriented.png"

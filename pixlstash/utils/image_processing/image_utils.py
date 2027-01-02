@@ -10,6 +10,7 @@ import piexif.helper
 import re
 import shutil
 import tempfile
+import threading
 import uuid
 
 from collections.abc import Callable
@@ -125,7 +126,9 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # The picture route caches a watermarked or turned render of a picture in the
 # vault beside its original, as ``{stem}{suffix}{ext}``. A cached render is
 # valid by mtime alone, so a cache takes a new name whenever what its renders
-# hold changes, and none written by an earlier version is served.
+# hold changes, and none written by an earlier version is served. A watermarked
+# render's suffix ends in its watermark's digest (watermark_cache_suffix), so a
+# new watermark takes a new name too.
 # "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
 # "_oriented" ones could keep an orientation in their XMP or EXIF text, or
 # drop the EXIF (#3023, #3117). "_watermarked-v3" to "_watermarked-v5" ones
@@ -133,8 +136,13 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # names the 16-bit grey fix in #3924 and the CMYK fix in #4252 write).
 WATERMARK_CACHE_SUFFIX = "_watermarked-v6"
 ORIENTED_CACHE_SUFFIX = "_oriented-v2"
+#: The end of a watermarked render's stem: its suffix and watermark digest.
+WATERMARK_RENDER_STEM = re.compile(
+    rf"{re.escape(WATERMARK_CACHE_SUFFIX)}-([0-9a-f]{{8}})$"
+)
 #: Every suffix a cached render has been written under. Only the first two are
-#: served; renders under the others stay on disk from earlier versions.
+#: served, the first with a watermark digest after it; renders under the others
+#: stay on disk from earlier versions.
 RENDER_CACHE_SUFFIXES = (
     WATERMARK_CACHE_SUFFIX,
     ORIENTED_CACHE_SUFFIX,
@@ -145,6 +153,45 @@ RENDER_CACHE_SUFFIXES = (
     "_watermarked",
     "_oriented",
 )
+# The digests a watermarked render may carry: each the route has named one
+# with, and each found in a folder already searched. A folder is listed once
+# per process, not once per picture: new pictures all go in the library's
+# root, so a delete or move of many would list that whole folder for each.
+_watermark_digests: set[str] = set()
+_searched_folders: set[tuple[str, int, int]] = set()
+_watermark_digests_lock = threading.Lock()
+
+
+def watermark_cache_suffix(watermark: bytes) -> str:
+    """The suffix of a render marked with *watermark*: one per watermark."""
+    digest = hashlib.sha256(watermark).hexdigest()[:8]
+    with _watermark_digests_lock:
+        _watermark_digests.add(digest)
+    return f"{WATERMARK_CACHE_SUFFIX}-{digest}"
+
+
+def _watermark_digests_in(folder: str) -> list[str]:
+    """Every digest a watermarked render in *folder* may carry."""
+    with _watermark_digests_lock:
+        # A folder that is gone holds no renders.
+        if os.path.isdir(folder):
+            try:
+                # Known by its identity as well as its path, so a folder
+                # renamed into the place of one already listed is listed too.
+                info = os.stat(folder)
+                searched = (folder, info.st_dev, info.st_ino)
+                names = () if searched in _searched_folders else os.listdir(folder)
+            except OSError as exc:
+                logger.warning(
+                    "Could not look for cached renders in %s: %s", folder, exc
+                )
+            else:
+                for name in names:
+                    match = WATERMARK_RENDER_STEM.search(os.path.splitext(name)[0])
+                    if match:
+                        _watermark_digests.add(match.group(1))
+                _searched_folders.add(searched)
+        return sorted(_watermark_digests)
 
 
 class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):
@@ -780,8 +827,15 @@ class ImageUtils:
         if not file_path:
             return []
         stem, ext = os.path.splitext(file_path)
+        suffixes = [WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX]
+        picture = ImageUtils.render_cache_path(image_root, file_path, "")
+        if picture:
+            suffixes += [
+                f"{WATERMARK_CACHE_SUFFIX}-{digest}"
+                for digest in _watermark_digests_in(os.path.dirname(picture))
+            ]
         found = []
-        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
+        for suffix in suffixes:
             path = ImageUtils.render_cache_path(image_root, file_path, suffix)
             if path and may_be_file(path):
                 found.append((f"{stem}{suffix}{ext}", path))

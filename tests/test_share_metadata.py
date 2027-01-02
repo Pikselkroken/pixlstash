@@ -25,9 +25,10 @@ from pixlstash.db_models import Picture
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
-    WATERMARK_CACHE_SUFFIX,
     ImageUtils,
+    watermark_cache_suffix,
 )
+from pixlstash.utils.watermark import get_default_watermark_bytes
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -309,7 +310,9 @@ def turned_png_files(env):
     files = SimpleNamespace(
         source=env.server.vault.library_picture_path(stored),
         oriented=ImageUtils.render_cache_path(root, stored, ORIENTED_CACHE_SUFFIX),
-        watermarked=ImageUtils.render_cache_path(root, stored, WATERMARK_CACHE_SUFFIX),
+        watermarked=ImageUtils.render_cache_path(
+            root, stored, watermark_cache_suffix(get_default_watermark_bytes())
+        ),
     )
     renders = (files.oriented, files.watermarked)
     for path in renders:

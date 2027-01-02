@@ -16,6 +16,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.image_utils import (
     RENDER_CACHE_SUFFIXES,
     THUMBNAIL_EXTENSION,
+    WATERMARK_RENDER_STEM,
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 
@@ -126,6 +127,8 @@ def is_cached_render(path: str) -> bool:
     render only when the picture it renders is beside it.
     """
     stem, ext = os.path.splitext(path)
+    if WATERMARK_RENDER_STEM.search(stem):
+        return True
     for suffix in RENDER_CACHE_SUFFIXES:
         if stem.endswith(suffix):
             if suffix in _UNVERSIONED_RENDER_SUFFIXES:

@@ -825,7 +825,8 @@ def test_the_root_scan_skips_the_picture_routes_cached_renders(server):
     root = server.vault.image_root
     _make_image(os.path.join(root, "renders", "a.png"), (90, 10, 10))
     # Distinct pixels, so no render can be taken for a copy of another file.
-    for shade, suffix in enumerate(RENDER_CACHE_SUFFIXES):
+    marked = f"{WATERMARK_CACHE_SUFFIX}-0123abcd"
+    for shade, suffix in enumerate((*RENDER_CACHE_SUFFIXES, marked)):
         _make_image(os.path.join(root, "renders", f"a{suffix}.png"), (90, 20, shade))
 
     _run_root_scan(server)
