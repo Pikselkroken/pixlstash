@@ -1389,7 +1389,8 @@ const dropTip = ref(null);
 
 function onDragStart(from, tag, event) {
   if (readOnly.value) return;
-  // A selected applied chip carries the whole selection to a group.
+  // A selected applied chip carries the whole selection, to a group or onto
+  // Rejected, as its × removes the whole selection.
   const names =
     from === "applied" && isSelected(tag) && selectedApplied().length > 1
       ? selectedApplied().map((t) => t.name)
@@ -1428,8 +1429,8 @@ async function onDrop(to) {
     const p = rejected.value.find((r) => r.tag === dragged.tag);
     if (p) await confirmPredictionOnAll(p);
   } else {
-    const t = applied.value.find((a) => a.name === dragged.tag);
-    if (t) await removeAndReject(t);
+    const tags = applied.value.filter((t) => dragged.names.includes(t.name));
+    if (tags.length) await removeAndReject(...tags);
   }
 }
 
