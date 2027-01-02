@@ -58,6 +58,9 @@ export function useGridKeyboardNav(
     isSetOverlapView,
     hoveredImageIdx,
     toolbarSelectionMenuOpen,
+    // The grid's own right-click menu: it keeps focus off itself and has no
+    // scrim, so neither the focus nor the dialog check sees it.
+    contextMenuOpen,
     isJustifiedMode,
     justifiedLayout,
     isGhosted = () => false,
@@ -167,14 +170,19 @@ export function useGridKeyboardNav(
   // index predicate over `allGridImages` and touches no geometry.
 
   /**
-   * First non-ghosted index at or after `index`, travelling in `step`.
+   * First non-ghosted index at or after `index`, travelling in `step`, within
+   * `first`..`last` (the whole grid by default).
    * @returns {number|null} null when there is none (leave the cursor put).
    */
-  function skipGhosts(index, step) {
-    const total = allGridImages.value.length;
-    if (index == null || index < 0 || index >= total) return null;
+  function skipGhosts(
+    index,
+    step,
+    first = 0,
+    last = allGridImages.value.length - 1,
+  ) {
+    if (index == null || index < first || index > last) return null;
     const direction = step < 0 ? -1 : 1;
-    for (let i = index; i >= 0 && i < total; i += direction) {
+    for (let i = index; i >= first && i <= last; i += direction) {
       if (!isGhosted(i)) return i;
     }
     return null;
@@ -231,6 +239,181 @@ export function useGridKeyboardNav(
   }
 
   /**
+   * Where Page Up or Page Down takes the cursor: one viewport of rows from it,
+   * on the nearest picture that is not a ghost. Plain and Shift paging share
+   * it, so a page is the same distance with or without a selection.
+   *
+   * @param {number} direction - 1 for Page Down, -1 for Page Up.
+   * @returns {number|null} null with no cursor, or when every picture that
+   *   way is a ghost (leave the cursor put).
+   */
+  function pageTargetIndex(direction) {
+    const total = allGridImages.value.length;
+    if (total === 0 || cursorIdx.value === null) return null;
+    const cols = Math.max(1, gridStore.columns || 1);
+    const packedLayout = activeJustifiedLayout();
+    let newIdx;
+    if (packedLayout) {
+      // Page by VISUAL rows: find the packed row one viewport height away
+      // from the cursor's row via the exact row offsets, then land on the
+      // nearest-center item of that row (rowsPerPage × cols is meaningless
+      // when items-per-row varies).
+      const viewportHeight = scrollWrapper.value?.clientHeight || 0;
+      const currentRow = rowOfIndex(packedLayout.rowStarts, cursorIdx.value);
+      let rowDelta;
+      if (viewportHeight > 0) {
+        const targetY =
+          packedLayout.rowOffsets[currentRow] + direction * viewportHeight;
+        const targetRow = rowAtOffset(
+          packedLayout.rowOffsets,
+          Math.max(0, targetY),
+        );
+        rowDelta = targetRow - currentRow;
+        // A viewport shorter than one row must still move.
+        if (rowDelta === 0) rowDelta = direction;
+      } else {
+        // No measurable viewport: same 5-row fallback as the square path.
+        rowDelta = direction * 5;
+      }
+      newIdx = verticalNeighborIndex(
+        packedLayout,
+        JUSTIFIED_ROW_GAP,
+        cursorIdx.value,
+        rowDelta,
+      );
+    } else {
+      const rowsPerPage = scrollWrapper.value
+        ? Math.max(
+            1,
+            Math.floor(scrollWrapper.value.clientHeight / rowHeight.value),
+          )
+        : 5;
+      const delta = rowsPerPage * cols;
+      newIdx =
+        direction > 0
+          ? Math.min(total - 1, cursorIdx.value + delta)
+          : Math.max(0, cursorIdx.value - delta);
+    }
+    return skipGhosts(newIdx, direction);
+  }
+
+  /**
+   * Whether any of the cursor's row is in the viewport. True with no cursor or
+   * no measurable viewport, so paging then counts from the cursor as before.
+   */
+  function cursorRowInView() {
+    const wrapper = scrollWrapper.value;
+    if (!wrapper?.clientHeight || cursorIdx.value === null) return true;
+    const packedLayout = activeJustifiedLayout();
+    let top;
+    let bottom;
+    if (packedLayout) {
+      const row = rowOfIndex(packedLayout.rowStarts, cursorIdx.value);
+      top = packedLayout.rowOffsets[row];
+      bottom = top + packedLayout.rowHeights[row];
+    } else {
+      const cols = Math.max(1, gridStore.columns || 1);
+      top = Math.floor(cursorIdx.value / cols) * rowHeight.value;
+      bottom = top + rowHeight.value;
+    }
+    return (
+      bottom > wrapper.scrollTop &&
+      top < wrapper.scrollTop + wrapper.clientHeight
+    );
+  }
+
+  /**
+   * Where Page Up or Page Down takes a cursor that was off screen, as after
+   * a mouse-wheel scroll: the top row of the page the scroll shows, in
+   * the cursor's column (nearest center when justified). Paging from the old
+   * cursor would scroll the view straight back to it.
+   *
+   * Ghosts are skipped inside the page shown: the way the page moved first,
+   * then back. Leaving the page would scroll the view away from it again.
+   * Only a page of ghosts sends the scan outside it, the way the page moved
+   * and then back.
+   *
+   * @param {number} direction - 1 for Page Down, -1 for Page Up.
+   * @returns {number|null} null with no cursor or no viewport.
+   */
+  function viewTargetIndex(direction) {
+    const wrapper = scrollWrapper.value;
+    const total = allGridImages.value.length;
+    if (!wrapper || total === 0 || cursorIdx.value === null) return null;
+    const viewTop = wrapper.scrollTop;
+    const viewBottom = viewTop + wrapper.clientHeight;
+    const packedLayout = activeJustifiedLayout();
+    let newIdx;
+    // The indexes on the rows shown, from the chosen top row down.
+    let first;
+    let last;
+    if (packedLayout) {
+      const offsets = packedLayout.rowOffsets;
+      const lastRow = packedLayout.rowHeights.length - 1;
+      let row = rowAtOffset(offsets, Math.max(0, viewTop));
+      // A row cut off at the top gives way to the next, if that one is shown.
+      if (
+        offsets[row] < viewTop &&
+        row < lastRow &&
+        offsets[row + 1] < viewBottom
+      ) {
+        row += 1;
+      }
+      newIdx = verticalNeighborIndex(
+        packedLayout,
+        JUSTIFIED_ROW_GAP,
+        cursorIdx.value,
+        row - rowOfIndex(packedLayout.rowStarts, cursorIdx.value),
+      );
+      const lastShown = Math.max(row, rowAtOffset(offsets, viewBottom - 1));
+      first = packedLayout.rowStarts[row];
+      last = packedLayout.rowStarts[lastShown + 1] - 1;
+    } else {
+      const cols = Math.max(1, gridStore.columns || 1);
+      const height = rowHeight.value;
+      const lastRow = Math.ceil(total / cols) - 1;
+      let row = height > 0 ? Math.floor(viewTop / height) : 0;
+      if (
+        row * height < viewTop &&
+        row < lastRow &&
+        (row + 1) * height < viewBottom
+      ) {
+        row += 1;
+      }
+      newIdx = Math.min(total - 1, row * cols + (cursorIdx.value % cols));
+      const lastShown =
+        height > 0
+          ? Math.max(row, Math.min(lastRow, Math.ceil(viewBottom / height) - 1))
+          : row;
+      first = row * cols;
+      last = Math.min(total - 1, (lastShown + 1) * cols - 1);
+    }
+    return (
+      skipGhosts(newIdx, direction, first, last) ??
+      skipGhosts(newIdx, -direction, first, last) ??
+      skipGhosts(newIdx, direction) ??
+      skipGhosts(newIdx, -direction)
+    );
+  }
+
+  /**
+   * Whether a jump key is the grid's to move the cursor with: nothing is
+   * open over the grid, and focus is on a tile or on no control at all. With
+   * focus on a control elsewhere the grid only scrolls, and focus stays put.
+   */
+  function gridOwnsJumpKey(event) {
+    if (lightboxOpen.value || reviewOverlayOpen?.value) return false;
+    if (toolbarSelectionMenuOpen?.value || modalDialogOpen()) return false;
+    if (contextMenuOpen?.value) return false;
+    const target = event?.target;
+    if (!(target instanceof Node)) return false;
+    if (target === document.body || target === document.documentElement) {
+      return true;
+    }
+    return scrollWrapper.value?.contains(target) === true;
+  }
+
+  /**
    * Make cover / Move earlier / Move later on the cursor's picture, when it is
    * in an open stack. The cursor follows the picture to its new place.
    *
@@ -267,6 +450,9 @@ export function useGridKeyboardNav(
     ) {
       return;
     }
+    // Read before the scroll: a cursor already off screen pages from the view.
+    const paging = key === "PageUp" || key === "PageDown";
+    const cursorWasInView = paging && cursorRowInView();
     if (scrollWrapper.value) {
       let newScrollTop = scrollWrapper.value.scrollTop;
       const total = allGridImages.value.length;
@@ -303,6 +489,35 @@ export function useGridKeyboardNav(
       // Only update if changed
       if (scrollWrapper.value.scrollTop !== newScrollTop) {
         scrollWrapper.value.scrollTop = newScrollTop;
+      }
+    }
+    // PageUp/PageDown take the cursor along by the same page, so it stays on
+    // screen. A cursor that was off screen lands on the page now shown
+    // instead. The plain keys leave the selection as it is; with Shift they
+    // extend it from the anchor to the cursor. This runs after the scroll,
+    // so it does not matter which window listener gets the key first.
+    // Home/End take it to the first or last picture; with Shift they only
+    // scroll.
+    if (
+      (paging || !event?.shiftKey) &&
+      cursorIdx.value !== null &&
+      !event?.ctrlKey &&
+      !event?.metaKey &&
+      !event?.altKey &&
+      gridOwnsJumpKey(event)
+    ) {
+      const direction = key === "PageDown" ? 1 : -1;
+      const last = allGridImages.value.length - 1;
+      let landed;
+      if (key === "Home") landed = skipGhosts(0, 1);
+      else if (key === "End") landed = skipGhosts(last, -1);
+      else if (cursorWasInView) landed = pageTargetIndex(direction);
+      else landed = viewTargetIndex(direction);
+      if (landed !== null) {
+        cursorIdx.value = landed;
+        if (event?.shiftKey) selectRangeTo(landed);
+        scrollCursorIntoView(landed);
+        focusCursor(landed);
       }
     }
   }
@@ -478,67 +693,6 @@ export function useGridKeyboardNav(
         }
         // Ctrl+Arrow: move cursor without changing selection
       }
-      scrollCursorIntoView(newIdx);
-      focusCursor(newIdx);
-    } else if (
-      (event.key === "PageDown" || event.key === "PageUp") &&
-      event.shiftKey &&
-      cursorIdx.value !== null
-    ) {
-      // Shift+PageDown/Up: extend selection by a viewport's worth of rows
-      event.preventDefault();
-      const total = allGridImages.value.length;
-      if (total === 0) return;
-      const cols = Math.max(1, gridStore.columns || 1);
-      const packedLayout = activeJustifiedLayout();
-      let newIdx;
-      if (packedLayout) {
-        // Page by VISUAL rows: find the packed row one viewport height away
-        // from the cursor's row via the exact row offsets, then land on the
-        // nearest-center item of that row (rowsPerPage × cols is meaningless
-        // when items-per-row varies).
-        const direction = event.key === "PageDown" ? 1 : -1;
-        const viewportHeight = scrollWrapper.value?.clientHeight || 0;
-        const currentRow = rowOfIndex(packedLayout.rowStarts, cursorIdx.value);
-        let rowDelta;
-        if (viewportHeight > 0) {
-          const targetY =
-            packedLayout.rowOffsets[currentRow] + direction * viewportHeight;
-          const targetRow = rowAtOffset(
-            packedLayout.rowOffsets,
-            Math.max(0, targetY),
-          );
-          rowDelta = targetRow - currentRow;
-          // A viewport shorter than one row must still move.
-          if (rowDelta === 0) rowDelta = direction;
-        } else {
-          // No measurable viewport: same 5-row fallback as the square path.
-          rowDelta = direction * 5;
-        }
-        newIdx = verticalNeighborIndex(
-          packedLayout,
-          JUSTIFIED_ROW_GAP,
-          cursorIdx.value,
-          rowDelta,
-        );
-      } else {
-        const rowsPerPage = scrollWrapper.value
-          ? Math.max(
-              1,
-              Math.floor(scrollWrapper.value.clientHeight / rowHeight.value),
-            )
-          : 5;
-        const delta = rowsPerPage * cols;
-        newIdx =
-          event.key === "PageDown"
-            ? Math.min(total - 1, cursorIdx.value + delta)
-            : Math.max(0, cursorIdx.value - delta);
-      }
-      const landed = skipGhosts(newIdx, event.key === "PageDown" ? 1 : -1);
-      if (landed === null) return;
-      newIdx = landed;
-      cursorIdx.value = newIdx;
-      selectRangeTo(newIdx);
       scrollCursorIntoView(newIdx);
       focusCursor(newIdx);
     } else if (event.key === " ") {

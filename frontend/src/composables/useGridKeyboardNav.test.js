@@ -44,6 +44,7 @@ function makeNav({
   moveStackMember = undefined,
   getOpenStackPlace = () => ({ position: 1, count: 3 }),
   scrapheap = false,
+  contextMenuOpen = false,
 } = {}) {
   const selectedImageIds = ref(["a", "b"]);
   const deleteSelected = vi.fn();
@@ -68,6 +69,7 @@ function makeNav({
     isSetOverlapView: ref(false),
     hoveredImageIdx: ref(null),
     toolbarSelectionMenuOpen: ref(false),
+    contextMenuOpen: ref(contextMenuOpen),
     isJustifiedMode: ref(justified !== null),
     justifiedLayout: ref(justified),
     isGhosted: (index) => ghostedIndexes.includes(index),
@@ -430,7 +432,7 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
   });
 
   it("Shift+PageDown pages by VISUAL rows and extends the selection", () => {
-    const { handleKeyDown, deps } = makeNav({
+    const { onGlobalKeyPress, deps } = makeNav({
       images: NINE_IMAGES,
       cursorIdx: 0,
       justified: JUSTIFIED_FIXTURE,
@@ -438,10 +440,276 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
       scrollWrapper: { clientHeight: 490, scrollTop: 0 },
       lastSelectedImageId: "a",
     });
-    handleKeyDown(keyEvent({ key: "PageDown", shiftKey: true }));
+    onGlobalKeyPress(
+      "PageDown",
+      keyEvent({ key: "PageDown", shiftKey: true, target: document.body }),
+    );
     // Row 2's nearest-center item from center 50 is idx 5 (center 50).
     expect(deps.cursorIdx.value).toBe(5);
     expect(deps.selectedImageIds.value).toEqual(["a", "b", "c", "d", "e", "f"]);
+  });
+
+  // The window hands a Page key to the grid's own listener and to the app's,
+  // which scrolls a page. Their order is not fixed, so both are tried.
+  it.each([
+    ["first", true],
+    ["second", false],
+  ])(
+    "Shift+PageDown after a wheel scroll extends the selection to the page shown (grid listener %s)",
+    (_order, gridFirst) => {
+      const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+      const wrapper = { clientHeight: 256, scrollTop: 640, scrollHeight: 1280 };
+      const { handleKeyDown, onGlobalKeyPress, deps } = makeNav({
+        images: forty,
+        cursorIdx: 1,
+        scrollWrapper: wrapper,
+        lastSelectedImageId: "p1",
+      });
+      const event = keyEvent({
+        key: "PageDown",
+        shiftKey: true,
+        target: document.body,
+      });
+      if (gridFirst) handleKeyDown(event);
+      onGlobalKeyPress(event.key, event);
+      if (!gridFirst) handleKeyDown(event);
+      expect(wrapper.scrollTop).toBe(896);
+      // Row 7 is the top of the page shown; column 1 is the cursor's.
+      expect(deps.cursorIdx.value).toBe(29);
+      expect(deps.selectedImageIds.value).toEqual(
+        forty.slice(1, 30).map((item) => item.id),
+      );
+    },
+  );
+
+  // Ghosts are skipped in the direction of travel: forward from the top row
+  // of the page would land below it and scroll the view back down.
+  it("Shift+PageUp from an off-screen cursor skips ghosts upward, onto the page shown", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 1024, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 1,
+      scrollWrapper: wrapper,
+      lastSelectedImageId: "p1",
+      // Everything on rows 6 and 7 after p24 is a ghost.
+      ghostedIndexes: [25, 26, 27, 28, 29, 30, 31],
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", shiftKey: true, target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(768);
+    expect(deps.cursorIdx.value).toBe(24);
+    expect(deps.selectedImageIds.value).toEqual(
+      forty.slice(1, 25).map((item) => item.id),
+    );
+  });
+
+  // Codex's case: the page shown starts with a ghosted row, but the row under
+  // it is live. Scanning above the page would scroll the view up past it.
+  it("PageUp from an off-screen cursor stays on the page shown when its top row is ghosted", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 1024, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 1,
+      scrollWrapper: wrapper,
+      ghostedIndexes: [24, 25, 26, 27],
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(768);
+    // Rows 6 and 7 are shown; row 6 is all ghosts, so the first live picture
+    // of row 7, not p23 above the page.
+    expect(deps.cursorIdx.value).toBe(28);
+  });
+
+  it("PageUp from an off-screen cursor leaves a page of ghosts the way it moved", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 768, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 39,
+      scrollWrapper: wrapper,
+      // Rows 4 and 5, the page PageUp shows, are all ghosts.
+      ghostedIndexes: [16, 17, 18, 19, 20, 21, 22, 23],
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(512);
+    expect(deps.cursorIdx.value).toBe(15);
+  });
+
+  it("PageUp from an off-screen cursor skips ghosts forward when none lie above", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 768, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 39,
+      scrollWrapper: wrapper,
+      ghostedIndexes: Array.from({ length: 20 }, (_, i) => i),
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(512);
+    // Row 4, column 3 is p19, a ghost like everything above it: take p20.
+    expect(deps.cursorIdx.value).toBe(20);
+  });
+
+  // Plain paging used to scroll the grid and leave the cursor off screen, so
+  // the next arrow key jumped the view back to it.
+  it("plain PageDown/PageUp take the cursor a page along, selection untouched", () => {
+    const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      // Two 128px rows of four columns fit the 256px viewport.
+      scrollWrapper: { clientHeight: 256, scrollTop: 0, scrollHeight: 384 },
+    });
+    onGlobalKeyPress("PageDown", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(8);
+    expect(focusCursor).toHaveBeenLastCalledWith(8);
+    onGlobalKeyPress("PageUp", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(0);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+  });
+
+  it("plain PageDown pages the cursor by VISUAL rows when justified", () => {
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      justified: JUSTIFIED_FIXTURE,
+      scrollWrapper: { clientHeight: 490, scrollTop: 0 },
+    });
+    onGlobalKeyPress("PageDown", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(5);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+  });
+
+  // Home and End left the cursor behind as well, and the next arrow key took
+  // the view back to it.
+  it("Home and End take the cursor to the first and last picture, selection untouched", () => {
+    const wrapper = { clientHeight: 128, scrollTop: 0, scrollHeight: 384 };
+    const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 4,
+      scrollWrapper: wrapper,
+      ghostedIndexes: [0, 8],
+    });
+    onGlobalKeyPress("End", { target: document.body });
+    expect(wrapper.scrollTop).toBe(256);
+    expect(deps.cursorIdx.value).toBe(7);
+    expect(focusCursor).toHaveBeenLastCalledWith(7);
+    onGlobalKeyPress("Home", { target: document.body });
+    expect(wrapper.scrollTop).toBe(0);
+    expect(deps.cursorIdx.value).toBe(1);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+
+    // With Shift they only scroll, and with no cursor there is none to move.
+    onGlobalKeyPress("End", { target: document.body, shiftKey: true });
+    expect(wrapper.scrollTop).toBe(256);
+    expect(deps.cursorIdx.value).toBe(1);
+    deps.cursorIdx.value = null;
+    onGlobalKeyPress("End", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(null);
+  });
+
+  // A cursor left behind by the mouse wheel is off screen: paging from it
+  // would scroll the view straight back to it. The cursor lands on the page
+  // the scroll shows instead, in its own column.
+  it("plain PageUp after a wheel scroll to the bottom lands the cursor on the page shown, not back at the top", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    // Ten 128px rows of four columns; two rows fit the 256px viewport.
+    const wrapper = { clientHeight: 256, scrollTop: 1024, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 1,
+      scrollWrapper: wrapper,
+    });
+    onGlobalKeyPress("PageUp", { target: document.body });
+    expect(wrapper.scrollTop).toBe(768);
+    // Row 6 is the top of the page shown; column 1 is the cursor's.
+    expect(deps.cursorIdx.value).toBe(25);
+  });
+
+  it("plain PageDown after a wheel scroll lands the cursor on the page shown", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 640, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 0,
+      scrollWrapper: wrapper,
+    });
+    onGlobalKeyPress("PageDown", { target: document.body });
+    expect(wrapper.scrollTop).toBe(896);
+    expect(deps.cursorIdx.value).toBe(28);
+  });
+
+  it("plain PageUp lands an off-screen cursor on the justified row shown", () => {
+    // Viewport on row 2 only; PageUp scrolls to 248, which shows row 1
+    // (244-484) bar its top 4px, and row 2 not at all.
+    const wrapper = { clientHeight: 240, scrollTop: 488, scrollHeight: 728 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      justified: JUSTIFIED_FIXTURE,
+      scrollWrapper: wrapper,
+    });
+    onGlobalKeyPress("PageUp", { target: document.body });
+    expect(wrapper.scrollTop).toBe(248);
+    // Row 1's nearest-center item from center 50 is idx 3 (center 200).
+    expect(deps.cursorIdx.value).toBe(3);
+  });
+
+  // The grid's context menu leaves focus on the page or the tile and has no
+  // scrim, so the dialog check does not see it.
+  it("Shift+PageDown only scrolls while the grid's context menu is open", () => {
+    const wrapper = { clientHeight: 256, scrollTop: 0, scrollHeight: 384 };
+    const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      scrollWrapper: wrapper,
+      lastSelectedImageId: "a",
+      contextMenuOpen: true,
+    });
+    onGlobalKeyPress(
+      "PageDown",
+      keyEvent({ key: "PageDown", shiftKey: true, target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(128);
+    expect(deps.cursorIdx.value).toBe(0);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+    expect(focusCursor).not.toHaveBeenCalled();
+  });
+
+  it("plain PageDown only scrolls with focus on a control outside the grid", () => {
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    const wrapper = {
+      clientHeight: 256,
+      scrollTop: 0,
+      scrollHeight: 384,
+      contains: () => false,
+    };
+    try {
+      const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+        images: NINE_IMAGES,
+        cursorIdx: 0,
+        scrollWrapper: wrapper,
+      });
+      onGlobalKeyPress("PageDown", { target: button });
+      expect(wrapper.scrollTop).toBe(128);
+      expect(deps.cursorIdx.value).toBe(0);
+      expect(focusCursor).not.toHaveBeenCalled();
+    } finally {
+      button.remove();
+    }
   });
 
   it("square mode keeps the uniform index ± columns arithmetic", () => {

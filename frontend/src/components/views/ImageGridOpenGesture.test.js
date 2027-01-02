@@ -230,7 +230,10 @@ describe("grid selection anchor, mouse and keyboard together", () => {
     const wrapper = gridWithPictures();
     const pictures = wrapper.vm.allGridImages;
     wrapper.vm.handleImageCardClick(pictures[1], 1, click());
-    wrapper.vm.handleKeyDown(key({ key: "PageDown", shiftKey: true }));
+    wrapper.vm.onGlobalKeyPress(
+      "PageDown",
+      key({ key: "PageDown", shiftKey: true, target: document.body }),
+    );
     const landed = wrapper.vm.cursorIdx;
     expect(landed).toBeGreaterThan(1);
     expect(wrapper.vm.selectedImageIds).toEqual(
