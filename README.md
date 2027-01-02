@@ -256,9 +256,10 @@ Full breakdown, including a capability-by-capability comparison table:
   </a>
 </p>
 
-PixlStash is available as a **native desktop app for Windows, macOS (Apple
-Silicon), and Linux** (no Python or browser tab required), as a Docker image, or
-as a pip package that runs anywhere Python does (including Intel Macs). The
+PixlStash is available as a **native desktop app for Windows, macOS 14 or later
+(Apple Silicon), and Linux** (no Python or browser tab required), as a Docker
+image, or as a pip package. On an Intel Mac, use the Docker image: the pip
+package needs ONNX Runtime, which no longer has releases for Intel Macs. The
 desktop app ships a ready-to-run CPU runtime,
 so it works offline out of the box, and auto-detects your hardware to offer
 optional GPU acceleration (NVIDIA CUDA, or experimental AMD ROCm), which it

@@ -9,7 +9,7 @@ platform:
 | `PixlStash-desktop-*-win-x64.exe` | Windows | ~400 MB | Installer. Digitally signed — Windows shows **Open Source Developer Gaute Lindkvist** as the publisher |
 | `PixlStash-desktop-*-linux-x86_64.AppImage` | Linux | ~690 MB | Portable — `chmod +x` and run, nothing to install |
 | `PixlStash-desktop-*-linux-amd64.deb` | Debian / Ubuntu | ~500 MB | `sudo apt install ./PixlStash-desktop-*.deb` |
-| `PixlStash-desktop-*-mac-arm64.dmg` | macOS (Apple Silicon) | ~430 MB | Signed and notarised |
+| `PixlStash-desktop-*-mac-arm64.dmg` | macOS 14 or later (Apple Silicon) | ~430 MB | Signed and notarised |
 
 They are large because each one bundles its own Python runtime and the AI
 stack — that is the whole point: download, install, done.

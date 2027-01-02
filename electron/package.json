@@ -85,6 +85,7 @@
       ],
       "category": "public.app-category.photography",
       "icon": "assets/icon.png",
+      "minimumSystemVersion": "14.0",
       "hardenedRuntime": true,
       "gatekeeperAssess": false
     },
