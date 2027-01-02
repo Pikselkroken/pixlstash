@@ -4619,7 +4619,19 @@ function leftDropRow(event) {
 }
 
 
-async function onCharacterDrop(characterId, event) {
+/**
+ * Import or assign what was dropped on a person row.
+ *
+ * @param {number} characterId
+ * @param {DragEvent} event
+ * @param {?number} projectId - the project the row stands in, which dropped
+ *   files join: a Folders row can stand in another than the one on screen.
+ */
+async function onCharacterDrop(
+  characterId,
+  event,
+  projectId = selectedProjectId.value,
+) {
   dragOverCharacter.value = null;
   // An internal grid drag skips the file-import path: browsers also populate
   // dataTransfer.files for <img> drags, and a desktop drag-out IS a file drag.
@@ -4633,10 +4645,10 @@ async function onCharacterDrop(characterId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     // Thread the drop target into the staging session so the backend associates
     // every imported picture with this character on commit (no client results[]).
-    // Read before the walk, which another project can be opened during.
+    // projectId is read before the walk, which another project can be opened
+    // during.
     const options = { characterId };
-    if (selectedProjectId.value != null)
-      options.projectId = selectedProjectId.value;
+    if (projectId != null) options.projectId = projectId;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
       {
@@ -4751,7 +4763,7 @@ async function onCharacterDrop(characterId, event) {
 function handleDropOnCharacter(payload) {
   dragOverCharacter.value = null;
   if (!payload || !payload.characterId) return;
-  onCharacterDrop(payload.characterId, payload.event);
+  onCharacterDrop(payload.characterId, payload.event, payload.projectId);
 }
 
 // --- Character Management ---
@@ -6782,7 +6794,11 @@ defineExpose({
               "
               @drop.prevent="
                 row.kind === 'character'
-                  ? handleDropOnCharacter({ characterId: row.entity.id, event: $event })
+                  ? handleDropOnCharacter({
+                      characterId: row.entity.id,
+                      projectId: row.projectId,
+                      event: $event,
+                    })
                   : row.kind === 'set'
                     ? handleDropOnSet(row.entity.id, $event)
                     : undefined

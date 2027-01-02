@@ -72,6 +72,7 @@ import {
 } from "../../utils/shareDrag.js";
 import { useWindowFileImport } from "../../composables/useWindowFileImport";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useProjectStore } from "../../stores/useProjectStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import SideBar from "./SideBar.vue";
 
@@ -676,6 +677,38 @@ describe("a picture file dropped on a set or person row", () => {
       projectId: PROJECT.id,
     });
   });
+
+  it.each([
+    ["a project", PROJECT.id, { characterId: ADA.id, projectId: PROJECT.id }],
+    ["Global", null, { characterId: ADA.id }],
+  ])(
+    "on a person under %s in the Folders tree does not join the project on screen",
+    async (_, projectId, options) => {
+      const folders = FOLDERS.map((f) => ({ ...f, project_id: projectId }));
+      apiGet.mockImplementation((url) =>
+        Promise.resolve(
+          String(url).includes("/library/folders")
+            ? { data: { folders } }
+            : respond(url),
+        ),
+      );
+      const wrapper = await mountSidebar({
+        stubs: { ImageImporter: ImporterStub },
+      });
+      mounted.push(wrapper);
+      const projectStore = useProjectStore();
+      projectStore.projectViewMode = "project";
+      projectStore.selectedProjectId = PROJECT.id + 1;
+      await flushPromises();
+      const row = await folderRow(wrapper);
+
+      await fire(row, "drop", fileDrop().dataTransfer);
+      await flushPromises();
+      wrapper.vm.setTreeMode("library");
+
+      expect(startImport.mock.calls.map(([, sent]) => sent)).toEqual([options]);
+    },
+  );
 
   it.each([
     ["a set row", `${SET.name} (`],
