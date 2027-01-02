@@ -14092,13 +14092,13 @@ for 30 s (`_COMMIT_TTL_S`), so the dialog does not start `git` on every change.
 
 A run lands in the shelf's `source` folder. The plugin's `run_folders`
 (through `TrainingService.ensure_source_folder`) takes the first `model_folder`
-row of kind `source`. When there is none, it registers `<repo>/output`
-(creating it first) through `register_model_folder`,
-the same function the folder routes call. `Server.build_vault` binds that
-registrar with `set_source_folder_registrar`, so a vault opened by a library
-switch has it too. Linking a checkout (`PUT /training/ai-toolkit/config` with
-a new `repo_path`) also registers `<repo>/output` when the shelf has no `source`
-folder, outside Docker; a failure there is logged and the save stands.
+row of kind `source`. When there is none, it registers PixlStash's own folder
+(creating it first) through `take_as_training_folder`; see "Where trained LoRAs
+go". `Server.build_vault` binds that registrar with
+`set_source_folder_registrar`, so a vault opened by a library switch has it too.
+Linking a checkout does not touch the setting, and the checkout's own `output`
+folder is not used. `/training/ai-toolkit/status` and `/check` report the same
+folder as `GET /training/output-folder`.
 The run's `save_root` is `<source>/<stem>_<job id[:8]>`. The suffix is there because the folder is shared, so two runs with one
 name must not share a directory. The dataset goes to
 `<repo>/datasets/pixlstash-<uuid>`. The per-job work dir (`job.db`, the rendered
@@ -15925,7 +15925,11 @@ nothing, and with no folder chosen the first run registers PixlStash's own,
 `trained-loras` beside the hub (`TrainingService.default_output_folder`, set
 by the server). Choosing a folder makes it the `source` row and every other
 `source` row an ordinary `user` folder, scanned at once, so their LoRAs stay
-on the shelf; nothing is moved or deleted. A folder the path rules refuse on
+on the shelf; nothing is moved or deleted. PixlStash's own folder takes runs
+again when it is chosen back, or when the chosen one is forgotten in Model
+folders. Once the shelf lists LoRAs in it, `trained-loras-2` beside it does
+(`training_output.own_folder`): a `source` folder is never catalogued in
+place, so those LoRAs would leave the shelf. A folder the path rules refuse on
 this computer (one from another machine's library) is answered with a
 `problem`, and a run that meets it fails pointing at Settings › Training.
 

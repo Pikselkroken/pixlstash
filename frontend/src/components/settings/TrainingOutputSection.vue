@@ -66,11 +66,13 @@
 <script setup>
 import { onMounted, ref } from "vue";
 import { getTrainingOutputFolder, setTrainingOutputFolder } from "../../api/training";
+import { useTrainingStore } from "../../stores/useTrainingStore";
 import { errorMessage } from "../../utils/apiError";
 import FolderBrowser from "../editors/FolderBrowser.vue";
 import AppButton from "../widgets/AppButton.vue";
 import SettingsSection from "./SettingsSection.vue";
 
+const training = useTrainingStore();
 const folder = ref(null);
 const busy = ref(false);
 const error = ref("");
@@ -90,10 +92,21 @@ async function save(path) {
   error.value = "";
   try {
     folder.value = await setTrainingOutputFolder(path);
+    refreshToolkitCard();
   } catch (err) {
     error.value = errorMessage(err, "That folder could not be used.");
   } finally {
     busy.value = false;
+  }
+}
+
+/** The AI-toolkit card below names this folder and counts its runs too. */
+async function refreshToolkitCard() {
+  if (!training.aiToolkitConfigured) return;
+  try {
+    await training.fetchInstallStatus();
+  } catch (err) {
+    console.warn("[settings] could not read the AI-toolkit folders", err);
   }
 }
 

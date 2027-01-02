@@ -178,8 +178,7 @@ from pixlstash.routes.model_downloads import (
 )
 from pixlstash.routes.model_files import create_router as create_model_files_router
 from pixlstash.routes.model_folders import create_router as create_model_folders_router
-from pixlstash.routes.model_folders import register_model_folder
-from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
+from pixlstash.routes.model_folders import take_as_training_folder
 from pixlstash.services import training_output
 from pixlstash.routes.model_imports import create_router as create_model_imports_router
 from pixlstash.routes.model_moves import create_router as create_model_moves_router
@@ -1479,15 +1478,17 @@ class Server(
             ),
         )
         # A training job writes its run into the shelf's ai-toolkit (source)
-        # folder, registered through the same function the folder routes call.
+        # folder, registered through the same function the settings route calls.
         # Bound here, not once at start-up, so a vault opened by a library
         # switch can register it too: one without it fails its first job with
         # "No model shelf folder is set up".
         vault.training_service.set_source_folder_registrar(
-            lambda path: register_model_folder(self, path, SOURCE_FOLDER_KIND)
+            lambda path: take_as_training_folder(self, path)
         )
-        vault.training_service.default_output_folder = training_output.default_folder(
-            os.path.dirname(self.server_config_path)
+        vault.training_service.default_output_folder = lambda: (
+            training_output.own_folder(
+                self.hub, os.path.dirname(self.server_config_path)
+            )
         )
         return vault
 

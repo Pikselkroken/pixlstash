@@ -304,9 +304,9 @@ class TrainingService:
         self._disable_background_workers = disable_background_workers
         self._register_source_folder = register_source_folder
         # Where trained LoRAs go when the shelf has no training folder yet:
-        # PixlStash's own (services/training_output), named by the server.
-        # None leaves the trainer's suggestion.
-        self.default_output_folder: str | None = None
+        # PixlStash's own (services/training_output), named by the server when
+        # a run asks. None leaves the trainer's suggestion.
+        self.default_output_folder: Callable[[], str] | None = None
         self._adopt_gpu = adopt_gpu
         self._tenant = tenant
         # Leases granted at start-up to runs that outlived the restart, by job
@@ -2619,7 +2619,9 @@ class TrainingService:
             # Every trainer's runs land in one folder, not one its checkout
             # names (#4581).
             lambda suggested: self.ensure_source_folder(
-                self.default_output_folder or suggested
+                self.default_output_folder()
+                if self.default_output_folder
+                else suggested
             ),
         )
 

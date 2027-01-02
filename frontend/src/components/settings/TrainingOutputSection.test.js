@@ -4,17 +4,28 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
 
-const { getTrainingOutputFolder, setTrainingOutputFolder } = vi.hoisted(() => ({
+const {
+  getAiToolkitStatus,
+  getTrainingOutputFolder,
+  putAiToolkitConfig,
+  setTrainingOutputFolder,
+} = vi.hoisted(() => ({
+  getAiToolkitStatus: vi.fn(),
   getTrainingOutputFolder: vi.fn(),
+  putAiToolkitConfig: vi.fn(),
   setTrainingOutputFolder: vi.fn(),
 }));
 vi.mock("../../api/training", async (importOriginal) => ({
   ...(await importOriginal()),
+  getAiToolkitStatus,
   getTrainingOutputFolder,
+  putAiToolkitConfig,
   setTrainingOutputFolder,
 }));
 
+import { useTrainingStore } from "../../stores/useTrainingStore";
 import TrainingOutputSection from "./TrainingOutputSection.vue";
 
 const DEFAULT = "/home/me/.pixlstash/trained-loras";
@@ -45,7 +56,10 @@ function mountSection() {
   });
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  setActivePinia(createPinia());
+});
 
 describe("TrainingOutputSection", () => {
   it("names the folder and changes it through the folder browser", async () => {
@@ -65,6 +79,32 @@ describe("TrainingOutputSection", () => {
     expect(wrapper.find('[data-testid="training-output-path"]').text()).toBe(
       "/home/me/loras",
     );
+  });
+
+  it("tells the AI-toolkit card below about a new folder", async () => {
+    getTrainingOutputFolder.mockResolvedValue(answer());
+    setTrainingOutputFolder.mockResolvedValue(
+      answer({ path: "/home/me/loras", is_default: false, chosen: true }),
+    );
+    const runs = { path: "/home/me/loras", run_count: 2, on_shelf: true };
+    getAiToolkitStatus.mockResolvedValue({ configured: true, runs });
+    const training = useTrainingStore();
+    const wrapper = mountSection();
+    await flushPromises();
+    const pick = async () => {
+      wrapper.findComponent({ name: "FolderBrowser" }).vm.$emit("select", runs.path);
+      await flushPromises();
+    };
+
+    await pick();
+    // No install saved: the card has no folders of its own to read.
+    expect(getAiToolkitStatus).not.toHaveBeenCalled();
+
+    const kit = { repo_path: "/home/me/kit", python: "/home/me/kit/venv/python" };
+    putAiToolkitConfig.mockResolvedValue(kit);
+    await training.saveAiToolkitPaths(kit.repo_path, kit.python);
+    await pick();
+    expect(training.aiToolkitStatus.runs).toEqual(runs);
   });
 
   it("says a folder this computer cannot use, and offers PixlStash's own", async () => {

@@ -3021,9 +3021,15 @@ def test_ai_toolkit_status_reports_the_saved_checkout_and_its_folders():
             "path": os.path.join(repo, "datasets"),
             "writable": True,
         }
-        # Linking no longer puts <repo>/output on the shelf (#4581).
-        assert status["runs"]["run_count"] == 0
-        assert status["runs"]["on_shelf"] is False
+        # Not <repo>/output: runs land where Settings › Training says (#4581),
+        # and linking a checkout does not put that folder on the shelf.
+        target = owner.get("/training/output-folder").json()
+        assert target["path"] != os.path.join(repo, "output")
+        assert status["runs"] == {
+            "path": target["path"],
+            "run_count": 0,
+            "on_shelf": False,
+        }
     finally:
         _teardown(temp_dir, server)
 
@@ -3131,7 +3137,7 @@ def test_ai_toolkit_check_with_no_python_finds_the_checkouts_own_and_reports_fol
             "writable": True,
         }
         assert result["runs"] == {
-            "path": os.path.join(repo, "output"),
+            "path": owner.get("/training/output-folder").json()["path"],
             "run_count": 0,
             "on_shelf": False,
         }

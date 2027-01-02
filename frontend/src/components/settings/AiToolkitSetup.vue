@@ -155,8 +155,8 @@ const showFolders = computed(
 );
 const shelfLine = computed(() =>
   folders.value?.runs?.on_shelf === false
-    ? "Runs land in your model shelf's ai-toolkit folder. PixlStash adds this folder to the shelf when you connect, or else when the first run starts."
-    : "Runs land in your model shelf's ai-toolkit folder.",
+    ? "Runs land in the folder set above, under Trained LoRAs go to. PixlStash adds it to the model shelf when the first run starts."
+    : "Runs land in the folder set above, under Trained LoRAs go to.",
 );
 
 // ── Flow ─────────────────────────────────────────────────────────────────────

@@ -265,6 +265,35 @@ describe("FolderBrowser New folder", () => {
 
 // #3665: on Windows the picker could not leave the drive it opened on. The up
 // row looped at `C:\` and nothing listed the other drives.
+describe("FolderBrowser start folder", () => {
+  const asked = () => browseFilesystem.mock.calls.map(([path]) => path);
+
+  it("opens the folder the caller starts from", async () => {
+    await open({ initialPath: "/home/u/Downloads" });
+    expect(asked()).toEqual(["/home/u/Downloads"]);
+  });
+
+  it("opens the usual folder when that one does not exist yet", async () => {
+    browseFilesystem.mockRejectedValueOnce({
+      response: { data: { detail: "Directory not found." } },
+    });
+    const wrapper = await open({ initialPath: "/data/trained-loras" });
+    expect(asked()).toEqual(["/data/trained-loras", null]);
+    expect(wrapper.text()).not.toContain("Directory not found.");
+    expect(wrapper.find(".browse-path-text").text()).toBe("/home/u/Downloads");
+    expect(selectButton(wrapper).attributes("disabled")).toBeUndefined();
+  });
+
+  it("says why when the usual folder cannot be listed either", async () => {
+    browseFilesystem.mockRejectedValue({
+      response: { data: { detail: "Permission denied." } },
+    });
+    const wrapper = await open({ initialPath: "/data/trained-loras" });
+    expect(wrapper.text()).toContain("Permission denied.");
+    expect(asked()).toHaveLength(2);
+  });
+});
+
 describe("FolderBrowser drives and places", () => {
   const PLACES = {
     drives: [

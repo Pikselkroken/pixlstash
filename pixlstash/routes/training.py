@@ -50,7 +50,7 @@ from pixlstash.resources.ledger import ram as read_ram
 from pixlstash.routes.model_folders import (
     _DERIVED_BY_KIND,
     queue_model_folder_scan,
-    register_model_folder,
+    take_as_training_folder,
 )
 from pixlstash.scoring import select_reference_faces_for_character
 from pixlstash.services import face_clusters
@@ -1390,8 +1390,8 @@ def create_router(server) -> APIRouter:
         path: str = Field(
             ...,
             description=(
-                "The shelf's ai-toolkit folder when one is registered, else the "
-                "checkout's output folder."
+                "The folder set for trained LoRAs, as "
+                "`GET /training/output-folder` answers it."
             ),
         )
         run_count: int = Field(..., description="Run folders it holds.")
@@ -2836,17 +2836,18 @@ def create_router(server) -> APIRouter:
         # The folder is created on the first job; until then the checkout must
         # be writable, since that is where it is created.
         writable_target = datasets if os.path.isdir(datasets) else repo
-        shelf = _shelf_source_folders()
-        runs_path = shelf[0] if shelf else os.path.join(repo, "output")
+        # Not the checkout's own output folder: every trainer's runs land in the
+        # one the owner sets (#4581).
+        target = training_output.status(server.hub, _config_dir())
         return {
             "datasets": {
                 "path": datasets,
                 "writable": os.access(writable_target, os.W_OK),
             },
             "runs": {
-                "path": runs_path,
-                "run_count": _count_runs(runs_path),
-                "on_shelf": bool(shelf),
+                "path": target["path"],
+                "run_count": _count_runs(target["path"]),
+                "on_shelf": target["chosen"],
             },
         }
 
@@ -2978,10 +2979,10 @@ def create_router(server) -> APIRouter:
             "Each is checked on this host first: the checkout must hold run.py and "
             "toolkit/, and the Python must be an executable in its .venv or venv, "
             "or the python3 AI-toolkit itself would use. Both null disconnects the "
-            "install. Linking a checkout puts its output folder on the model shelf "
-            "as its ai-toolkit folder when the shelf has none (not in Docker). The Python is the "
-            "trainer's argv[0] and the checkout its working directory, so only "
-            "this computer (loopback) may set them."
+            "install. Where trained LoRAs go is a setting of its own "
+            "(`/training/output-folder`). The Python is the trainer's argv[0] and "
+            "the checkout its working directory, so only this computer (loopback) "
+            "may set them."
         ),
     )
     def put_ai_toolkit_config(payload: AiToolkitConfigRequest, request: Request):
@@ -3072,9 +3073,8 @@ def create_router(server) -> APIRouter:
     )
     def put_training_output_folder(payload: OutputFolderRequest, request: Request):
         _ensure_secure(request)
-        default = training_output.default_folder(_config_dir())
         if payload.path is None:
-            target = default
+            target = training_output.own_folder(server.hub, _config_dir())
             os.makedirs(target, exist_ok=True)
         else:
             typed = payload.path.strip()
@@ -3098,43 +3098,7 @@ def create_router(server) -> APIRouter:
                 status_code=409,
                 detail="A training run is still going. Change the folder when it ends.",
             )
-        found = server.hub.fetchone(
-            "SELECT id, kind, is_default, is_download_target, "
-            "(SELECT COUNT(*) FROM model_file WHERE model_folder_id = model_folder.id) "
-            "AS files FROM model_folder WHERE path = ?",
-            (os.path.realpath(target),),
-        )
-        if found is None:
-            folder_id = register_model_folder(server, target, SOURCE_FOLDER_KIND)
-        elif found["kind"] == "user" and (
-            found["files"] or found["is_default"] or found["is_download_target"]
-        ):
-            # A training folder is never scanned in place and never written
-            # into by downloads, so one already holding models or marked as a
-            # destination cannot become one.
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "That folder already holds models on the shelf. Choose an "
-                    "empty folder, or a new one inside it."
-                ),
-            )
-        elif found["kind"] == "user":
-            movable, owner = _DERIVED_BY_KIND[SOURCE_FOLDER_KIND]
-            with server.hub.transaction() as conn:
-                conn.execute(
-                    "UPDATE model_folder SET kind = ?, movable = ?, owner = ? "
-                    "WHERE id = ?",
-                    (SOURCE_FOLDER_KIND, movable, owner, found["id"]),
-                )
-            folder_id = int(found["id"])
-        elif found["kind"] == SOURCE_FOLDER_KIND:
-            folder_id = int(found["id"])
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="That folder is one PixlStash keeps for itself; choose another.",
-            )
+        folder_id = take_as_training_folder(server, target)
         demoted = training_output.demote_others(
             server.hub, folder_id, _DERIVED_BY_KIND["user"]
         )
