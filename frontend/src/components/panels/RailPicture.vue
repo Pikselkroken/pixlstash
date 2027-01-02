@@ -271,7 +271,9 @@
               <v-icon size="16">mdi-folder-open-outline</v-icon>
             </button>
           </dd>
-          <dd v-else>{{ row.value }}</dd>
+          <dd v-else :class="{ 'rail-picture__name': row.name }"
+            >{{ row.value }}</dd
+          >
         </template>
       </dl>
     </FoldSection>
@@ -671,6 +673,7 @@ const properties = computed(() => {
     rows.push({
       label: "Name",
       value: file,
+      name: true,
       folder: !!img.file_path,
       path: img.file_path || "",
     });
@@ -1189,10 +1192,17 @@ button.rail-face-edit:hover,
   font-variant-numeric: tabular-nums;
 }
 
+/* A file name is shown as it is spelled: two spaces stay two, as an export
+   writes them. */
 .rail-picture__name {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre;
+}
+
+/* Without the folder button it has no tooltip for the whole name, so it wraps. */
+dd.rail-picture__name {
+  white-space: pre-wrap;
 }
 
 .rail-picture__file {
