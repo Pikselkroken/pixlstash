@@ -206,6 +206,9 @@ class WsBroadcasterMixin:
         )
 
     def _should_send_ws_update(self, event_type: EventType, filters: dict) -> bool:
+        # By event type alone: ``filters`` (the client's last ``set_filters``)
+        # is not read, so every owner socket gets every type listed here and
+        # the tab decides what it means for its view.
         return (
             event_type
             in (
@@ -217,25 +220,14 @@ class WsBroadcasterMixin:
                 EventType.CHANGED_CHARACTERS,
                 EventType.CHANGED_FACES,
                 EventType.CHANGED_DESCRIPTIONS,
-                # Broadcast to every client regardless of their grid filters:
-                # the library underneath them has been replaced, so their view
-                # describes a library the server no longer serves and their
-                # picture ids mean something else now. A filtered delivery would
-                # leave the clients that happen not to match looking at a stale
-                # library indefinitely.
+                # The library underneath every client has been replaced, so
+                # their view describes a library the server no longer serves
+                # and their picture ids mean something else now.
                 EventType.LIBRARY_SWITCHED,
-                # Machine-level, not view-level: the GPU is full whatever the
-                # client's grid filters are.
                 EventType.VRAM_OOM,
                 EventType.RESOURCE_LEASE,
-                # Vault-wide, like VRAM_OOM: the reconciliation queue is not a
-                # grid view a client's filters could exclude it from.
                 EventType.EXTERNAL_MOVES_PENDING,
-                # A card is not a picture, so the grid filters say nothing
-                # about it: a client filtering to one character still has the
-                # Workflows view open.
                 EventType.CHANGED_WORKFLOWS,
-                # A model is not a picture either: the shelf is machine-wide.
                 EventType.MODELS_ARRIVED,
             )
             or event_type in _WS_SNAPSHOT_EVENT_TYPES
