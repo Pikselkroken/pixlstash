@@ -257,6 +257,39 @@ describe("ImageImporter staging", () => {
 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(api.stageFiles).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toContain(
+      "too large",
+    );
+  });
+
+  it("sends at most 90 MB at once and a larger file alone, all in one import", async () => {
+    stagedWhole();
+    const sized = (name, megabytes) => {
+      const file = new File(["x"], name);
+      Object.defineProperty(file, "size", { value: megabytes * 1_000_000 });
+      return file;
+    };
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([
+      sized("a.png", 40),
+      sized("b.png", 50),
+      sized("c.png", 1),
+      sized("d.mp4", 300),
+      sized("e.png", 2),
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const sent = api.stageFiles.mock.calls.map(([request]) => request);
+    expect(sent.map(({ files }) => files.map((file) => file.name))).toEqual([
+      ["a.png", "b.png"],
+      ["c.png"],
+      ["d.mp4"],
+      ["e.png"],
+    ]);
+    expect(sent.map(({ keys }) => keys.length)).toEqual([2, 1, 1, 1]);
+    expect(new Set(sent.flatMap(({ keys }) => keys)).size).toBe(5);
+    expect(api.openStagingSession).toHaveBeenCalledTimes(1);
+    expect(api.commitStaging).toHaveBeenCalledTimes(1);
   });
 
   it.each([408, 429])(

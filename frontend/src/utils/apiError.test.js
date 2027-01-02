@@ -27,6 +27,14 @@ describe("errorDetail", () => {
     expect(errorDetail(err(detail, 409))).toBe("Undo back to it.");
   });
 
+  it("says what a 413 without a reason means, as a proxy sends it", () => {
+    const proxy = { response: { status: 413, data: "<html>413</html>" } };
+    expect(errorDetail(proxy)).toContain("too large");
+    expect(errorDetail(err("Over the file limit.", 413))).toBe(
+      "Over the file limit.",
+    );
+  });
+
   it("is empty when there is no response at all", () => {
     expect(errorDetail(new Error("Network Error"))).toBe("");
     expect(errorDetail(undefined)).toBe("");

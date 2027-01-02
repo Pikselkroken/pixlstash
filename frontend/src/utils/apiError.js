@@ -13,6 +13,11 @@
 
 import { isLockedRefusal, lockedSetsSentence } from "./dedup";
 
+// A 413 without a `detail` is mostly the size limit of a proxy in front, which
+// answers with a page of its own.
+const TOO_LARGE =
+  "The server refused this as too large. If PixlStash is behind a proxy, raise the proxy's upload size limit.";
+
 /**
  * The server's sentence for a rejection, or "" when it did not give one.
  *
@@ -20,7 +25,7 @@ import { isLockedRefusal, lockedSetsSentence } from "./dedup";
  * the sets. Any other structured refusal that carries its own `message` (the
  * purged-picture 410, the not-the-newest-step undo 409) gives that message.
  * Any other non-string detail becomes "", so the caller's own fallback is what
- * the user reads.
+ * the user reads. A 413 without a sentence gets one here.
  *
  * @param {*} err - the rejection a catch block received.
  * @returns {string}
@@ -30,6 +35,7 @@ export function errorDetail(err) {
   if (typeof detail === "string") return detail.trim();
   if (isLockedRefusal(err)) return lockedSetsSentence(detail?.sets);
   if (typeof detail?.message === "string") return detail.message.trim();
+  if (err?.response?.status === 413) return TOO_LARGE;
   return "";
 }
 
