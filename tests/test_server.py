@@ -1864,6 +1864,75 @@ def test_the_likeness_sort_narrows_a_person_to_the_id_scope(server, client):
         assert revoked.status_code == 200, revoked.text
 
 
+def test_the_likeness_sort_lists_a_projects_no_character_view_like_the_default_sort(
+    server, client
+):
+    """A project's No character view counts only the people in that project, so
+    a stack whose pictures each show an unnamed face and someone from outside
+    it is listed and counted under the likeness sort as under the default sort."""
+    stack = [
+        result["picture_id"]
+        for result in upload_pictures_and_wait(
+            client,
+            [
+                ("file", ("likeness-project-a.png", random_images[12], "image/png")),
+                ("file", ("likeness-project-b.png", random_images[13], "image/png")),
+            ],
+        )["results"]
+    ]
+    project = client.post("/projects", json={"name": "Likeness Project"}).json()["id"]
+    moved = client.patch(
+        "/pictures/project", json={"picture_ids": stack, "project_id": project}
+    )
+    assert moved.status_code == 200, moved.text
+    stacked = client.post("/stacks", json={"picture_ids": stack})
+    assert stacked.status_code == 200, stacked.text
+    outsider = client.post("/characters", json={"name": "Outside Project"}).json()[
+        "character"
+    ]["id"]
+
+    def create_faces(session):
+        for picture in stack:
+            for face_index, character_id in enumerate((outsider, None)):
+                session.add(
+                    Face(
+                        picture_id=picture,
+                        frame_index=0,
+                        face_index=face_index,
+                        character_id=character_id,
+                        bbox=[0, 0, 16, 16],
+                        features=np.ones(8, np.float32).tobytes(),
+                        model_pack=DEFAULT_MODEL_PACK,
+                    )
+                )
+        session.commit()
+
+    server.vault.db.run_task(create_faces)
+    view = {
+        "character_id": "UNASSIGNED",
+        "unassigned_by": "character",
+        "project_id": project,
+        "fields": "grid",
+        "stack_leaders_only": "true",
+    }
+    likeness = {**view, "sort": "CHARACTER_LIKENESS"}
+    ranked = {**likeness, "reference_character_id": outsider}
+
+    def listed(params):
+        return [p["id"] for p in client.get("/pictures", params=params).json()]
+
+    def counted(params):
+        return client.get("/pictures/count", params=params).json()["count"]
+
+    default = listed(view)
+    assert len(default) == 1 and default[0] in stack and counted(view) == 1
+    assert {
+        "listed": listed(ranked),
+        "counted": counted(ranked),
+        "counted without a reference": counted(likeness),
+    } == {"listed": default, "counted": 1, "counted without a reference": 1}
+
+
 def _tag_sources(server, picture_id):
     rows = server.vault.db.run_task(
         lambda s: s.exec(select(Tag).where(Tag.picture_id == picture_id)).all()
