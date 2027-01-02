@@ -787,8 +787,8 @@ class _Converter:
         :class:`_Literal` (:meth:`_primitive_value`).
 
         A muted node breaks the wire, which is what muting means; ComfyUI then
-        refuses the prompt for a missing required input, exactly as it does for
-        the same graph submitted from the editor.
+        refuses the prompt for a missing required socket, exactly as it does for
+        the same graph submitted from the editor. A widget keeps its typed value.
 
         *want_type* is the type of the input the wire ends at, carried
         unchanged through every hop: a bypassed node on the way splices the
@@ -1075,6 +1075,13 @@ class _Converter:
                 resolved = self._resolve(
                     connected[name], want_type=input_types.get(name)
                 )
+                if resolved is None and is_widget and connected[name] in self.links:
+                    # The editor sends every widget's typed value first, and a
+                    # wire replaces it only when a node that runs is at its
+                    # end (`graphToPrompt`), so this one counts as unwired. A
+                    # wire the file does not hold stops the editor as well.
+                    del connected[name]
+            if name in connected:
                 if resolved is None and required:
                     # Muted, dangling, or a bypass that could not be chased.
                     # **Only a REQUIRED input is refused over this.** Muting a

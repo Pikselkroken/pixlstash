@@ -953,6 +953,74 @@ class TestItRefusesRatherThanGuesses:
             "does not run"
         ]
 
+    @pytest.mark.parametrize("mode", [2, 4], ids=["muted", "bypassed"])
+    def test_a_widget_keeps_its_typed_value_when_its_wire_does_not_run(self, mode):
+        """Switching a prompt helper off is how the typed prompt comes back.
+
+        ComfyUI's `graphToPrompt` writes every widget's own value first, and a
+        wire replaces it only when a node that runs is at its end.
+        """
+        graph = _graph(
+            [
+                _node(
+                    1,
+                    "PromptHelper",
+                    mode=mode,
+                    outputs=[
+                        {"name": "text", "type": "STRING", "links": [1]},
+                        {"name": "strength", "type": "FLOAT", "links": [2]},
+                    ],
+                ),
+                _node(
+                    2,
+                    "StyledPrompt",
+                    inputs=[
+                        {"name": "text", "type": "STRING", "link": 1},
+                        {"name": "strength", "type": "FLOAT", "link": 2},
+                    ],
+                    widgets=["a cat typed by hand", 0.35, "oil"],
+                ),
+            ],
+            [[1, 1, 0, 2, 0, "STRING"], [2, 1, 1, 2, 1, "FLOAT"]],
+        )
+        object_info = {
+            "StyledPrompt": {
+                "input": {
+                    "required": {"text": ["STRING", {"multiline": True}]},
+                    "optional": {
+                        "strength": ["FLOAT", {"default": 1.0}],
+                        "style": [["photo", "oil"], {}],
+                    },
+                }
+            }
+        }
+        prompt, problems = convert_ui_graph_to_api(graph, object_info)
+        assert problems == []
+        assert prompt["2"]["inputs"] == {
+            "text": "a cat typed by hand",
+            "strength": 0.35,
+            "style": "oil",
+        }
+
+        # Values kept by name can miss the one behind the wire. There is then
+        # nothing to send, which is refused rather than left out in silence.
+        graph["nodes"][1]["widgets_values"] = {"strength": 0.35, "style": "oil"}
+        prompt, problems = convert_ui_graph_to_api(graph, object_info)
+        assert prompt is None
+        assert problems == [
+            "StyledPrompt (node 2) has no value for 'text', which this "
+            "ComfyUI's version of the node needs"
+        ]
+
+        # A wire the file does not hold is damage, not a switched-off node.
+        graph["links"] = graph["links"][1:]
+        prompt, problems = convert_ui_graph_to_api(graph, object_info)
+        assert prompt is None
+        assert problems == [
+            "StyledPrompt (node 2) has its 'text' input wired to something that "
+            "does not run"
+        ]
+
     def test_a_widget_value_keyed_by_a_name_the_node_does_not_have_stops_it(self):
         """The dict spelling gets the same accounting as the array.
 
