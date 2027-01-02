@@ -21,6 +21,7 @@ from pixlstash.db_models.picture import Picture, SortMechanism
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
+from pixlstash.utils.path_utils import real_path
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
     inbox_character_id,
@@ -32,6 +33,7 @@ from pixlstash.utils.service.export_utils import (
 )
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
+    SHARE_LINKS_DIRNAME,
     make_share_copies,
     share_copies_root,
     share_links_root,
@@ -636,12 +638,22 @@ def register_routes(router, server):
         refuse_path_inside_a_library(os.path.realpath(root), server, vault)
         sweep_share_copies(root)
         # Links go inside the library, on its originals' drive, in a dot-folder
-        # no scan reads (share_copies.SHARE_LINKS_DIRNAME).
-        link_root = (
-            share_links_root(vault.image_root) if payload.link_originals else None
-        )
-        if link_root:
-            sweep_share_copies(link_root)
+        # no scan reads (share_copies.SHARE_LINKS_DIRNAME). One that is a link
+        # is left alone: the sweep would remove batch-named folders wherever it
+        # points, a training job's folder in the library included.
+        link_root = None
+        if payload.link_originals:
+            link_root = share_links_root(vault.image_root)
+            expected = os.path.join(real_path(vault.image_root), SHARE_LINKS_DIRNAME)
+            if os.path.normcase(real_path(link_root)) == os.path.normcase(expected):
+                sweep_share_copies(link_root)
+            else:
+                logger.warning(
+                    "The share folder in %s is a link; it is neither swept nor "
+                    "linked into, and the links go to the staging folder instead",
+                    vault.image_root,
+                )
+                link_root = None
 
         ids = list(dict.fromkeys(payload.picture_ids))
 

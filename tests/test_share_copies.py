@@ -891,6 +891,57 @@ def test_route_stages_stripped_copies_beside_the_server_config(env):
     assert len(many.json()["skipped"]) == 2500
 
 
+def test_a_share_folder_that_is_a_link_is_neither_swept_nor_linked_into(env, tmp_path):
+    """A ``.pixlstash-share`` that is a link, to a folder elsewhere or to another
+    folder in the library, keeps what is there, and the links go to the staging
+    batch. Positive control: a real share folder is still swept and linked into."""
+    client = env["client"]
+    result = upload_pictures_and_wait(
+        client, [("file", ("lighthouse.png", BytesIO(_a1111_png()), "image/png"))]
+    )
+    picture_id = result["results"][0]["picture_id"]
+    image_root = env["server"].vault.image_root
+    share_dir = share_links_root(image_root)
+    shutil.rmtree(share_dir, ignore_errors=True)
+    past = time.time() - 13 * 3600
+
+    def old_batch(parent):
+        batch = os.path.join(parent, "a" * 32)
+        os.makedirs(batch)
+        os.utime(batch, (past, past))
+        return batch
+
+    def share():
+        resp = client.post(
+            f"{API_PREFIX}/pictures/share-copies",
+            json={"picture_ids": [picture_id], "link_originals": True},
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    inside = os.path.join(image_root, "training")
+    assert not os.path.exists(inside)
+    for target in (str(tmp_path / "elsewhere"), inside):
+        kept_batch = old_batch(target)
+        try:
+            os.symlink(target, share_dir, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"cannot make a directory symlink here: {exc}")
+        try:
+            body = share()
+        finally:
+            os.unlink(share_dir)
+        assert os.listdir(target) == [os.path.basename(kept_batch)], target
+        (linked,) = body["files"]
+        assert os.path.dirname(linked["path"]) == body["directory"]
+    shutil.rmtree(inside)
+
+    inside_batch = old_batch(share_dir)
+    (linked,) = share()["files"]
+    assert not os.path.exists(inside_batch)
+    assert os.path.dirname(os.path.dirname(linked["path"])) == share_dir
+
+
 def test_user_config_remembers_whether_an_export_keeps_the_workflow(env):
     """Strip by default; a string "false" never turns it on."""
     client = env["client"]
