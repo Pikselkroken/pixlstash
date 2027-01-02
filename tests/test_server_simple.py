@@ -68,8 +68,7 @@ def get_project_version():
     return data["project"]["version"]
 
 
-# Tables wiped between tests. Order: child rows before parent rows so any FK
-# constraints are satisfied (SQLite is permissive, but explicit is safer).
+# Tables wiped between tests; ``wipe_tables`` puts them in the order it needs.
 _RESET_TABLES = [
     PictureLikenessQueue,
     PictureLikeness,
@@ -124,8 +123,6 @@ def reset_vault(server):
     - Reset auth in-memory caches.
     """
 
-    # FK enforcement is off for the wipe so table order doesn't matter; the
-    # DB is left empty, so referential integrity is preserved overall.
     server.vault.db.run_task(wipe_tables, _RESET_TABLES)
 
     image_root = server.vault.image_root

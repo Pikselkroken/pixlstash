@@ -18,7 +18,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import ExifTags, Image
 from sqlalchemy import event, func, update
-from sqlmodel import delete, select, text
+from sqlmodel import SQLModel, delete, select, text
 
 from pixlstash.db_models import User, UserToken
 from pixlstash.db_models.character import Character
@@ -43,45 +43,27 @@ _DEFAULT_TIMEOUT_S = 180
 
 
 def wipe_tables(session, models):
-    """Delete every row of ``models`` with FK enforcement off, then restore it.
+    """Delete every row of ``models``, children before the rows they refer to.
 
     Pass this straight to ``db.run_task``, which supplies the session::
 
         server.vault.db.run_task(wipe_tables, [Snapshot, Tag, Picture])
 
-    ``PRAGMA foreign_keys`` is a no-op while a transaction is pending, so the
-    restoring ``ON`` must come *after* the commit. Issued before it (the shape
-    every ``clean_db`` fixture used to have) it is silently ignored and the
-    connection goes back to the pool with foreign keys off, for whichever test
-    picks it up next - see issue #712. The restore runs in a ``finally`` so a
-    delete that raises mid-wipe cannot leak enforcement off either, and it
-    raises rather than asserts because the whole point of the check is that a
-    no-opped pragma is silent (``python -O`` would drop an ``assert``).
+    Foreign keys stay enforced: rows of other tables go too if they cascade, and
+    raise ``IntegrityError`` if they do not. Do not switch the keys off for this.
+    ``PRAGMA foreign_keys`` holds for one connection, and a session may get
+    another one from the pool after its commit, so the first one can stay off
+    for the tests that follow (#712).
 
     Args:
         session: SQLModel Session, as handed to ``db.run_task``.
-        models: Table models to delete. FKs are off for the deletes, so the
-            order is for readability only.
-
-    Raises:
-        RuntimeError: If foreign key enforcement is still off afterwards.
+        models: Table models to delete, in any order.
     """
-    try:
-        session.exec(text("PRAGMA foreign_keys = OFF"))
-        for model in models:
-            session.exec(delete(model))
-        session.commit()
-    finally:
-        # The pragma needs no transaction pending: the commit above ends it on
-        # the happy path, this rollback ends a half-done wipe on the unhappy
-        # one (and is a no-op after a successful commit).
-        session.rollback()
-        session.exec(text("PRAGMA foreign_keys = ON"))
-        if session.exec(text("PRAGMA foreign_keys")).one()[0] != 1:
-            raise RuntimeError(
-                "PRAGMA foreign_keys = ON no-opped; this connection would "
-                "return to the pool with foreign key enforcement off"
-            )
+    wiped = {model.__table__ for model in models}
+    for table in reversed(SQLModel.metadata.sorted_tables):
+        if table in wiped:
+            session.exec(delete(table))
+    session.commit()
 
 
 def delete_characters(session, character_ids=None):

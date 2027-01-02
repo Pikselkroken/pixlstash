@@ -31,10 +31,12 @@ from pixlstash.database import (
     VaultDatabase,
     create_configured_engine,
 )
+from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.project import Project
 from pixlstash.services.restore import schema_upgrade
 from pixlstash.services.restore.schema_upgrade import _alembic_config
 from pixlstash.utils.sqlite_uri import sqlite_url
-from tests.utils import URI_HOSTILE_FOLDER
+from tests.utils import URI_HOSTILE_FOLDER, wipe_tables
 
 
 @pytest.fixture
@@ -150,6 +152,36 @@ def test_writer_waits_past_the_sqlite_default_instead_of_failing(vault_db):
         f"write returned after {elapsed:.2f}s; it cannot have waited out the "
         f"{hold_seconds}s lock, so the busy timeout is not in effect"
     )
+
+
+def test_wiping_tables_in_a_test_keeps_foreign_keys_on(vault_db):
+    """``wipe_tables`` leaves every pooled connection as it was, and takes the
+    models in any order."""
+    engine = vault_db._engine
+    with engine.connect(), engine.connect():
+        pass  # Two idle connections: a session may change between them.
+
+    def _seed(session):
+        project = Project(name="Trip")
+        session.add(project)
+        session.flush()
+        session.add(Picture(file_path="a.png", project_id=project.id))
+        session.commit()
+
+    vault_db.run_task(_seed)
+    vault_db.run_task(wipe_tables, [Project, Picture])
+
+    assert engine.pool.checkedin() > 1
+    pooled = [engine.connect() for _ in range(engine.pool.checkedin())]
+    try:
+        for connection in pooled:
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        for table in ("project", "picture"):
+            count = pooled[0].exec_driver_sql(f"SELECT count(*) FROM {table}")
+            assert count.scalar() == 0, table
+    finally:
+        for connection in pooled:
+            connection.close()
 
 
 # ---------------------------------------------------------------------------
