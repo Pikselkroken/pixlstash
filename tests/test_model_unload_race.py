@@ -23,6 +23,8 @@ from types import SimpleNamespace
 import huggingface_hub
 import pytest
 
+from pixlstash.inference.engine import InferenceEngine
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.tagger_plugins.clip_service import ClipService
 from pixlstash.tagger_plugins.florence2 import Florence2Service
 from pixlstash.tagger_plugins.joycaption import JoyCaptionService
@@ -172,6 +174,48 @@ def test_every_tagger_service_serialises_unload_against_load(
         "running: that frees device memory out from under the loader"
     )
     loader.join(timeout=5)
+
+
+def test_closing_the_engine_waits_for_a_search_encoding_on_its_services():
+    """Without CPU query copies a search encodes on the engine's own SBERT.
+
+    Unloaded under it, the encode reads a model that is gone, and the search
+    fails.
+    """
+    sbert = SBertService(device="cpu")
+    sbert._model = object()
+    engine = InferenceEngine(
+        "cpu",
+        None,
+        sbert,
+        None,
+        None,
+        None,
+        vram_budget=None,
+        lifecycle=ModelLifecycleManager(device="cpu"),
+    )
+    encoding = threading.Event()
+    finish = threading.Event()
+    loaded_at_encode_end = []
+
+    def _search():
+        with engine.query_services() as (_clip, service):
+            encoding.set()
+            finish.wait(5)
+            loaded_at_encode_end.append(service.is_loaded())
+
+    search = threading.Thread(target=_search, daemon=True)
+    search.start()
+    assert encoding.wait(5), "the search never began encoding"
+    closer = threading.Thread(target=engine.close, daemon=True)
+    closer.start()
+    closer.join(0.3)
+    finish.set()
+    search.join(5)
+    closer.join(5)
+
+    assert loaded_at_encode_end == [True]
+    assert not sbert.is_loaded(), "the unload must still take effect"
 
 
 # ---------------------------------------------------------------------------

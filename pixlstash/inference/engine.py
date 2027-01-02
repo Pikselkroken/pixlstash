@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Callable, Iterator
 
 from pixlstash.inference.cpu_query_encoders import (
@@ -392,22 +392,26 @@ class InferenceEngine:
         """Unload all models and release GPU/CPU memory.
 
         The CPU query encoders go too, unless a search used them in the last
-        ``IDLE_UNLOAD_S`` or is encoding now: the lock is only tried, so this
-        never waits for a search (it runs on the GPU worker, or inline from
+        ``IDLE_UNLOAD_S`` or is encoding now: the lock is only tried, so their
+        release never waits for a search (it runs on the GPU worker, or inline from
         the event loop when there is none). The next search reloads them.
+
+        Without CPU copies a search encodes on the engine's own CLIP and SBERT,
+        so this waits for an encode in progress before unloading them.
         """
         if self.query_encoders is not None and self._query_lock.acquire(blocking=False):
             try:
                 self.query_encoders.unload_if_idle()
             finally:
                 self._query_lock.release()
-        self.lifecycle.aggressive_unload(
-            clip_service=self.clip_service,
-            wd14_service=self.wd14_service,
-            sbert_service=self.sbert_service,
-            pixlstash_tagger_service=self.pixlstash_tagger_service,
-            florence_service=self.florence_service,
-        )
+        with self._query_lock if self.query_encoders is None else nullcontext():
+            self.lifecycle.aggressive_unload(
+                clip_service=self.clip_service,
+                wd14_service=self.wd14_service,
+                sbert_service=self.sbert_service,
+                pixlstash_tagger_service=self.pixlstash_tagger_service,
+                florence_service=self.florence_service,
+            )
 
     def aggressive_unload(self) -> None:
         """Alias for :meth:`close`."""
