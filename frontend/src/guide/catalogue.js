@@ -1603,7 +1603,7 @@ export const CONCEPTS = [
         id: "inpaint",
         name: "Inpaint",
         sentence: "An Inpaint workflow redraws only the part of the picture you mark in the Edit tab.",
-        entry: "lightbox › Edit › Mark where, then an Inpaint workflow",
+        entry: "lightbox › Edit › Where, then an Inpaint workflow",
         needs: [],
         unstable: false,
         steps: [
@@ -1617,7 +1617,7 @@ export const CONCEPTS = [
         id: "outpaint",
         name: "Outpaint (Extend)",
         sentence: "An Outpaint workflow draws past the picture's edges when you drag them out with Extend.",
-        entry: "lightbox › Edit › Mark where › Extend (X), then an Outpaint workflow",
+        entry: "lightbox › Edit › Where › Extend (X), then an Outpaint workflow",
         needs: [],
         unstable: true,
         steps: [
@@ -1861,7 +1861,7 @@ export const CONCEPTS = [
       "freckles", "moles", "blemishes", "camera filter", "film grain", "lens flare",
       "chromatic aberration", "saturation match", "tone down colour",
     ],
-    illustration: "the lightbox *Edit* tab with the *Mark where* tools and a selection on the picture.",
+    illustration: "the lightbox *Edit* tab with the *Where* tools and a selection on the picture.",
     tasks: [
       {
         id: "crop-and-rotate",
@@ -1880,26 +1880,26 @@ export const CONCEPTS = [
         id: "inpaint",
         name: "Inpaint",
         sentence: "Mark part of a picture and let a workflow repaint only that part.",
-        entry: "lightbox › Edit › Mark where (wand, rectangle, lasso, brush), then an Inpaint workflow",
+        entry: "lightbox › Edit › Where (wand, rectangle, lasso, brush), then an Inpaint workflow",
         needs: ["picture"],
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-guide="edit-picture.mark-where"]', say: "Under Mark where, draw the area to change, then choose an Inpaint workflow." },
+          { target: '[data-guide="edit-picture.mark-where"]', say: "Under Where, draw the area to change, then choose an Inpaint workflow." },
         ],
       },
       {
         id: "extend",
         name: "Extend (outpaint)",
         sentence: "Widen a picture past its edges, with the new area filled in by an Outpaint workflow. Two come with PixlStash: Qwen-Image 2.1 Outpaint and FLUX.1 Fill Outpaint.",
-        entry: "lightbox › Edit › Mark where › Extend (X), then an Outpaint workflow",
+        entry: "lightbox › Edit › Where › Extend (X), then an Outpaint workflow",
         needs: ["picture", "outpaintWorkflow"],
         unstable: true,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[aria-label="Mark tools"] [aria-label="Extend (X)"]', say: "Under Mark where, choose Extend (X) and drag the edges outwards." },
+          { target: '[aria-label="Mark tools"] [aria-label="Extend (X)"]', say: "Under Where, choose Extend (X) and drag the edges outwards." },
         ],
       },
       {
