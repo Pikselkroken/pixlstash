@@ -592,20 +592,13 @@ def _scoped_stack_leader_clause(character_id, candidate_scope: Select | None):
     # ``FROM face JOIN picture`` instead of the member being ranked.
     member_face = aliased(Face)
     if character_id == "UNASSIGNED":
-        named_face = aliased(Face)
         scope = [
             exists(
                 select(member_face.id).where(
                     member_face.picture_id == Picture.id,
                     member_face.character_id.is_(None),
                 )
-            ),
-            ~exists(
-                select(named_face.id).where(
-                    named_face.picture_id == Picture.id,
-                    named_face.character_id.is_not(None),
-                )
-            ),
+            )
         ]
     elif character_id is not None and character_id != "" and character_id != "ALL":
         scope = [
@@ -646,6 +639,9 @@ def find_pictures_by_character_likeness_sql(
     Args:
         server: The server object.
         character_id: Character id to filter candidate faces by (int, None/"ALL", or "UNASSIGNED").
+            "UNASSIGNED" scores only the unnamed faces and leaves which pictures
+            are unassigned to ``candidate_ids``, which the listing builds with
+            ``Picture.build_unassigned_conditions``.
         reference_character_id: Character whose reference faces define the likeness target.
         offset: Number of rows to skip.
         limit: Maximum number of rows to return.
@@ -739,18 +735,7 @@ def find_pictures_by_character_likeness_sql(
                 _scoped_stack_leader_clause(character_id, candidate_scope)
             )
         if character_id == "UNASSIGNED":
-            other_face = aliased(Face)
             query = query.where(Face.character_id.is_(None))
-            query = query.where(
-                ~exists(
-                    select(other_face.id)
-                    .where(
-                        other_face.picture_id == Face.picture_id,
-                        other_face.character_id.is_not(None),
-                    )
-                    .correlate(Face)
-                )
-            )
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_scope is not None:
@@ -866,7 +851,8 @@ def count_pictures_by_character_likeness(
 
     Args:
         server: The server object.
-        character_id: Character id filter (int, None/"ALL", or "UNASSIGNED").
+        character_id: Character id filter (int, None/"ALL", or "UNASSIGNED"),
+            read as in :func:`find_pictures_by_character_likeness_sql`.
         candidate_ids: Optional list of picture ids to restrict the count to.
         deleted_only: If True, restrict to deleted (scrapheap) pictures only.
         stack_leaders_only: If True, collapse each stack to one representative
@@ -898,18 +884,7 @@ def count_pictures_by_character_likeness(
                 _scoped_stack_leader_clause(character_id, candidate_scope)
             )
         if character_id == "UNASSIGNED":
-            inner_face = aliased(Face)
             query = query.where(Face.character_id.is_(None))
-            query = query.where(
-                ~exists(
-                    select(inner_face.id)
-                    .where(
-                        inner_face.picture_id == Face.picture_id,
-                        inner_face.character_id.is_not(None),
-                    )
-                    .correlate(Face)
-                )
-            )
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_scope is not None:

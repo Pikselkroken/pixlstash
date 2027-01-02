@@ -21,8 +21,9 @@ from sqlmodel import (
     select,
     Session,
     UTCDateTime,
+    and_,
 )
-from typing import ClassVar, Optional, List, Union, TYPE_CHECKING
+from typing import Callable, ClassVar, Optional, List, Union, TYPE_CHECKING
 
 from .character import Character
 from .entity_project import (
@@ -305,6 +306,37 @@ class AssignmentScope:
     picture_ids: frozenset[int]
     set_ids: frozenset[int]
     character_ids: frozenset[int]
+
+
+def named_face_rule(
+    session: Optional[Session], assignment_scope: Optional[AssignmentScope]
+) -> Callable[[type[Face]], ColumnElement[bool]]:
+    """Return the test for a face that counts as named for a token.
+
+    A face is named when it has a character. For a scoped token only a face
+    named as one of ``assignment_scope.character_ids`` counts, so a No
+    character view cannot tell the token about a person outside its scope.
+    ``None`` in place of a scope (the owner, a whole-library token) counts
+    every named face.
+
+    The scope's characters go into a temp table on ``session`` once, so call
+    this inside the read that runs the queries and apply the returned test to
+    ``Face`` or an alias of it as often as they need.
+    """
+    if assignment_scope is None:
+        return lambda face: face.character_id.is_not(None)
+    # Imported lazily: the service package imports db_models.
+    from pixlstash.utils.service.scope_table import scope_id_subquery
+
+    visible_characters = scope_id_subquery(
+        session,
+        assignment_scope.character_ids,
+        name="_pixlstash_visible_character_ids",
+    )
+    return lambda face: and_(
+        face.character_id.is_not(None),
+        face.character_id.in_(visible_characters),
+    )
 
 
 class Picture(LibraryScoped, table=True):
@@ -2070,17 +2102,13 @@ class Picture(LibraryScoped, table=True):
             )
         check_faces = unassigned_by != "set"
         check_sets = unassigned_by != "character"
-        visible_characters = visible_sets = None
+        # Only the face half reads the scope's characters.
+        is_named = named_face_rule(session, assignment_scope if check_faces else None)
+        visible_sets = None
         if assignment_scope is not None:
             # Imported lazily: the service package imports db_models.
             from pixlstash.utils.service.scope_table import scope_id_subquery
 
-            if check_faces:
-                visible_characters = scope_id_subquery(
-                    session,
-                    assignment_scope.character_ids,
-                    name="_pixlstash_visible_character_ids",
-                )
             if check_sets:
                 visible_sets = scope_id_subquery(
                     session,
@@ -2100,16 +2128,12 @@ class Picture(LibraryScoped, table=True):
 
         assigned_face_query = select(Face.id).where(
             Face.picture_id == cls.id,
-            Face.character_id.is_not(None),
+            is_named(Face),
         )
         if project_scope is not None:
             assigned_face_query = assigned_face_query.join(
                 Character, Character.id == Face.character_id
             ).where(project_scope)
-        if visible_characters is not None:
-            assigned_face_query = assigned_face_query.where(
-                Face.character_id.in_(visible_characters)
-            )
 
         assigned_set_query = select(PictureSetMember.picture_id).where(
             PictureSetMember.picture_id == cls.id
@@ -2143,17 +2167,13 @@ class Picture(LibraryScoped, table=True):
                 stack_picture.stack_id.is_not(None),
                 stack_picture.stack_id == cls.stack_id,
                 stack_picture.deleted.is_not(True),
-                Face.character_id.is_not(None),
+                is_named(Face),
             )
         )
         if project_scope is not None:
             stack_assigned_face_query = stack_assigned_face_query.join(
                 Character, Character.id == Face.character_id
             ).where(project_scope)
-        if visible_characters is not None:
-            stack_assigned_face_query = stack_assigned_face_query.where(
-                Face.character_id.in_(visible_characters)
-            )
 
         stack_assigned_set_query = (
             select(PictureSetMember.picture_id)
