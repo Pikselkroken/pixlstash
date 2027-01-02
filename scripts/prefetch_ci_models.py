@@ -71,11 +71,8 @@ def _insightface_pack_is_present(model_pack: str) -> bool:
 def _prefetch_insightface_pack(model_pack: str) -> None:
     """Download *model_pack* through InsightFace's own zoo downloader.
 
-    Not ``ensure_model_pack_available``: that provisions only the packs
-    PixlStash downloads itself (``auraface``) and is deliberately a no-op for
-    zoo packs like ``buffalo_l``, which ``FaceAnalysis`` fetches on construction
-    via exactly this ``ensure_available`` call. Calling it directly fetches the
-    pack without loading five ONNX sessions.
+    This is the call ``FaceAnalysis`` makes on construction. Calling it directly
+    fetches the pack without loading five ONNX sessions.
 
     InsightFace leaves the downloaded ``<pack>.zip`` beside the extracted
     directory. It is removed so the cache entry does not carry the pack twice.

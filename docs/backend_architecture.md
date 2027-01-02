@@ -11576,9 +11576,11 @@ declared from a listing, never hashed. `model_mover.move_directory` keeps the
 guarantee that matters instead: **copy under `.pixlstash-partial` → rename into
 place, flushed to disk → then remove the source**, so a *complete* pack
 survives at one end or the other. That is the shape of the per-file ordering and it is load-bearing for a
-different reason — a half-populated `buffalo_l/` is worse than none at all,
-because the pipeline would start, find the directory and then fail on a model
-that is not in it. Same-filesystem is `os.rename` and copies nothing.
+different reason — a half-populated `buffalo_l/` is worse than none at all.
+A missing pack is downloaded again, but a file cut short under its final name
+counts as there, and the pipeline then fails on it. (Only beside the
+`buffalo_l.zip` it was unpacked from can `pack_is_complete` tell.)
+Same-filesystem is `os.rename` and copies nothing.
 
 **Everything around the work is the shared relocation.** `relocatable_identity`
 names it (so `GET /model-folders` reports `relocatable` for it without the client

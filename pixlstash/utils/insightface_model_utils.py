@@ -3,10 +3,10 @@
 PixlStash's face pipeline runs through
 ``insightface.app.FaceAnalysis(name=<pack>, root=<root>)``. ``FaceAnalysis``
 resolves ``<root>/models/<pack>/`` and loads every ``*.onnx`` file it finds
-there. The default ``buffalo_l`` pack is in InsightFace's auto-download zoo, so
-it provisions itself. ``auraface`` (``fal/AuraFace-v1``) is **not** in that zoo,
-so when it is selected we download it from HuggingFace into the expected
-directory before ``FaceAnalysis`` is constructed.
+there. The default ``buffalo_l`` pack is in InsightFace's own zoo, so
+InsightFace's downloader fetches it. ``auraface`` (``fal/AuraFace-v1``) is
+**not** in that zoo, so when it is selected we download it from HuggingFace into
+the expected directory. Both happen before ``FaceAnalysis`` is constructed.
 
 **The root is a recorded location** rather than a constant, so the packs can be
 moved off the system drive - see :func:`insightface_root` and
@@ -29,6 +29,7 @@ import os
 import shutil
 import threading
 import time
+import zipfile
 from typing import Optional
 
 from pixlstash.pixl_logging import get_logger
@@ -55,17 +56,24 @@ _AURAFACE_REPO = "fal/AuraFace-v1"
 _AURAFACE_REVISION = "af6d057c9b0ec4071d4c49c80e3539258798b609"
 
 # Packs that PixlStash provisions itself from HuggingFace (i.e. not in the
-# InsightFace auto-download zoo). buffalo_l is intentionally absent: InsightFace
-# downloads it on demand.
+# InsightFace zoo). buffalo_l is intentionally absent: InsightFace's own
+# downloader fetches it.
 _DOWNLOADABLE_PACKS: dict[str, tuple[str, str]] = {
     "auraface": (_AURAFACE_REPO, _AURAFACE_REVISION),
 }
 
-# Every file a provisioned pack needs before it counts as installed.
-# FaceAnalysis loads whatever .onnx files it finds, so a pack without its
-# recogniser still loads, and every face is then stored with no embedding.
+# Every file a pack needs before it counts as installed. FaceAnalysis loads
+# whatever .onnx files it finds, so a pack without its recogniser still loads,
+# and every face is then stored with no embedding.
 _PACK_FILES: dict[str, tuple[str, ...]] = {
     "auraface": ("scrfd_10g_bnkps.onnx", "glintr100.onnx"),
+    "buffalo_l": (
+        "1k3d68.onnx",
+        "2d106det.onnx",
+        "det_10g.onnx",
+        "genderage.onnx",
+        "w600k_r50.onnx",
+    ),
 }
 
 # Root InsightFace searches for model packs. FaceAnalysis defaults to
@@ -257,12 +265,29 @@ def model_pack_dir(model_pack: str) -> str:
 def pack_is_complete(pack_dir: str, model_pack: str) -> bool:
     """Return ``True`` if *pack_dir* holds every file *model_pack* needs.
 
-    A pack PixlStash does not provision has no file list, so its folder alone
-    counts.
+    A pack without a file list counts as soon as its folder is there.
+
+    InsightFace unpacks ``<pack>.zip`` straight into the folder and leaves the
+    zip beside it. A stop part-way leaves the last file short under its final
+    name, so where that zip is still there the sizes in it must be met too.
     """
+    names = _PACK_FILES.get(model_pack, ())
+    if not all(os.path.isfile(os.path.join(pack_dir, name)) for name in names):
+        return False
+    zip_path = pack_dir + ".zip"
+    if not names or model_pack in _DOWNLOADABLE_PACKS or not os.path.isfile(zip_path):
+        return True
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            sizes = {info.filename: info.file_size for info in archive.infolist()}
+    except zipfile.BadZipFile as exc:
+        # A download that stopped part-way. Nothing was unpacked from it, so the
+        # files in the folder are what an earlier stop left there.
+        logger.info("InsightFace pack zip %s is cut short: %s", zip_path, exc)
+        return False
     return all(
-        os.path.isfile(os.path.join(pack_dir, name))
-        for name in _PACK_FILES.get(model_pack, ())
+        os.path.getsize(os.path.join(pack_dir, name)) >= sizes.get(name, 0)
+        for name in names
     )
 
 
@@ -274,10 +299,12 @@ def _pack_is_present(model_pack: str) -> bool:
 def ensure_model_pack_available(model_pack: str) -> None:
     """Make sure *model_pack* is on disk where FaceAnalysis can find it.
 
-    Validates the pack name first (fail-closed). For packs that InsightFace
-    auto-downloads (e.g. ``buffalo_l``) this is a no-op - ``FaceAnalysis`` fetches
-    them itself. For packs PixlStash provisions (e.g. ``auraface``), the pack is
-    downloaded from a pinned HuggingFace revision into
+    Validates the pack name first (fail-closed). A pack from InsightFace's zoo
+    (e.g. ``buffalo_l``) that is missing or incomplete is fetched with
+    InsightFace's own downloader, over whatever is in the folder: left to
+    itself, ``FaceAnalysis`` skips the download as soon as the folder exists.
+    For packs PixlStash provisions (e.g. ``auraface``), the pack is downloaded
+    from a pinned HuggingFace revision into
     ``<insightface_root()>/models/<pack>/`` if it is not already present. The
     files are copied into ``<pack>.pixlstash-partial`` first, which is renamed to
     ``<pack>`` once all of them are there, so a copy that stops part-way leaves
@@ -288,22 +315,27 @@ def ensure_model_pack_available(model_pack: str) -> None:
 
     Raises:
         ValueError: If *model_pack* is not a known pack.
-        RuntimeError: If a required download fails. The message explains that the
-            user can place the pack manually in the pack directory.
+        RuntimeError: If a required download fails. For a pack PixlStash
+            provisions, the message explains that the user can place the pack
+            manually in the pack directory.
+        OSError: If a pack from the zoo cannot be reached or written.
     """
     validate_model_pack(model_pack)
 
-    if model_pack not in _DOWNLOADABLE_PACKS:
-        # InsightFace auto-downloads this pack; nothing to provision.
-        logger.debug(
-            "InsightFace pack %r is auto-downloaded by FaceAnalysis; skipping "
-            "PixlStash provisioning.",
-            model_pack,
-        )
-        return
-
     with _provision_lock:
-        _provision_pack(model_pack)
+        if model_pack in _DOWNLOADABLE_PACKS:
+            _provision_pack(model_pack)
+        elif not _pack_is_present(model_pack):
+            # Local import: insightface drags in onnxruntime, and this module is
+            # on the server's import path.
+            from insightface.utils import storage
+
+            logger.info(
+                "InsightFace pack %r is missing or incomplete at %s; downloading it.",
+                model_pack,
+                model_pack_dir(model_pack),
+            )
+            storage.download("models", model_pack, force=True, root=insightface_root())
 
 
 def _provision_pack(model_pack: str) -> None:

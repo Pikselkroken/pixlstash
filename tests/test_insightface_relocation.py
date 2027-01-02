@@ -54,7 +54,7 @@ API = "/api/v1"
 
 # Enough to make `declare_insightface_packs` call the directory a pack and
 # `_directory_size` report a size for it. Nothing here loads it.
-_PACK_FILES = ("det_10g.onnx", "w600k_r50.onnx")
+_PACK_FILES = model_utils._PACK_FILES["buffalo_l"]
 
 
 class Crash(BaseException):
