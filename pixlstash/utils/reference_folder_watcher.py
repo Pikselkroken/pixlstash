@@ -33,6 +33,7 @@ from pixlstash.utils.media_files import (
     has_hidden_component,
     in_library_data_folder,
     is_cached_render,
+    is_pixlstash_thumbnail,
 )
 
 logger = get_logger(__name__)
@@ -269,8 +270,11 @@ class _ChangeHandler(FileSystemEventHandler):
         # watchdog ends the observer's dispatch thread on an exception, and
         # with it every folder this observer watches.
         try:
+            # No walk indexes a thumbnail, so moving a legacy one into the
+            # cache when it is read changes nothing a rescan would find.
             if any(
                 os.path.splitext(end)[1].lower() in self._extensions
+                and not is_pixlstash_thumbnail(end)
                 and not self._is_internal(end)
                 for end in {path, event.src_path}
             ):
