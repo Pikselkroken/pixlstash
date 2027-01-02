@@ -185,3 +185,35 @@ describe("the routes that carry no project crumb are untouched", () => {
     ]);
   });
 });
+
+describe("the unassigned view", () => {
+  // `/character/UNASSIGNED` is the view the rail opens as Unassigned Pictures,
+  // and Insights' "Name the faces" lands there too. The name lookup has no
+  // entry for UNASSIGNED, so the crumb used to read "Character UNASSIGNED".
+  it("names it the way the rail does", () => {
+    expect(
+      labels(trailFor({ name: "character", params: { id: "UNASSIGNED" } })),
+    ).toEqual(["Global", "Unassigned Pictures"]);
+    expect(
+      labels(
+        trailFor({
+          name: "character",
+          params: { id: "UNASSIGNED" },
+          query: { face: "with_face" },
+        }),
+      ),
+    ).toEqual(["Global", "Unassigned Pictures"]);
+  });
+
+  it("names it inside a project too", () => {
+    useEntityNamesStore().mergeProjectNames([{ id: 5, name: "Book" }]);
+    expect(
+      labels(
+        trailFor({
+          name: "project-character",
+          params: { id: "UNASSIGNED", projectId: "5" },
+        }),
+      ),
+    ).toEqual(["Projects", "Book", "Unassigned Pictures"]);
+  });
+});
