@@ -714,6 +714,14 @@ export class ServerProcess {
         failStartup?.(startupFailureError(code, signal, tail.text()));
       }
     });
+    // A child that cannot be spawned (EACCES, EMFILE, ...) reports only
+    // 'error', never 'exit'. The one other source here is a failed kill during
+    // stop(), which logs the exit it could not confirm.
+    this.child.on('error', (err) => {
+      if (this.stopping) return;
+      this.exited = true;
+      failStartup?.(err);
+    });
 
     try {
       // The first launch loads torch and runs startup checks; allow a generous

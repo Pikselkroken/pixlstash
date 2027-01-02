@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, mock } from 'node:test';
 import { backendStdio, spawnBackend } from '../src/backend/ServerProcess';
 
@@ -58,4 +60,20 @@ describe('backendStdio — the backend is told where the shell pipe is', () => {
       assert.equal(warn.mock.callCount(), 1);
     },
   );
+});
+
+/**
+ * `start` needs Electron's app paths, so this reads the source, as the main.ts
+ * tests do.
+ */
+describe('a backend that cannot be spawned fails the start at once', () => {
+  // __dirname is dist-test/test at run time; the sources are two levels up.
+  const source = readFileSync(
+    join(__dirname, '..', '..', 'src', 'backend', 'ServerProcess.ts'),
+    'utf8',
+  );
+
+  it("rejects the start from the child's 'error' event", () => {
+    assert.match(source, /this\.child\.on\('error', \(err\) => \{[^}]*failStartup\?\.\(err\);/);
+  });
 });
