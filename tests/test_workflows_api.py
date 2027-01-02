@@ -25234,6 +25234,72 @@ def test_every_loader_of_a_lora_the_recipe_names_is_kept(runnable):
         delete_manual_workflow(runnable.server.hub, manual)
 
 
+@pytest.mark.parametrize("strengths", [(0.9, 0.5), (0.5, 0.9), (3.0, 1.5)])
+def test_two_loaders_of_a_lora_run_at_their_own_strengths(runnable, strengths):
+    """One LoRA loaded twice at two strengths, as a two-pass workflow loads it.
+
+    The default recipe names the LoRA once and holds no single strength for it,
+    so a run and the graph it is previewed from keep what each loader says.
+    """
+    digest = _h("add-detail-two-strengths-digest")
+    document = json.loads(json.dumps(RUN_DOCUMENT))
+    document["1"]["inputs"]["ckpt_name"] = "realvisxl.safetensors"
+    document["2"]["inputs"].update(
+        {"lora_name": "add_detail.safetensors", "strength_model": strengths[0]}
+    )
+    document["5"] = json.loads(json.dumps(document["2"]))
+    document["5"]["inputs"].update({"model": ["2", 0], "strength_model": strengths[1]})
+    document["3"]["inputs"]["model"] = ["5", 0]
+    hub = runnable.server.hub
+    manual = create_manual_workflow(hub, "Twice, two strengths", document, "import")
+    # On the shelf: a run writes the strength only of a LoRA it can name.
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO model (file_kind, kind, filename, sha256, provenance) "
+            "VALUES ('adapter', 'unknown', 'add_detail.safetensors', ?, 'scanned')",
+            (digest,),
+        )
+
+    def loaded(graph) -> tuple:
+        return tuple(graph[node]["inputs"]["strength_model"] for node in ("2", "5"))
+
+    try:
+        card = runnable.owner.get(f"{API}/workflows/{manual}").json()["card"]
+        assert [
+            (lora["sha256"], lora["strength"])
+            for lora in card["default_recipe"]["loras"]
+        ] == [(digest, None)]
+
+        shown = runnable.owner.get(f"{API}/workflows/{manual}/graph")
+        assert shown.status_code == 200, shown.text
+        assert loaded(shown.json()["workflow"]) == strengths
+        exported = runnable.owner.get(f"{API}/workflows/{manual}/export").json()
+        assert loaded(exported["workflow"]) == strengths
+
+        r = runnable.owner.post(f"{API}/workflows/run", json={"workflow_id": manual})
+        assert r.status_code == 200, r.text
+        assert runnable.submitted, [g["reasons"] for g in r.json()["groups"]]
+        assert loaded(runnable.submitted[0]["graph"]) == strengths
+
+        # An edit of one loader, saved, leaves the other at its own.
+        edit = {
+            "node_id": "5",
+            "field": "lora_name",
+            "sha256": digest,
+            "strength_model": 0.25,
+            "strength_clip": 0.25,
+        }
+        _put_changes(runnable, manual, loras=[edit])
+        saved = _save(runnable, manual)
+        assert saved.status_code == 200, saved.text
+        shown = runnable.owner.get(f"{API}/workflows/{manual}/graph")
+        assert loaded(shown.json()["workflow"]) == (strengths[0], 0.25)
+    finally:
+        with hub.transaction() as conn:
+            conn.execute("DELETE FROM model WHERE sha256 = ?", (digest,))
+        delete_manual_workflow(hub, manual)
+
+
 def test_every_loader_of_a_lora_takes_the_recipes_strength(runnable):
     """The owner sets the LoRA's strength once; both of its loaders run at it."""
     digest = _h("add-detail-twice-digest")

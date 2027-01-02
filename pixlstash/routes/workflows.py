@@ -802,7 +802,14 @@ class DefaultRecipeLora(BaseModel):
     sha256: str | None = Field(
         None, description="The shelf's digest, or null where it cannot name it."
     )
-    strength: float | None = None
+    strength: float | None = Field(
+        None,
+        description=(
+            "The strength every loader of it runs at, or null where the "
+            "pictures load it in several loaders at different strengths: each "
+            "then keeps the workflow's own."
+        ),
+    )
     provenance: str
 
 

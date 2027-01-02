@@ -5101,6 +5101,71 @@ describe("the tab as the editor (#1850)", () => {
       expect(bar(wrapper).exists()).toBe(false);
     });
 
+    it("shows a default LoRA loaded twice once per loader, and edits each on its own", async () => {
+      // One file, a loader for each pass: the default holds no one strength.
+      const speed = { name: "speed", filename: "speed.safetensors", on_shelf: true, sha256: "s2" };
+      const [first] = loraChain().loaders;
+      getLoraChain.mockResolvedValue(
+        loraChain({
+          loaders: [
+            { ...first, ...speed, node_id: "22", strength: 0.9 },
+            { ...first, ...speed, node_id: "23", strength: 0.5 },
+          ],
+        }),
+      );
+      const shown = chainDetail();
+      shown.card.default_recipe.loras = [
+        { asset: `asset:${"5".repeat(64)}`, filename: speed.filename, sha256: speed.sha256, strength: null, provenance: "best" },
+      ];
+      getWorkflowCard.mockResolvedValue(shown);
+      const { wrapper } = await mountEditor();
+      expect(
+        wrapper
+          .findAll("[data-testid='wftab-default-lora']")
+          .map((row) => [row.find(".wftab-lora-name").text(), row.find(".wftab-num").text()]),
+      ).toEqual([
+        ["speed", "0.90"],
+        ["speed", "0.50"],
+      ]);
+
+      await openLorasDone(wrapper);
+      const values = () => loraRowsOf(wrapper).map((row) => strength(row).element.value);
+      expect(values()).toEqual(["0.90", "0.50"]);
+      await strength(loraRowsOf(wrapper)[1]).setValue("0.7");
+      await strength(loraRowsOf(wrapper)[1]).trigger("change");
+      await flush(wrapper);
+      expect(values()).toEqual(["0.90", "0.70"]);
+      expect(lastSet().loras.map((lora) => [lora.node_id, lora.strength_model])).toEqual([
+        ["23", 0.7],
+      ]);
+    });
+
+    it("shows copies of one LoRA file under two names once each", async () => {
+      const [first] = loraChain().loaders;
+      const copies = ["speed.safetensors", "speed_copy.safetensors"];
+      getLoraChain.mockResolvedValue(
+        loraChain({
+          // The graph names the file as the computer does; the default, without
+          // its folder and in lower case.
+          loaders: copies.map((filename, nth) => ({
+            ...first, filename: `LoRAs/${filename.toUpperCase()}`, name: filename, sha256: "s2", node_id: `2${nth}`, strength: 0.9,
+          })),
+        }),
+      );
+      const shown = chainDetail();
+      shown.card.default_recipe.loras = copies.map((filename, nth) => ({
+        asset: `asset:${String(nth + 5).repeat(64)}`, filename, sha256: "s2", strength: 0.9, provenance: "best",
+      }));
+      getWorkflowCard.mockResolvedValue(shown);
+      const { wrapper } = await mountEditor();
+      await openLorasDone(wrapper);
+      expect(loraRowsOf(wrapper)).toHaveLength(2);
+      await strength(loraRowsOf(wrapper)[0]).setValue("0.7");
+      await strength(loraRowsOf(wrapper)[0]).trigger("change");
+      await flush(wrapper);
+      expect(lastSet().loras.map((lora) => lora.node_id)).toEqual(["20"]);
+    });
+
     it("keeps a strength half typed when an answer lands under it", async () => {
       // Typed, not committed: Enter or blur is what writes it. The tab is
       // drawn again meanwhile by whatever lands (here the list, renamed),

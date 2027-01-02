@@ -1549,6 +1549,10 @@ class DefaultLora:
     at its modal strength, or because the owner put it there. ``sha256`` is the
     shelf's, ``None`` where the shelf cannot name the file; a run then cannot
     load it and reports it unplaced, as it does a saved recipe's.
+
+    ``strength`` is ``None`` where no one number is true of the workflow: its
+    pictures load the file in several loaders at different strengths (one for
+    each pass), or record none. Every loader then keeps its own.
     """
 
     asset: str
@@ -1738,7 +1742,7 @@ def workflow_defaults(
     model_kinds: dict[str, str] = {}
     lora_seen: Counter = Counter()
     bare = 0
-    lora_strengths: dict[str, Counter] = {}
+    strength_votes: dict[str, Counter] = {}
     lora_widgets: dict[str, str] = {}
     base_stages = (
         graph_stages
@@ -1783,6 +1787,7 @@ def workflow_defaults(
                 ):
                     values.setdefault((slot_label, name), Counter())[value] += 1
         loaded = set()
+        lora_strengths: dict[str, Counter] = {}
         for slot in read.slots:
             if slot.is_lora:
                 loaded.add(slot.asset)
@@ -1819,6 +1824,11 @@ def workflow_defaults(
                 models.setdefault(address, Counter())[slot.asset] += 1
                 model_kinds[address] = kind
         lora_seen.update(loaded)
+        for asset, used in lora_strengths.items():
+            # One vote a picture, and a vote for no number where its loaders
+            # of the file differ: one number would change what a loader ran.
+            vote = next(iter(used)) if len(used) == 1 else None
+            strength_votes.setdefault(asset, Counter())[vote] += 1
         bare += not loaded
         ran = workflow.specials.get(workflow.variant_topology.get(structural_hash, ""))
         # A topology the specials pass has not read yet says nothing either way.
@@ -1977,7 +1987,7 @@ def workflow_defaults(
     for asset in majority:
         filename = names.get(asset)
         sha256 = shelf_digest(asset)
-        strengths = lora_strengths.get(asset)
+        strengths = strength_votes.get(asset)
         lora = DefaultLora(
             asset,
             filename,

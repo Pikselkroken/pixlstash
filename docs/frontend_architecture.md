@@ -3411,6 +3411,10 @@ own row.
     gives the order; the strength is the recipe's. A default LoRA in `varying`
     says "in N of M"; one in every picture says nothing. A workflow with
     nothing sampled lists the chain itself.
+  - **A default LoRA the graph loads twice is a row per loader**
+    (`loadersOfDefault`), each with its own slot to edit. Its strength is the
+    default's, or the loader's own where the default's is null (its loaders
+    differ).
   - **Also used** is `lora-summary.varying` minus the default's `asset`s, drawn
     as the pile (`WorkflowLoraPile.vue`: the cover's LoRA on top, "+N", a
     `v-menu` fan with each LoRA's strip and *Show N*). No row when it is
@@ -3998,7 +4002,9 @@ new code calls a *variant*. Owner-only, like everything under `/workflows`.
   default's**, so it has no LoRA segments; `models` NULL inherits; a parameter
   matches its default row **by the input it fills** (exact `core:` address
   first, else the one row with that `input_name`), and one matching no row is
-  still a segment, named by its input. The negative prompt is never a segment.
+  still a segment, named by its input. A default LoRA with a null strength has
+  none to differ from, so the line gives the recipe's own in the quiet ink
+  ("name 1.5 / 0.5"). The negative prompt is never a segment.
   The default is `card.default_recipe` from `GET /workflows/{id}`, read once
   per distinct `workflow_id` without holding the cards back, so the line reads
   "Comparing with the default…" until it lands, "Could not compare with the

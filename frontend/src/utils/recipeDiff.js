@@ -11,7 +11,7 @@
  * negative or seed, so there is nothing to differ from.
  */
 
-import { loraStem } from "./loraChain";
+import { loraStem, sameLoraName } from "./loraChain";
 
 /** Shelf kinds as the line prefixes them; a checkpoint goes unprefixed. */
 const KIND_LABELS = { vae: "VAE", text_encoder: "Text encoder" };
@@ -46,13 +46,9 @@ function valueText(value) {
  */
 function sameFile(a, b) {
   if (a.sha256 && b.sha256) return a.sha256.toLowerCase() === b.sha256.toLowerCase();
-  return loraStem(a.filename).toLowerCase() === loraStem(b.filename).toLowerCase();
+  return sameLoraName(a.filename, b.filename);
 }
 
-/**
- * Pair two LoRA lists as multisets: each load is matched at most once, equal
- * strengths first, so one file loaded twice pairs with its own strengths.
- */
 /**
  * Whether two LoRA lists can be compared at all. A LoRA is matched by digest
  * when both sides carry one, else by file name; a LoRA with neither on the
@@ -66,17 +62,32 @@ function comparable(mine, theirs) {
   return mine.every((lora) => ok(lora, theirs)) && theirs.every((lora) => ok(lora, mine));
 }
 
+/**
+ * Pair two LoRA lists as multisets: each load is matched at most once, equal
+ * strengths first, so one file loaded twice pairs with its own strengths, then
+ * its own name before a copy's. A default without a strength stands for all its
+ * loaders, which differ in it, so every load of its file that no other default
+ * took pairs with it.
+ */
 function pairLoras(mine, theirs) {
   const left = mine.map((lora) => ({ lora, with: null }));
   const free = theirs.map((lora) => ({ lora, taken: false }));
-  for (const exact of [true, false]) {
+  const named = (a, b) => sameLoraName(a.filename, b.filename);
+  const passes = [
+    (a, b) => b.strength !== null && strengthText(a.strength) === strengthText(b.strength),
+    (a, b) => b.strength !== null && named(a, b),
+    named,
+    (a, b) => b.strength !== null,
+    () => true,
+  ];
+  for (const fits of passes) {
     for (const row of left) {
       if (row.with) continue;
       const match = free.find(
         (other) =>
-          !other.taken &&
+          (!other.taken || other.lora.strength === null) &&
           sameFile(row.lora, other.lora) &&
-          (!exact || strengthText(row.lora.strength) === strengthText(other.lora.strength)),
+          fits(row.lora, other.lora),
       );
       if (match) {
         match.taken = true;
@@ -164,12 +175,24 @@ export function recipeDiff(recipe, defaultRecipe) {
         segment("lora-add", [`+ ${loraName(lora)} ${strengthText(lora.strength)}`]),
       );
     }
+    const perLoader = new Map();
     for (const { lora, with: base } of pairs) {
+      if (base.strength === null) {
+        perLoader.set(base, [...(perLoader.get(base) || []), lora]);
+        continue;
+      }
       const was = strengthText(base.strength);
       const now = strengthText(lora.strength);
       if (was === now) continue;
       segments.push(
         segment("lora-strength", [`${loraName(lora)} ${was}`, ARROW, now]),
+      );
+    }
+    // No one default strength to differ from: say the recipe's own, quietly.
+    for (const loads of perLoader.values()) {
+      const strengths = loads.map((lora) => strengthText(lora.strength)).join(" / ");
+      segments.push(
+        segment("lora-strength", [{ text: `${loraName(loads[0])} ${strengths}`, quiet: true }]),
       );
     }
     for (const lora of removed) {

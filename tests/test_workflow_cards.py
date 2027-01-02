@@ -1667,6 +1667,37 @@ def test_exactly_half_is_not_a_majority(hub, monkeypatch):
     assert recipe.loras == []
 
 
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        # A pass each, at two strengths: no one number is true of the file.
+        ([(0.9, 0.5), (0.9, 0.5), (0.9, 0.5)], None),
+        # Both loaders move together, so each picture still says one number.
+        ([(0.9, 0.9), (0.9, 0.9), (0.5, 0.5)], 0.9),
+        # One vote a picture, not one a loader.
+        ([(0.9, 0.9), (0.5,), (0.5,)], 0.5),
+        ([(0.9, 0.5), (0.5,), (0.5,)], 0.5),
+        # A tie leaves the loaders as they are.
+        ([(0.9, 0.5), (0.9,)], None),
+    ],
+)
+def test_a_lora_loaded_twice_has_a_strength_only_where_its_loaders_agree(
+    hub, monkeypatch, runs, expected
+):
+    filed = []
+    for steps, strengths in enumerate(runs, start=20):
+        graph = make_graph(loras=("x.safetensors",) * len(strengths))
+        graph["5"]["inputs"]["steps"] = steps
+        for index, strength in enumerate(strengths):
+            graph[f"L{index}"]["inputs"]["strength_model"] = strength
+        filed.append(record_api_graph(hub, graph, library_uuid="test-library"))
+    _, recipe = _defaults(hub, monkeypatch, filed)
+    assert recipe.sampled == len(runs)
+    assert [(lora.filename, lora.strength) for lora in recipe.loras] == [
+        ("x.safetensors", expected)
+    ]
+
+
 def test_the_owner_s_edits_replace_what_they_name(hub, monkeypatch):
     runs = _four_runs(hub)
     workflow_id = workflow_of_variant(hub, runs[0].structural_hash)
