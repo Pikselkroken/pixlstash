@@ -605,6 +605,22 @@ describe("selecting tags", () => {
     ]);
   });
 
+  it("dragging one of several selected tags onto Rejected rejects them all", async () => {
+    const wrapper = await mountTags([5]);
+    await label(wrapper, "coat").trigger("click");
+    await label(wrapper, "rain").trigger("click");
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "" };
+    await chip(wrapper, "rain").trigger("dragstart", { dataTransfer });
+    await wrapper.find(".rail-tags__rejected").trigger("dragover");
+    await wrapper.find(".rail-tags__rejected").trigger("drop");
+    await flush();
+    const calls = bulkRemoveTag.mock.calls;
+    expect(calls.map(([, tag]) => tag).sort()).toEqual(["coat", "rain"]);
+    // One gesture, so one undo step.
+    const batches = calls.map(([, , options]) => options?.batchId);
+    expect(batches).toEqual([expect.any(String), batches[0]]);
+  });
+
   it("never drags on a locked picture", async () => {
     const wrapper = await mountTags([5], { locked: true });
     expect(chip(wrapper, "rain").attributes("draggable")).toBeUndefined();
