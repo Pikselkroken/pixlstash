@@ -851,6 +851,11 @@ class Picture(LibraryScoped, table=True):
             # partial index whose WHERE matches the query's term.
             sqlite_where=text("favourite IS 1"),
         ),
+        # Imports, folder scans and purges ask which of a list of paths the
+        # library holds. `deleted` comes second for the import, which leaves out
+        # the Scrapheap: with `file_path` alone and no table statistics SQLite
+        # takes ix_picture_deleted for two paths or more and reads every row.
+        Index("ix_picture_file_path_deleted", "file_path", "deleted"),
     )
 
     class Config:

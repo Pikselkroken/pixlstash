@@ -7607,6 +7607,13 @@ and updates `file_path` on the existing row instead.
   keeps its own name, date and captions). The scan's row is one outside the
   Scrapheap with the same path, hash and size; a row that shares only the path
   belongs to an earlier file of that name and is left alone.
+  These path look-ups, and the ones of the folder scan and of deleting for good,
+  are served by `ix_picture_file_path_deleted` (migration `0181`). `deleted` is
+  its second column because the import also asks for `deleted IS 0`: with
+  `file_path` alone and no statistics, SQLite takes `ix_picture_deleted` for two
+  paths or more and reads every live row. The folder filter (`folder_match`)
+  stays off this index on purpose, with a unary `+`. In a database that holds
+  statistics it would otherwise sort a whole folder to show one page.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and

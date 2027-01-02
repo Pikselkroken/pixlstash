@@ -45,7 +45,8 @@ from sqlalchemy import event
 from sqlalchemy.orm.exc import DetachedInstanceError
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Character, Face, Picture, PictureStack
+from pixlstash.db_models import Character, Face, Picture, PictureStack, SortMechanism
+from pixlstash.services.import_dedup_service import insert_or_adopt_in_session
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
@@ -221,6 +222,58 @@ def test_smart_score_probe_is_served_by_its_partial_index(tmp_path):
             f"ORDER BY picture.id is being sorted rather than read in index "
             f"order; plan was {plan}"
         )
+
+
+def test_the_import_finds_its_paths_through_the_path_index(tmp_path):
+    """Two new pictures, not one: with ``file_path`` alone in the index SQLite
+    uses it for one path and reads every live row for two or more."""
+
+    def import_two(session: Session):
+        pictures = [Picture(file_path=f"new{i}.png", format="png") for i in range(2)]
+        assert insert_or_adopt_in_session(session, pictures) == pictures
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        with _StatementRecorder(vault.db._engine, "picture.file_path in (") as rec:
+            vault.db.run_task(import_two)
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert len(plan) == 1 and plan[0].startswith(
+            "SEARCH picture USING INDEX ix_picture_file_path_deleted (file_path=?"
+        ), plan
+
+
+@pytest.mark.parametrize("folder", ["trip", "trip/**"])
+def test_a_folder_page_is_read_in_its_sort_order(tmp_path, folder):
+    """With statistics, which a user can add with ``ANALYZE``, SQLite would take
+    the path index and sort the whole folder for every page."""
+
+    def seed(session: Session):
+        session.add_all(
+            Picture(file_path=f"{name}/{i}.png", format="png", deleted=False)
+            for name in ("trip", "other")
+            for i in range(25)
+        )
+        session.commit()
+        session.connection().exec_driver_sql("ANALYZE")
+        session.commit()
+
+    def first_page(session: Session):
+        pictures = Picture.find(
+            session,
+            sort_mech=SortMechanism(SortMechanism.Keys.DATE, descending=True),
+            limit=10,
+            file_path_prefix=folder,
+        )
+        assert len(pictures) == 10
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        vault.db.run_task(seed)
+        with _StatementRecorder(vault.db._engine, " glob ") as rec:
+            vault.db.run_immediate_read_task(first_page)
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert not any("ix_picture_file_path_deleted" in line for line in plan), plan
+        assert not any("TEMP B-TREE" in line.upper() for line in plan), plan
 
 
 def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
