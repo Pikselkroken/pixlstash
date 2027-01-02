@@ -1400,6 +1400,46 @@ DYNAMIC_OBJECT_INFO = {
     },
 }
 
+# A paid node's choice of model, where only one model takes a seed.
+_MODEL = [
+    "COMFY_DYNAMICCOMBO_V3",
+    {
+        "options": [
+            {
+                "key": "new",
+                "inputs": {
+                    "required": {
+                        "prompt": ["STRING", {}],
+                        "seed": ["INT", {"control_after_generate": True}],
+                    }
+                },
+            },
+            {"key": "old", "inputs": {"required": {"prompt": ["STRING", {}]}}},
+        ]
+    },
+]
+PAID_OBJECT_INFO = {
+    "PaidVideo": {"input": {"required": {"model": _MODEL}}},
+    "PaidUpscale": {
+        "input": {
+            "required": {
+                "model": _MODEL,
+                "grain": ["INT", {}],
+                "sharp": ["BOOLEAN", {}],
+            }
+        }
+    },
+    "PaidEdit": {"input": {"required": {"model": _MODEL, "note": ["STRING", {}]}}},
+    "PaidBatch": {
+        "input": {
+            "required": {
+                "model": _MODEL,
+                "seeds": ["COMBO", {"options": ["random", "fixed"]}],
+            }
+        }
+    },
+}
+
 
 def _textgen(values):
     return _graph([_node(1, "TextGen", widgets=values)], [])
@@ -1465,6 +1505,104 @@ class TestDynamicCombos:
         prompt, problems = convert_ui_graph_to_api(graph, DYNAMIC_OBJECT_INFO)
         assert problems == []
         assert prompt["1"]["inputs"]["sampling_mode.temperature"] == 0.5
+
+    @pytest.mark.parametrize(
+        "values, model",
+        [
+            (["new", "a cat", 7, "randomize"], "new"),
+            (["new", "a cat", 7, "randomize", "randomize"], "new"),
+            (["new", "a cat", 7, "fixed", "fixed", "increment"], "new"),
+            (["old", "a cat", "randomize"], "old"),
+        ],
+        ids=["never changed", "changed once", "changed twice", "to one with no seed"],
+    )
+    def test_controls_left_by_a_changed_choice_are_passed_over(self, values, model):
+        """The editor of 2026 forgot to take the seed's control away."""
+        graph = _graph([_node(1, "PaidVideo", widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, PAID_OBJECT_INFO)
+        assert problems == []
+        seed = {"model.seed": 7} if model == "new" else {}
+        assert prompt["1"]["inputs"] == {
+            "model": model,
+            "model.prompt": "a cat",
+            **seed,
+        }
+
+    @pytest.mark.parametrize("wired", [False, True])
+    def test_the_nodes_own_settings_come_after_the_controls_left(self, wired):
+        values = ["new", "a cat", 7, "fixed", "randomize", "fixed", 3, True]
+        entry = {"name": "grain", "type": "INT", "widget": {"name": "grain"}}
+        upscale = _node(
+            1,
+            "PaidUpscale",
+            inputs=[entry | {"link": 1}] if wired else [],
+            widgets=values,
+        )
+        number = _node(2, "Number", outputs=[{"type": "INT", "links": [1]}])
+        graph = _graph(
+            [upscale, number] if wired else [upscale],
+            [[1, 2, 0, 1, 0, "INT"]] if wired else [],
+        )
+        info = PAID_OBJECT_INFO | {"Number": {"input": {}, "output": ["INT"]}}
+        prompt, problems = convert_ui_graph_to_api(graph, info)
+        assert problems == []
+        assert prompt["1"]["inputs"] == {
+            "model": "new",
+            "model.prompt": "a cat",
+            "model.seed": 7,
+            "grain": ["2", 0] if wired else 3,
+            "sharp": True,
+        }
+
+    @pytest.mark.parametrize(
+        "gained",
+        [
+            ["COMBO", {"options": ["disabled", "enabled"], "default": "disabled"}],
+            [["disabled", "enabled"], {"default": "disabled"}],
+            ["BOOLEAN", {"default": False}],
+        ],
+        ids=["a choice", "a choice in the older form", "a switch"],
+    )
+    def test_a_setting_the_model_gained_later_keeps_its_default(self, gained):
+        info = deepcopy(PAID_OBJECT_INFO)
+        model = info["PaidVideo"]["input"]["required"]["model"][1]["options"][0]
+        model["inputs"]["required"]["audio"] = gained
+        values = ["new", "a cat", 7, "fixed", "randomize", "randomize"]
+        graph = _graph([_node(1, "PaidVideo", widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, info)
+        assert problems == []
+        assert prompt["1"]["inputs"]["model.seed"] == 7
+        assert prompt["1"]["inputs"]["model.audio"] == gained[1]["default"]
+
+    @pytest.mark.parametrize(
+        "node_type, setting", [("PaidEdit", "note"), ("PaidBatch", "seeds")]
+    )
+    def test_a_setting_that_can_hold_a_controls_word_keeps_it(self, node_type, setting):
+        values = ["new", "a cat", 7, "randomize", "fixed"]
+        graph = _graph([_node(1, node_type, widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, PAID_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"][setting] == "fixed"
+
+    @pytest.mark.parametrize(
+        "node_type, values",
+        [
+            # Is "fixed" the note, or was it left behind?
+            ("PaidEdit", ["new", "a cat", 7, "randomize", "fixed", "a note"]),
+            # No model of this choice brings a control to leave behind.
+            ("TextGen", [256, "on", 0.7, 64, 0.0, True, "fixed"]),
+            ("TextGen", [256, "off", "fixed", True]),
+            # Not a control's word.
+            ("PaidVideo", ["new", "a cat", 7, "randomize", "a dog"]),
+        ],
+    )
+    def test_any_other_value_too_many_is_still_refused(self, node_type, values):
+        graph = _graph([_node(1, node_type, widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(
+            graph, DYNAMIC_OBJECT_INFO | PAID_OBJECT_INFO
+        )
+        assert prompt is None
+        assert problems
 
 
 # ---------------------------------------------------------------------------
@@ -1787,6 +1925,19 @@ CUSTOM_WIDGET_OBJECT_INFO = {
         "input": {"required": {"choice": ["COMBO", {"options": []}]}},
         "input_order": {"required": ["choice"]},
     },
+    "ImageCrop": {
+        "input": {
+            "required": {
+                "crop_region": ["BOUNDING_BOX", {"socketless": True}],
+                "zoom": ["INT", {}],
+            }
+        },
+        "input_order": {"required": ["crop_region", "zoom"]},
+    },
+    "CurveEditor": {
+        "input": {"required": {"curve": ["CURVE", {}]}},
+        "input_order": {"required": ["curve"]},
+    },
 }
 
 
@@ -1847,6 +1998,47 @@ class TestCustomWidgetTypes:
         prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
         assert prompt is None
         assert any("options for it do not account" in p for p in problems)
+
+    def test_a_box_is_sent_once_and_its_four_numbers_passed_over(self):
+        """The four numbers can be older than the box: only the box is sent."""
+        box = {"x": 0, "y": 0, "width": 1669, "height": 2688}
+        values = [box, 0, 0, 512, 512, 2]
+        graph = _graph([_node(1, "ImageCrop", widgets=values)], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"crop_region": box, "zoom": 2}
+
+    @pytest.mark.parametrize(
+        "box",
+        [7, {"x": 0, "y": 0, "width": 8}, {"x": 0, "y": 0, "width": 8, "height": "8"}],
+    )
+    def test_half_a_box_is_refused(self, box):
+        graph = _graph([_node(1, "ImageCrop", widgets=[box, 0, 0, 8, 8, 2])], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert prompt is None
+        assert any("takes a BOUNDING_BOX" in p for p in problems)
+
+    def test_a_box_pixlstash_writes_has_the_slots_the_editor_reads(self):
+        box = {"x": 1, "y": 2, "width": 30, "height": 40}
+        graph = {
+            "1": {"class_type": "ImageCrop", "inputs": {"crop_region": box, "zoom": 2}}
+        }
+        layout, why = editor_graph(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert why is None
+        assert layout["nodes"][0]["widgets_values"] == [box, 1, 2, 30, 40, 2]
+
+    def test_a_curve_is_a_widget_and_its_value_is_sent(self):
+        curve = {"points": [[0, 0], [1, 1]], "interpolation": "linear"}
+        graph = _graph([_node(1, "CurveEditor", widgets=[curve])], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert problems == []
+        assert prompt["1"]["inputs"] == {"curve": curve}
+
+    def test_a_number_in_a_curves_slot_is_refused(self):
+        graph = _graph([_node(1, "CurveEditor", widgets=[3])], [])
+        prompt, problems = convert_ui_graph_to_api(graph, CUSTOM_WIDGET_OBJECT_INFO)
+        assert prompt is None
+        assert any("takes a CURVE" in p for p in problems)
 
 
 # ---------------------------------------------------------------------------

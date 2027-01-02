@@ -61,12 +61,29 @@ logger = logging.getLogger(__name__)
 #
 # Besides the built-in five, the custom widgets the editor draws for a type
 # and queues as saved (frontend `scripts/widgets.ts`, no `serializeValue`): a
-# colour's hex string, a canvas's boxes. The frontend registers more; an input
-# of a type not listed is read as a socket, so a file that saved a value for it
-# is refused for carrying one more value than its inputs account for.
+# colour's hex string, a box, a canvas's boxes, a curve. The frontend registers
+# more; an input of a type not listed is read as a socket, so a file that saved
+# a value for it is refused for carrying one more value than its inputs account
+# for.
 _WIDGET_TYPES = frozenset(
-    {"INT", "FLOAT", "STRING", "BOOLEAN", "COMBO", "COLOR", "BOUNDING_BOXES"}
+    {
+        "INT",
+        "FLOAT",
+        "STRING",
+        "BOOLEAN",
+        "COMBO",
+        "COLOR",
+        "BOUNDING_BOX",
+        "BOUNDING_BOXES",
+        "CURVE",
+    }
 )
+
+# One box. Its value holds all four numbers, and the editor saves each of them
+# once more in a slot of its own (`useBoundingBoxWidget.ts`), which it never
+# queues.
+_BOUNDING_BOX = "BOUNDING_BOX"
+_BOX_FIELDS = ("x", "y", "width", "height")
 
 # A widget the editor still queues but no longer saves, with the value it is
 # made with: ImageCompare's slider (`useImageCompareWidget.ts` sets
@@ -263,7 +280,12 @@ _TYPE_HOLDS = {
     "STRING": lambda value: isinstance(value, str),
     "BOOLEAN": lambda value: isinstance(value, bool),
     "COLOR": lambda value: isinstance(value, str),
+    _BOUNDING_BOX: lambda value: (
+        isinstance(value, dict)
+        and all(_TYPE_HOLDS["FLOAT"](value.get(field)) for field in _BOX_FIELDS)
+    ),
     "BOUNDING_BOXES": lambda value: isinstance(value, list),
+    "CURVE": lambda value: isinstance(value, dict),
 }
 
 # Where a current ComfyUI keeps a node's widget values by widget name, beside the
@@ -412,9 +434,55 @@ def _is_widget(type_field, options: dict) -> bool:
     )
 
 
-def _extra_widget_slots(options: dict) -> int:
-    """The declared control widget the editor draws right after its input."""
+def _extra_widget_slots(type_field, options: dict) -> int:
+    """The slots the editor saves right after an input's own, besides a control
+    it adds by name: a declared control widget, or the numbers of a box."""
+    if type_field == _BOUNDING_BOX:
+        return len(_BOX_FIELDS)
     return 1 if options.get("control_after_generate") else 0
+
+
+def _leaves_controls(options: dict) -> bool:
+    """Whether changing this choice left a control widget behind in the file.
+
+    An option's seed comes with a control. Until 2026-12-17 the editor took the
+    seed away with its option and forgot the control, once per change, so a file
+    can hold any number of them. They come after the chosen option's widgets
+    (frontend `dynamicWidgets.ts`).
+    """
+    return any(
+        nested.get("control_after_generate")
+        for option in options.get("options") or ()
+        if isinstance(option, dict)
+        for _name, _type, nested, _required in _declared_inputs(
+            {"input": option.get("inputs") or {}}
+        )
+    )
+
+
+def _can_hold_a_control(type_field, options: dict) -> bool:
+    """Whether a control's word may be this widget's own value.
+
+    A text can hold any word, and so may a list this ComfyUI does not spell out.
+    The word is then read as the value, and the count of values decides.
+    """
+    if type_field in ("INT", "FLOAT", "BOOLEAN"):
+        return False
+    choices = options.get("options") if type_field == "COMBO" else type_field
+    if isinstance(choices, list) and choices:
+        return any(word in choices for word in _CONTROL_VALUES)
+    return True
+
+
+def _past_left_controls(positional: list, at: int) -> int:
+    """The first slot from *at* on that does not hold a control's value."""
+    while (
+        at < len(positional)
+        and isinstance(positional[at], str)
+        and positional[at] in _CONTROL_VALUES
+    ):
+        at += 1
+    return at
 
 
 def _prompt_value(value):
@@ -1148,6 +1216,9 @@ class _Converter:
         consumed = 0
         widget_names: set[str] = set()
         undefaulted: list[str] = []
+        # The choice whose left-behind controls may come next, as the prefix of
+        # its own inputs.
+        left_by = ""
         index = -1
         while index + 1 < len(declared):
             index += 1
@@ -1157,6 +1228,13 @@ class _Converter:
             is_widget = _is_widget(type_field, options) or name in named
             if is_widget:
                 widget_names.add(name)
+            if left_by and is_widget:
+                # Also before the option's own widgets: a node can gain one
+                # after the file was saved, and it then meets these controls.
+                if not _can_hold_a_control(type_field, options):
+                    consumed = _past_left_controls(positional, consumed)
+                if not name.startswith(left_by):
+                    left_by = ""
             if name in connected:
                 resolved = self._resolve(
                     connected[name], want_type=input_types.get(name)
@@ -1191,7 +1269,7 @@ class _Converter:
                 # the array: the editor keeps the last typed value behind the
                 # socket.
                 if is_widget and not by_name:
-                    consumed += 1 + _extra_widget_slots(options)
+                    consumed += 1 + _extra_widget_slots(type_field, options)
                     control = self._control_slot_by_name(
                         positional, consumed, name, type_field, options, where
                     )
@@ -1254,17 +1332,20 @@ class _Converter:
                     undefaulted.append(name)
                 else:
                     inputs[name] = _prompt_value(default)
-            consumed += 1 + _extra_widget_slots(options)
+            consumed += 1 + _extra_widget_slots(type_field, options)
             control = self._control_slot_by_name(
                 positional, consumed, name, type_field, options, where
             )
             if control is None:
                 return None
             consumed += control
-            if type_field == _DYNAMIC_COMBO and not self._expand_dynamic(
-                declared, index, name, options, inputs.get(name), where
-            ):
-                return None
+            if type_field == _DYNAMIC_COMBO:
+                if not self._expand_dynamic(
+                    declared, index, name, options, inputs.get(name), where
+                ):
+                    return None
+                if _leaves_controls(options):
+                    left_by = f"{name}."
             if type_field == _DYNAMIC_GROUP:
                 count = inputs.pop(name)
                 rows = _dynamic_group_inputs(name, options, count)
@@ -1341,6 +1422,8 @@ class _Converter:
                 return None
             inputs["index"] = chosen_at
             consumed = len(positional)
+        if left_by:
+            consumed = _past_left_controls(positional, consumed)
         trailing = list(_EDITOR_WIDGETS.get(node_class, ()))
         if upload:
             trailing.append(_upload_value)

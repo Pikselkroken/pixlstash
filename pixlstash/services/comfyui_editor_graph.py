@@ -17,6 +17,8 @@ import json
 from copy import deepcopy
 
 from pixlstash.services.comfyui_ui_graph import (
+    _BOUNDING_BOX,
+    _BOX_FIELDS,
     _DYNAMIC_COMBO,
     _DYNAMIC_GROUP,
     _NAMED_VALUES,
@@ -26,7 +28,6 @@ from pixlstash.services.comfyui_ui_graph import (
     _declared_inputs,
     _dynamic_group_inputs,
     _dynamic_option_inputs,
-    _extra_widget_slots,
     _has_upload_button,
     _is_widget,
     control_by_name,
@@ -179,7 +180,12 @@ def _slots(node: dict, graph: dict, object_info: dict) -> tuple[list, list]:
                 value += 1
             declared[index:index] = _dynamic_group_inputs(name, options, value) or []
         values.append(value)
-        if _extra_widget_slots(options) or control_by_name(name, type_field, options):
+        if type_field == _BOUNDING_BOX:
+            box = value if isinstance(value, dict) else {}
+            values.extend(box.get(field) for field in _BOX_FIELDS)
+        elif options.get("control_after_generate") or control_by_name(
+            name, type_field, options
+        ):
             values.append("fixed")
         if type_field == _DYNAMIC_COMBO and not wire:
             declared[index:index] = _dynamic_option_inputs(name, options, value) or []
