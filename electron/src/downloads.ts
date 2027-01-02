@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 /** Split a filename into its stem and extension (the extension keeps its dot). */
 function splitExtension(filename: string): { stem: string; extension: string } {
@@ -32,4 +32,25 @@ export function uniqueDownloadPath(
     if (!exists(numbered)) return numbered;
   }
   return numbered;
+}
+
+/** What main tells the window that started a download, once it ends. */
+export interface DownloadOutcome {
+  state: 'completed' | 'failed';
+  filename: string;
+}
+
+/**
+ * The outcome of a download saved to `savePath`, for the window that started it.
+ *
+ * Electron ends a download as `completed`, `cancelled` or `interrupted`; the
+ * window only needs to know whether the file is there. Only the base name
+ * crosses to the renderer: its notice names the file and the Downloads folder,
+ * and has no use for the rest of the path.
+ */
+export function downloadOutcome(state: string, savePath: string): DownloadOutcome {
+  return {
+    state: state === 'completed' ? 'completed' : 'failed',
+    filename: basename(savePath),
+  };
 }

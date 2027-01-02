@@ -93,6 +93,13 @@ contextBridge.exposeInMainWorld('pixlstashDesktop', {
     ipcRenderer.on('app:open-settings', listener);
     return () => ipcRenderer.removeListener('app:open-settings', listener);
   },
+  // Fired when a download main saved into Downloads ends:
+  // {state: 'completed' | 'failed', filename} (the file's name, never its path).
+  onDownloadDone: (cb: (outcome: unknown) => void) => {
+    const listener = (_e: unknown, outcome: unknown) => cb(outcome);
+    ipcRenderer.on('download:done', listener);
+    return () => ipcRenderer.removeListener('download:done', listener);
+  },
   // Custom title-bar window controls (frameless window).
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
