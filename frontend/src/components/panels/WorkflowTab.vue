@@ -382,7 +382,12 @@
                   role="status"
                   data-testid="wftab-adding"
                 >
-                  <v-progress-circular indeterminate size="12" width="2" />
+                  <v-progress-circular
+                    indeterminate
+                    size="12"
+                    width="2"
+                    aria-hidden="true"
+                  />
                   Found in your model folders. Adding it to your shelf…
                 </p>
                 <!-- A missing file's replacements (#1850): a pick joins the
@@ -635,7 +640,12 @@
                     role="status"
                     data-testid="wftab-adding"
                   >
-                    <v-progress-circular indeterminate size="12" width="2" />
+                    <v-progress-circular
+                      indeterminate
+                      size="12"
+                      width="2"
+                      aria-hidden="true"
+                    />
                     Found in your model folders. Adding it to your shelf…
                   </p>
                 </template>

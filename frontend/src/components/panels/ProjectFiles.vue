@@ -53,7 +53,12 @@
 
       <!-- Uploading indicator -->
       <div v-else-if="uploading" class="pf-uploading">
-        <v-progress-circular indeterminate size="20" width="2" />
+        <v-progress-circular
+          indeterminate
+          size="20"
+          width="2"
+          aria-hidden="true"
+        />
         <span>Uploading…</span>
       </div>
 

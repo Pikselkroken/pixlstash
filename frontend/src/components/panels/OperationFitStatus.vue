@@ -11,7 +11,13 @@
   >
     <span class="ofs-said">
       <Tooltip v-if="fit.tip" :text="fit.tip" activator="parent" />
-      <v-progress-circular v-if="fit.busy" indeterminate size="14" width="2" />
+      <v-progress-circular
+        v-if="fit.busy"
+        indeterminate
+        size="14"
+        width="2"
+        aria-hidden="true"
+      />
       <v-icon v-else-if="fit.fits" size="14" aria-hidden="true">mdi-check</v-icon>
       <v-icon v-else-if="fit.checked" size="14" aria-hidden="true"
         >mdi-alert-outline</v-icon

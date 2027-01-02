@@ -24,6 +24,7 @@
         width="2"
         color="primary"
         class="search-result-glyph"
+        aria-hidden="true"
       ></v-progress-circular>
       <!-- The half's identity glyph. Sits in the same box as the spinner, so a
            load does not change the pill's width (see the note on the loading

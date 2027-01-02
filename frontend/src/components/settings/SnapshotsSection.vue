@@ -242,7 +242,7 @@ function handleRestore(cp) {
 
     <!-- ── Snapshot list ───────────────────────────────────────────────── -->
     <div v-if="isLoading && !snapshots.length" class="snapshot-loading">
-      <v-progress-circular indeterminate size="20" />
+      <v-progress-circular indeterminate size="20" aria-hidden="true" />
       Loading snapshots…
     </div>
 

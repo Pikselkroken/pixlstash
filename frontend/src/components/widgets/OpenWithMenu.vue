@@ -45,6 +45,7 @@
           indeterminate
           size="16"
           width="2"
+          aria-hidden="true"
         />
         <span class="ctx-label-text">Looking for apps…</span>
       </div>

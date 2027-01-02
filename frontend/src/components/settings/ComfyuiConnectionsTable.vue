@@ -476,7 +476,12 @@ function onMenuKey(event, row) {
                   </template>
                 </Tooltip>
                 <span v-else-if="testing[row.id]" class="cct-st">
-                  <v-progress-circular indeterminate size="14" width="2" />
+                  <v-progress-circular
+                    indeterminate
+                    size="14"
+                    width="2"
+                    aria-hidden="true"
+                  />
                   Testing
                 </span>
                 <span

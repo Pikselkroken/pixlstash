@@ -1000,6 +1000,10 @@ These get skipped and that is exactly why a UI looks cheap.
   is the exception `ActionReceipt`'s countdown hairline already takes (§10).
   Restore it with a scoped override on `::before`, where `@mdi/font` puts the
   animation. Never by weakening the global reset.
+- **A Vuetify spinner is named or hidden.** `v-progress-circular` has the role of a
+  progress bar, so a screen reader reads it out. Beside words that say what is
+  loading it takes `aria-hidden="true"`. On its own it takes an `aria-label`,
+  such as "Loading statistics".
 - **Scrollbars:** on the app's own chrome the thumb is **amber**, solid `accent`
   over a transparent track: the global `.is-desktop` rule in `style.css` (every
   scroller in the desktop app that sets no colour of its own), the grid

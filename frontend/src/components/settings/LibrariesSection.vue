@@ -304,7 +304,12 @@ onUnmounted(() => window.clearTimeout(copyResetTimer));
       </template>
 
       <div v-if="loading" class="libraries-loading" role="status" aria-live="polite">
-        <v-progress-circular indeterminate size="20" width="2" />
+        <v-progress-circular
+          indeterminate
+          size="20"
+          width="2"
+          aria-hidden="true"
+        />
         <span>Reading the list of libraries…</span>
       </div>
 

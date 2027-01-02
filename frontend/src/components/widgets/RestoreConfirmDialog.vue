@@ -313,7 +313,12 @@ const canRestore = computed(
     <template v-if="isPickerStep">
       <p class="restore-picker-hint">Select a snapshot to restore from:</p>
       <div v-if="store.loading && !snapshots.length" class="restore-loading">
-        <v-progress-circular indeterminate size="20" class="mr-2" />
+        <v-progress-circular
+          indeterminate
+          size="20"
+          class="mr-2"
+          aria-hidden="true"
+        />
         Loading snapshots…
       </div>
       <div v-else-if="!snapshots.length" class="restore-empty">
@@ -430,7 +435,12 @@ const canRestore = computed(
 
       <!-- Loading skeleton -->
       <div v-if="previewLoading" class="restore-loading">
-        <v-progress-circular indeterminate size="20" class="mr-2" />
+        <v-progress-circular
+          indeterminate
+          size="20"
+          class="mr-2"
+          aria-hidden="true"
+        />
         Loading preview…
       </div>
 

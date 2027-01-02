@@ -251,6 +251,7 @@ onBeforeUnmount(stopPolling);
           indeterminate
           size="20"
           width="2"
+          aria-label="In progress"
         />
         <v-icon v-else class="cl-step__icon" size="20" aria-hidden="true">{{
           STATE_ICON[row.state]

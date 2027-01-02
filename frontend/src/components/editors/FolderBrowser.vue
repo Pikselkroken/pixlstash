@@ -70,7 +70,11 @@
         </div>
         <div ref="entriesRef" class="browse-entries" tabindex="-1">
           <div v-if="browseLoading" class="browse-loading">
-            <v-progress-circular indeterminate size="24" />
+            <v-progress-circular
+              indeterminate
+              size="24"
+              aria-label="Loading folders"
+            />
           </div>
           <div v-else-if="browseError" class="browse-error">
             {{ browseError }}
