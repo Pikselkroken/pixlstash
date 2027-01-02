@@ -233,7 +233,10 @@ watch(
 .sh__state {
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-on-surface), 0.6);
-  margin-right: var(--space-1);
+  /* Vuetify's compact switch draws its thumb 6px outside its own box, which
+     covered the row's --space-2 gap and a --space-1 margin: the word touched
+     the thumb. This leaves 6px clear of it. */
+  margin-right: var(--space-3);
   white-space: nowrap;
 }
 
