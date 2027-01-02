@@ -756,16 +756,15 @@ class FullRestoreMixin:
                 # newer snapshots - and the safety snapshot from step 1 - back into
                 # the list so they remain valid restore points. The other way
                 # round, a row for a snapshot deleted or pruned since has no
-                # files any more and goes, and a later rename is kept.
-                live_labels = {
-                    snap["relative_path"]: snap["label"] for snap in live_snapshots
-                }
+                # files any more and goes, and what changed since is kept: a
+                # rename, or the size and mark of an archive cleaned since.
+                live_rows = {snap["relative_path"]: snap for snap in live_snapshots}
                 existing_snapshot_paths = set()
                 for row in session.exec(select(Snapshot)).all():
-                    if row.relative_path not in live_labels:
+                    if row.relative_path not in live_rows:
                         session.delete(row)
                         continue
-                    row.label = live_labels[row.relative_path]
+                    row.sqlmodel_update(live_rows[row.relative_path])
                     existing_snapshot_paths.add(row.relative_path)
                 session.commit()
                 reinserted_snapshots = 0
@@ -1107,6 +1106,7 @@ class FullRestoreMixin:
                     "picture_count": r.picture_count,
                     "schema_version": r.schema_version,
                     "label": r.label,
+                    "identity_scrubbed_at": r.identity_scrubbed_at,
                 }
                 for r in session.exec(select(Snapshot)).all()
             ]

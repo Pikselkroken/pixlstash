@@ -3855,20 +3855,46 @@ def test_full_restore_of_the_oldest_safety_snapshot_keeps_it(server):
 
 def test_full_restore_lists_no_snapshot_deleted_since(server):
     """The restored database still lists the snapshots of its own time. One
-    deleted since has no files left, and a rename since must stay."""
+    deleted since has no files left, and a rename since must stay. So must the
+    size and the mark of an archive cleaned since, or every newer snapshot is
+    unpacked, cleaned and packed again."""
     service = server.vault.snapshot_service
+
+    def _set_mark(session, snapshot_id, cleaned_at, byte_size):
+        row = session.get(Snapshot, snapshot_id)
+        row.identity_scrubbed_at = cleaned_at
+        row.byte_size = byte_size
+        session.commit()
+
+    def _rows():
+        return {
+            s.relative_path: (s.label, s.byte_size, s.identity_scrubbed_at)
+            for s in service.list_snapshots()
+        }
+
     deleted = service.create_snapshot("MANUAL", label="deleted later")
     renamed = service.create_snapshot("MANUAL", label="old name")
+    server.vault.db.run_task(_set_mark, renamed.id, None, 2000)
     target = service.create_snapshot("MANUAL", label="target")
+    newer = service.create_snapshot("MANUAL", label="newer")
     service.delete_snapshot(deleted.id)
     service.rename_snapshot(renamed.id, "new name")
+    server.vault.db.run_task(
+        _set_mark, renamed.id, datetime(2026, 1, 2, tzinfo=timezone.utc), 1000
+    )
+    before = _rows()
+    assert set(before) == {
+        renamed.relative_path,
+        target.relative_path,
+        newer.relative_path,
+    }
 
     server.vault.restore_service.restore_full(target.id)
 
-    labels = {s.relative_path: s.label for s in service.list_snapshots()}
-    assert deleted.relative_path not in labels
-    assert labels[renamed.relative_path] == "new name"
-    assert labels[target.relative_path] == "target"
+    after = _rows()
+    assert deleted.relative_path not in after
+    assert {path: after.get(path) for path in before} == before
+    assert before[renamed.relative_path][:2] == ("new name", 1000)
 
 
 # ---------------------------------------------------------------------------
