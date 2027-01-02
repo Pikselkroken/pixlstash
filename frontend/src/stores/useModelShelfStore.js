@@ -1681,13 +1681,15 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       .map(displayRow);
     // Folded LAST, so the filters narrow individual models and the stack is
     // then built from what survived. Folding first would let a stack whose
-    // cover matches drag hidden members back into view.
+    // cover matches drag hidden members back into view. A move still needs the
+    // hidden ones, so the fold is also given every row in the open folder.
     //
     // A stack is `New` when ANY member is: a scan that adds a seventh step to
     // a six-step run leaves the cover untouched, and a run that grew is what
     // the badge is for. The fold takes the cover's own fields, so this is the
     // one that has to be recomputed across the members.
-    const folded = collapseStacks(shown).map((row) =>
+    const shelf = rows.value.filter(inFolderScope);
+    const folded = collapseStacks(shown, shelf).map((row) =>
       row.members ? { ...row, isNew: row.members.some((m) => m.isNew) } : row,
     );
     // Last, on the folded rows: a run is a favourite by its cover, the row the
@@ -3872,8 +3874,9 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
   let folderRemoveSettle = null;
 
   /**
-   * The selection's copies that can move. In a folder view, only the copy in
-   * the open folder: that is the file the reader is looking at.
+   * The selection's copies that can move, with the members of a selected stack
+   * that a filter hides. In a folder view, only the copy in the open folder:
+   * that is the file the reader is looking at.
    *
    * @param {Map<number, Object>|null} foldersById - for the locked folders.
    */
@@ -3900,7 +3903,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     const ids = new Set();
     for (const row of selectedRows.value) {
       ids.add(row.id);
-      for (const id of row.memberIds ?? []) ids.add(id);
+      for (const member of row.wholeStack ?? []) ids.add(member.id);
     }
     cutCopies.value = { ...copies, ids };
     return true;
@@ -4252,7 +4255,8 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
    * `Show` selection therefore drops rows out of the selection, and an
    * unclassified file has to have its box ticked before it can be corrected at
    * all. With no undo behind any of this, "you cannot act on what is off
-   * screen" is the safer half of the trade.
+   * screen" is the safer half of the trade. A move is the exception: it takes
+   * a stack whole, and says how many files that is ({@link movableSelection}).
    *
    * **`screenRows` and not `visibleRows`, because the shelf has two screens.**
    * On the set grid the row list is not drawn at all, so reading it there would

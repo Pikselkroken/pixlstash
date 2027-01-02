@@ -1232,8 +1232,9 @@ export function importReceipt(report) {
  * has to net out the copies already sitting on it (#894). It is deliberately
  * kept off `items`, which is posted to `/model-moves` verbatim.
  *
- * A collapsed stack moves whole: the row carries its cover's `locations`, so
- * the copies are read off `members`, as {@link deletableModels} does.
+ * A collapsed stack moves whole, the members a filter hides included: a stack
+ * lives in one folder, so moving the shown ones alone would split it. The
+ * copies are read off `wholeStack` (see {@link collapseStacks}).
  *
  * In a folder view (#2204) only the copy in the open folder moves: a model
  * with a second copy elsewhere is selected there as "this file", and taking
@@ -1261,7 +1262,7 @@ export function movableCopies(rows, foldersById = null, scope = null) {
   let totalBytes = 0;
   let stays = 0;
   const models = (Array.isArray(rows) ? rows : []).flatMap(
-    (row) => row?.members ?? [row],
+    (row) => row?.wholeStack ?? [row],
   );
   for (const row of models) {
     const before = items.length;
@@ -1836,6 +1837,30 @@ export function undeletableNotice(rows, foldersById = null) {
   return notes.join(" ");
 }
 
+/** Each stack's rows by `stack_id`, in the server's order. */
+function rowsByStack(rows) {
+  const byStack = new Map();
+  for (const row of rows) {
+    if (row?.stack_id == null) continue;
+    const members = byStack.get(row.stack_id);
+    if (members) members.push(row);
+    else byStack.set(row.stack_id, [row]);
+  }
+  // A member with no position sorts LAST, matching the server's
+  // `ORDER BY stack_position IS NULL, stack_position` - `?? 0` put it level
+  // with the cover and, on a stable sort, ahead of it, so an unpositioned
+  // row could be drawn as the face of a run the server does not agree it
+  // covers.
+  for (const members of byStack.values()) {
+    members.sort(
+      (a, b) =>
+        (a.stack_position ?? Infinity) - (b.stack_position ?? Infinity) ||
+        a.id - b.id,
+    );
+  }
+  return byStack;
+}
+
 /**
  * Fold each stack's members into the one row that stands for them.
  *
@@ -1857,21 +1882,18 @@ export function undeletableNotice(rows, foldersById = null) {
  * and leave five steps behind.
  *
  * @param {Array<Object>} rows - shown rows, already narrowed by the filters.
+ * @param {Array<Object>} [shelf] - the rows a move may take, shown or not.
  * @returns {Array<Object>} one row per unstacked model and per stack, each
  *   stacked row carrying `memberIds`, `memberCount`, `members` and
  *   `spansVersions`. All four describe what is SHOWN - a filter that hides half
  *   a stack changes them, which is deliberate and is why they are recomputed
- *   here rather than read off the payload.
+ *   here rather than read off the payload. `wholeStack` is the exception: the
+ *   stack's rows in `shelf`, which only a move reads.
  */
-export function collapseStacks(rows) {
+export function collapseStacks(rows, shelf = rows) {
   const list = Array.isArray(rows) ? rows : [];
-  const byStack = new Map();
-  for (const row of list) {
-    if (row?.stack_id == null) continue;
-    const members = byStack.get(row.stack_id);
-    if (members) members.push(row);
-    else byStack.set(row.stack_id, [row]);
-  }
+  const byStack = rowsByStack(list);
+  const wholeStacks = shelf === rows ? byStack : rowsByStack(shelf);
 
   const emitted = new Set();
   const out = [];
@@ -1882,20 +1904,12 @@ export function collapseStacks(rows) {
     }
     if (emitted.has(row.stack_id)) continue;
     emitted.add(row.stack_id);
-    // A member with no position sorts LAST, matching the server's
-    // `ORDER BY stack_position IS NULL, stack_position` - `?? 0` put it level
-    // with the cover and, on a stable sort, ahead of it, so an unpositioned
-    // row could be drawn as the face of a run the server does not agree it
-    // covers.
-    const members = [...byStack.get(row.stack_id)].sort(
-      (a, b) =>
-        (a.stack_position ?? Infinity) - (b.stack_position ?? Infinity) ||
-        a.id - b.id,
-    );
+    const members = byStack.get(row.stack_id);
     const cover = members[0];
     out.push({
       ...cover,
       members,
+      wholeStack: wholeStacks.get(row.stack_id),
       memberIds: members.map((m) => m.id),
       // Counted from what is SHOWN, not from the payload's `member_count`: a
       // filter can hide part of a run, and a badge reading 6 over a strip that

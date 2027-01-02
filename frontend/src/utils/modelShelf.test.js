@@ -924,6 +924,14 @@ describe("collapseStacks", () => {
     expect(out[0].memberCount).toBe(2);
   });
 
+  it("keeps the members a filter hides beside the shown ones", () => {
+    const [cover, second, third] = [0, 1, 2].map((at) => member(at + 1, 7, at));
+    const [row] = collapseStacks([second], [third, second, cover]);
+    expect(row.memberIds).toEqual([2]);
+    expect(row.memberCount).toBe(1);
+    expect(row.wholeStack.map((one) => one.id)).toEqual([1, 2, 3]);
+  });
+
   it("leaves unstacked rows exactly as they were", () => {
     const loose = { id: 9, stack_id: null, filename: "solo.safetensors" };
     expect(collapseStacks([loose])[0]).toBe(loose);
