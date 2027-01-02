@@ -796,15 +796,15 @@ export function useGridScoring({
         .map((img) => [String(img.id), img]),
     );
 
-    const entries = [];
-    for (const id of ids) {
-      const key = String(id);
-      const img = gridById.get(key);
-      if (!img) continue;
-      const current = Number(img.score || 0);
-      const nextScore = toggleScore(current, targetScore);
-      entries.push([key, nextScore]);
-    }
+    // One rating for the whole selection, as the heart does it: the key clears
+    // only when every picture already has this rating.
+    const rated = ids.map((id) => gridById.get(String(id))).filter(Boolean);
+    const nextScore = rated.every(
+      (img) => Number(img.score || 0) === targetScore,
+    )
+      ? 0
+      : targetScore;
+    const entries = rated.map((img) => [String(img.id), nextScore]);
 
     if (!entries.length) return;
 

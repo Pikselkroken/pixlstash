@@ -111,6 +111,23 @@ describe("scoring while the unscored filter is on", () => {
 });
 
 // The lightbox puts its own copy back when applyScore says nothing was stored.
+describe("a number key on a selection", () => {
+  const press = async (h, score) => {
+    applyScores.mockClear();
+    await h.scoring.applyScoresForSelection([1, 2, 3], score);
+    return h.allGridImages.value.map((img) => img.score);
+  };
+
+  it("rates every picture, and clears only when all have that rating", async () => {
+    const h = makeHarness();
+    h.allGridImages.value[0].score = 4;
+    expect(await press(h, 4)).toEqual([4, 4, 4]);
+    expect(applyScores.mock.calls).toEqual([[{ 1: 4, 2: 4, 3: 4 }]]);
+    expect(await press(h, 4)).toEqual([0, 0, 0]);
+    expect(applyScores.mock.calls).toEqual([[{ 1: 0, 2: 0, 3: 0 }]]);
+  });
+});
+
 describe("a rating the server refuses", () => {
   it("says so, and leaves the next live refresh alone", async () => {
     const h = makeHarness();
