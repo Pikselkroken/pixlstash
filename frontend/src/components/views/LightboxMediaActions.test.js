@@ -213,6 +213,28 @@ describe("Lightbox local media commands", () => {
     expect(anchorClick).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["tif", "image/tiff"],
+    ["heic", "image/heic"],
+  ])("a %s dragged out of the viewer is the stored file", async (format, type) => {
+    const wrapper = await openLightbox({
+      format,
+      original_file_name: `scan.${format}`,
+    });
+    const drag = new Event("dragstart", { bubbles: true, cancelable: true });
+    drag.dataTransfer = { setData: vi.fn() };
+    wrapper.find(".lightbox-img").element.dispatchEvent(drag);
+
+    const hint = drag.dataTransfer.setData.mock.calls.find(
+      ([kind]) => kind === "DownloadURL",
+    )[1];
+    const prefix = `${type}:scan.${format}:`;
+    expect(hint.startsWith(prefix)).toBe(true);
+    const address = new URL(hint.slice(prefix.length));
+    expect(address.pathname.endsWith(`/pictures/7.${format}`)).toBe(true);
+    expect(address.searchParams.get("original")).toBe("1");
+  });
+
   it("Ctrl+C copies still pixels as PNG and never writes URL or text", async () => {
     const wrapper = await openLightbox();
     const image = await readyStill(wrapper);

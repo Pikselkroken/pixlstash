@@ -1,0 +1,1 @@
+- Fixed: Dragging a TIFF or HEIC picture out of the viewer now gives you the original file, not a converted copy

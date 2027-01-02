@@ -5176,7 +5176,10 @@ function handleMediaDragStart(event) {
     // Format: "<mime>:<filename>:<absolute-url>".
     const url = getFullImageUrl(data);
     if (url) {
-      const absoluteUrl = new URL(url, window.location.href).href;
+      const absoluteUrl = new URL(url, window.location.href);
+      // The viewer's own address can send a JPEG or PNG made from a HEIC or
+      // TIFF. The dropped file is the stored one, as with Save.
+      absoluteUrl.searchParams.set("original", "1");
       const ext = MediaFormat(data);
       const fallbackName = `${id}${ext ? `.${ext}` : ""}`;
       // original_file_name is user-controlled (set at import); sanitise it so a
