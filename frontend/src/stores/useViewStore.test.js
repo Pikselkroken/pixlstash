@@ -264,6 +264,19 @@ describe("useViewStore.applyRoute", () => {
     expect(project.projectViewMode).toBe("global");
   });
 
+  it("a difference that names no base drops the base of the view before it", () => {
+    const viewStore = useViewStore();
+    const selection = useSelectionStore();
+    const query = { ids: "3,8", mode: "difference" };
+    viewStore.applyRoute(routeOf("set", { id: "3" }, { ...query, base: "8" }));
+    expect(selection.setDifferenceBaseId).toBe(8);
+
+    // Back to the entry from before the base was picked.
+    viewStore.applyRoute(routeOf("set", { id: "3" }, query));
+
+    expect(selection.setDifferenceBaseId).toBeNull();
+  });
+
   it("leaves the sidebar's folder filter alone on a folder route", () => {
     const viewStore = useViewStore();
     const selection = useSelectionStore();

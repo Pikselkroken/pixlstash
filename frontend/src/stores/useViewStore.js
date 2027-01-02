@@ -471,7 +471,9 @@ function applyView(view, selectionStore, projectStore, filterStore) {
     selectionStore.selectedSetIds = view.selectedSetIds;
   }
   if (view.setMultiMode) selectionStore.setMultiMode = view.setMultiMode;
-  if (view.setDifferenceBaseId != null) {
+  // A difference that names no base takes away from its first set, so the base
+  // of the view before it must not stay.
+  if (view.setMultiMode === "difference" || view.setDifferenceBaseId != null) {
     selectionStore.setDifferenceBaseId = view.setDifferenceBaseId;
   }
 

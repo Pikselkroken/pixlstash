@@ -14,7 +14,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
-import { defineComponent, h } from "vue";
+import { defineComponent, h, ref } from "vue";
 import { mount } from "@vue/test-utils";
 
 const nav = vi.hoisted(() => ({ route: null, push: null, replace: null }));
@@ -40,13 +40,23 @@ vi.mock("vue-router", async () => {
 });
 
 import { useAppNavigation } from "./useAppNavigation";
+import { useAppEntityActions } from "./useAppEntityActions";
+import { useProjectStore } from "../stores/useProjectStore";
+import { useSelectionStore } from "../stores/useSelectionStore";
 
 function mountNav() {
   let api = null;
   const wrapper = mount(
     defineComponent({
       setup() {
-        api = useAppNavigation();
+        const navigation = useAppNavigation();
+        const actions = useAppEntityActions({
+          gridContainer: ref(null),
+          refreshSidebar: () => {},
+          // As App.vue wires the two.
+          onViewReset: () => navigation.pushRouteForCurrentSelection(),
+        });
+        api = { ...navigation, ...actions };
         return () => h("div");
       },
     }),
@@ -137,6 +147,54 @@ describe("a reference-folder click", () => {
       query: { path: SUB },
     });
 
+    wrapper.unmount();
+  });
+});
+
+// The grid's own ways back to every picture. Each wrote the selection and left
+// the URL on the old view, so a reload or Back opened what had been let go.
+describe("going back to every picture from the grid", () => {
+  const lastPush = () => nav.push.mock.calls.at(-1)?.[0];
+
+  it("Show all pictures leaves the folder, and its URL", () => {
+    const { wrapper, api } = mountNav();
+    const sel = useSelectionStore();
+    api.handleSelectFolder({ referenceFolderId: 5, pathPrefix: ROOT });
+
+    api.handleResetToAll();
+
+    expect(sel.selectedFolderFilter).toBeNull();
+    expect(lastPush()).toMatchObject({ name: "all-pictures", query: {} });
+    wrapper.unmount();
+  });
+
+  it("Show all pictures leaves several people at once", async () => {
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: 1, ids: [1, 2] });
+
+    api.handleResetToAll();
+
+    expect(useSelectionStore().selectedCharacterIds).toEqual([]);
+    expect(lastPush()).toMatchObject({ name: "all-pictures", query: {} });
+    wrapper.unmount();
+  });
+
+  it("Deselect All drops several people or sets from the URL, in the same project", async () => {
+    const { wrapper, api } = mountNav();
+    const sel = useSelectionStore();
+    await api.handleSelectCharacter({ id: 1, ids: [1, 2] });
+    api.handleClearMultiSelection();
+    expect(sel.selectedCharacterIds).toEqual([]);
+    expect(lastPush()).toMatchObject({ name: "all-pictures", query: {} });
+
+    useProjectStore().projectViewMode = "project";
+    useProjectStore().selectedProjectId = 4;
+    await api.handleSelectSet({ id: 3, ids: [3, 8] });
+    expect(lastPush()).toMatchObject({ name: "project-set" });
+    api.handleClearMultiSelection();
+    expect(sel.selectedSetIds).toEqual([]);
+    expect(sel.selectedCharacter).toBe("ALL");
+    expect(lastPush()).toMatchObject({ name: "project", params: { id: "4" } });
     wrapper.unmount();
   });
 });

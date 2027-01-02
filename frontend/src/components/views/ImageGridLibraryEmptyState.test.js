@@ -288,3 +288,23 @@ describe("the library count", () => {
     expect(summaryReads().slice(before)).toContain("/characters/7/summary");
   });
 });
+
+describe("the bar over several sets", () => {
+  // The URL carries the mode (`?mode=`), so choosing one is a navigation.
+  it("reports a new mode and a new base", async () => {
+    const wrapper = await settleEmpty(mountGrid());
+    const selection = useSelectionStore();
+    selection.selectedCharacter = null;
+    selection.selectedSet = 3;
+    selection.selectedSetIds = [3, 8];
+    await nextTick();
+
+    await wrapper.find(".multi-select-toolbar__mode").setValue("difference");
+    expect(selection.setMultiMode).toBe("difference");
+    expect(wrapper.emitted("multi-mode-change")).toHaveLength(1);
+
+    await wrapper.find(".multi-select-toolbar__base").setValue("8");
+    expect(selection.setDifferenceBaseId).toBe(8);
+    expect(wrapper.emitted("multi-mode-change")).toHaveLength(2);
+  });
+});

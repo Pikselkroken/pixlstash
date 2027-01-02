@@ -416,6 +416,22 @@ describe("the project dropdown under the switch (#2159, #2448)", () => {
     wrapper.unmount();
   });
 
+  it("goes to All Pictures when a Ctrl-click lets go of the last set", async () => {
+    // `select-character` is the navigation: `select-set: null` only clears, so
+    // the URL stayed on the set and a reload opened it again.
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    const selection = useSelectionStore();
+
+    selection.selectedSet = 9;
+    selection.selectedSetIds = [9];
+    await flushPromises();
+    wrapper.vm.selectSet(9, "Best", { ctrlKey: true });
+    expect(wrapper.emitted("select-character").at(-1)[0]?.id).toBe("ALL");
+
+    wrapper.unmount();
+  });
+
   it("reads the favourites count library-wide, whatever the scope", async () => {
     const wrapper = mountSidebar();
     await refreshAndSettle(wrapper);

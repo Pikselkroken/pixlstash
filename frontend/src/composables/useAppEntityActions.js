@@ -28,11 +28,14 @@ import {
  * @param {Function} deps.onTagFilterChanged - debounced sidebar refresh for a
  *   tag-visibility change.
  * @param {Function} deps.onNavigated
+ * @param {Function} deps.onViewReset - the selection went back to everything,
+ *   so the URL has to follow.
  */
 export function useAppEntityActions({
   gridContainer,
   refreshSidebar,
   onNavigated,
+  onViewReset,
   onTagFilterChanged,
 }) {
   const selectionStore = useSelectionStore();
@@ -153,6 +156,8 @@ export function useAppEntityActions({
 
   function handleResetToAll() {
     selectionStore.selectedCharacter = ALL_PICTURES_ID;
+    selectionStore.selectedCharacterIds = [];
+    selectionStore.selectedFolderFilter = null;
     selectionStore.selectedSet = null;
     selectionStore.selectedSetIds = [];
     selectionStore.lastSelectedCharacterLabel = "All Pictures";
@@ -163,6 +168,7 @@ export function useAppEntityActions({
     filterStore.resetFilters();
     gridStore.refreshGridVersion();
     onNavigated?.();
+    onViewReset?.();
   }
 
   // --- Watchers ---

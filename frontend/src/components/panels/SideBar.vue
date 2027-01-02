@@ -2051,7 +2051,14 @@ function selectSet(setId, label = null, event = null) {
   }
   const ids = Array.from(nextIds).sort((a, b) => a - b);
   if (!ids.length) {
-    emit("select-set", null);
+    // As for the last person (see selectCharacter): this goes to All Pictures,
+    // which is a navigation and has to reach the URL.
+    emit("select-character", {
+      id: ALL_PICTURES_ID,
+      label: null,
+      ids: [],
+      projectIds: {},
+    });
     return;
   }
   const primarySet = pictureSets.value.find((pset) => pset.id === ids[0]);

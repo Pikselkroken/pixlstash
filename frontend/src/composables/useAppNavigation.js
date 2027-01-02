@@ -238,6 +238,17 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     pushRouteForCurrentSelection();
   }
 
+  /** Deselect All / Escape over several people or sets: back to every picture
+   *  in the scope, with the URL no longer naming the selection it let go. */
+  function handleClearMultiSelection() {
+    selectionStore.selectedCharacter = ALL_PICTURES_ID;
+    selectionStore.selectedCharacterIds = [];
+    selectionStore.lastSelectedCharacterLabel = "All Pictures";
+    selectionStore.selectedSet = null;
+    selectionStore.selectedSetIds = [];
+    pushRouteForCurrentSelection();
+  }
+
   function handleSearchAllPictures() {
     selectionStore.selectedCharacter = ALL_PICTURES_ID;
     selectionStore.selectedCharacterIds = [];
@@ -640,6 +651,7 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     handleSelectCharacter,
     handleSelectSet,
     handleSelectFolder,
+    handleClearMultiSelection,
     handleSearchAllPictures,
     handleSelectDuplicates,
     pushAppRoute,

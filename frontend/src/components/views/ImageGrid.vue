@@ -346,10 +346,12 @@
             : selectionStore.setMultiMode
         "
         @change="
-          (e) =>
+          (e) => {
             isMultiCharacterView
               ? selectionStore.setCharacterMultiMode(e.target.value)
-              : selectionStore.setSetMultiMode(e.target.value)
+              : selectionStore.setSetMultiMode(e.target.value);
+            emit('multi-mode-change');
+          }
         "
       >
         <option value="union">Union</option>
@@ -370,7 +372,10 @@
             selectionStore.setDifferenceBaseId ?? normalizedSelectedSetIds[0]
           "
           @change="
-            (e) => selectionStore.setSetDifferenceBaseId(Number(e.target.value))
+            (e) => {
+              selectionStore.setSetDifferenceBaseId(Number(e.target.value));
+              emit('multi-mode-change');
+            }
           "
         >
           <option
@@ -1634,6 +1639,7 @@ const emit = defineEmits([
   "import-started",
   "import-ended",
   "clear-multi-selection",
+  "multi-mode-change",
   "update:visible-range-label",
   "update:match-count",
   "load-pending-imports",
