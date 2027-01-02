@@ -458,6 +458,73 @@ describe("the view's stats", () => {
       "17.9Tags / picture",
     ]);
   });
+
+  describe("through a tagging run", () => {
+    let cooc;
+    let pending;
+    beforeEach(() => {
+      cooc = useSectionCollapse("cooccurrences", { scope: "rail" });
+      cooc.value = false;
+      const statsRead = getPictureStats.getMockImplementation();
+      pending = [];
+      getPictureStats.mockImplementation(
+        (qs, options) =>
+          new Promise((resolve) =>
+            pending.push(() =>
+              options ? resolve({ top_cooccurrences: [] }) : statsRead().then(resolve),
+            ),
+          ),
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      cooc.value = true;
+    });
+    const answerAll = async () => {
+      pending.splice(0).forEach((answer) => answer());
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    // A tagging run's batches land further apart than the 2 s debounce.
+    const tagChange = async (key) => {
+      useWsStore().wsTagUpdate = { key, pictureIds: [] };
+      await vi.advanceTimersByTimeAsync(2200);
+    };
+    async function mountAnswered() {
+      const wrapper = mountRail();
+      await answerAll(); // the view's read
+      await answerAll(); // its co-occurrence read
+      getPictureStats.mockClear();
+      return wrapper;
+    }
+
+    it("are read again one pass at a time, with one more owed", async () => {
+      await mountAnswered();
+      for (let key = 1; key <= 3; key += 1) await tagChange(key);
+      expect(getPictureStats).toHaveBeenCalledTimes(1);
+      await answerAll(); // the refresh's read; its co-occurrence read starts
+      expect(getPictureStats).toHaveBeenCalledTimes(2);
+      await answerAll(); // the refresh settles; the one owed starts
+      expect(getPictureStats).toHaveBeenCalledTimes(3);
+      await answerAll();
+      await answerAll();
+      expect(getPictureStats).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+      ["shuts", () => (useSidebarStore().statsOpen = false)],
+      ["unmounts", (wrapper) => wrapper.unmount()],
+    ])("owe no pass to a rail that %s while one is out", async (_, leave) => {
+      const wrapper = await mountAnswered();
+      await tagChange(1);
+      await tagChange(2);
+      leave(wrapper);
+      await answerAll(); // the refresh's read; its co-occurrence read starts
+      await answerAll(); // the refresh settles with one pass owed
+      await answerAll();
+      expect(getPictureStats).toHaveBeenCalledTimes(2);
+    });
+  });
 });
 
 describe("a refresh's section read", () => {
