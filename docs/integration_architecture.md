@@ -2113,8 +2113,9 @@ carries the notice `badge` (`KEPT_DATA_BADGE` in `utils/copyAsFiles.js`), a
 shield in warning ink that `NoticeHost.vue` reads out by its label.
 
 Batches outlive the drop or paste (a receiving app may read the file later) and
-are removed after 12 hours, at start-up and before each new batch. The route
-answers `409` if the root sits inside a library, a reference folder or an
+are removed after 12 hours, at start-up and before each new batch. A file an app
+saved into a batch stays, and so does its folder; the copies beside it go. The
+route answers `409` if the root sits inside a library, a reference folder or an
 import folder, the folder export's rule. It is `loopback_owner_only`; remote and
 scoped sessions use the ZIP export (`GET /pictures/export`). Backend:
 `docs/backend_architecture.md` §5, the *Share copies* paragraph under
@@ -2169,7 +2170,7 @@ imported, unstacked. Each pass pins one vault and checks it is the session's
 library; an edit for a library that is not active waits for its next save or a
 restart with that library active. The sweep removes only what PixlStash made or
 has imported, so that edit, or a project file the editor saved beside the copy or
-in a folder below, keeps the whole session folder however old it is. The
+in a folder below, stays however old it is, and the session's record with it. The
 grid hears about it as a UI-sourced `PICTURE_IMPORTED` plus `CHANGED_PICTURES`
 with no origin client, so every tab inserts it. The row shows only in the
 desktop shell or on a loopback page (`utils/serverLocation.js`), never for a

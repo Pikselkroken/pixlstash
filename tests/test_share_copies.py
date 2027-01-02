@@ -30,9 +30,11 @@ from pixlstash.utils import open_with
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.share_copies import (
+    BATCH_RECORD,
     METADATA_KEPT,
     METADATA_REMOVED,
     METADATA_UNCHANGED,
+    files_in,
     make_share_copies,
     share_copies_root,
     share_links_root,
@@ -715,6 +717,7 @@ def _replace(path, data):
 @pytest.mark.parametrize("saved", ["a.xcf", "versions/a.png", "a.png"])
 def test_the_sweep_keeps_a_batch_an_app_saved_a_file_in(library, linked, saved):
     library["add"](_a1111_png(), "aa.png", "a.png")
+    library["add"](_comfy_png(), "bb.png", "b.png")
     result = _link(library) if linked else _copy(library)
     batch_dir = os.path.dirname(result["files"][0]["path"])
     path = os.path.join(batch_dir, saved)
@@ -724,6 +727,23 @@ def test_the_sweep_keeps_a_batch_an_app_saved_a_file_in(library, linked, saved):
     assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 0
     with open(path, "rb") as fh:
         assert fh.read() == b"hours of work"
+    # What PixlStash put there does not stay with it, and the folder goes once
+    # the person has moved the file away.
+    assert set(files_in(batch_dir)) == {os.path.normpath(saved), BATCH_RECORD}
+    os.unlink(path)
+    assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 1
+
+
+def test_the_sweep_keeps_a_saved_file_that_has_a_second_name(library):
+    # A backup made of hard links, say: that does not make the file ours.
+    library["add"](_a1111_png(), "aa.png", "a.png")
+    batch_dir = _copy(library)["directory"]
+    saved = os.path.join(batch_dir, "a.xcf")
+    _replace(saved, b"hours of work")
+    os.link(saved, os.path.join(library["image_root"], "backup.xcf"))
+
+    assert _sweep_aged(library["root"], batch_dir) == 0
+    assert os.path.isfile(saved)
 
 
 def test_the_sweep_sees_a_save_of_the_same_size(library):
@@ -754,20 +774,51 @@ def test_a_linked_batch_goes_when_only_the_library_changed(library):
     assert os.path.isfile(edited)
 
 
-def test_the_sweep_judges_a_batch_from_an_older_build_by_its_file_types(library):
-    # No record of what was put in it: only a picture or a video can be ours.
-    root = library["root"]
-    ours, saved = (os.path.join(root, letter * 32) for letter in "ab")
-    for folder in (ours, saved):
-        os.makedirs(folder)
-        with open(os.path.join(folder, "a.png"), "wb") as fh:
-            fh.write(_a1111_png())
-    with open(os.path.join(saved, "a.kra"), "wb") as fh:
-        fh.write(b"hours of work")
+@pytest.mark.parametrize(
+    "record",
+    [
+        None,  # Handed out by an older build.
+        '{"retouched.png": [SIZE',
+        "[]",
+        '{"retouched.png": 5}',
+        '{"retouched.png": [SIZE]}',
+        '{"retouched.png": [SIZE, null]}',
+        pytest.param('{"retouched.png": [SIZE, 1' + "0" * 400 + "]}", id="too-large"),
+    ],
+)
+def test_the_sweep_keeps_what_a_batch_without_a_record_cannot_prove(library, record):
+    library["add"](_a1111_png(), "aa.png", "a.png")
+    twice = library["add"](_comfy_png(), "bb.png", "b.png")
+    library["pictures"].append({**twice, "id": 3})
+    links = [entry["path"] for entry in _link(library)["files"]]
+    batch_dir = os.path.dirname(links[0])
+    # An editor's own export is a picture too, as old as the links beside it.
+    saved = os.path.join(batch_dir, "retouched.png")
+    shutil.copy2(links[0], saved)
+    record_path = os.path.join(batch_dir, BATCH_RECORD)
+    os.unlink(record_path)
+    if record is not None:
+        with open(record_path, "w", encoding="utf-8") as fh:
+            fh.write(record.replace("SIZE", str(os.path.getsize(saved))))
+    # Two links are all that is left of this picture.
+    os.unlink(os.path.join(library["image_root"], "bb.png"))
 
-    assert _sweep_aged(root, ours) == 1
-    assert _sweep_aged(root, saved) == 0
-    assert os.path.isfile(os.path.join(saved, "a.kra"))
+    assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 0
+    assert os.path.isfile(saved)
+    assert not os.path.exists(links[0])
+    assert [os.path.exists(path) for path in links[1:]].count(True) == 1
+
+
+def test_the_sweep_takes_links_whose_record_was_never_finished(library):
+    library["add"](_a1111_png(), "a.png")
+    batch_dir = os.path.dirname(_link(library)["files"][0]["path"])
+    # The server was stopped inside the write.
+    os.rename(
+        os.path.join(batch_dir, BATCH_RECORD),
+        os.path.join(batch_dir, "tmpab_c1234.tmp"),
+    )
+
+    assert _sweep_aged(os.path.dirname(batch_dir), batch_dir) == 1
 
 
 def test_the_sweep_takes_what_a_failed_copy_left_behind(library, monkeypatch):
@@ -788,7 +839,8 @@ def test_the_sweep_takes_what_a_failed_copy_left_behind(library, monkeypatch):
 
 
 def test_a_batch_that_cannot_be_recorded_is_still_handed_over(library, monkeypatch):
-    def full(value, handle):
+    def full(value, handle, **_options):
+        handle.write("{")
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(json, "dump", full)
@@ -796,7 +848,8 @@ def test_a_batch_that_cannot_be_recorded_is_still_handed_over(library, monkeypat
 
     result = _copy(library)
 
-    assert os.path.isfile(result["files"][0]["path"])
+    # No half of a record either.
+    assert os.listdir(result["directory"]) == ["a.png"]
     assert result["skipped"] == []
 
 

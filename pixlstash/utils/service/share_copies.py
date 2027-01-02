@@ -16,8 +16,8 @@ Server on a temp config dir gets its own root for the same reason.
 after the gesture, so a batch outlives it; :func:`sweep_share_copies` removes
 batches older than :data:`SHARE_COPY_MAX_AGE_SECONDS` at start-up and before
 every new batch. The receiving app may also be an editor, which then saves into
-the batch folder: a file PixlStash did not put there (:data:`BATCH_RECORD` says
-what it did) keeps the folder.
+the batch folder: only what PixlStash is known to have put there
+(:data:`BATCH_RECORD`) is removed, and the folder goes when nothing else is in it.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from PIL import Image, PngImagePlugin
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_directory
+from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.orientation import (
@@ -46,7 +47,6 @@ from pixlstash.utils.image_processing.orientation import (
     readable_exif,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.service.export_utils import (
     safe_archive_stem,
     _unique_export_stem,
@@ -65,6 +65,8 @@ SHARE_COPIES_DIRNAME = "share-copies"
 SHARE_LINKS_DIRNAME = ".pixlstash-share"
 # In each folder of a batch: ``{name: [size, mtime]}`` of the files put in it.
 BATCH_RECORD = ".pixlstash-batch.json"
+# What write_json_atomic leaves when the server is stopped inside a write.
+UNFINISHED_RECORD = re.compile(r"tmp[a-z0-9_]{8}\.tmp")
 
 # ponytail: swept at start-up and on each new batch, not on a timer, so an
 # idle app keeps its last batch until the next share or restart.
@@ -111,8 +113,9 @@ def sweep_share_copies(
     """Remove batches under *root* older than *max_age_seconds*; return how many.
 
     Only directories named like a batch (32 hex digits) are touched, so a root
-    that somehow holds anything else loses nothing. A batch some app saved a
-    file in is kept however old it is, and logged once per start.
+    that somehow holds anything else loses nothing. A file some app saved in a
+    batch stays however old it is, and is logged once per start; the copies
+    beside it go.
     """
     try:
         entries = list(os.scandir(root))
@@ -131,7 +134,7 @@ def sweep_share_copies(
                 continue
             if entry.stat().st_mtime >= cutoff:
                 continue
-            persons_file = _persons_file(entry.path)
+            persons_file = _remove_ours(entry.path)
             if persons_file is not None:
                 log_kept_once(entry.path, persons_file)
                 continue
@@ -142,34 +145,46 @@ def sweep_share_copies(
     return removed
 
 
-def _persons_file(batch_dir: str) -> str | None:
-    """A file in *batch_dir* PixlStash did not put there, or None."""
+def _remove_ours(batch_dir: str) -> str | None:
+    """Remove what PixlStash put in *batch_dir*; a file that stays, or None.
+
+    A file stays when nothing shows that it is ours. Without a readable record
+    (an older build's batch, a full drive) that is every file but a link whose
+    original is still there: a picture an editor saved over its copy looks just
+    like a copy.
+    """
     try:
-        with open(os.path.join(batch_dir, BATCH_RECORD), encoding="utf-8") as fh:
-            made = json.load(fh)
+        made = _load_record(batch_dir)
     except (OSError, ValueError) as exc:
         logger.debug("No readable record of share copies %s: %s", batch_dir, exc)
         made = None
-    for name in files_in(batch_dir):
-        if name == BATCH_RECORD:
+    kept = None
+    for name in sorted(files_in(batch_dir)):
+        if name == BATCH_RECORD or UNFINISHED_RECORD.fullmatch(name):
             continue
-        found = os.lstat(os.path.join(batch_dir, name))
-        if found.st_nlink > 1:
-            # A link whose original is still there: nothing goes with this name.
-            continue
-        if made is None:
-            # Handed out by an older build: only a picture or a video can be ours.
-            if (
-                os.path.dirname(name)
-                or os.path.splitext(name)[1].lower() not in SUPPORTED_MEDIA_EXTS
-            ):
-                return name
-            continue
-        size, mtime = made.get(name, (None, 0))
+        path = os.path.join(batch_dir, name)
+        size, mtime = (made or {}).get(name, (None, 0.0))
+        # Read just before the removal: of two links that are all that is left
+        # of an original, the second is then its last name.
+        found = os.lstat(path)
+        linked = found.st_nlink > 1 and (made is None or name in made)
         # A FAT drive keeps times to 2 s.
-        if size != found.st_size or abs(mtime - found.st_mtime) > 2:
-            return name
-    return None
+        if linked or (size == found.st_size and abs(mtime - found.st_mtime) <= 2):
+            os.unlink(path)
+        else:
+            kept = kept or name
+    return kept
+
+
+def _load_record(batch_dir: str) -> dict:
+    with open(os.path.join(batch_dir, BATCH_RECORD), encoding="utf-8") as fh:
+        made = json.load(fh)
+    if not isinstance(made, dict) or any(
+        not isinstance(put, list) or [type(part) for part in put] != [int, float]
+        for put in made.values()
+    ):
+        raise ValueError("not a size and a time per file name")
+    return made
 
 
 def _record_batch(directory: str) -> None:
@@ -183,11 +198,15 @@ def _record_batch(directory: str) -> None:
         for entry in os.scandir(directory):
             put = os.stat(entry.path)
             made[entry.name] = [put.st_size, put.st_mtime]
-        with open(os.path.join(directory, BATCH_RECORD), "w", encoding="utf-8") as fh:
-            json.dump(made, fh)
+        write_json_atomic(os.path.join(directory, BATCH_RECORD), made)
     except OSError as exc:
-        # The copies are good. The sweep then judges the batch by its file types.
-        logger.warning("Could not record the share copies in %s: %s", directory, exc)
+        # The copies are good, but no sweep can tell that they are ours.
+        logger.warning(
+            "Could not record the share copies in %s, so the copies in it stay "
+            "until the folder is deleted by hand: %s",
+            directory,
+            exc,
+        )
 
 
 def files_in(directory: str) -> Iterator[str]:
@@ -214,8 +233,8 @@ def log_kept_once(directory: str, name: str) -> None:
         return
     _logged_kept.add(directory)
     logger.info(
-        "Kept %s past its age: PixlStash neither made nor imported %s in it. "
-        "Move the file somewhere else, or delete the folder, when it is not "
+        "Kept %s past its age: nothing shows that PixlStash made or imported %s "
+        "in it. Move the file somewhere else, or delete the folder, when it is not "
         "needed there.",
         directory,
         name,

@@ -26,6 +26,7 @@ from pixlstash.services.edit_copies import (
 from pixlstash.utils import open_with
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.open_with import OpenWithApp
+from pixlstash.utils.service.share_copies import BATCH_RECORD, files_in
 
 
 def _resolver(image_root):
@@ -503,16 +504,31 @@ def test_the_sweep_keeps_an_old_session_with_a_file_pixlstash_did_not_make(
     assert edit_copies.sweep_edit_sessions(root) == 0
     with open(os.path.join(folder, name), "rb") as fh:
         assert fh.read() == b"hours of work"
+    # The copy PixlStash made does not stay with it. The record does: an edit
+    # waiting for its library still needs it.
+    assert set(files_in(folder)) == {name, SESSION_FILE, BATCH_RECORD}
+    os.unlink(os.path.join(folder, name))
+    _age(folder)
+    assert edit_copies.sweep_edit_sessions(root) == 1
 
 
-def test_the_sweep_keeps_a_saved_file_whose_session_record_is_damaged(tmp_path):
+@pytest.mark.parametrize(
+    "record",
+    [
+        "[]",
+        '{"picture_id": 7, "seen": {"sunset.png": ["a hash"]}}',
+        '{"picture_id": 7, "seen": {}, "replaced": 5}',
+        '{"picture_id": 7, "seen": {}, "replaced": [["a hash"]]}',
+    ],
+)
+def test_the_sweep_keeps_every_file_whose_session_record_is_damaged(tmp_path, record):
     root, folder = _aged_session(tmp_path, files={"sunset.xcf": b"hours of work"})
     with open(os.path.join(folder, SESSION_FILE), "w") as fh:
-        fh.write("[]")
+        fh.write(record)
     _age(folder)
 
     assert edit_copies.sweep_edit_sessions(root) == 0
-    assert os.path.isfile(os.path.join(folder, "sunset.xcf"))
+    assert {"sunset.png", "sunset.xcf"} <= set(os.listdir(folder))
 
 
 def test_the_sweep_removes_an_old_session_holding_only_nobodys_files(tmp_path):
@@ -592,6 +608,8 @@ def test_a_kept_session_is_logged_once_over_many_sweeps(tmp_path, caplog):
     with caplog.at_level("INFO"):
         for _ in range(3):
             assert edit_copies.sweep_edit_sessions(root) == 0
+            # Taking the copy out made the folder new again.
+            _age(folder)
     logged = [r.getMessage() for r in caplog.records if folder in r.getMessage()]
     assert len(logged) == 1
     assert "sunset.xcf" in logged[0]

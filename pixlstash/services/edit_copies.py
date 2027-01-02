@@ -16,9 +16,9 @@ file still open in an editor. A session lives 24 h after the last change to its
 folder or any file in it (a launch, an import, a save), and
 :func:`sweep_edit_sessions` removes older ones at start-up, after the
 start-up import, and before each new session. It removes only what PixlStash
-made or has imported: one other file in the session, such as an edit for a
+made or has imported: any other file in the session, such as an edit for a
 library that is not active or the project file an editor saved beside the copy,
-keeps the whole folder.
+stays, and so does the session's record.
 
 **The edit is the person's work.** It is never imported half-written (a 2 s
 debounce, then a full decode), never imported twice (``seen`` holds the hash
@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import threading
 import time
@@ -60,6 +59,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.service.share_copies import (
     BATCH_RECORD,
+    UNFINISHED_RECORD,
     _is_batch_name,
     files_in,
     log_kept_once,
@@ -71,8 +71,6 @@ logger = get_logger(__name__)
 EDIT_COPIES_DIRNAME = "edit-copies"
 EDIT_COPY_MAX_AGE_SECONDS = 24 * 60 * 60
 SESSION_FILE = "session.json"
-# What write_json_atomic leaves when the server is stopped inside a write.
-_UNFINISHED_RECORD = re.compile(r"tmp[a-z0-9_]{8}\.tmp")
 # Seconds after the last event in a session folder before it is read, so an
 # editor's temp-file-and-rename save is read once, whole.
 DEBOUNCE_S = 2.0
@@ -175,8 +173,13 @@ def _load_session(session_dir: str) -> dict:
         not isinstance(session, dict)
         or not isinstance(session.get("picture_id"), int)
         or not isinstance(session.get("seen"), dict)
+        or not isinstance(session.get("replaced", []), list)
+        or not all(
+            isinstance(sha, str)
+            for sha in (*session["seen"].values(), *session.get("replaced", []))
+        )
     ):
-        raise ValueError("missing picture_id or seen")
+        raise ValueError("picture_id, seen or replaced has the wrong shape")
     return session
 
 
@@ -275,14 +278,15 @@ def process_session(server, session_dir: str) -> list[int]:
         return created
 
 
-def _persons_file(session_dir: str) -> str | None:
-    """A file in *session_dir* PixlStash neither made nor imported, or None.
+def _remove_ours(session_dir: str) -> str | None:
+    """Remove what PixlStash made or imported; a file that stays, or None.
 
-    Its own are its records and every file whose content is the copy it
-    made or a save it imported, under the same name or as an editor's ``~``
-    backup. Without a readable record no content is known, so any other file
-    counts. Names are judged before a file is read: this runs on each new
-    session, and a folder kept for a project file should cost no read.
+    Its own are every file whose content is the copy it made or a save it
+    imported, under the same name or as an editor's ``~`` backup. Without a
+    readable record no content is known, so every file stays. A name is judged
+    before its file is read: this runs on each new session, and a folder kept
+    for a project file should cost no read. The records stay too, because an
+    edit that waits for its library needs them.
     """
     try:
         session = _load_session(session_dir)
@@ -291,28 +295,31 @@ def _persons_file(session_dir: str) -> str | None:
         logger.debug("No readable session record in %s: %s", session_dir, exc)
         session = {"seen": {}}
     known = {*session["seen"].values(), *session.get("replaced", ())}
-    to_read = []
-    for name in files_in(session_dir):
-        if name in (SESSION_FILE, BATCH_RECORD) or _UNFINISHED_RECORD.fullmatch(name):
+    kept = None
+    for name in sorted(files_in(session_dir)):
+        if name in (SESSION_FILE, BATCH_RECORD) or UNFINISHED_RECORD.fullmatch(name):
             continue
-        if name not in session["seen"] and not name.endswith("~"):
-            return name
-        to_read.append(name)
-    for name in to_read:
         path = os.path.join(session_dir, name)
-        try:
-            with open(path, "rb") as handle:
-                data = handle.read()
-        except OSError as exc:
-            logger.debug("Could not read %s, so its folder stays: %s", path, exc)
-            return name
-        # The sampled hash is what a session from an older build holds.
-        if (
-            ImageUtils.calculate_full_hash_from_bytes(data) not in known
-            and ImageUtils.calculate_hash_from_bytes(data) not in known
-        ):
-            return name
-    return None
+        if (name in session["seen"] or name.endswith("~")) and _holds(path, known):
+            os.unlink(path)
+        else:
+            kept = kept or name
+    return kept
+
+
+def _holds(path: str, known: set[str]) -> bool:
+    """Whether the content of *path* is one of the *known* hashes."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        logger.debug("Could not read %s, so it stays: %s", path, exc)
+        return False
+    # The sampled hash is what a session from an older build holds.
+    return (
+        ImageUtils.calculate_full_hash_from_bytes(data) in known
+        or ImageUtils.calculate_hash_from_bytes(data) in known
+    )
 
 
 def sweep_edit_sessions(
@@ -324,7 +331,7 @@ def sweep_edit_sessions(
     changes the file's time, not the folder's. A file PixlStash neither made nor
     imported (an edit whose import failed or whose library was not active, an
     editor's project file, anything in a folder below) may be the only copy of
-    the person's work, so its session is kept however old it is.
+    the person's work, so it stays however old it is.
 
     Never raises on a filesystem error: it runs at start-up and before each
     new session, and a cleanup that cannot finish is logged and retried then.
@@ -351,7 +358,7 @@ def sweep_edit_sessions(
             )
             if newest >= cutoff:
                 continue
-            persons_file = _persons_file(entry.path)
+            persons_file = _remove_ours(entry.path)
             if persons_file is not None:
                 log_kept_once(entry.path, persons_file)
                 continue
