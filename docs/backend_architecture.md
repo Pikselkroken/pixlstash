@@ -5404,7 +5404,7 @@ written.
 ComfyUI graph in the file, `services/a1111_recipe.py` reads the A1111 text — a
 PNG's `parameters` chunk, or a JPEG's or WebP's EXIF `UserComment`, which
 `ImageUtils._user_comment` decodes out of the Exif sub-IFD `getexif()` does not
-walk — and builds the graph it describes as a reduction, which
+walk, in big- or little-endian UTF-16 — and builds the graph it describes as a reduction, which
 `hub/workflows.record_reduction` files exactly as `record_api_graph` files a
 ComfyUI one. Every field is classified by name: **structure** is a node (a LoRA
 or embedding in use, hires fix, a refiner, an img2img source); **assets** are
