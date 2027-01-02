@@ -260,6 +260,10 @@ class SmartSetRefresher:
             return
         if isinstance(data, dict) and data.get("source") == SMART_SET_SOURCE:
             return
+        self.refresh_soon()
+
+    def refresh_soon(self) -> None:
+        """Schedule a refresh, gathered with any that is already waiting."""
         with self._lock:
             if self._closed:
                 return
@@ -269,7 +273,10 @@ class SmartSetRefresher:
                 self._schedule()
 
     def close(self) -> None:
-        """Stop: a pending refresh is dropped and none is scheduled again."""
+        """Stop: a pending refresh is dropped and none is scheduled again.
+
+        The next start catches up on what it would have changed.
+        """
         with self._lock:
             self._closed = True
             if self._timer is not None:

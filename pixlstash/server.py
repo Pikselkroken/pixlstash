@@ -958,6 +958,9 @@ class Server(
         self.vault.start()
         _log_stage("auth wired + background workers started")
         self._start_edit_copies()
+        # The last run may have stopped inside the gathering window, with an
+        # edit no smart set has followed. A library switch sends its own event.
+        self.smart_set_refresher.refresh_soon()
 
         # Owns replacing the vault when the active library changes, and the
         # state requests are refused in while that is happening.

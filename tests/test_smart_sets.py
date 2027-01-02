@@ -49,12 +49,14 @@ def env():
         with open(config_path, "w") as f:
             json.dump({"port": 8000, "disable_background_workers": True}, f)
         with Server(config_path) as server:
-            client = TestClient(server.api)
-            r = client.post(
-                "/login", json={"username": "testuser", "password": "testpassword"}
-            )
-            assert r.status_code == 200, r.text
-            yield server, client
+            yield server, _logged_in(server)
+
+
+def _logged_in(server):
+    client = TestClient(server.api)
+    r = client.post("/login", json={"username": "testuser", "password": "testpassword"})
+    assert r.status_code == 200, r.text
+    return client
 
 
 def _pictures(server, tag, scores):
@@ -927,6 +929,33 @@ def test_a_library_event_refreshes_smart_sets(env, monkeypatch):
         }
 
     assert server.vault.db.run_task(rule_rows) == {a, b}
+
+
+def test_an_edit_just_before_closing_reaches_its_smart_set_after_a_start(monkeypatch):
+    """Closing drops the refresh an edit was waiting for; the next start runs it."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.makedirs(os.path.join(temp_dir, "images"), exist_ok=True)
+        config_path = os.path.join(temp_dir, "server-config.json")
+        with open(config_path, "w") as f:
+            json.dump({"port": 8000, "disable_background_workers": True}, f)
+
+        # Long enough that the first run closes with the refresh still waiting.
+        monkeypatch.setattr(smart_set_refresher, "REFRESH_WINDOW_S", 600)
+        with Server(config_path) as server:
+            client = _logged_in(server)
+            a, b = _pictures(server, "smart-late", [5, 1])
+            set_id = _smart(client, "Late", "tag=smart-late&min_score=4")
+            r = client.patch(f"/pictures/{b}", json={"score": 5})
+            assert r.status_code == 200, r.text
+            assert _members(client, set_id) == {a}
+
+        monkeypatch.setattr(smart_set_refresher, "REFRESH_WINDOW_S", 0.05)
+        with Server(config_path) as server:
+            client = _logged_in(server)
+            deadline = time.monotonic() + 10
+            while _members(client, set_id) != {a, b} and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert _members(client, set_id) == {a, b}
 
 
 def test_a_second_refresh_waits_for_the_one_running(env, monkeypatch):
