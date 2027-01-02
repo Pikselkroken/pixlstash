@@ -115,7 +115,9 @@ from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK as ID_CHUNK
 from pixlstash.services.dedup_tier_service import (
     DedupScope,
     DedupTier,
+    load_stack_facts,
     prune_stale_groups_in_session,
+    stack_member_order_key,
 )
 from pixlstash.services.dedup_tier_service import (
     # The queue list, the badge and the tier split all filter on this; since D1
@@ -552,6 +554,46 @@ def _stack_expanded_ids(session: Session, picture_ids: list[int]) -> set[int]:
     return set(expand_picture_ids_to_stacks(session, picture_ids))
 
 
+def _default_cover(session: Session, group: DedupGroup, included: list[int]) -> int:
+    """The cover of a stack verdict that names none.
+
+    A stack the verdict folds in keeps its cover, as on the Duplicates page:
+    somebody put that picture in front, and the group's preselection only ranks
+    the group's own members. Of several such stacks the one with the most live
+    members wins, and the first in member order when they are equally large. A
+    stack with one live member left counts as a loose picture.
+
+    Args:
+        session: Pre-opened session.
+        group: The group being stacked.
+        included: The members to stack, in member order.
+
+    Returns:
+        The leader of the largest stack folded in, else the group's preselection
+        while it is included, else the first member. All three end up in the
+        resulting stack.
+    """
+    stack_by_picture = {
+        int(picture_id): int(stack_id)
+        for picture_id, stack_id in session.exec(
+            select(Picture.id, Picture.stack_id).where(
+                Picture.id.in_(included), Picture.stack_id.is_not(None)
+            )
+        ).all()
+    }
+    facts = load_stack_facts(session, stack_by_picture.values())
+    folded = [
+        facts[stack_by_picture[pid]] for pid in included if pid in stack_by_picture
+    ]
+    if folded:
+        largest = max(folded, key=lambda stack: stack.member_count)
+        if largest.member_count > 1:
+            return largest.leader_picture_id
+    if group.cover_picture_id in included:
+        return int(group.cover_picture_id)
+    return included[0]
+
+
 def _stack_members(
     session: Session, picture_ids: list[int], cover_picture_id: int
 ) -> int:
@@ -645,12 +687,12 @@ def _dry_run_summary_in_session(
     The union is **not** run to work this out - nothing is written and no
     membership is reconciled. Each figure is derived from the planned verdicts,
     replayed in the run's order: a group whose members an earlier group will
-    have put in one stack is skipped by the run and counted nowhere, and a group
-    an earlier group will have partly stacked takes the cover that stack keeps.
-    Any other group's cover is its stored preselection. A cover "gains" a facet
-    when some other member of its group already carries something the cover does
-    not (which is exactly what :func:`apply_metadata_union_in_session` would then
-    copy onto it), and a cover from outside the group's members gains nothing.
+    have put in one stack is skipped by the run and counted nowhere, and every
+    other group takes the cover :func:`_default_cover` gives it, from the stacks
+    as the earlier groups will have left them. A cover "gains" a facet when some
+    other member of its group already carries something the cover does not (which
+    is exactly what :func:`apply_metadata_union_in_session` would then copy onto
+    it), and a cover from outside the group's members gains nothing.
     Each applied group's union is replayed as well, so a group sharing members
     with an earlier one is measured against what they will carry by then.
 
@@ -763,18 +805,26 @@ def _dry_run_summary_in_session(
     # bulk queries rather than one expansion per group, since a run can plan
     # thousands of groups.
     stack_ids = {sid for sid in stack_by_picture.values() if sid is not None}
-    members_by_stack: dict[int, list[int]] = defaultdict(list)
+    order_by_stack: dict[int, list[tuple]] = defaultdict(list)
     if stack_ids:
         stack_scope = scope_id_subquery(
             session, stack_ids, name="_pixlstash_dry_run_stack_ids"
         )
-        for picture_id, stack_id in session.exec(
-            select(Picture.id, Picture.stack_id).where(
+        for picture_id, stack_id, position, score, created_at in session.exec(
+            select(
+                Picture.id,
+                Picture.stack_id,
+                Picture.stack_position,
+                Picture.score,
+                Picture.created_at,
+            ).where(
                 Picture.stack_id.in_(stack_scope),
                 Picture.deleted.is_(False),
             )
         ).all():
-            members_by_stack[int(stack_id)].append(int(picture_id))
+            order_by_stack[int(stack_id)].append(
+                stack_member_order_key(picture_id, position, score, created_at)
+            )
 
     tags_by_picture: dict[int, set[str]] = defaultdict(set)
     for picture_id, tag in session.exec(
@@ -786,9 +836,10 @@ def _dry_run_summary_in_session(
     # The run's stacking replayed in plan order over stack units (a stack, or a
     # loose picture as ``-id``, the unit ``live_groups_filter`` counts): an
     # applied group merges its members' units into one, and that unit keeps the
-    # group's cover in front.
+    # group's cover in front. A unit absent from the last two is a loose picture.
     parent_unit: dict[int, int] = {}
-    kept_cover: dict[int, int] = {}
+    unit_size = {sid: len(order) for sid, order in order_by_stack.items()}
+    unit_cover = {sid: int(min(order)[-1]) for sid, order in order_by_stack.items()}
 
     def root_unit(picture_id: int) -> int:
         stack_id = stack_by_picture.get(picture_id)
@@ -821,25 +872,21 @@ def _dry_run_summary_in_session(
         for pid in member_ids:
             stack_id = stack_by_picture.get(pid)
             if stack_id is not None:
-                moved.update(members_by_stack.get(stack_id, ()))
-        # The run's cover: the cover an earlier group kept on the first of this
-        # group's units it stacked (:func:`_touched_stack_leader`), else the
-        # preselection.
-        cover_id = next(
-            (kept_cover[root] for root in roots if root in kept_cover), None
-        )
-        if cover_id is None:
-            cover_id = int(group.cover_picture_id or member_ids[0])
-            if cover_id not in member_ids:
-                # A frozen preselection is moved by the verdict rather than
-                # failing it, so the preview has to move it too or the group
-                # silently drops out of the "covers gaining metadata" row.
-                cover_id = member_ids[0]
+                moved.update(int(key[-1]) for key in order_by_stack[stack_id])
+        # The run's cover, by the rule of :func:`_default_cover`.
+        largest = max(roots, key=lambda root: unit_size.get(root, 1))
+        if unit_size.get(largest, 1) > 1:
+            cover_id = unit_cover[largest]
+        elif group.cover_picture_id in member_ids:
+            cover_id = int(group.cover_picture_id)
+        else:
+            cover_id = member_ids[0]
         for root in roots[1:]:
             parent_unit[root] = roots[0]
-        kept_cover[roots[0]] = cover_id
-        # A kept cover from another group is not a member: the union runs over
-        # this group's members only, so it gains nothing.
+        unit_size[roots[0]] = sum(unit_size.get(root, 1) for root in roots)
+        unit_cover[roots[0]] = cover_id
+        # A stack's cover need not be one of the members: the union runs over
+        # this group's members only, so it then gains nothing.
         if cover_id in member_ids:
             others = [pid for pid in member_ids if pid != cover_id]
             if any(tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others):
@@ -884,8 +931,8 @@ def apply_stack_verdict_in_session(
         session: Pre-opened session; this function commits once, so the stack,
             the metadata union and the verdict row land together or not at all.
         signature: The group signature from the queue.
-        cover_picture_id: The cover the user confirmed. Defaults to the server's
-            preselection stored on the group. It may be a **folded stack's
+        cover_picture_id: The cover the user confirmed. Defaults to the one
+            :func:`_default_cover` picks. It may be a **folded stack's
             leader** rather than a group member (B2): the queue renders an
             existing stack as one unit whose face is its leader, and a group
             often names only one of that stack's pictures. Anything outside the
@@ -936,23 +983,19 @@ def apply_stack_verdict_in_session(
             "exclusions; a stack needs at least two"
         )
 
-    cover_id = (
-        int(cover_picture_id)
-        if cover_picture_id is not None
-        else int(group.cover_picture_id or included[0])
-    )
-    # The cover is validated against what will actually END UP in the stack, not
-    # against the group's own members (B2). A group frequently names only ONE
-    # picture of an existing stack, so that stack's leader is not a member and
-    # the queue must be able to say "this stack leads" without promoting the
-    # matched member instead, which would silently re-cover a stack the user
-    # already curated. The legal set is therefore the group's members plus the
-    # full membership of every stack the verdict folds in, exactly what
+    cover_id = int(cover_picture_id) if cover_picture_id is not None else None
+    # A cover the caller names is validated against what will actually END UP in
+    # the stack, not against the group's own members (B2). A group frequently
+    # names only ONE picture of an existing stack, so that stack's leader is not
+    # a member and the queue must be able to say "this stack leads" without
+    # promoting the matched member instead, which would silently re-cover a stack
+    # the user already curated. The legal set is therefore the group's members
+    # plus the full membership of every stack the verdict folds in, exactly what
     # `_stack_members` materialises. It is NOT relaxed any further than that: an
     # arbitrary picture id, or the leader of a stack this group does not touch,
     # is still refused.
     stack_expanded = _stack_expanded_ids(session, included)
-    if cover_id not in stack_expanded:
+    if cover_id is not None and cover_id not in stack_expanded:
         raise DedupVerdictError(
             f"cover {cover_id} is not an included member of group {signature!r}, "
             "nor a member of any stack the verdict would fold in"
@@ -1004,18 +1047,12 @@ def apply_stack_verdict_in_session(
             },
         )
     if cover_id in blocked_ids or cover_id not in stack_expanded:
-        # The cover the caller confirmed is one of the skipped members, or the
-        # stack it led is no longer folded in now that a frozen member has left.
-        # Moving it is the same repair the client makes when a user excludes the
-        # cover, and the response reports where it landed. The group's own
-        # preselection gets first refusal, so the fallback is the server's
-        # ranking rather than whichever member happens to sort first. Both
-        # candidates are group members, so both are in the resulting stack by
-        # construction.
-        preselected = (
-            int(group.cover_picture_id) if group.cover_picture_id is not None else None
-        )
-        cover_id = preselected if preselected in included else included[0]
+        # The caller named no cover, or the one they confirmed is one of the
+        # skipped members, or the stack it led is no longer folded in now that a
+        # frozen member has left. Moving it is the same repair the client makes
+        # when a user excludes the cover, and the response reports where it
+        # landed.
+        cover_id = _default_cover(session, group, included)
 
     # Snapshot the stack-expanded set: folding an existing stack in reparents
     # co-members this group never named, and they must be restorable too.
@@ -1776,63 +1813,6 @@ def _still_poses_a_decision(session: Session, group_id: int) -> bool:
     return still is not None
 
 
-def _touched_stack_leader(
-    session: Session, group_id: int, batch_id: str
-) -> Optional[int]:
-    """The cover for a planned group an earlier group in the run partly stacked.
-
-    Stacking puts the cover at position 0, and a planned group's own cover is
-    its preselection. Once an earlier group in the run has stacked one of its
-    live members, the leader of that stack is the cover the earlier group kept,
-    so the later group passes it instead. As the leader of a stack the verdict
-    folds in, it is a legal cover. With several touched stacks, the one holding
-    the group's first touched member in member order wins.
-
-    The touched stacks are read from the run's stacked verdicts rather than
-    from what this request applied: the dialog pages a long run over several
-    requests under one batch id, and an earlier page's stack is touched too.
-    Only live verdicts count: an undo of the run reopens them, and what they
-    stacked is then undone.
-
-    Args:
-        session: The run's session.
-        group_id: The planned group.
-        batch_id: The run's batch id.
-
-    Returns:
-        The leader's picture id, or ``None`` when no live member was touched and
-        the group keeps its preselection.
-    """
-    stacked_in_run = (
-        select(DedupVerdict.id)
-        .where(
-            DedupVerdict.stack_id == Picture.stack_id,
-            DedupVerdict.batch_id == batch_id,
-            DedupVerdict.verdict == VERDICT_STACKED,
-            DedupVerdict.reopened_at.is_(None),
-        )
-        .exists()
-    )
-    stack_id = session.exec(
-        select(Picture.stack_id)
-        .join(DedupGroupMember, DedupGroupMember.picture_id == Picture.id)
-        .where(
-            DedupGroupMember.group_id == group_id,
-            Picture.deleted.is_(False),
-            stacked_in_run,
-        )
-        .order_by(DedupGroupMember.position)
-        .limit(1)
-    ).first()
-    if stack_id is None:
-        return None
-    return session.exec(
-        select(Picture.id).where(
-            Picture.stack_id == stack_id, Picture.stack_position == 0
-        )
-    ).first()
-
-
 def bulk_auto_stack_in_session(
     session: Session,
     scope: Optional[DedupScope] = None,
@@ -1905,8 +1885,7 @@ def bulk_auto_stack_in_session(
         # where the badge and the button said 3. The 59 extra posed no decision
         # (`_stack_members` reuses their existing stack, so nothing is created),
         # and 21 of them would have had their curated cover replaced, because
-        # this path passes no cover to a group no earlier group in the run
-        # touched, and the group's preselection is forced to stack_position 0.
+        # the run made every group's preselection the cover back then.
         # One filter, so the count, the button and the run cannot disagree.
         live_groups_filter(),
     )
@@ -1969,9 +1948,6 @@ def bulk_auto_stack_in_session(
             result = apply_stack_verdict_in_session(
                 session,
                 group.signature,
-                cover_picture_id=_touched_stack_leader(
-                    session, int(group.id), batch_id
-                ),
                 batch_id=batch_id,
                 actor=actor,
                 source=source,

@@ -1189,8 +1189,11 @@ class StackVerdictRequestModel(BaseModel):
     cover_picture_id: Optional[int] = Field(
         default=None,
         description=(
-            "The cover the user chose or confirmed. Defaults to the server's "
-            "preselection stored on the group. Must be an included member."
+            "The cover the user chose or confirmed: an included member, or any "
+            "picture of a stack the verdict folds in. Defaults to the cover of "
+            "the largest such stack, else to the server's preselection stored "
+            "on the group, else to the best-ranked member left when that "
+            "picture is gone."
         ),
     )
     excluded_picture_ids: list[int] = Field(

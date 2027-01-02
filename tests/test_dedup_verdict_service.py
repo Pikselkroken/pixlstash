@@ -23,6 +23,7 @@ import re
 import sqlite3
 import tempfile
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -91,6 +92,7 @@ def _seed(server, specs):
                 score=spec.get("score"),
                 smart_score=spec.get("smart_score"),
                 pixel_sha=spec.get("pixel_sha"),
+                deleted=spec.get("deleted", False),
             )
             session.add(pic)
             session.flush()
@@ -2990,6 +2992,30 @@ def _picture_walks(plan: list[str]) -> list[str]:
     ]
 
 
+@contextmanager
+def _explained_reads(server, marker: str):
+    """Collect the plan of every SELECT naming *marker*, on its own connection."""
+    engine = server.vault.db._engine
+    plans: list[list[str]] = []
+
+    def explain(_conn, cursor, statement, parameters, _context, executemany):
+        collapsed = " ".join(statement.split()).lower()
+        if executemany or not collapsed.startswith("select"):
+            return
+        if marker not in collapsed:
+            return
+        rows = cursor.connection.execute(
+            "EXPLAIN QUERY PLAN " + statement, parameters
+        ).fetchall()
+        plans.append([str(row[-1]) for row in rows])
+
+    event.listen(engine, "after_cursor_execute", explain)
+    try:
+        yield plans
+    finally:
+        event.remove(engine, "after_cursor_execute", explain)
+
+
 def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
     """The preview's member read must cost the groups, not the library.
 
@@ -3011,27 +3037,10 @@ def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
     _seed(server, specs)
     _scan(server)
 
-    engine = server.vault.db._engine
-    plans: list[list[str]] = []
-
-    def explain(_conn, cursor, statement, parameters, _context, executemany):
-        collapsed = " ".join(statement.split()).lower()
-        if executemany or not collapsed.startswith("select"):
-            return
-        if "_pixlstash_dry_run_" not in collapsed:
-            return
-        rows = cursor.connection.execute(
-            "EXPLAIN QUERY PLAN " + statement, parameters
-        ).fetchall()
-        plans.append([str(row[-1]) for row in rows])
-
-    event.listen(engine, "after_cursor_execute", explain)
-    try:
+    with _explained_reads(server, "_pixlstash_dry_run_") as plans:
         report = _run(
             server, verdicts.bulk_auto_stack_in_session, None, None, True, None
         )
-    finally:
-        event.remove(engine, "after_cursor_execute", explain)
 
     assert report["dry_run_summary"]["groups"] == 3
     assert plans, "the summary ran no statement over its scopes"
@@ -3043,6 +3052,19 @@ def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
     ), plans
     # ...and no statement walks the library to find them.
     assert [walk for plan in plans for walk in _picture_walks(plan)] == [], plans
+
+
+def test_stack_facts_are_read_through_the_stack_not_the_library(server):
+    """A verdict asks for the stacks of one group, a queue page for fifty.
+
+    With ``deleted`` as an equality term, SQLite reached a page's stacks through
+    ``ix_picture_deleted`` and read every live picture.
+    """
+    with _explained_reads(server, "stack_id in") as plans:
+        _run(server, tiers.load_stack_facts, range(1, 61))
+
+    assert len(plans) == 1
+    assert _picture_walks(plans[0]) == [], plans
 
 
 def test_the_dry_run_leaves_out_a_member_scrapheaped_after_the_scan(server):
@@ -3074,6 +3096,52 @@ def test_the_dry_run_leaves_out_a_member_scrapheaped_after_the_scan(server):
     assert summary["groups"] == 1
     assert summary["pictures"] == 2
     assert summary["covers_gaining_tags"] == 0
+
+
+@pytest.mark.parametrize("for_good", [False, True])
+def test_auto_stack_moves_the_cover_off_a_deleted_picture(server, for_good):
+    """The preselected cover went to the Scrapheap or was deleted for good.
+
+    The run stacks what is left under the cover the queue shows.
+    """
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 1.0},
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 3.0},
+        ],
+    )
+    _scan(server)
+
+    def remove(session):
+        picture = session.get(Picture, ids[0])
+        if for_good:
+            session.delete(picture)
+        else:
+            picture.deleted = True
+        session.commit()
+
+    _run(server, remove)
+    page, _total, _cursor = _run(server, tiers.page_queue_in_session, None, None, 0, 10)
+    assert page[0]["cover_picture_id"] == ids[2]
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    assert report["failures"] == []
+    assert report["groups"] == 1
+    assert _picture(server, ids[2]).stack_position == 0
+    assert _picture(server, ids[1]).stack_position == 1
+    # A cover the caller names is still checked: a deleted one is refused.
+    with pytest.raises(DedupVerdictError, match="not an included member"):
+        _run(
+            server,
+            verdicts.apply_stack_verdict_in_session,
+            _only_signature(server),
+            ids[0],
+            [],
+            None,
+        )
 
 
 def test_the_dry_run_moves_a_frozen_cover_where_the_run_moves_it(server):
@@ -3387,12 +3455,10 @@ def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_page_touched(server):
     assert leaders == [stacked_a]
 
 
-def test_auto_stack_ignores_a_stack_only_an_undone_page_touched(server):
+def test_auto_stack_keeps_the_leader_when_the_earlier_page_was_undone(server):
     """The same paged run, but the first page is undone before the second page
-    runs under the same batch id, and the first group is left off it. Its
-    verdict is reopened, so the run has touched nothing the second group holds,
-    and the second group keeps its own preselection, as a group no page touched
-    does.
+    runs under the same batch id, and the first group is left off it. The second
+    group is applied alone, still under the cover of the user's stack.
     """
     stacked_a, stacked_b, copy_a, copy_b = _seed(
         server,
@@ -3420,7 +3486,106 @@ def test_auto_stack_ignores_a_stack_only_an_undone_page_touched(server):
     assert [item["signature"] for item in report["results"]] == [second]
     members = (stacked_a, stacked_b, copy_a, copy_b)
     leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
-    assert leaders == [copy_b]
+    assert leaders == [stacked_a]
+
+
+@pytest.mark.parametrize("through_the_run", [True, False])
+def test_a_verdict_that_names_no_cover_keeps_the_cover_of_a_folded_stack(
+    server, through_the_run
+):
+    """The user's stack [stacked_a, stacked_b] is led by stacked_a. The one group
+    holds stacked_b and a better loose copy, so its preselection is the copy, but
+    the stack keeps the cover the user gave it, as on the Duplicates page. That
+    cover is no member of the group, so the preview counts no cover gaining the
+    tag stacked_b carries.
+    """
+    stacked_a, stacked_b, copy = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0, "tags": ["only on stacked_b"]},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    stack_id = _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+    signature = _only_signature(server)
+    assert _preselected_cover(server, signature) == copy
+
+    if through_the_run:
+        preview = _run(
+            server, verdicts.bulk_auto_stack_in_session, None, None, True, None
+        )
+        assert preview["groups"] == 1
+        assert preview["dry_run_summary"]["covers_gaining_tags"] == 0
+        report = _run(
+            server, verdicts.bulk_auto_stack_in_session, None, None, False, None
+        )
+        assert report["failures"] == []
+    else:
+        _run(
+            server,
+            verdicts.apply_stack_verdict_in_session,
+            signature,
+            None,
+            [],
+            None,
+        )
+
+    members = (stacked_a, stacked_b, copy)
+    assert {_picture(server, pid).stack_id for pid in members} == {stack_id}
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [stacked_a]
+
+
+@pytest.mark.parametrize("second_is_larger", [True, False])
+def test_the_largest_folded_stack_gives_the_cover(server, second_is_larger):
+    """Two of the user's stacks meet in one group. The larger one keeps its
+    cover, and of two equally large ones the first in member order does.
+    """
+    first_a, first_b, second_a, second_b, extra = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+            {"pixel_sha": "ccc"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
+            {"pixel_sha": "ddd"},
+        ],
+    )
+    _stack_pictures(server, [first_a, first_b], name="first")
+    second = [second_a, second_b, *([extra] if second_is_larger else [])]
+    _stack_pictures(server, second, name="second")
+    _scan(server)
+
+    _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    members = (first_a, first_b, *second)
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [second_a if second_is_larger else first_a]
+
+
+def test_a_stack_with_one_live_member_does_not_give_the_cover(server):
+    """The stack's other picture is in the Scrapheap, so the page shows what is
+    left as a loose picture and the group's preselection leads.
+    """
+    gone, left, copy = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "deleted": True},
+            {"pixel_sha": "bbb", "smart_score": 1.0, "tags": ["only on left"]},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [gone, left])
+    _scan(server)
+
+    preview = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)
+    assert preview["dry_run_summary"]["covers_gaining_tags"] == 1
+    _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    leaders = [pid for pid in (left, copy) if _picture(server, pid).stack_position == 0]
+    assert leaders == [copy]
 
 
 def test_the_dry_run_leaves_out_a_group_an_earlier_group_will_fold(server):
@@ -3502,19 +3667,19 @@ def test_the_dry_run_counts_a_cover_gaining_a_tag_once_across_overlapping_groups
 
 
 def test_the_dry_run_measures_a_cover_against_what_earlier_unions_gave(server):
-    """Scans of three sets grouped {x, y}, {p, q, r} and {x, y, p, r}. The run
-    stacks the first under x and the second under p, whose union gives p and r
-    the tag q carries, then applies the third under x, which takes that tag from
-    them although q is not in the group. So two covers gain a tag.
+    """Scans of three sets grouped {x, y, z}, {p, q} and {x, y, z, p}. The run
+    stacks the first under x and the second under p, whose union gives p the tag
+    q carries, then applies the third under x, which takes that tag from p
+    although q is not in the group. So two covers gain a tag.
     """
-    x, y, p, q, r = _seed(
+    x, y, z, p, q = _seed(
         server,
         [
             {"pixel_sha": "aaa", "smart_score": 9.0},
             {"pixel_sha": "aaa", "smart_score": 1.0},
+            {"pixel_sha": "aaa", "smart_score": 1.0},
             {"pixel_sha": "aaa", "smart_score": 4.0},
             {"pixel_sha": "aaa", "smart_score": 1.0, "tags": ["only on q"]},
-            {"pixel_sha": "aaa", "smart_score": 1.0},
         ],
     )
 
@@ -3536,9 +3701,9 @@ def test_the_dry_run_measures_a_cover_against_what_earlier_unions_gave(server):
         )
         _run(server, tiers.run_scan_now_in_session, TierPolicy(), scope)
 
-    scan_set("first", [x, y])
-    scan_set("second", [p, q, r])
-    scan_set("third", [x, y, p, r])
+    scan_set("first", [x, y, z])
+    scan_set("second", [p, q])
+    scan_set("third", [x, y, z, p])
     planned = _planned_signatures(server)
     assert [_preselected_cover(server, sig) for sig in planned] == [x, p, x]
 
