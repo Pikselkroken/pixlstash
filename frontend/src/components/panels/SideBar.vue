@@ -4144,19 +4144,25 @@ async function readSidebarCounts() {
       console.warn("Error fetching the favourites count:", e);
     }
   }
-  if (isCurrentRequest()) flashCountsNextFetch.value = false;
+  // The owed pass flashes what this one read before the change.
+  if (isCurrentRequest() && !owedSidebarCountPass) {
+    flashCountsNextFetch.value = false;
+  }
 }
 
 // One count pass at a time. A pass reads its counts one after another, so a
 // slow read holds a browser connection for as long as it takes, and passes run
 // side by side would each hold one. A call during a pass owes one pass after
 // it, shared by every call until it starts. Owing a pass supersedes the
-// running one: that pass writes no more counts and does not clear a flash the
-// owed pass was asked for. The last pass asked for runs to the end, so the
-// counts catch up with every change, but a caller's promise settles when the
-// pass it joined ends: for a superseded pass, before the newer one writes.
+// running one, which writes no more counts, unless that one was owed itself:
+// an owed pass runs to the end, so a long run of changes cannot keep the
+// counts old. No pass clears a flash while another is owed. The last pass
+// asked for runs to the end, so the counts catch up with every change, but a
+// caller's promise settles when the pass it joined ends: for a superseded
+// pass, before the newer one writes.
 let sidebarCountPass = null;
 let owedSidebarCountPass = null;
+let runningOwedCountPass = false;
 let sidebarUnmounted = false;
 onBeforeUnmount(() => {
   sidebarUnmounted = true;
@@ -4166,10 +4172,11 @@ function fetchSidebarData() {
   if (!sidebarCountPass) {
     sidebarCountPass = readSidebarCounts().finally(() => {
       sidebarCountPass = null;
+      runningOwedCountPass = false;
     });
     return sidebarCountPass;
   }
-  sidebarCountEpoch += 1;
+  if (!runningOwedCountPass) sidebarCountEpoch += 1;
   // Owed on either outcome: a pass that fails rejects only its own callers.
   owedSidebarCountPass ??= sidebarCountPass.then(runOwedPass, runOwedPass);
   return owedSidebarCountPass;
@@ -4178,6 +4185,7 @@ function fetchSidebarData() {
 function runOwedPass() {
   owedSidebarCountPass = null;
   if (sidebarUnmounted) return;
+  runningOwedCountPass = true;
   return fetchSidebarData();
 }
 

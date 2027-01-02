@@ -1400,6 +1400,9 @@ export function useGridFetch(
           _viewportItemCount0 || divisibleViewWindow.value || cols,
         );
         resetThumbnailState();
+        // This load flashes nothing as new, and the next one, a text search
+        // say, must not flash all its results in its place.
+        highlightNextFetch.value = false;
         allGridImages.value = Array.from({ length: total }, (_, i) => ({
           id: null,
           idx: i,

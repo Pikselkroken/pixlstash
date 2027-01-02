@@ -494,6 +494,39 @@ describe("a refresh the open lightbox holds back", () => {
   });
 });
 
+describe("a realtime reload of an empty grid", () => {
+  it("leaves the next text search's results without the new flash", async () => {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith("/pictures/search")
+          ? { data: [{ id: 1 }, { id: 2 }] }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 2000);
+      useGridStore().wsUpdateKey = Date.now();
+      useGridStore().refreshGridVersion();
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await settle(wrapper);
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+
+    const flashing = wrapper
+      .findAll(".thumbnail-card")
+      .map((card) => card.classes().includes("thumbnail-card-new"));
+    expect(flashing).toEqual([false, false]);
+    wrapper.unmount();
+  });
+});
+
 describe("a closed stack's deck edges", () => {
   it("sit beside the picture's box and before it, never inside it", async () => {
     // Inside the picture's box the edges are clipped by a cropped cover, so

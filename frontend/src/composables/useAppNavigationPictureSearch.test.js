@@ -1,6 +1,6 @@
-// A sidebar click on a person, a set or All Pictures ends a search by picture
-// or face (#4271), also on the place already open: nothing in the view
-// changes then, so the grid's view watcher cannot see it.
+// A sidebar click on a person, a set, All Pictures, a folder or the Inbox ends
+// a search by picture or face (#4271), also on the place already open: nothing
+// in the view changes then, so the grid's view watcher cannot see it.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
@@ -31,13 +31,14 @@ vi.mock("vue-router", async () => {
 
 import { useAppNavigation } from "./useAppNavigation";
 import { useSearchStore } from "../stores/useSearchStore";
+import { useSelectionStore } from "../stores/useSelectionStore";
 
-function mountNav() {
+function mountNav(options) {
   let api = null;
   const wrapper = mount(
     defineComponent({
       setup() {
-        api = useAppNavigation();
+        api = useAppNavigation(options);
         return () => h("div");
       },
     }),
@@ -51,6 +52,7 @@ beforeEach(() => {
   nav.push.mockResolvedValue(undefined);
   nav.replace.mockReset();
   nav.replace.mockResolvedValue(undefined);
+  nav.route.name = "all-pictures";
 });
 
 describe("a sidebar click ends a search by picture", () => {
@@ -75,6 +77,48 @@ describe("a sidebar click ends a search by picture", () => {
     await api.handleSelectSet({ id: 5, label: "Beach" });
 
     expect(search.faceSearchFaceId).toBe(null);
+    wrapper.unmount();
+  });
+
+  it("ends it on a click on the folder already open, and keeps a text search", () => {
+    const onClearSearch = vi.fn();
+    const { wrapper, api } = mountNav({ onClearSearch });
+    const search = useSearchStore();
+    const folder = { pathPrefix: "/home/me/Pictures", label: "Pictures" };
+    useSelectionStore().selectedFolderFilter = folder;
+    search.imageSearchPictureIds = [7];
+    search.searchQuery = "beach";
+
+    api.handleSelectFolder(folder);
+
+    expect(search.imageSearchPictureIds).toEqual([]);
+    expect(onClearSearch).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("ends it on a click on the Inbox already open", () => {
+    nav.route.name = "inbox";
+    const { wrapper, api } = mountNav();
+    const search = useSearchStore();
+    search.imageSearchPictureIds = [7];
+
+    api.handleSelectInbox();
+
+    expect(search.imageSearchPictureIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("leaves it to the grid when the click opens the Inbox", () => {
+    // The route changes a moment after the click: ending the search first
+    // would load the place being left.
+    const { wrapper, api } = mountNav();
+    const search = useSearchStore();
+    search.imageSearchPictureIds = [7];
+
+    api.handleSelectInbox();
+
+    expect(search.imageSearchPictureIds).toEqual([7]);
+    expect(nav.push).toHaveBeenCalledWith({ name: "inbox" });
     wrapper.unmount();
   });
 });
